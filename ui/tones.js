@@ -14,7 +14,7 @@ export const MARKS = { report: 'report', alarm: 'alarm', failure: 'failure', 'ne
 export const EVENT_TONES = {
   back: 'report', autopilot_report: 'report',
   lockdown: 'alarm', security_warning: 'alarm', memory_alert: 'alarm',
-  run_failed: 'failure', merge_failed: 'failure', update_blocked: 'failure', watchdog: 'failure',
+  run_failed: 'failure', merge_failed: 'failure', conflict: 'failure', update_blocked: 'failure', watchdog: 'failure',
   needs_you: 'needs', pr_ready: 'needs', run_parked: 'needs', quarantine: 'needs',
   run_finished: 'done', merged: 'done', update_installed: 'done',
   run_paused: 'info', usage_alert: 'info', session_ended: 'info', plan_proposed: 'info', idle: 'info', away: 'info',
