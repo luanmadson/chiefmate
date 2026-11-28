@@ -546,6 +546,7 @@ async function chatCommand() {
       const m = await api('/api/manager', { message, ...(from ? { from } : {}) });
       // A member of a project's crew with a team lead writes to its lead first (src/leads.mjs).
       if (m.lead) console.log(`Sent to your team lead (${m.lead}) first, as message #${m.id}: it answers you or passes it on to the manager when it is the manager's to decide.`);
+      else if (m.midAnswer) console.log(`Sent (id ${m.id}): it reaches the manager at its next safe point, in the answer going on. Until then you can still edit or remove it.`);
       else console.log(m.queued ? `Queued (${m.position} waiting, id ${m.id}): it goes when the manager finishes its answer.` : 'Sent. The manager is answering: node src/cli.mjs chat');
       if (from) console.log("Marked as an agent's message, not the owner's.");
       return;
@@ -571,11 +572,14 @@ async function chatCommand() {
           console.log(`[${time(m.at)}] Agent, not you (${senderLabel(m.sender)}):\n${m.text}\n`);
           continue;
         }
-        const extra = [m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : ''].filter(Boolean).join(', ');
+        const extra = [
+          m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.midAnswer ? 'received in the middle of the answer' : '',
+          m.partial ? 'partial: written before your message' : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : '',
+        ].filter(Boolean).join(', ');
         console.log(`[${time(m.at)}] ${who[m.who] ?? m.who}${extra ? ` (${extra})` : ''}:\n${m.text}\n`);
       }
       if (g.responding) {
-        console.log(`Now: ${g.context?.renewing ? 'renewing the conversation' : 'answering'} since ${time(g.since)}.${g.lastAction ? ` Last action, ${time(g.lastAction.at)}: ${g.lastAction.text}` : ''}`);
+        console.log(`Now: ${g.context?.renewing ? 'renewing the conversation' : 'answering'} since ${time(g.since)}${g.pausing ? ', stopping at its next safe point for your message' : ''}.${g.lastAction ? ` Last action, ${time(g.lastAction.at)}: ${g.lastAction.text}` : ''}`);
       } else if (g.cut) {
         console.log(`Now: the plan's usage ran out at ${time(g.cut.at)}, in the middle of an answer. The conversation goes on by itself once it renews, at ${time(g.cut.until)}, with what that answer was about and the queue.`);
       } else console.log('Now: waiting for you.');
