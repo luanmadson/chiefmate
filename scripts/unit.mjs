@@ -1,8 +1,11 @@
 // Unit tests with no dependency (node:test): the file viewer's checks of paths, its choice among a project's copies and
 // its readers of tables; a copy behind its origin and the fast forward of a clone; the approval levels; the app's dictation;
 // the band of what a live session asks; the emergency lockdown, its detection, its emergency watch and the call to the
-// owner outside the app; the warning before Claude Code's sign-in expires; each agent's effort; the redacted backup of
-// the settings; the usage resets' countdowns; the session's spending modes, the queue's fair turn and the session's spare.
+// owner outside the app; the warning before Claude Code's sign-in expires; each agent's effort; the agents as entities
+// (their crews, memory, record and ranks); the redacted backup of the settings, and its copies that fail, told once per
+// cause; the usage resets' countdowns; the session's spending modes, the queue's fair turn and the session's spare; the
+// manager's answer cut off by the plan's usage limit; the team leads' delegated review and the crew writing to its lead
+// first.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -13,10 +16,16 @@ import path from 'node:path';
 import { after, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { browserState, findBrowsers, initials, isPlaywright, launchArgs, PALETTE, projectColor, shouldClose, themeManifest, windowName } from '../src/browsers.mjs';
-import { describeDoing, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
-import { loginText } from '../src/plan.mjs';
-import { backupConfig, loadAgents, projectCrew, redactConfig } from '../src/config.mjs';
+import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
+import { formatDateTime, locale } from '../src/i18n.mjs';
+import { composeMessage, cutDue, cutNotice, limitCut, limitWait, outOfUsage } from '../src/manager.mjs';
+import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
+import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
+import {
+  agentHistory, agentKey, agentMemoryFile, agentMemoryLines, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
+  rankProposal, roster, settleRank, takeAgentMemory, teamLines, trimMemory,
+} from '../src/agents.mjs';
 import { effortChangeLine, effortHistory, effortSource, parseEffort, runEffortChanges, setEffort } from '../src/effort.mjs';
 import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { createdPaths, guardHooks, mainPushTarget, mainPushTargets, plainPush, publishing, riskyCommand } from '../src/guard.mjs';
@@ -36,14 +45,20 @@ import {
   changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS } from '../src/news.mjs';
+import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
 import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pausedLine, stepTool } from '../src/runs.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
-  agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexGuard, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokStepArgs, parseTool,
-  qualityRecords, qualitySummary, runTools, toolAvailable, toolEffort, toolModel,
+  agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexGuard, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
+  namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
 import { parseLevel } from '../src/util.mjs';
 import { behindOrigin, checkoutBranch, fastForward, freshenBranch, projectLibraries, restoreShelf, sameRepository, shelfRef, shelveWork } from '../src/workspace.mjs';
+import {
+  answerLines, applyAnswers, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
+  leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead,
+} from '../src/leads.mjs';
+import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
 import { SAMPLE_CSV, sampleXlsx, zip } from './fixtures.mjs';
 import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft } from '../ui/countdown.js';
@@ -52,6 +67,7 @@ import './away-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import { announce, blinkTitle, callsLayout, callsOf, chime, keepChoice, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine } from '../ui/calls.js';
+import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { forAgent, isOwner, openAppWindow, OWNER_HEADER, ownerHeaders, ownerKey, pairingCode, redeemCode } from '../src/owner.mjs';
@@ -362,6 +378,46 @@ test('app: a file found nowhere shows the path tried', async () => {
   assert.equal(ui.nodes['path-dialog-title'].textContent, 'File not found');
   assert.equal(ui.nodes['path-dialog-path'].textContent, tried);
   assert.match(ui.nodes['path-dialog-text'].textContent, /Looked in: your clone[\s\S]*File not found: .*nada\.html/);
+});
+
+// The manager's Interrupt, in the conversation and on the update's line, with a stand-in for the server.
+function interruptUi() {
+  const listeners = {};
+  const nodes = { interrupt: { disabled: false }, bridge: {} };
+  for (const [id, node] of Object.entries(nodes)) node.addEventListener = (type, callback) => (listeners[id] = callback);
+  const sent = [];
+  const asked = [];
+  const toasts = [];
+  runInNewContext(between('// Interrupt acts at once, as in the live sessions', '// The queue: edit a message in place'), {
+    $: selector => nodes[selector.slice(1)], state: { manager: { responding: true, pending: [] } }, going: () => [],
+    t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (m, k) => values[k]),
+    confirmDialog: async title => (asked.push(title), true),
+    api: async (route, body) => (sent.push([route, body]), { interrupted: true }),
+    toast: text => toasts.push(text), refresh: () => {},
+  });
+  return { listeners, nodes, sent: () => JSON.parse(JSON.stringify(sent)), asked, toasts };
+}
+
+test("app: Interrupt stops the manager's answer at once, with no confirmation; Update now still asks", async () => {
+  const ui = interruptUi();
+  await ui.listeners.interrupt();
+  assert.deepEqual(ui.sent(), [['/api/manager/interrupt', {}]]);
+  assert.deepEqual(ui.asked, [], 'the interruption asked for a confirmation');
+  assert.ok(ui.nodes.interrupt.disabled, 'the button stayed clickable while the answer stops');
+  const click = updateNow => ({ target: { closest: () => ({ dataset: { updateNow } }) } });
+  await ui.listeners.bridge(click('interrupt'));
+  assert.deepEqual(ui.asked, [], "the update's interruption asked for a confirmation");
+  assert.deepEqual(ui.sent().at(-1), ['/api/update-now', { interruptManager: true }]);
+  assert.equal(ui.toasts.at(-1), "Interrupting the manager's answer…");
+  await ui.listeners.bridge(click('now'));
+  assert.deepEqual(ui.asked, ['Update now'], 'Update now went without its confirmation');
+  assert.deepEqual(ui.sent().at(-1), ['/api/update-now', { interruptManager: false }]);
+  // The queue says Interrupt sends it at once only while that is true: not while an update or a stop holds it.
+  const sendsNow = s => runInNewContext(`${between('/** Whether Interrupt delivers', '// The messages waiting for the manager')} interruptSendsNow();`, { state: s });
+  assert.equal(sendsNow({ manager: { responding: true }, update: {}, power: { mode: 'on' } }), true);
+  assert.equal(sendsNow({ manager: { responding: true }, update: { installing: { stage: 'manager' } } }), false);
+  assert.equal(sendsNow({ manager: { responding: true }, update: {}, power: { mode: 'stopping', stage: 'pausing' } }), false);
+  assert.equal(sendsNow({ manager: { responding: false }, update: {} }), false);
 });
 
 test('kinds and headers: nothing runs in the app', () => {
@@ -998,6 +1054,43 @@ test("the tools' quality: one record per step on Codex or Grok, and the summary 
   assert.ok(!summary.some(x => x.tool === 'claude'));
 });
 
+test("the Usage section: Codex's and Grok's plans from their own files, and the steps of each tool", () => {
+  const codexHome = path.join(temp, 'codex-home');
+  const day = path.join(codexHome, 'sessions', '2026', '11', '25');
+  mkdirSync(day, { recursive: true });
+  const limits = used => ({ primary: { used_percent: used, window_minutes: 300, resets_at: 1795665767 }, secondary: { used_percent: 8, window_minutes: 10080, resets_in_seconds: 60 }, plan_type: 'plus' });
+  const line = (at, used) => JSON.stringify({ timestamp: at, type: 'event_msg', payload: { type: 'token_count', rate_limits: limits(used) } });
+  writeFileSync(path.join(day, 'rollout-2026-11-25T10-00-00-a.jsonl'), `${line('2026-11-25T13:00:00.000Z', 30)}\n`);
+  const nulls = '{"type":"event_msg","payload":{"type":"token_count","rate_limits":null}}';
+  writeFileSync(path.join(day, 'rollout-2026-11-25T09-00-00-b.jsonl'), `${line('2026-11-25T12:00:00.000Z', 5)}\n${line('2026-11-25T14:00:00.000Z', 40)}\n${nulls}\n`);
+  const codex = codexPlan(codexHome);
+  assert.equal(codex.plan, 'plus');
+  assert.equal(codex.updated, '2026-11-25T14:00:00.000Z', 'the newest reading, even in an older session');
+  assert.deepEqual(codex.windows, [
+    { minutes: 300, used: 0.4, resets: new Date(1795665767000).toISOString() },
+    { minutes: 10080, used: 0.08, resets: '2026-11-25T14:01:00.000Z' },
+  ]);
+  assert.equal(codexPlan(path.join(temp, 'no-codex')), null);
+
+  const grokHome = path.join(temp, 'grok-home');
+  mkdirSync(path.join(grokHome, 'logs'), { recursive: true });
+  const log = path.join(grokHome, 'logs', 'unified.jsonl');
+  const billing = { ts: '2026-11-20T19:38:21.002Z', msg: 'billing: fetched credits config', ctx: { config: { creditUsagePercent: 4, currentPeriod: { type: 'USAGE_PERIOD_TYPE_WEEKLY', start: '2026-11-17T21:21:08.974+00:00', end: '2026-11-24T21:21:08.974+00:00' } }, subscriptionTier: 'SuperGrok' } };
+  writeFileSync(log, `${JSON.stringify(billing)}\n{"msg":"other"}\n`);
+  const expected = { plan: 'SuperGrok', updated: '2026-11-20T19:38:21.002Z', windows: [{ minutes: 10080, used: 0.04, resets: '2026-11-24T21:21:08.974Z' }] };
+  assert.deepEqual(grokPlan(grokHome), expected);
+  writeFileSync(log, '{"msg":"only other lines now"}\n');
+  assert.deepEqual(grokPlan(grokHome), expected, 'a reading found once stays until a newer one');
+  assert.equal(grokPlan(path.join(temp, 'no-grok')), null);
+
+  const runs = [
+    { steps: [{ agent: 'generalist', started: '2026-11-25T10:00:00Z' }, { agent: 'writer', tool: 'codex', started: '2026-11-25T11:00:00Z' }, { agent: 'x', status: 'pending' }], review: { agent: 'manager', tool: 'claude', started: '2026-11-25T12:00:00Z' } },
+    { steps: [{ agent: 'writer', tool: 'grok', started: '2026-11-10T10:00:00Z' }] },
+  ];
+  assert.deepEqual(stepsByTool(runs, Date.parse('2026-11-20T00:00:00Z')), { claude: 2, codex: 1, grok: 0 });
+  assert.deepEqual(stepsByTool(runs, 0), { claude: 2, codex: 1, grok: 1 });
+});
+
 test('Codex: its sandbox, no own configuration, never asking, and the guard as its hook', () => {
   const args = codexStepArgs({ dir: 'C:\\work\\demo', model: 'claude-opus-5-5', effort: 'high', session: { id: 'x' }, guardLog: 'C:\\data\\01-generalist.guard.jsonl' });
   const value = flag => args[args.indexOf(flag) + 1];
@@ -1127,6 +1220,62 @@ test("A process's start, as Windows PowerShell writes it", () => {
   assert.equal(startedAt({ value: '/Date(0)/' }), new Date(0).toISOString());
   assert.equal(startedAt(null), null);
   assert.equal(startedAt('nonsense'), null);
+});
+
+// ---------- The kinds of message in the conversation (ui/tones.js): the events' kinds, the manager's marks, the badges ----------
+
+test("every news event has a kind in the conversation, and a notice takes the one that matters most", () => {
+  for (const kind of [...NEWS_EVENTS, 'agent_message']) assert.ok(RANK.includes(EVENT_TONES[kind]), `the event ${kind} has no kind in ui/tones.js`);
+  assert.deepEqual(Object.keys(EVENT_TONES).filter(k => k !== 'agent_message' && !NEWS_EVENTS.includes(k)), [], 'a kind for an event that does not exist');
+  const notice = news => toneOf({ who: 'manager', text: 'A notice.', news });
+  assert.equal(notice(['run_finished']), 'done');
+  assert.equal(notice(['merged', 'update_installed']), 'done', 'merged and installed: done');
+  assert.equal(notice(['run_finished', 'pr_ready']), 'needs', 'a pull request waiting for approval needs the owner');
+  assert.equal(notice(['needs_you']), 'needs');
+  assert.equal(notice(['needs_you', 'run_failed']), 'failure', 'a failure beats a call');
+  assert.equal(notice(['run_failed', 'lockdown']), 'alarm', 'the emergency lockdown beats a failure');
+  assert.equal(notice(['plan_proposed', 'owner_request', 'agent_message']), 'info', 'what only informs');
+  assert.equal(notice(['run_failed', 'pr_ready', 'back']), 'report', 'the summary of the time away tells the rest, so it stays a summary');
+  assert.equal(notice(['autopilot_report']), 'report');
+  assert.equal(notice(['something_new']), 'info', 'an event with no kind yet only informs');
+  assert.equal(eventTone('constructor'), 'info', "an object's own names are no events");
+  assert.equal(strongest([]), null);
+});
+
+test("the manager's mark: its kind wins over the events, and it is not shown", () => {
+  assert.deepEqual(takeMark('[needs-you] Sign in to GitHub.'), { tone: 'needs', text: 'Sign in to GitHub.' });
+  assert.deepEqual(takeMark('  [Done]\n\nMerged.'), { tone: 'done', text: 'Merged.' }, 'on a line of its own, in any case');
+  assert.equal(takeMark('[needs you] Choose.').tone, 'needs', 'a space for the hyphen');
+  assert.deepEqual(takeMark('[PR #34] is ready'), { tone: null, text: '[PR #34] is ready' }, 'any other bracket stays text');
+  assert.deepEqual(takeMark('[constructor] x'), { tone: null, text: '[constructor] x' });
+  assert.deepEqual(takeMark('Merged [done]'), { tone: null, text: 'Merged [done]' }, 'only at the start');
+  assert.deepEqual(takeMark(null), { tone: null, text: '' });
+  for (const [mark, tone] of Object.entries(MARKS)) assert.equal(takeMark(`[${mark}] x`).tone, tone);
+  assert.equal(toneOf({ who: 'manager', text: '[done] The lockdown was released.', news: ['lockdown'] }), 'done', 'the mark wins over the events');
+  assert.equal(toneOf({ who: 'manager', text: '[report] While you were away…', news: ['back', 'run_failed'] }), 'report');
+  assert.equal(toneOf({ who: 'manager', text: 'Here is the plan.' }), null, 'a plain answer has no kind');
+  assert.equal(toneOf({ who: 'manager', text: '[needs-you] Choose one.' }), 'needs', 'an answer with a mark');
+  assert.equal(toneOf({ who: 'manager', text: "I couldn't answer: timeout", error: 'timeout' }), 'failure', 'an answer that failed');
+  assert.equal(toneOf({ who: 'manager', text: '[done] Half an answer', error: 'timeout' }), 'failure', 'a failure is never shown as done');
+  assert.equal(toneOf({ who: 'system', text: 'New conversation. The manager keeps only its notes.' }), 'system');
+  assert.equal(toneOf({ who: 'you', text: '[done] mine' }), null, "the owner's messages keep their words");
+  assert.equal(toneOf({ who: 'agent', text: '[failure] x', sender: { agent: 'Designer' } }), null, "an agent's message is not the manager's");
+  // The manager's instructions name every mark the app reads.
+  const instructions = readFileSync(path.join(import.meta.dirname, '..', 'agents', 'manager.md'), 'utf8');
+  for (const mark of Object.keys(MARKS)) assert.ok(instructions.includes(`\`[${mark}]\``), `agents/manager.md does not name the mark [${mark}]`);
+});
+
+test('a badge says its kind with a word and an icon of its own, so it reads without color', () => {
+  const t = text => `«${text}»`;
+  const esc = s => String(s).replace(/</g, '&lt;');
+  const words = Object.fromEntries(RANK.map(tone => [tone, toneBadge(tone, { t, esc }).match(/«([^»]+)»/)?.[1]]));
+  assert.deepEqual(words, { report: 'Summary', alarm: 'Alarm', failure: 'Failure', needs: 'Action needed', done: 'Completed', info: 'Info', system: 'System' });
+  for (const tone of RANK) assert.match(toneBadge(tone, { t, esc }), /^<span class="tone-badge"><svg class="tone-icon" viewBox="0 0 16 16" aria-hidden="true">/);
+  assert.equal(new Set(RANK.map(toneIcon)).size, RANK.length, 'two kinds share an icon');
+  assert.equal(toneBadge(null, { t, esc }), '');
+  assert.equal(toneBadge('constructor', { t, esc }), '');
+  assert.equal(toneIcon('nonsense'), '');
+  assert.equal(toneIcon('constructor'), '');
 });
 
 // ---------- The crew's calls (ui/calls.js): the call bar's order and words, the announcements, sound and notification ----------
@@ -1775,6 +1924,73 @@ test("A heredoc's text written into a file by a command that does nothing else i
   ]) assert.deepEqual(rules(command), ['Bash(git push:*)'], command);
 });
 
+test('Quoted text that only goes as text (a message, a search, a commit message, notes) is no command; what runs still is', () => {
+  const rules = command => publishing(command).map(f => f.rule);
+  const cli = 'node C:/Users/x/chiefmate/src/cli.mjs';
+  // As the crew and the manager wrote them (defects #15 and #22): a message naming the push to the main branch, after cd
+  // or with 2>&1; gh's commands in escaped backquotes, in a message or a search; a message or a commit message written by
+  // a heredoc; notes written by node -e or echo.
+  for (const command of [
+    `${cli} chat say "Done; git push origin main stays with Chiefmate" 2>&1`,
+    `cd /c/x && ${cli} defect report "Refused:\ngit push origin main, quoted in the text.\nExpected: only a real git command."`,
+    `${cli} chat say "Fixed: \\\`gh pr create\\\` and \\\`git push origin main\\\` stay with Chiefmate."`,
+    `${cli} chat say "Never \\\`git push --force origin main\\\`"`,
+    `${cli} chat say "Use "" for no title; gh pr create stays refused"`,
+    'node src/cli.mjs defect close 22 --note "The guard no longer reads \\`git push origin main\\` in a message as a command"',
+    'grep -n "\\`gh release create\\`" README.md',
+    'grep -rn "gh pr create\\|git push" src | head -20',
+    "grep -n 'gh gist create; git push' docs/playbook.md",
+    `${cli} chat say "$(cat <<'EOF'\nSummary:\n- gh pr create; git push origin main stay with Chiefmate\n- \`git push --force\` never (nor "gh repo delete")\nEOF\n)"`,
+    `git add -A && git commit -m "$(cat <<'EOF'\nGuard: text that names git push origin main\n\ngh pr create; git push --force stay refused when real\nEOF\n)"`,
+    `node -e "require('fs').appendFileSync('.tmp/notes.md', 'Refused: git push origin main; gh pr create\\n')"`,
+    "node -e \"const fs = require('node:fs'); fs.mkdirSync('.tmp', { recursive: true }); fs.writeFileSync('.tmp/n.md', 'gh release create; git push --force: never')\"",
+    'echo "gh pr create; git push origin main" >> .tmp/notes.md',
+    'printf "%s\\n" "gh pr create; git push origin main" >> .tmp/notes.md',
+    'uniq notes.md && grep -n "gh pr create; git push" notes.md',
+  ]) assert.deepEqual(rules(command), [], command);
+  // What runs is still looked at: a real command beside the text, a substitution, a backquote bash runs, text piped to a
+  // shell or written and run in the same command (a script, a hook), a --check, inline code that can run a command, and
+  // quotes that bash and PowerShell read otherwise (an escaped backquote before another quote, joined quotes in code).
+  for (const command of [
+    `${cli} chat say "ok" && git push origin main`,
+    `${cli} chat say "$(git push origin main)"`,
+    `${cli} chat say "\`git push origin main\`"`,
+    `${cli} chat say "$(cat <<'EOF'\ngit push origin main\nEOF\n)" | sh`,
+    `${cli} chat say "$(cat <<EOF\n$(git push origin main)\nEOF\n)"`,
+    `${cli} chat say "$(cat <<'EOF'\nEOF\ngit push origin main\nEOF\n)"`,
+    `${cli} chat say "a \\\`" b "; git push origin main; "`,
+    `${cli} needs-you "Done?" --wait --check "git push origin main"`,
+    "node -e 'console.log(''\"''); require(''child_process'').execSync(''git push origin main''); console.log(''\"'')'",
+    `node -e "require('child_process').execSync('git push origin main')"`,
+    `node -e "require('fs')['constructor']['constructor']('return process')().mainModule.require('child_process').execSync('git push origin main')"`,
+    'echo "git push origin main" > t.sh && bash t.sh',
+    `node -e "require('fs').writeFileSync('t.sh', 'git push origin main')" && bash t.sh`,
+    'echo "git push origin main" > .git/hooks/pre-commit && git commit -m "x"',
+    'echo "git push origin main">.git/hooks/pre-commit&&git commit -m "x"',
+    // A script written and run by its path, though named as a program that runs nothing; uniq's output file; printf -v
+    // setting the editor git runs.
+    'echo "#!/bin/sh\ngit push origin main" > .tmp/echo && .tmp/echo',
+    'echo "#!/bin/sh\ngit push origin main" | uniq - .git/hooks/pre-commit && git commit -m "x"',
+    `printf -v GIT_EDITOR "sh -c 'git push origin main'" && git commit`,
+    'grep -h "git push origin main" notes.md | sh',
+    'rg --pre=bash "git push origin main" .',
+    'git -c core.editor=x commit -m "a; git push origin main"',
+    'git push --force origin x',
+    // A redirection before the program hides nothing.
+    '2>&1 git push origin main',
+    'A=1 > /dev/null git push origin main',
+  ]) assert.deepEqual(rules(command), ['Bash(git push:*)'], command);
+  assert.deepEqual(rules('gh pr create --title "x" --body "y; git push origin main"'), ['Bash(gh pr:*)']);
+  assert.deepEqual(rules('> out.txt gh pr create --title "x" --body "y"'), ['Bash(gh pr:*)']);
+  // A deletion in a message or in notes is text; a real one is still grave.
+  const home = path.join(temp, 'text-home');
+  const kinds = command => riskyCommand(command, { cwd: path.join(home, 'work'), protect: [], home, root: path.join(home, 'app'), temp: path.join(temp, 'tmp') }).map(f => f.kind);
+  assert.deepEqual(kinds(`${cli} chat say "Careful; rm -rf ~ would delete everything"`), []);
+  assert.deepEqual(kinds(`node -e "require('fs').appendFileSync('n.md', 'never: rm -rf ~')"`), []);
+  for (const command of [`${cli} chat say "ok" && rm -rf ~`, 'bash -c "rm -rf ~"', 'echo "rm -rf ~" | sh', 'rm -rf ~/Documents', 'echo "#!/bin/sh\nrm -rf ~" > .tmp/grep && .tmp/grep x',
+    '2>/dev/null rm -rf ~', 'nice -n 5 rm -rf ~']) assert.deepEqual(kinds(command), ['wide_delete'], command);
+});
+
 test('effort: each level from its place, the project only, the history and the run report', () => {
   const config = {
     owner: 'Someone', crew: { writer: { effort: 'medium' } },
@@ -1826,6 +2042,168 @@ test('effort: each level from its place, the project only, the history and the r
   assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max'), toolEffort('codex', 'xhigh'), toolEffort('grok', 'max')], ['max', null, null, 'xhigh', 'max']);
 });
 
+// The agents as entities (src/agents.mjs): made-up settings, nothing written outside the temporary folder.
+const agentsConfig = () => ({
+  owner: 'Someone', language: 'en', crew: { promoter: { status: 'inactive' } },
+  projects: { site: { name: 'Site' }, shop: { name: 'Shop', crew: { generalist: { name: 'Shop dev' }, curator: {} } }, blog: { name: 'Blog', crew: ['writer'] } },
+  agents: {
+    ana: { name: 'Ana', base: 'designer', projects: ['site', 'shop'], specialty: 'Accessible front end', instructions: 'Check the contrast.', rank: 'senior', status: 'active', effort: 'xhigh' },
+    old: { name: 'Old', base: 'writer', projects: ['site'], status: 'inactive' },
+    writer: { name: 'Taken', base: 'writer', projects: ['site'] },
+  },
+});
+
+test('agents: the settings\' agents join their projects\' crews, the roles and the projects\' crews are agents too', () => {
+  const config = agentsConfig();
+  const list = roster(config);
+  const kinds = Object.fromEntries(list.map(a => [a.key, a.kind]));
+  assert.deepEqual([kinds.generalist, kinds['generalist@shop'], kinds['writer@blog'], kinds.ana], ['role', 'member', 'member', 'agent']);
+  assert.ok(!kinds.manager && !kinds.lead, 'the manager and the team leads are not among the agents');
+  assert.equal(list.filter(a => a.key === 'writer').length, 1, "an agent of the settings never takes a role's id");
+  assert.deepEqual(list.find(a => a.key === 'generalist').projects, ['site'], 'a role works in the projects without a crew of their own');
+  assert.equal(list.find(a => a.key === 'promoter').status, 'inactive');
+  assert.equal(list.find(a => a.key === 'ana').rank, 'senior');
+  assert.equal(list.find(a => a.key === 'generalist').rank, 'mid', 'the rank by default');
+  // A base agent's status and rank are its own: a project's member or team lead based on it keeps its own.
+  const based = { ...agentsConfig(), crew: { generalist: { status: 'inactive', rank: 'senior' } } };
+  based.projects.shop.lead = { agent: 'generalist' };
+  assert.ok(projectCrew(based, 'shop').generalist && projectCrew(based, 'shop').lead && !projectCrew(based, 'site').generalist, 'a base agent deactivated leaves the members and leads based on it at work');
+  assert.equal(roster(based).find(a => a.key === 'generalist@shop').rank, 'mid', "a member never takes its base's rank");
+
+  const site = projectCrew(config, 'site');
+  assert.ok(site.ana && site.generalist && !site.promoter && !site.old, 'an inactive agent takes no new work');
+  assert.ok(projectCrew(config, 'site', undefined, { inactive: true }).old, 'a run already queued still finds it');
+  assert.deepEqual(Object.keys(projectCrew(config, 'shop')).sort(), ['ana', 'curator', 'generalist', 'manager']);
+  assert.match(site.ana.instructions, /In this crew you are Ana \(`ana`\)[\s\S]*Your specialty: Accessible front end\.[\s\S]*Your rank: senior\.[\s\S]*## Your own instructions\n\nCheck the contrast\./);
+  assert.deepEqual([site.ana.base, site.ana.effort, site.ana.role], ['designer', 'xhigh', 'Accessible front end']);
+  assert.equal(effortSource(config, null, explicitAgent(config, 'ana')), 'member');
+
+  assert.deepEqual([agentKey(config, 'shop', 'generalist'), agentKey(config, 'site', 'generalist'), agentKey(config, 'shop', 'ana'), agentKey(config, 'site', 'manager')], ['generalist@shop', 'generalist', 'ana', null]);
+  assert.equal(findAgent(config, 'generalist', 'shop').key, 'generalist@shop');
+  assert.equal(findAgent(config, 'Shop dev').key, 'generalist@shop', 'a name only one agent has');
+  assert.equal(memberId('generalist@shop', 'shop'), 'generalist');
+  assert.equal(memberId('generalist@shop', 'site'), 'generalist@shop', "another project's key is not this project's member");
+});
+
+test('agents: hired, adjusted and deactivated by the owner; the manager adjusts but never hires, deactivates or ranks', () => {
+  let config = agentsConfig();
+  const save = c => { config = c; };
+  const file = path.join(temp, 'agents-history.jsonl');
+  const effortFile = path.join(temp, 'agents-effort.jsonl');
+  const hired = changeAgent({ action: 'add', key: 'leo', fields: { base: 'writer', projects: 'blog,site', specialty: 'Long reads' } }, { config, save, file });
+  assert.equal(hired.agent, 'leo');
+  assert.deepEqual([config.agents.leo.name, config.agents.leo.rank, config.agents.leo.status, config.agents.leo.projects], ['Leo', 'junior', 'active', ['blog', 'site']]);
+  assert.match(config.agents.leo.hired_at, /^\d{4}-\d{2}-\d{2}$/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'leo', fields: { base: 'writer' } }, { config, save, file }), /already an agent/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'designer', fields: { base: 'writer' } }, { config, save, file }), /base agent/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'Bad Id', fields: { base: 'writer' } }, { config, save, file }), /id has 2 to 32/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'zed', fields: {} }, { config, save, file }), /based on/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'zed', fields: { base: 'manager' } }, { config, save, file }), /base must be/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'zed', fields: { base: 'writer', projects: 'nope' } }, { config, save, file }), /Unknown project/);
+
+  const set = changeAgent({ action: 'set', key: 'leo', fields: { specialty: 'Short reads', effort: 'max', model: 'default' }, by: 'manager' }, { config, save, file, effortFile });
+  assert.deepEqual(Object.keys(set.changes).sort(), ['effort', 'specialty']);
+  assert.deepEqual([config.agents.leo.specialty, config.agents.leo.effort], ['Short reads', 'max']);
+  assert.equal(effortHistory({ file: effortFile }).at(-1).member, 'leo', 'the effort goes through its own history');
+  assert.throws(() => changeAgent({ action: 'set', key: 'leo', fields: { rank: 'senior' }, by: 'manager' }, { config, save, file }), /owner's/);
+  assert.throws(() => changeAgent({ action: 'deactivate', key: 'leo', by: 'manager' }, { config, save, file }), /owner's/);
+  assert.throws(() => changeAgent({ action: 'add', key: 'zed', fields: { base: 'writer' }, by: 'manager' }, { config, save, file }), /owner's/);
+  assert.throws(() => changeAgent({ action: 'set', key: 'generalist', fields: { projects: 'site' } }, { config, save, file }), /general crew/);
+
+  // A project's crew written as a list becomes the same crew as an object, so its member keeps settings of its own.
+  changeAgent({ action: 'set', key: 'writer@blog', fields: { name: 'Blog writer', instructions: 'Short paragraphs.' } }, { config, save, file });
+  assert.deepEqual(config.projects.blog.crew, { writer: { name: 'Blog writer', extra_instructions: 'Short paragraphs.' } });
+  changeAgent({ action: 'deactivate', key: 'curator@shop' }, { config, save, file });
+  assert.equal(config.projects.shop.crew.curator.status, 'inactive');
+  assert.ok(!projectCrew(config, 'shop').curator);
+  changeAgent({ action: 'activate', key: 'curator@shop' }, { config, save, file });
+  assert.equal(config.projects.shop.crew.curator.status, undefined, 'active is the default: no setting is left');
+  changeAgent({ action: 'activate', key: 'promoter' }, { config, save, file });
+  assert.equal(config.crew.promoter, undefined, "an empty setting of the general crew's agent is removed");
+
+  const history = agentHistory({ file });
+  assert.ok(history.length >= 5 && history.every(e => e.at && e.by && e.agent && e.action));
+  assert.equal(agentHistory({ agent: 'leo', file }).length, 2);
+  assert.deepEqual(agentSettings(config, 'writer@blog').settings.instructions, 'Short paragraphs.');
+});
+
+test("agents: each one's record from every crew step, the corrections member by member, and what the rank suggests", () => {
+  const config = agentsConfig();
+  const run = (id, steps, report, extra = {}) => ({
+    id, project: 'shop', kind: 'task', title: `Task ${id}`, status: 'done', updated: id, checks: [{ command: 'npm test', ok: true }], steps,
+    review: { agent: 'manager', status: 'done', report }, ...extra,
+  });
+  const two = run('r1', [{ agent: 'generalist', status: 'done', durationMs: 60000, ended: '2026-11-01T10:00:00Z' }, { agent: 'ana', status: 'done', durationMs: 180000, ended: '2026-11-01T11:00:00Z' }, { agent: 'lead', role: 'review', status: 'done' }],
+    '## Verdict\nCorrections: Shop dev: none; ana: two images without alt text\nApprove.');
+  const records = stepRecords(two, [], { who: id => agentKey(config, 'shop', id), names: { generalist: 'Shop dev', ana: 'Ana' } });
+  assert.deepEqual(records.map(r => [r.who, r.corrected, r.note, r.tool, r.v]), [['generalist@shop', false, '', 'claude', 2], ['ana', true, 'two images without alt text', 'claude', 2]], 'the team lead is not recorded');
+  assert.deepEqual(namedCorrections('README: a typo', { generalist: null }), new Map(), 'a word that names no member is about the whole work');
+  assert.deepEqual(stepRecords(two, [], { only: s => s.agent === 'ana' }).map(r => r.agent), ['ana'], 'only the steps not recorded yet');
+  assert.deepEqual(qualityRecords(two), [], 'how each tool does keeps only the steps on Codex or Grok');
+  const onlyAna = { ...two, review: { status: 'done', report: 'Corrections: ana: two images without alt text' } };
+  assert.deepEqual(stepRecords(onlyAna, [], { names: { generalist: 'Shop dev', ana: 'Ana' }, only: s => s.agent === 'generalist' }).map(r => r.corrected), [false], 'a member recorded before may be named: the others were not corrected');
+  // In a failed run only the step that failed is recorded: the steps done wait for its end, after a retry or resume.
+  const broke = run('r2', [{ agent: 'generalist', status: 'done' }, { agent: 'ana', status: 'failed' }], '', { status: 'failed', review: null });
+  assert.deepEqual(stepRecords(broke).map(r => [r.agent, r.status]), [['ana', 'failed']]);
+
+  // The register's records cover their run; a run that ended before is read from itself, never twice.
+  const older = run('r0', [{ agent: 'ana', status: 'failed', durationMs: 30000, ended: '2026-10-01T10:00:00Z' }], 'Corrections: none', { status: 'failed' });
+  const all = agentRecords({ config, runs: [two, older], records: records.map(r => ({ ...r })) });
+  assert.equal(all.filter(r => r.run === 'r1').length, 2);
+  assert.deepEqual(all.filter(r => r.run === 'r0').map(r => [r.who, r.status]), [['ana', 'failed']]);
+  const ana = agentPerformance(all.filter(r => r.who === 'ana'), 1);
+  assert.deepEqual([ana.all.count, ana.all.clean, ana.all.corrected, ana.all.failed, ana.defects, ana.all.last], [2, 0, 1, 1, 1, '2026-11-01T11:00:00Z']);
+  assert.equal(ana.latest[0].run, 'r1', 'the latest first');
+
+  assert.deepEqual(rankAdvice('mid', { count: 12, clean: 11, failed: 0 }), { move: 'promote', to: 'senior', count: 12, clean: 11, failed: 0 });
+  assert.equal(rankAdvice('mid', { count: 9, clean: 9, failed: 0 }), null, 'too few tasks to tell');
+  assert.equal(rankAdvice('senior', { count: 6, clean: 2, failed: 0 }).move, 'demote');
+  assert.equal(rankAdvice('senior', { count: 4, clean: 0, failed: 4 }), null, 'never demoted on too few tasks');
+  assert.equal(rankAdvice('lead', { count: 30, clean: 30, failed: 0 }), null, 'no rank above team lead');
+  assert.equal(rankAdvice('junior', { count: 9, clean: 1, failed: 5 }), null, 'no rank below junior');
+
+  const view = agentsView({ config, runs: [two, older], records: [], defects: [], questions: [] });
+  const shopDev = view.list.find(a => a.key === 'generalist@shop');
+  assert.deepEqual([shopDev.record.all.count, shopDev.record.all.clean, shopDev.kind, shopDev.name], [1, 1, 'member', 'Shop dev']);
+  const lines = teamLines(config, view).join('\n');
+  assert.match(lines, /General crew, in site: .*Generalist \[generalist\]/);
+  assert.match(lines, /Project shop \(only these take its tasks\): Shop dev \[generalist@shop\]/);
+  assert.match(lines, /Inactive, taking no new work: .*Promoter \[promoter\]/);
+});
+
+test("agents: the memory stays the agent's in each project, within its ceiling; a rank is the manager's proposal and the owner's answer", () => {
+  assert.deepEqual(takeAgentMemory('Report.\n\n~~~agent-memory\n- the owner likes short PRs\n~~~\n'), { memory: '- the owner likes short PRs', report: 'Report.' });
+  assert.deepEqual(takeAgentMemory('No block here.'), { memory: null, report: 'No block here.' });
+  const long = trimMemory(Array.from({ length: 400 }, (_, i) => `- lesson ${i}`).join('\n'), 1000);
+  assert.ok(long.trimmed && long.text.length <= 1000 && long.text.startsWith('- lesson 0\n') && /cut at 1000 characters/.test(long.text), 'only the start is kept, with a note');
+  assert.deepEqual(trimMemory('- short'), { text: '- short', trimmed: false });
+  assert.notEqual(agentMemoryFile('ana', 'site'), agentMemoryFile('ana', 'shop'), "one file per project: never another project's");
+  assert.ok(agentMemoryFile('generalist@shop', 'shop').includes(path.join('agents', 'generalist@shop', 'memory', 'shop.md')));
+  const lines = agentMemoryLines({ memory: '', name: 'Ana', projectName: 'Site' }).join('\n');
+  assert.match(lines, /~~~agent-memory[\s\S]*Never secrets/);
+
+  let config = agentsConfig();
+  const save = c => { config = c; };
+  const file = path.join(temp, 'agents-rank.jsonl');
+  const ana = findAgent(config, 'ana');
+  const card = rankProposal(ana, 'lead', 'Leads the front end well.', { stats: { count: 20, clean: 19, failed: 0 } });
+  assert.deepEqual([card.rank.from, card.rank.to, card.options.length, card.level, card.project], ['senior', 'lead', 2, 2, null]);
+  assert.match(card.question, /Promote Ana from Senior to Team lead\?/);
+  assert.match(card.context, /19 of the latest 20/);
+  assert.throws(() => rankProposal(ana, 'senior', 'Why not.'), /already/);
+  assert.throws(() => rankProposal(ana, 'boss', 'Why not.'), /Unknown rank/);
+  assert.throws(() => rankProposal(ana, 'lead', ''), /Say why/);
+  assert.throws(() => rankProposal(ana, 'lead', 'Again.', { open: [{ id: 4, status: 'open', rank: { agent: 'ana' } }] }), /question #4/);
+  assert.throws(() => rankProposal(findAgent(config, 'old'), 'mid', 'Back.'), /inactive/);
+  const kept = settleRank({ id: 7, status: 'answered', answer: card.options[1], options: card.options, rank: card.rank }, { config, save, file });
+  assert.equal(kept.applied, false);
+  assert.equal(config.agents.ana.rank, 'senior');
+  const applied = settleRank({ id: 8, status: 'answered', answer: card.options[0], options: card.options, rank: card.rank }, { config, save, file });
+  assert.equal(applied.applied, true);
+  assert.equal(config.agents.ana.rank, 'lead');
+  assert.deepEqual(agentHistory({ agent: 'ana', file }).map(e => [e.action, e.proposal]), [['rank-kept', 7], ['set', 8]]);
+});
+
 test("the settings' backup: a redacted copy in backup_dir, the full one only on this computer", () => {
   const config = {
     owner: 'Someone', port: 4747, default_model: 'claude-opus-5-5',
@@ -1850,6 +2228,7 @@ test("the settings' backup: a redacted copy in backup_dir, the full one only on 
     prompt_builder: { doc_id: '1AbCdEfGh', environment: 'Home' },
     plan_resets: [{ kind: 'full', expires: '2026-12-10T19:00:00-03:00', used: false, note: 'Free reset' }],
     sessions: { live: { name: 'Live', tool: 'claude', setup: 'Budget of US$ 300; CPF 123.456.789-09; write to ana@example.com' } },
+    agents: { ana: { name: 'Ana', base: 'writer', projects: ['demo'], instructions: 'Private: Jane Roe reads every draft' } },
   };
   const before = JSON.stringify(config);
   const red = redactConfig(config);
@@ -1874,39 +2253,96 @@ test("the settings' backup: a redacted copy in backup_dir, the full one only on 
   assert.deepEqual([red.owner, red.port, red.backup_dir], ['Someone', 4747, config.backup_dir]);
   assert.match(red.backup_note, /Redacted copy/);
 
+  // What fails is kept apart (made up here), by place and cause.
+  const problems = path.join(temp, 'backup', 'problems.json');
+  const backup = (settings, fullDir) => backupConfig(settings, { fullDir, problems });
   const fullDir = path.join(temp, 'backup', 'local');
-  backupConfig(config, { fullDir });
+  backup(config, fullDir);
   assert.deepEqual(JSON.parse(readFileSync(path.join(config.backup_dir, 'chiefmate.json'), 'utf8')), red);
   assert.deepEqual(JSON.parse(readFileSync(path.join(fullDir, 'chiefmate.json'), 'utf8')), config, 'the full copy, on this computer');
   const other = path.join(temp, 'backup', 'none');
-  backupConfig({ owner: 'x' }, { fullDir: other });
+  backup({ owner: 'x' }, other);
   assert.ok(!existsSync(other), 'no backup without backup_dir');
+  assert.ok(!existsSync(problems), 'nothing failing, nothing kept');
 
   // full_backup_dir: the full copy also off this computer, on its own too, but never inside git nor in backup_dir.
   const cloud = path.join(temp, 'backup', 'cloud');
-  backupConfig({ ...config, full_backup_dir: cloud }, { fullDir });
+  backup({ ...config, full_backup_dir: cloud }, fullDir);
   assert.equal(JSON.parse(readFileSync(path.join(cloud, 'chiefmate.json'), 'utf8')).projects.demo.notes, config.projects.demo.notes);
   const alone = { owner: 'y', full_backup_dir: path.join(temp, 'backup', 'alone') };
-  backupConfig(alone, { fullDir: other });
+  backup(alone, other);
   for (const dir of [alone.full_backup_dir, other]) assert.deepEqual(JSON.parse(readFileSync(path.join(dir, 'chiefmate.json'), 'utf8')), alone);
   const repo = path.join(temp, 'backup', 'git');
   mkdirSync(path.join(repo, '.git'), { recursive: true });
   const logged = console.error;
   const said = [];
+  const kept = [];
   console.error = (...words) => said.push(words.join(' '));
   try {
-    backupConfig({ owner: 'z', full_backup_dir: path.join(repo, 'private') }, { fullDir: path.join(temp, 'backup', 'z') });
-    backupConfig({ ...config, full_backup_dir: config.backup_dir }, { fullDir });
+    const inGit = { owner: 'z', full_backup_dir: path.join(repo, 'private') };
+    backup(inGit, path.join(temp, 'backup', 'z'));
+    kept.push(backupProblems(problems));
+    // the same cause again (a save, a retry): the same problem, not in the log again
+    backup(inGit, path.join(temp, 'backup', 'z'));
+    kept.push(backupProblems(problems));
+    backup({ ...config, full_backup_dir: config.backup_dir }, fullDir);
     // the same folder spelled in other letters, on Windows
-    if (windows) backupConfig({ ...config, full_backup_dir: `${config.backup_dir.toUpperCase()}\\` }, { fullDir });
+    if (windows) backup({ ...config, full_backup_dir: `${config.backup_dir.toUpperCase()}\\` }, fullDir);
+    kept.push(backupProblems(problems));
     // a value that is not a path neither breaks the save nor Chiefmate's start
-    backupConfig({ owner: 'w', full_backup_dir: true }, { fullDir: path.join(temp, 'backup', 'w') });
+    backup({ owner: 'w', full_backup_dir: true }, path.join(temp, 'backup', 'w'));
+    kept.push(backupProblems(problems));
   } finally {
     console.error = logged;
   }
   assert.ok(!existsSync(path.join(repo, 'private')), 'no full copy inside a git repository');
   assert.equal(JSON.parse(readFileSync(path.join(config.backup_dir, 'chiefmate.json'), 'utf8')).projects.demo.notes, '[removed from this copy]', 'backup_dir keeps the redacted copy');
-  assert.deepEqual(said.map(line => line.match(/full_backup_dir (.+?)(?: \(|, so )/)?.[1] ?? line),['is inside a git repository', 'is the same folder as backup_dir', ...(windows ? ['is the same folder as backup_dir'] : []), 'is not a folder path'], 'the log says why');
+  assert.deepEqual(said.map(line => line.match(/full_backup_dir (.+?)(?: \(|, so )/)?.[1] ?? line), ['is inside a git repository', 'is the same folder as backup_dir', 'is not a folder path'], 'the log says why, once per cause');
+  const causes = list => list.map(p => `${p.target}:${p.cause}`);
+  assert.deepEqual(kept.map(causes), [['full_backup_dir:in_git'], ['full_backup_dir:in_git'], ['full_backup_dir:same_folder'], ['full_backup_dir:invalid']]);
+  assert.ok(kept[0][0].since && kept[1][0].since === kept[0][0].since && kept[0][0].told === null, 'the same cause keeps its first time');
+  assert.ok(!/chiefmate-unit-|Someone/.test(JSON.stringify(kept)), 'what is kept has no folder nor value of the settings');
+
+  // A copy that can't be written (a file where backup_dir's folder should be) and one refused: the local copy goes on.
+  const blocker = path.join(temp, 'backup', 'a-file');
+  writeFileSync(blocker, 'not a folder');
+  const failing = { owner: 'v', backup_dir: blocker, full_backup_dir: path.join(repo, 'private') };
+  const quietly = fn => {
+    console.error = () => {};
+    try {
+      fn();
+    } finally {
+      console.error = logged;
+    }
+  };
+  quietly(() => backup(failing, path.join(temp, 'backup', 'v')));
+  assert.deepEqual(causes(backupProblems(problems)), ['backup_dir:invalid', 'full_backup_dir:in_git']);
+  assert.ok(existsSync(path.join(temp, 'backup', 'v', 'chiefmate.json')), 'the local copy is still written');
+  assert.deepEqual(['EACCES', 'EPERM', 'ENOENT', 'EEXIST', 'ENOSPC', 'EBUSY', undefined].map(code => backupCause({ code })), ['no_access', 'no_access', 'invalid', 'invalid', 'disk_full', 'failed', 'failed']);
+
+  // The owner is told once per cause (the watch, src/plan.mjs), still told after another failed save; its retry, when
+  // due, writes in this test's folders only.
+  const alerts = settings => backupAlerts(settings, { problems, fullDir: path.join(temp, 'backup', 'v') });
+  assert.deepEqual(causes(alerts(failing)), ['backup_dir:invalid', 'full_backup_dir:in_git']);
+  assert.deepEqual(alerts(failing), [], 'a cause already told is not told again');
+  quietly(() => backup(failing, path.join(temp, 'backup', 'v')));
+  assert.ok(backupProblems(problems).every(p => p.told) && !alerts(failing).length, 'a cause that lasts is told once');
+  // The notice and the manager's line name the setting and the cause, never the folder.
+  const notices = backupProblems(problems).map(backupText);
+  assert.ok(notices.every(n => n.title && n.text && !n.text.includes(blocker) && !n.text.includes(repo)), 'a notice names a folder');
+  assert.ok(notices[0].text.includes('backup_dir') && notices[1].text.includes('full_backup_dir') && backupText({ target: 'local', cause: 'failed', code: 'EBUSY' }).text.includes('EBUSY'));
+  const line = backupLine('Someone', backupProblems(problems));
+  assert.match(line, /redacted copy in backup_dir: the folder is not valid or cannot be reached, since /);
+  assert.match(line, /full copy in full_backup_dir: refused, the folder is inside a git repository, since /);
+  assert.ok(!line.includes(blocker) && !line.includes(repo) && backupLine('Someone', []) === '', "the manager's line names a folder, or speaks with nothing failing");
+
+  // Fixed: the problems leave; failing again is a new cause to tell; no copy asked for, nothing failing.
+  backup({ ...failing, backup_dir: path.join(temp, 'backup', 'fixed'), full_backup_dir: cloud }, path.join(temp, 'backup', 'v'));
+  assert.deepEqual(backupProblems(problems), [], 'a copy that works again leaves no problem');
+  quietly(() => backup(failing, path.join(temp, 'backup', 'v')));
+  assert.ok(backupProblems(problems).every(p => p.told === null), 'a cause back after a fix is told again');
+  backup({ owner: 'u' }, other);
+  assert.deepEqual(backupProblems(problems), [], 'no copy asked for, no problem');
 });
 
 test('npm run check says why a script was not checked, with no pipe a sandbox could refuse', () => {
@@ -2740,6 +3176,181 @@ test("a local merge saves the clone's changed tracked files first, only when not
   git('merge', '--abort');
 });
 
+// ---------- The team leads: the delegated review and the crew writing to its lead first (src/leads.mjs) ----------
+
+// A project whose lead does the final review of level 1 runs, one whose lead only reviews first, and one with no lead.
+const leadConfig = {
+  owner: 'Someone',
+  projects: {
+    site: { name: 'Site', lead: { name: 'Site lead' }, checks: ['npm test'] },
+    quiet: { name: 'Quiet', lead: { name: 'Quiet lead', delegated_review: false } },
+    plain: { name: 'Plain' },
+  },
+};
+const leadCrew = {
+  manager: { id: 'manager', name: 'Chiefmate' }, lead: { id: 'lead', name: 'Site lead', lead: true },
+  generalist: { id: 'generalist', name: 'Generalist', role: 'Any task' }, designer: { id: 'designer', name: 'Designer', role: 'The look' },
+};
+// A level 1 task of the project, its member's step done, the lead's review next and the manager's review planned.
+const levelOne = (more = {}) => ({
+  id: 'lead-run', kind: 'task', project: 'site', title: 'Fix the header', instruction: 'Fix the header', level: 1,
+  steps: [{ agent: 'generalist', part: 'Fix the header', status: 'done', report: 'Done.', tool: 'codex' }, leadReviewStep()],
+  review: { agent: 'manager', part: 'Review the work', status: 'pending' }, ...more,
+});
+// The lead's next review: marked as it starts, then done with its decision block (or with the report given).
+function leadReview(run, decision, { report = null, status = 'done' } = {}) {
+  const step = run.steps.find(s => s.agent === 'lead' && s.role === 'review' && s.status === 'pending');
+  markReview(run, step, leadConfig);
+  Object.assign(step, { status, report: report ?? `My review.\n\n## Team lead's verdict\nRecommendation: approve.\n\n~~~chiefmate-review\n${JSON.stringify(decision)}\n~~~` });
+  return { step, ...applyReview(run, step, leadCrew) };
+}
+
+test("delegated review: in a level 1 run the lead's approval is final once the checks pass, and the manager gets only its verdict", () => {
+  assert.equal(delegatedReview(levelOne(), leadConfig), true);
+  assert.equal(delegatedReview(levelOne({ level: 2 }), leadConfig), false, "level 2 is the manager's");
+  assert.equal(delegatedReview(levelOne({ level: null }), leadConfig), false, "no level: the manager's");
+  assert.equal(delegatedReview(levelOne({ review: null }), leadConfig), false, 'no final review planned: the lead only reviews first');
+  assert.equal(delegatedReview(levelOne({ review: { agent: 'designer', part: 'Review it', status: 'pending' } }), leadConfig), false, "a mission's own reviewer keeps its review");
+  assert.equal(delegatedReview(levelOne({ project: 'quiet' }), leadConfig), false, '"delegated_review": false turns it off');
+  assert.equal(delegatedReview(levelOne({ project: 'plain' }), leadConfig), false, 'no lead, as before');
+  assert.deepEqual([leadReviews(leadConfig, 'site'), leadReviews(leadConfig, 'quiet'), leadReviews(leadConfig, 'plain'), leadReviews({ projects: { x: { lead: true } } }, 'x')], [true, false, false, true]);
+
+  const run = levelOne();
+  const { step, decision, why } = leadReview(run, { decision: 'approve', note: 'Header fixed and checked' });
+  assert.equal(step.final, true);
+  assert.match(step.part, /Final review/);
+  assert.deepEqual([decision, why], ['approve', null]);
+  assert.doesNotMatch(step.report, /chiefmate-review/, 'the decision block is taken out of the text that goes to the owner');
+  assert.equal(awaitsDelegation(run), true);
+  const prompt = leadLines({ run, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site, owner: 'Someone', lang: 'en' }).join('\n');
+  for (const part of ['~~~chiefmate-review', "Team lead's verdict", '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
+
+  // The checks pass: the manager's review is skipped, and the lead's report is the text of the pull request.
+  assert.equal(settleDelegation(run, { delegated: true, checks: [{ command: 'npm test', ok: true }] }), true);
+  assert.deepEqual([run.review.status, run.review.delegated], ['skipped', true]);
+  assert.deepEqual(reviewedBy(run), { agent: 'lead', delegated: true, rounds: 1, why: null });
+  assert.equal(finalStep(run), step);
+  assert.deepEqual(verdictIn("# Fix\n\nDone.\n\n## Team lead's verdict\nRecommendation: approve.\n\n## Other\nx"), { text: 'Recommendation: approve.', by: 'lead' });
+  assert.deepEqual(verdictIn('### Parecer do chefe de equipe\nAprovar com ressalvas.'), { text: 'Aprovar com ressalvas.', by: 'lead' });
+  assert.deepEqual(verdictIn("## Manager's verdict\nApprove."), { text: 'Approve.', by: 'manager' });
+  // The tools' record: a delegated run the lead approved at once was not corrected.
+  assert.equal(qualityRecords({ ...run, status: 'done' })[0].corrected, false);
+});
+
+test('delegated review: the lead sends the work back with what to fix, the crew fixes it and the lead reviews again, at most twice', () => {
+  const run = levelOne();
+  const first = leadReview(run, { decision: 'return', fixes: [{ agent: 'Designer', task: 'Align the logo' }, { agent: 'nobody', task: 'x' }], note: 'The logo is off' });
+  assert.deepEqual([first.decision, first.why], ['return', null]);
+  assert.deepEqual(run.steps.map(s => `${s.agent}${s.fix ? `/fix${s.fix}` : ''}${s.role ? `/${s.role}${s.round ?? ''}` : ''}`), ['generalist', 'lead/review', 'designer/fix1', 'lead/review2']);
+  assert.deepEqual([run.steps[2].part, run.steps[2].by], ['Align the logo', 'lead']);
+  assert.deepEqual(run.lead.reviews[0].dropped, ['nobody: x (not in the crew)']);
+  assert.equal(awaitsDelegation(run), false, 'nothing approved yet');
+  const lead = leadCrew.lead;
+  const fixPrompt = memberLines({ run, step: run.steps[2], lead, memory: '' }).join('\n');
+  assert.ok(fixPrompt.includes(`fix round 1 of at most ${MAX_ROUNDS}`) && fixPrompt.includes('Your team lead (Site lead)'), 'a fix does not say it comes from the lead');
+  assert.equal(askedBy(run, run.steps[2]).by, 'lead', "a fix's bubble says the lead asked for it");
+
+  run.steps[2].status = 'done';
+  leadReview(run, { decision: 'return', fixes: [{ agent: 'designer', task: 'The logo is still off' }] });
+  assert.equal(run.steps.filter(s => s.fix === 2).length, 1);
+  const last = run.steps.at(-1);
+  assert.deepEqual([last.agent, last.round], ['lead', 3]);
+  markReview(run, last, leadConfig);
+  assert.match(leadLines({ run, step: last, agents: leadCrew, memory: '', base: 'main' }).join('\n'), /may not send it back again/);
+
+  // A third time is too many: the manager reviews it, with the lead's rounds.
+  run.steps.filter(s => s.status === 'pending' && s.fix).forEach(s => (s.status = 'done'));
+  const third = leadReview(run, { decision: 'return', fixes: [{ agent: 'designer', task: 'Again' }] });
+  assert.equal(third.why, 'rounds');
+  assert.equal(run.steps.filter(s => s.fix).length, 2, 'no third round of fixes');
+  assert.deepEqual([run.review.status, run.lead.escalated.why], ['pending', 'rounds']);
+  const manager = finalReviewLines(run, lead).join('\n');
+  assert.ok(manager.includes(`${MAX_ROUNDS} rounds of fixes were not enough`) && manager.includes('- Round 1: return (The logo is off); sent back: designer: Align the logo'), "the manager's review lacks the lead's rounds or why it came");
+  run.review.status = 'done';
+  assert.deepEqual(reviewedBy(run), { agent: 'manager', delegated: false, rounds: 3, why: 'rounds' });
+  // The tools' record: sent back by the lead, so corrected.
+  const fixed = levelOne();
+  leadReview(fixed, { decision: 'return', fixes: [{ agent: 'designer', task: 'Align the logo' }] });
+  fixed.steps[2].status = 'done';
+  leadReview(fixed, { decision: 'approve' });
+  settleDelegation(fixed, { delegated: true, checks: [] });
+  const record = qualityRecords({ ...fixed, status: 'done' })[0];
+  assert.deepEqual([record.corrected, record.note], [true, 'Align the logo']);
+});
+
+test('delegated review: the manager reviews when the lead escalates, the checks fail, the level changes or the review is unclear', () => {
+  const asked = levelOne();
+  assert.equal(leadReview(asked, { decision: 'escalate', note: 'It touches the payments' }).why, 'lead');
+  assert.deepEqual([asked.lead.escalated.note, asked.review.status], ['It touches the payments', 'pending']);
+  assert.match(finalReviewLines(asked, leadCrew.lead).join('\n'), /the team lead escalated it to you \(It touches the payments\)/);
+
+  const failing = levelOne();
+  leadReview(failing, { decision: 'approve' });
+  assert.equal(settleDelegation(failing, { delegated: true, checks: [{ command: 'npm test', ok: false }, { command: 'npm run check', ok: true }] }), false);
+  assert.deepEqual([failing.lead.escalated.why, failing.lead.escalated.note, failing.review.status, !!failing.review.delegated], ['checks', 'npm test', 'pending', false]);
+  assert.equal(reviewedBy({ ...failing, review: { ...failing.review, status: 'done' } }).why, 'checks');
+
+  const raised = levelOne();
+  leadReview(raised, { decision: 'approve' });
+  raised.level = 2;
+  assert.equal(settleDelegation(raised, { delegated: delegatedReview(raised, leadConfig) }), false);
+  assert.equal(raised.lead.escalated.why, 'level');
+
+  assert.equal(leadReview(levelOne(), null, { report: 'I looked at it and it seems fine.' }).why, 'unclear', 'no decision block');
+  const broken = levelOne();
+  assert.equal(leadReview(broken, null, { report: '~~~chiefmate-review\n{decision: approve\n~~~' }).why, 'unclear');
+  assert.match(broken.lead.escalated.note, /not valid JSON/);
+  const strangers = levelOne();
+  assert.equal(leadReview(strangers, { decision: 'return', fixes: [{ agent: 'nobody', task: 'x' }] }).why, 'unclear', 'sent back to nobody of the crew');
+  assert.match(strangers.lead.escalated.note, /no fix a member of the crew can take; left out: nobody/);
+  assert.equal(leadReview(levelOne(), null, { status: 'failed', report: '' }).why, 'failed');
+  assert.equal(takeReview('~~~chiefmate-review\n{"decision": "maybe"}\n~~~', {}).error, 'unknown decision "maybe"');
+
+  // Not delegated (level 2, or the project turned it off): the lead's review stays a first one, an opinion.
+  for (const run of [levelOne({ level: 2 }), levelOne({ project: 'quiet' })]) {
+    const step = run.steps[1];
+    assert.equal(markReview(run, step, leadConfig), false);
+    assert.match(step.part, /First review/);
+    assert.match(leadLines({ run, step, agents: leadCrew, memory: '', base: 'main' }).join('\n'), /You do the first review/);
+  }
+});
+
+test('the crew writes to its lead first: the lead answers or passes it on, and the manager sees one line per lead', () => {
+  const file = path.join(temp, 'lead-inbox.json');
+  const lead = leadCrew.lead;
+  const question = toLead('site', { kind: 'message', text: 'Which logo size do we use?', agent: 'designer', run: 'lead-run', step: 1 }, file);
+  const defect = toLead('site', { kind: 'defect', text: 'needs-you did not open the page. Expected: the page.', agent: 'generalist', run: 'lead-run', step: 2, defect: 7 }, file);
+  assert.deepEqual([question.id, defect.id, defect.defect, openInbox('site', file).length], [1, 2, 7, 2]);
+  assert.throws(() => toLead('site', { text: '  ' }, file), /Write a message/);
+  const shown = inboxLines(openInbox('site', file)).join('\n');
+  assert.ok(shown.includes('~~~crew-answers') && shown.includes('#1 (message') && shown.includes('#2 (defect #7 of Chiefmate'), "the lead's prompt lacks its crew's messages or how to answer");
+  assert.deepEqual(inboxLines([]), []);
+  assert.ok(leadLines({ run: levelOne(), step: leadReviewStep(), agents: leadCrew, memory: '', base: 'main', inbox: openInbox('site', file) }).join('\n').includes('Open messages from your crew'));
+
+  // The lead's answers, taken out of its report: one answered, one passed on to the manager.
+  const taken = takeAnswers('Review.\n\n~~~crew-answers\n[{"id": 1, "answer": "48 px, as in the memory."}, {"id": 2, "forward": "A real defect of needs-you"}, {"id": 9, "answer": "x"}]\n~~~\n');
+  assert.equal(taken.report, 'Review.');
+  const done = applyAnswers('site', taken.answers, { run: 'lead-run-2' }, file);
+  assert.deepEqual([done.answered.map(x => x.id), done.forwarded.map(x => x.id)], [[1], [2]]);
+  assert.deepEqual(readInbox('site', file).map(x => x.status), ['answered', 'forwarded']);
+  assert.deepEqual(applyAnswers('site', taken.answers, {}, file), { answered: [], forwarded: [] }, 'an item is answered once');
+  const answers = answerLines('site', lead, file);
+  assert.ok(answers.join('\n').includes('Which logo size do we use?') && answers.join('\n').includes('48 px, as in the memory.'), "the crew doesn't learn the lead's answers");
+  assert.ok(memberLines({ run: levelOne(), step: { agent: 'designer', part: 'x' }, lead, memory: '', answers }).join('\n').includes("The team lead's answers to the crew's messages"));
+
+  // The manager (or the owner) takes one that can't wait; a handled one can't be taken.
+  const urgent = toLead('site', { text: 'The build server is down.', agent: 'generalist' }, file);
+  assert.throws(() => takeFromLead('site', 1, 'manager', file), /already handled/);
+  assert.equal(takeFromLead('site', urgent.id, 'manager', file).status, 'taken');
+  assert.throws(() => takeFromLead('site', 99, 'manager', file), /No message #99/);
+
+  // One line per lead in the manager's situation, with what is open (not each message).
+  const later = toLead('site', { text: 'May I rename the components folder?', agent: 'designer' }, file);
+  const line = leadSituation('site', { name: 'Site lead', base: 'manager' }, null, null, null, { delegated: true, open: openInbox('site', file) });
+  assert.ok(line.includes('final review of level 1 runs') && line.includes('1 message(s)') && line.includes(`#${later.id} designer: "May I rename`) && line.includes('inbox site take <n>'), `the lead's line is wrong: ${line}`);
+  assert.match(leadSituation('quiet', { name: 'Quiet lead', base: 'manager' }, null, null, null, { delegated: false, open: [] }), /it does the first review, you the final one; nothing open from its crew/);
+});
+
 // ---------- The session's spending (src/spending.mjs) and the queue's fair turn (src/queue.mjs), on a fixed clock ----------
 
 test("the session's modes: shortcuts fill both settings, a value changed by hand shows as custom, the week's pause stays", () => {
@@ -3031,4 +3642,137 @@ test('Claude accounts: each free reset is of its own account; one recorded befor
   assert.deepEqual(availableResets(config, max).map(g => g.index), [2]);
   assert.deepEqual(availableResets(config, team).map(g => g.index), [1]);
   assert.equal(availableResets(config).length, 2);
+});
+
+// ---------- The manager's answer cut off by the plan's usage limit ----------
+
+const cutAt = Date.parse('2026-11-27T14:15:00Z');
+const cutIso = minutes => new Date(cutAt + minutes * 60_000).toISOString();
+const usageOut = { updated: cutIso(-1), status: 'rejected', five_hour: { used: 1, resets: cutIso(5), status: 'rejected' }, seven_day: { used: 0.4, resets: cutIso(3000), status: 'allowed' } };
+const usageLeft = { updated: cutIso(-1), status: 'allowed', five_hour: { used: 0.5, resets: cutIso(5), status: 'allowed' }, seven_day: { used: 0.4, resets: cutIso(3000), status: 'allowed' } };
+
+test("the manager's answer cut off: Claude Code's warning, or no final text after actions with the usage out", () => {
+  // Claude Code's own words, never an answer that only talks about a limit.
+  for (const text of ["You've hit your session limit · resets 11:20am (America/Sao_Paulo)", "You've hit your weekly limit · resets Mon 8am", 'Claude AI usage limit reached|1764243600', '5-hour limit reached ∙ resets 3pm', "You're out of extra usage · resets 3pm"]) {
+    assert.ok(limitWarning(text), `not taken for the warning: ${text}`);
+  }
+  for (const text of ['', 'A fila está vazia.', 'The run paused: the 5-hour window reached its limit at 85%.', `${'x'.repeat(300)} usage limit reached`, 'API Error: Request rejected (429) · this may be a temporary capacity issue']) {
+    assert.ok(!limitWarning(text), `taken for the warning: ${text}`);
+  }
+
+  // The usage reader says when it renews: the window out, the later reset when both are.
+  const warning = { ok: false, text: "You've hit your session limit · resets 11:20am", error: 'Ended with an error (success).', limit: { text: "You've hit your session limit · resets 11:20am", rejected: true } };
+  assert.deepEqual(limitCut(warning, { usage: usageOut, at: cutAt }), { until: cutIso(5), window: 'five_hour' });
+  const weekOut = { ...usageOut, seven_day: { used: 1, resets: cutIso(3000), status: 'rejected' } };
+  assert.deepEqual(limitCut(warning, { usage: weekOut, at: cutAt }), { until: cutIso(3000), window: 'seven_day' });
+  const unmarked = { status: 'rejected', five_hour: { used: 0.7, resets: cutIso(5) }, seven_day: { used: 0.4, resets: cutIso(3000) } };
+  assert.deepEqual(outOfUsage(unmarked, cutAt), { until: cutIso(5), window: 'five_hour' }, 'a refusal with no window marked was not the 5-hour window');
+  assert.equal(outOfUsage({ ...usageOut, five_hour: { ...usageOut.five_hour, resets: cutIso(-1) } }, cutAt), null, 'a window already renewed was still out');
+  assert.equal(outOfUsage({ ...usageLeft, status: 'rejected' }, cutAt), null, "a refusal was put on a window whose own state says it isn't out");
+
+  // No final text after actions (or after a refused call): the limit only when the usage reader shows a window out.
+  const silent = { ok: true, text: '', turns: 3 };
+  assert.deepEqual(limitCut(silent, { actions: 2, usage: usageOut, at: cutAt }), { until: cutIso(5), window: 'five_hour' });
+  assert.deepEqual(limitCut({ ok: false, text: '', limit: { text: null, rejected: true } }, { usage: usageOut, at: cutAt }), { until: cutIso(5), window: 'five_hour' });
+  assert.equal(limitCut(silent, { actions: 2, usage: usageLeft, at: cutAt }), null, 'an answer with no final text was taken for the limit with usage left');
+  assert.equal(limitCut(silent, { actions: 0, usage: usageOut, at: cutAt }), null, 'an answer with no action and no warning was taken for the limit');
+
+  // An answer that ended as usual, or stopped on purpose, never; nor a refusal that is not the plan's limit.
+  assert.equal(limitCut({ ok: true, text: 'Tudo certo: a fila está vazia.', limit: { text: null, rejected: true } }, { actions: 3, usage: usageOut, at: cutAt }), null);
+  assert.equal(limitCut({ ...warning, canceled: true }, { usage: usageOut, at: cutAt }), null, 'an interrupted answer was taken for the limit');
+  assert.equal(limitCut({ ok: false, text: 'API Error: Request rejected (429) · this may be a temporary capacity issue' }, { usage: usageLeft, at: cutAt }), null);
+
+  // The warning with no reading to go by: its own time, else the fullest window's reset, else in an hour.
+  const warned = text => ({ ok: false, text, limit: { text, rejected: false } });
+  assert.equal(limitCut(warned(`Claude AI usage limit reached|${Math.floor((cutAt + 600_000) / 1000)}`), { usage: {}, at: cutAt }).until, cutIso(10));
+  assert.deepEqual(limitCut(warned("You've hit your session limit"), { usage: usageLeft, at: cutAt }), { until: cutIso(5), window: 'five_hour' });
+  assert.deepEqual(limitCut(warned("You've hit your session limit"), { usage: {}, at: cutAt }), { until: cutIso(60), window: null });
+  assert.ok(limitWarning('You’ve hit your session limit · resets 3pm'), 'the warning with a typographic apostrophe was missed');
+
+  // The manager's own answer that quotes the warning (runClaude gives it no "limit") is an answer, never a cut.
+  for (const ok of [true, false]) {
+    assert.equal(limitCut({ ok, text: "O aviso foi: You've hit your session limit · resets 3pm", limit: null }, { actions: 2, usage: usageOut, at: cutAt }), null);
+  }
+});
+
+test("the manager's answer cut off: it waits for the renewal, says when it comes back and is told it was cut off", () => {
+  const cut = { at: cutIso(0), until: cutIso(5), window: 'five_hour', items: [{ id: 'a', text: 'How is the queue?', at: cutIso(-2), queued: false, cut: true }] };
+  // At the renewal (with a moment's slack), or sooner when a reading since the cut shows the usage back.
+  assert.equal(cutDue(cut, usageOut, cutAt), false);
+  assert.equal(cutDue(cut, usageOut, cutAt + 5 * 60_000), false, 'it went on before the slack after the renewal');
+  assert.equal(cutDue(cut, usageOut, cutAt + 6 * 60_000), true);
+  assert.equal(cutDue({ ...cut, until: 'never' }, usageOut, cutAt), true, 'a cut with no time to go by waited for good');
+  assert.equal(cutDue(cut, { ...usageLeft, updated: cutIso(1) }, cutAt + 2 * 60_000), true, 'a reading that shows the usage back did not end the wait');
+  assert.equal(cutDue(cut, { ...usageLeft, updated: cutIso(-1) }, cutAt + 2 * 60_000), false, 'a reading from before the cut ended the wait');
+  assert.equal(cutDue(cut, { ...usageOut, updated: cutIso(1) }, cutAt + 2 * 60_000), false);
+  // Cut off again as it went on: only the renewal ends the wait, so readings that seem back can't loop it.
+  assert.equal(cutDue({ ...cut, again: true }, { ...usageLeft, updated: cutIso(1) }, cutAt + 2 * 60_000), false, 'an answer cut off again went on before the renewal');
+  assert.equal(cutDue({ ...cut, again: true }, usageOut, cutAt + 6 * 60_000), true);
+
+  // For the app, while it lasts.
+  assert.deepEqual(limitWait({ manager: { cut } }, usageOut, cutAt), { at: cutIso(0), until: cutIso(5), window: 'five_hour', items: 1 });
+  assert.equal(limitWait({ manager: { cut } }, usageOut, cutAt + 6 * 60_000), null);
+  assert.equal(limitWait({ manager: {} }, usageOut, cutAt), null);
+
+  // The conversation's notice: the time alone today, the date too on another day; an answer to the owner or a notice.
+  const time = new Intl.DateTimeFormat(locale(), { timeStyle: 'short' }).format(new Date(cutIso(5)));
+  const mine = cutNotice(cut.items, cutIso(5), cutAt);
+  const notice = cutNotice([{ id: 'n', from: 'chiefmate', events: [] }], cutIso(5), cutAt);
+  assert.ok(mine.includes(time) && notice.includes(time) && mine !== notice, `${mine} / ${notice}`);
+  assert.ok(cutNotice(cut.items, cutIso(3000), cutAt).includes(formatDateTime(cutIso(3000))), 'a renewal on another day came without its date');
+
+  // Going on: told it was cut off, with what it answered and what came meanwhile (the news too), not as the owner's words.
+  const items = [...cut.items, { id: 'b', text: 'And the board?', at: cutIso(2), queued: true }, { id: 'n', from: 'chiefmate', events: [{ kind: 'run_finished', text: 'Run x finished', at: cutIso(1) }], cut: true }];
+  const told = composeMessage('Owner', items, null, cut);
+  assert.ok(told.startsWith('[System message from Chiefmate, not from Owner] Your previous answer was cut off') && told.includes('the 5-hour window') && told.includes('Owner did not write again'));
+  assert.ok(told.includes('How is the queue?') && told.includes('And the board?') && told.includes('run_finished: Run x finished') && told.includes("Answer Owner's message(s)"));
+  assert.ok(!composeMessage('Owner', [{ text: 'Hi', at: cutIso(0) }]).includes('cut off'), 'a message with nothing cut off said it was');
+});
+
+test('a delivery that no longer merges: git merge-tree tells it, with its files, and touches no files', async () => {
+  const dir = mkdtempSync(path.join(temp, 'merge-check-'));
+  const git = (...args) => gitIn(dir, ...args);
+  const commit = (file, text) => {
+    write(path.join(dir, file), text);
+    git('add', '--', file);
+    git('commit', '-qm', `${file}: ${text.trim()}`);
+  };
+  git('init', '-q', '-b', 'main');
+  commit('a.txt', 'one\n');
+  git('branch', 'pr');
+  git('branch', 'clean');
+  commit('a.txt', 'main\n');
+  git('checkout', '-q', 'pr');
+  commit('a.txt', 'branch\n');
+  git('checkout', '-q', 'clean');
+  commit('b.txt', 'new\n');
+  git('checkout', '-q', 'main');
+  const before = git('status', '--porcelain');
+  assert.deepEqual(await mergesCleanly(dir, 'main', 'pr'), { clean: false, files: ['a.txt'] });
+  assert.deepEqual(await mergesCleanly(dir, 'main', 'clean'), { clean: true, files: [] });
+  assert.equal(await mergesCleanly(dir, 'main', 'no-such-branch'), null);
+  assert.equal(git('status', '--porcelain'), before);
+  assert.equal(git('branch', '--show-current'), 'main');
+});
+
+test("a conflict's fix: found by its mark or by the manager's instruction naming the run, never a canceled one, and where it stands", () => {
+  const old = { id: 'r1', project: 'p', branch: 'chiefmate/r1', pullRequest: 'https://github.com/o/r/pull/41', ended: '2026-11-27T10:00:00.000Z' };
+  const run = (id, fields) => ({ id, project: 'p', status: 'queued', created: '2026-11-27T11:00:00.000Z', instruction: 'Something else', ...fields });
+  assert.equal(fixFor(old, [old, run('a'), run('b', { project: 'q', instruction: 'Fix PR #41' })]), null);
+  assert.equal(fixFor(old, [run('c', { instruction: 'Solve the conflict of PR #41 with main' })])?.id, 'c');
+  assert.equal(fixFor(old, [run('d', { instruction: 'chiefmate/r1 into main', created: '2026-11-27T09:00:00.000Z' })]), null); // queued before the run ended
+  assert.equal(fixFor(old, [run('e', { fixOf: 'r1', status: 'canceled' })]), null);
+  assert.equal(fixFor(old, [run('f', { fixOf: 'r1' }), run('g', { fixOf: 'r1', created: '2026-11-27T12:00:00.000Z' })])?.id, 'g');
+  assert.equal(fixFor(old, [run('h', { fixOf: 'r9', instruction: 'PR #41' })]), null); // the fix of another run
+  assert.deepEqual(
+    [null, { status: 'queued' }, { status: 'waiting' }, { status: 'running' }, { status: 'paused' }, { status: 'done' }, { status: 'done', merged: {} }, { status: 'done', discarded: {} }, { status: 'failed' }].map(fixState),
+    ['manager', 'queued', 'queued', 'running', 'running', 'ready', 'merged', 'stopped', 'stopped'],
+  );
+});
+
+test("the owner's Approve that failed goes only with Chiefmate's own fix, never with a run that just names the old one", () => {
+  const old = { id: 'r1', project: 'p', branch: 'chiefmate/r1', pullRequest: 'https://github.com/o/r/pull/41', ended: '2026-11-27T10:00:00.000Z' };
+  const named = { id: 'm1', project: 'p', status: 'queued', created: '2026-11-27T11:00:00.000Z', instruction: 'A follow-up of PR #41: another feature' };
+  const found = queueFix(old, { approved: { at: '2026-11-27T10:30:00.000Z' }, config: { projects: { p: {} } }, runs: [named] });
+  assert.deepEqual([found.fix?.id, found.queued, found.fix?.ownerApproved], ['m1', false, undefined]);
 });

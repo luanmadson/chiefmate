@@ -105,6 +105,22 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 Counts from the next step and is recorded (effort history)
   node src/cli.mjs effort history [--project <id>]
                                                 the recorded effort changes: who, when, from and to
+  node src/cli.mjs agents [--project <id>] [--json]
+                                                the agents (docs/crew.md): projects, specialty, rank, status and
+                                                record (tasks, % approved with no correction, failures, mean time)
+  node src/cli.mjs agents show <key> | memory <key> --project <id> | history [<key>]
+                                                one agent: its record, latest tasks, memory and changes; a member of a
+                                                project's own crew is "<member>@<project>"
+  node src/cli.mjs agents add <id> --base <agent> --projects <id>[,<id>] [--name ".."] [--specialty ".."]
+                                  [--instructions ".."] [--model ..] [--effort ..] [--tool ..] [--rank ..]
+                                                hires an agent (the owner's)
+  node src/cli.mjs agents set <key> [--name ..] [--specialty ..] [--instructions ..] [--projects ..] [--base ..]
+                                  [--model ..] [--effort ..] [--tool ..] [--max-minutes N] [--rank ..]
+                                                adjusts one ("" or default clears a field); --rank is the owner's
+  node src/cli.mjs agents deactivate|activate <key>
+                                                no new work for it, or back to work (the owner's)
+  node src/cli.mjs agents propose <key> --rank junior|mid|senior|lead --why "<reason>"
+                                                the manager's proposal of a promotion or demotion: a card for the owner
   node src/cli.mjs plan [list] [--project <id>] [--status <s>] [--priority <p>] [--all]
                                                 the planning board: open items by priority (--all: done and archived too)
   node src/cli.mjs plan add <project> "<title>" [--priority high|medium|low] [--status <s>] [--description "<text>"]
@@ -150,13 +166,19 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs chat say "<message>"         writes to the manager; while it answers, the message waits in the queue
                                                 and goes with the others, in order, when the answer ends. From a live
                                                 session or a step, it goes as that agent's message (CHIEFMATE_SESSION,
-                                                --from <session id>, or the step's run), never as the owner's
+                                                --from <session id>, or the step's run), never as the owner's. From a
+                                                member of a project's crew with a team lead, it goes to the lead first
   node src/cli.mjs defect report "<text>"       an agent reports a defect of Chiefmate or of the communication between
                                                 agents (also chat say --defect): recorded in data/defects.json, repeats
-                                                joined, and the manager hears of it with its news
+                                                joined, and the manager hears of it with its news (from a project's
+                                                crew with a team lead, after the lead passes it on)
   node src/cli.mjs defect list [--all]          the open defects (--all: the closed too)
   node src/cli.mjs defect close <id> [--note "..."]
                                                 the manager (or the owner) closes a defect once its fix is in
+  node src/cli.mjs inbox [<project>] [--all]    what a project's crew wrote to the manager, with its team lead first:
+                                                the open ones (--all: answered and passed on too)
+  node src/cli.mjs inbox <project> take <n>     for the manager (or the owner): takes an open one itself, when it
+                                                can't wait for the lead's next step
   node src/cli.mjs chat edit <id> "<message>"   changes a message still in the queue (chat remove <id> takes it out)
   node src/cli.mjs chat interrupt               ends the current answer (the conversation goes on); the queue goes next
   node src/cli.mjs session [<profile>] [--window] [--dry-run]
@@ -430,16 +452,25 @@ function agentFrom() {
   return null;
 }
 
-/** Records a defect of Chiefmate (src/defects.mjs): through the running Chiefmate, or on disk when it is off. */
+/**
+ * Records a defect of Chiefmate (src/defects.mjs): through the running Chiefmate, or on disk when it is off. From a
+ * member of a project's crew with a team lead, the lead sees it first (src/leads.mjs).
+ */
 async function reportDefectCommand(text, from = agentFrom()) {
   if (!String(text ?? '').trim()) throw new Error('Which defect? node src/cli.mjs defect report "<what happened. Expected: what should have happened>"');
   const r = await apiOr('/api/defect', { text, from: from ?? {} }, async () => {
-    const { agentSender } = await import('./manager.mjs');
-    return (await import('./defects.mjs')).reportDefect(text, agentSender(from ?? {}));
+    const { agentSender, leadFirst } = await import('./manager.mjs');
+    const sender = agentSender(from ?? {});
+    const lead = leadFirst(from ?? {});
+    const done = (await import('./defects.mjs')).reportDefect(text, sender, { holdFor: lead?.project ?? null });
+    if (!lead || !done.held) return done;
+    (await import('./leads.mjs')).toLead(lead.project, { kind: 'defect', text: done.defect.text, sender, run: lead.run, step: lead.step, agent: lead.agent, defect: done.defect.id });
+    return { ...done, lead: lead.name, project: lead.project };
   });
   console.log(r.repeated
     ? `Defect #${r.defect.id} was already open: your report was joined to it (${r.defect.count} reports).`
-    : `Defect #${r.defect.id} recorded; the manager hears of it with its next news.`);
+    : r.lead ? `Defect #${r.defect.id} recorded; your team lead (${r.lead}) sees it first and passes it on to the manager if it is the manager's.`
+      : `Defect #${r.defect.id} recorded; the manager hears of it with its next news.`);
 }
 
 /** "defect": the defects of Chiefmate the agents report on their own; the manager (or the owner) closes them. */
@@ -463,6 +494,42 @@ async function defectCommand() {
   throw new Error('Use: defect report "<text>" | list [--all] | close <id> [--note "<what fixed it>"]');
 }
 
+/**
+ * "inbox": what the crew of a project with a team lead wrote to the manager, kept for the lead first (src/leads.mjs):
+ * the list (open ones, or --all), and the manager (or the owner) taking one itself when it can't wait for the lead.
+ */
+async function inboxCommand() {
+  const [project, action, id] = words();
+  const config = loadConfig();
+  const { readInbox } = await import('./leads.mjs');
+  const { senderLabel } = await import('./defects.mjs');
+  if (action === 'take') {
+    if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager (or the owner) takes a message from a team lead.');
+    if (!id) throw new Error('Which message? node src/cli.mjs inbox <project> take <n>');
+    const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner';
+    const r = await apiOr('/api/inbox', { project, id, by }, async () => {
+      const item = (await import('./leads.mjs')).takeFromLead(project, id, by);
+      if (item.kind === 'defect' && item.defect != null) (await import('./defects.mjs')).releaseDefect(item.defect, { news: false });
+      return { item };
+    });
+    console.log(`Message #${r.item.id} taken from the team lead of ${project}: it is yours now${r.item.kind === 'defect' ? ` (defect #${r.item.defect}, back in the open defects)` : ''}.\n${r.item.text}`);
+    return;
+  }
+  if (action) throw new Error('Use: inbox [<project>] [--all] | inbox <project> take <n>');
+  const ids = project ? [project] : Object.keys(config.projects ?? {}).filter(p => config.projects[p].lead);
+  if (project && !config.projects?.[project]) throw new Error(`Unknown project: ${project}`);
+  let shown = 0;
+  for (const p of ids) {
+    const items = readInbox(p).filter(x => has('--all') || x.status === 'open');
+    for (const x of items) {
+      shown++;
+      const done = x.status === 'answered' ? `\n     Answered: ${x.answer}` : x.status === 'forwarded' ? `\n     Passed on to the manager: ${x.forward}` : x.status === 'taken' ? `\n     Taken by the ${x.by}.` : '';
+      console.log(`${p} #${String(x.id).padEnd(3)} ${x.status.padEnd(9)} ${x.kind}, ${formatDateTime(x.at)}, ${senderLabel(x.sender)}\n     ${x.text.replace(/\s+/g, ' ')}${done}`);
+    }
+  }
+  if (!shown) console.log(has('--all') ? 'Nothing written to the team leads.' : 'Nothing open with the team leads.');
+}
+
 /** "chat": the conversation with the manager, through the running Chiefmate. */
 async function chatCommand() {
   const [action, ...args] = rest;
@@ -477,7 +544,9 @@ async function chatCommand() {
       // A defect of Chiefmate goes to its own record (--defect, or "[Defect]" written by an agent): see "defect".
       if (has('--defect') || (from && /^\s*\[(defect|defeito)\]/i.test(message))) return reportDefectCommand(message, from);
       const m = await api('/api/manager', { message, ...(from ? { from } : {}) });
-      console.log(m.queued ? `Queued (${m.position} waiting, id ${m.id}): it goes when the manager finishes its answer.` : 'Sent. The manager is answering: node src/cli.mjs chat');
+      // A member of a project's crew with a team lead writes to its lead first (src/leads.mjs).
+      if (m.lead) console.log(`Sent to your team lead (${m.lead}) first, as message #${m.id}: it answers you or passes it on to the manager when it is the manager's to decide.`);
+      else console.log(m.queued ? `Queued (${m.position} waiting, id ${m.id}): it goes when the manager finishes its answer.` : 'Sent. The manager is answering: node src/cli.mjs chat');
       if (from) console.log("Marked as an agent's message, not the owner's.");
       return;
     }
@@ -502,11 +571,13 @@ async function chatCommand() {
           console.log(`[${time(m.at)}] Agent, not you (${senderLabel(m.sender)}):\n${m.text}\n`);
           continue;
         }
-        const extra = [m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.interrupted ? 'interrupted' : ''].filter(Boolean).join(', ');
+        const extra = [m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : ''].filter(Boolean).join(', ');
         console.log(`[${time(m.at)}] ${who[m.who] ?? m.who}${extra ? ` (${extra})` : ''}:\n${m.text}\n`);
       }
       if (g.responding) {
         console.log(`Now: ${g.context?.renewing ? 'renewing the conversation' : 'answering'} since ${time(g.since)}.${g.lastAction ? ` Last action, ${time(g.lastAction.at)}: ${g.lastAction.text}` : ''}`);
+      } else if (g.cut) {
+        console.log(`Now: the plan's usage ran out at ${time(g.cut.at)}, in the middle of an answer. The conversation goes on by itself once it renews, at ${time(g.cut.until)}, with what that answer was about and the queue.`);
       } else console.log('Now: waiting for you.');
       for (const m of g.pending) {
         console.log(m.from === 'chiefmate' ? `In the queue [${m.id}], Chiefmate's news for the manager since ${time(m.at)}: ${m.text}`
@@ -838,7 +909,11 @@ async function effortCommand() {
     console.log(e.changed ? `${effortChangeLine(e)}. Counts from the next step.` : `No change: ${who} is already at ${e.to ?? 'default'}.`);
     return;
   }
-  const team = project ? projectCrew(config, project) : loadAgents(config);
+  const { explicitAgent } = await import('./config.mjs');
+  const roles = loadAgents(config);
+  // Without --project: the agents' files and the agents of the settings (agents.<id>), each with its own level.
+  const team = project ? projectCrew(config, project, roles, { inactive: true })
+    : { ...roles, ...Object.fromEntries(Object.keys(config.agents ?? {}).map(id => [id, explicitAgent(config, id, roles)]).filter(([, a]) => a)) };
   const members = Object.values(team).filter(a => !who || a.id === who);
   if (!members.length) throw new Error(`Unknown agent: ${who}`);
   const from = { project: `this project (projects.${project}.effort)`, member: "this project's crew setting", installation: 'this installation (crew)', agent: 'the agent file', none: "Claude Code's default for the model" };
@@ -846,6 +921,99 @@ async function effortCommand() {
     const chat = a.id === 'manager' ? `; conversation ${a.chat_effort ?? a.effort ?? 'default'}` : '';
     console.log(`${a.id.padEnd(12)} ${String(a.name ?? '').padEnd(16)} ${String(a.model ?? config.default_model ?? '').padEnd(18)} effort ${String(a.effort ?? 'default').padEnd(7)} from ${from[effortSource(config, project, a)]}${chat}`);
   }
+}
+
+/**
+ * "agents": the agents as entities (src/agents.mjs, docs/crew.md). Anyone reads them; the manager adjusts one and
+ * proposes a rank; hiring, deactivating and the rank are the owner's; a step only reads.
+ */
+async function agentsCommand() {
+  const agents = await import('./agents.mjs');
+  const { openQuestions } = await import('./decisions.mjs');
+  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--rank', '--why', '--max-minutes', '--projects']);
+  const [first, key] = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
+  const action = first ?? 'list';
+  const config = loadConfig();
+  const project = option('--project') ?? null;
+  const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');
+  const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
+  const recordLine = s => (s.count
+    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
+    : 'no task recorded yet');
+  const view = () => agents.agentsView({ config, questions: openQuestions() });
+  const find = list => {
+    const a = list.find(x => x.key === key) ?? list.find(x => x.key === agents.findAgent(config, key, project)?.key);
+    if (!a) throw new Error(`Unknown agent: ${key ?? ''}. See node src/cli.mjs agents.`);
+    return a;
+  };
+  const describe = a => [
+    `${a.key.padEnd(20)} ${a.name} · ${a.kind === 'role' ? 'base agent' : `based on ${a.base}`} · ${a.rank} · ${a.status} · ${a.projects.join(', ') || 'no project'} · ${a.tool === 'claude' ? '' : `${a.tool} `}${a.model ?? 'default model'}, effort ${a.effort ?? 'default'}`,
+    ...(a.specialty ? [`  ${a.specialty}`] : []),
+    `  record: ${recordLine(a.record.all)}${a.record.defects ? `; ${a.record.defects} defect(s) of Chiefmate reported` : ''}`,
+    ...(a.proposal ? [`  waiting for the owner: rank ${a.proposal.from} → ${a.proposal.to} (question #${a.proposal.question})`] : []),
+    ...(a.advice && !a.proposal ? [`  the record meets the criteria to ${a.advice.move} it to ${a.advice.to} (${a.advice.clean} of the latest ${a.advice.count} with no correction, ${a.advice.failed} failed)`] : []),
+  ];
+  if (action === 'list' || action === 'show') {
+    const v = view();
+    if (action === 'list') {
+      const list = v.list.filter(a => !project || a.projects.includes(project));
+      if (has('--json')) return console.log(JSON.stringify(list, null, 2));
+      console.log(list.flatMap(describe).join('\n') || 'No agent.');
+      return;
+    }
+    const a = find(v.list);
+    if (has('--json')) return console.log(JSON.stringify(a, null, 2));
+    console.log(describe(a).join('\n'));
+    console.log(`  kind: ${a.kind} (settings in ${a.source})${a.hired_at ? `, hired ${a.hired_at}` : ''}${a.maxMinutes ? `, ${a.maxMinutes} min per step` : ''}`);
+    for (const [p, s] of Object.entries(a.record.byProject)) console.log(`  in ${p}: ${recordLine(s)}`);
+    for (const x of a.record.latest) console.log(`  - ${formatDateTime(x.at)} ${x.project}: ${x.task} (${x.status}${x.corrected ? `, corrected${x.note ? `: ${x.note}` : ''}` : ''}) [${x.run}]`);
+    for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} of ${v.memoryMax} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
+    for (const e of agents.agentHistory({ agent: a.key }).slice(-5)) console.log(`  ${formatDateTime(e.at)} ${e.by}: ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`);
+    return;
+  }
+  if (action === 'memory') {
+    const a = agents.findAgent(config, key);
+    if (!a || !project) throw new Error('Use: node src/cli.mjs agents memory <key> --project <id>');
+    const m = agents.agentMemoryText(config, a.key, project);
+    console.log(m.text || `${a.name} has no memory in ${project} yet.`);
+    return;
+  }
+  if (action === 'history') {
+    const list = agents.agentHistory(key ? { agent: agents.findAgent(config, key, project)?.key ?? key } : {}).slice(-30);
+    console.log(list.map(e => `${formatDateTime(e.at)} ${e.by}: ${e.agent} ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`).join('\n') || 'No change recorded.');
+    return;
+  }
+  if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
+  if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step only reads the agents: propose a change for the planning board.');
+  if (!key) throw new Error(`Use: node src/cli.mjs agents ${action} <key>`);
+  // Only the owner's terminal is the owner: a live session or the rescuer adjusts at most, as the manager does.
+  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER ? 'session' : 'owner';
+  if (action === 'propose') {
+    if (by === 'session') throw new Error("A rank is the manager's to propose: tell the manager.");
+    const body = { action, key, project, rank: option('--rank'), why: option('--why'), by };
+    const r = await apiOr('/api/agents', body, async () => {
+      const { addQuestion } = await import('./decisions.mjs');
+      const a = agents.findAgent(config, key, project);
+      if (!a) throw new Error(`Unknown agent: ${key}`);
+      const stats = agents.agentPerformance(agents.agentRecords({ config }).filter(x => x.who === a.key)).recent;
+      const q = addQuestion(agents.rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
+      return { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to };
+    });
+    console.log(`Proposal #${r.question} for the owner: ${r.name} [${r.agent}] from ${r.from} to ${r.to}. It waits as a card in Decisions; the answer comes back as owner_decided news.`);
+    return;
+  }
+  const fields = Object.fromEntries([
+    ['name', '--name'], ['base', '--base'], ['specialty', '--specialty'], ['instructions', '--instructions'], ['model', '--model'], ['effort', '--effort'],
+    ['tool', '--tool'], ['rank', '--rank'], ['max_minutes', '--max-minutes'], ['projects', '--projects'],
+  ].map(([f, flag]) => [f, option(flag)]).filter(([, v]) => v !== undefined));
+  // When hiring, --project lists its projects too; elsewhere it names the project of a member of a project's own crew.
+  if (action === 'add' && project && fields.projects === undefined) fields.projects = project;
+  const body = { action, key, project: action === 'add' ? null : project, fields, by };
+  const r = await apiOr('/api/agents', body, () => agents.changeAgent(body, { config }));
+  const changed = Object.entries(r.changes ?? {});
+  console.log(changed.length
+    ? `${action === 'add' ? 'Hired' : 'Changed'} ${r.agent}: ${changed.map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join('; ')}.${'effort' in r.changes ? ' The effort counts from the next step.' : ''}`
+    : `No change: ${r.agent} already is so.`);
 }
 
 /**
@@ -1137,6 +1305,7 @@ async function main() {
         const { startWatch } = await import('./plan.mjs');
         const { startAutopilot } = await import('./autopilot.mjs');
         const { startSpending } = await import('./spending.mjs');
+        const { startMergeChecks } = await import('./merge.mjs');
         const { powerOffCommand, startPower } = await import('./power.mjs');
         const { updating } = await import('./update.mjs');
         // In "pause" mode (and on "update now") the update pauses the runs and the live sessions' turns going on and
@@ -1190,6 +1359,7 @@ async function main() {
         startWatch();
         startAutopilot();
         startSpending();
+        startMergeChecks();
         startSessions();
         startUpdates({
           ...pausing,
@@ -1349,6 +1519,9 @@ async function main() {
       return;
     case 'defect':
       await defectCommand();
+      return;
+    case 'inbox':
+      await inboxCommand();
       return;
     case 'ask-owner': {
       // The manager's (or the owner's) question; a step of a run asks with needs-you instead.
@@ -1543,7 +1716,7 @@ async function main() {
         console.log(`${m.title} [${m.run}], project ${m.project}`);
         console.log(m.kind === 'pr' ? `Pull request: ${m.url}` : `Branch ${m.branch} into ${m.base}, in ${m.dir} (nothing is sent to GitHub)`);
         console.log(m.failedChecks ? `${m.failedChecks} check(s) failed.` : 'The checks passed.');
-        console.log(m.verdict ? `Review's verdict:\n${m.verdict}` : 'No review verdict was found.');
+        console.log(m.verdict ? `${m.verdictBy === 'lead' ? "The team lead's verdict (delegated review)" : "Review's verdict"}:\n${m.verdict}` : 'No review verdict was found.');
         console.log("Nothing was merged. Add --yes only with the owner's explicit yes for this run.");
         return;
       }
@@ -1669,6 +1842,9 @@ async function main() {
       return;
     case 'effort':
       await effortCommand();
+      return;
+    case 'agents':
+      await agentsCommand();
       return;
     case 'update-check': {
       const u = await api('/api/update-check', {});

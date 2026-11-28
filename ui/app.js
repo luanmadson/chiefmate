@@ -6,6 +6,7 @@ import { resetLabel, spare } from './countdown.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
 import { announce, blinkTitle, callsLayout, callsOf, chime, keepChoice, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine } from './calls.js';
+import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -451,6 +452,7 @@ function originLabel(origin) {
     case 'manager': return t('Asked by the manager');
     case 'schedule': return t('Scheduled');
     case 'schedule-late': return t('Scheduled (late)');
+    case 'conflict': return t('Fix of a conflict, by Chiefmate');
     default: return origin ?? '';
   }
 }
@@ -519,8 +521,32 @@ const faceState = agent => (online ? agent.status ?? 'idle' : 'offline');
 const stepFace = step => ({
   running: step.review || step.role === 'review' ? 'reviewing' : step.role === 'plan' ? 'planning' : 'working', done: 'done', failed: 'failed', pending: 'queued',
 })[step.status] ?? 'still';
-/** A step's role, said after its agent's name: the final review, or a team lead's planning or first review. */
-const stepRole = s => (s.review ? t('review') : s.role === 'plan' ? t('planning') : s.role === 'review' ? t('first review') : '');
+/**
+ * A step's role, said after its agent's name: the final review (skipped when the team lead's was the final one), a
+ * team lead's planning, first review or final review (delegated review, with its round), or a fix it sent back.
+ */
+const stepRole = s => (s.review ? (s.delegated ? t('review, left to the team lead') : t('review'))
+  : s.role === 'plan' ? t('planning')
+    : s.role === 'review' ? (s.final ? t('final review, round {round}', { round: s.round ?? 1 }) : t('first review'))
+      : s.fix ? t('fix asked by the team lead') : '');
+
+/** Why the manager reviews a run its team lead reviewed first (ESCALATIONS in src/leads.mjs; the same words as the server's). */
+const escalationText = why => ({
+  lead: t('the team lead asked for it'), checks: t("the project's checks failed"), rounds: t('{count} rounds of fixes were not enough', { count: state?.leadRounds ?? 2 }),
+  level: t('the run is no longer level 1'), failed: t("the team lead's review failed"), unclear: t("the team lead's review gave no clear decision"),
+})[why] ?? why;
+
+/** Who reviewed a run (reviewedBy in src/leads.mjs), in words: the team lead in a delegated review, or the manager. */
+function reviewerText(r) {
+  const b = r.reviewedBy;
+  if (!b) return t('No review');
+  const who = agentName(b.agent, r.project);
+  if (b.agent === 'lead') {
+    return b.delegated ? t('{lead}, final review of a level 1 run ({count} round(s))', { lead: who, count: b.rounds }) : t('{lead}, first review only', { lead: who });
+  }
+  if (b.why) return t('{manager}, after {lead}: {why}', { manager: who, lead: agentName('lead', r.project), why: escalationText(b.why) });
+  return b.rounds ? t('{manager}, after the first review by {lead}', { manager: who, lead: agentName('lead', r.project) }) : who;
+}
 /** What kind of run: a mission, a request to a project's team lead, or a one-off task. */
 const kindLabel = kind => (kind === 'mission' ? t('Mission') : kind === 'ask' ? t('Request') : t('Task'));
 
@@ -1958,8 +1984,9 @@ function navSections() {
   return [...document.querySelectorAll('.nav a[data-view]')].map(a => {
     const view = a.dataset.view;
     const name = a.firstElementChild?.textContent ?? '';
-    // Decisions counts what needs you: the cards of level 1 are the manager's to settle.
-    const items = view === 'decisions' ? decisionsNow().filter(c => !c.seen && !managerSettles(c)) : list.filter(i => i.view === view);
+    // Decisions counts what needs you: the cards of level 1 are the manager's to settle, and a card with no Approve now
+    // (a failed Approve, a conflict) waits for its fix.
+    const items = view === 'decisions' ? decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold) : list.filter(i => i.view === view);
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
 }
@@ -2038,12 +2065,27 @@ function drawClock() {
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
 const decisionKind = c => ({ merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'), repo: t('New repository') })[c.kind] ?? '';
-// The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours.
-const managerSettles = c => c.approval === 1;
+// The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
+// fix of a conflict whose work you already approved is the manager's to merge too.
+const managerSettles = c => c.approval === 1 || !!c.approvedBefore;
 const approvalBadge = c => {
-  const text = { 1: t('Level 1 · the manager settles it'), 2: t('Level 2 · needs you'), 3: t('Level 3 · only you') }[c.approval] ?? t('Level ?');
+  if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
+  // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
+  const text = c.hold ? t('Level {level} · on hold', { level: c.approval ?? '?' })
+    : { 1: t('Level 1 · the manager settles it'), 2: t('Level 2 · needs you'), 3: t('Level 3 · only you') }[c.approval] ?? t('Level ?');
   return `<span class="decision-approval" data-approval="${esc(c.approval ?? 'none')}">${esc(text)}</span>`;
 };
+
+// A merge card with no Approve (its "hold": an Approve that failed, or a conflict found first): where the fix of its
+// conflict stands, in the place of the button, with a link to the fix's run.
+function fixProgress(h) {
+  const label = {
+    queued: t('Fix queued'), running: t('Fix in progress'), ready: t('Fix ready'), merged: t('Fix merged'),
+    stopped: t('Fix stopped; waiting for the manager'),
+  }[h.progress] ?? t('Waiting for the manager');
+  const link = h.fix ? `: <a href="#log" data-select="${esc(h.fix.run)}">${esc(h.fix.title)}</a>` : '';
+  return `<span class="decision-progress" data-state="${esc(h.progress)}"><span>${esc(label)}${link}</span></span>`;
+}
 
 function decisionCardHtml(c) {
   const facts = [
@@ -2061,7 +2103,8 @@ function decisionCardHtml(c) {
   const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${extra}>${text}</button>`;
   const choices = c.kind === 'question'
     ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
-    : c.approve ? button('approve', label(c.kind === 'push' ? t('Allow push') : c.kind === 'repo' ? t('Allow creation') : t('Approve'))) : '';
+    : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
+      : c.approve ? button('approve', label(c.kind === 'push' ? t('Allow push') : c.kind === 'repo' ? t('Allow creation') : t('Approve'))) : '';
   const buttons = [
     choices,
     // Someone else's review only informs: "Hide" sends it to the archive. A push or a repository the manager asks is
@@ -2081,9 +2124,14 @@ function decisionCardHtml(c) {
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
-  return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}>
-      <div class="decision-head"><span class="attn-mark" data-level="${esc(c.level)}" aria-hidden="true"></span>${approvalBadge(c)}<span class="decision-kind">${esc(decisionKind(c))}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
+  // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
+  const mark = c.hold ? '<span class="decision-hold-mark" aria-hidden="true">!</span>' : `<span class="attn-mark" data-level="${esc(c.level)}" aria-hidden="true"></span>`;
+  const kind = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
+  return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''}>
+      <div class="decision-head">${mark}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
       <div class="decision-title">${esc(c.title)}</div>
+      ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
+      ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
       ${verdict ? `<div class="decision-verdict">${esc(t('Recommends: {what}', { what: verdict }))}</div>` : ''}
       ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
       <div class="decision-buttons">${buttons}</div>
@@ -2100,7 +2148,8 @@ function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
   const yours = cards.filter(c => !managerSettles(c));
-  const fresh = yours.filter(c => !c.seen);
+  // What you can decide first; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
+  const fresh = [...yours.filter(c => !c.seen && !c.hold), ...yours.filter(c => !c.seen && c.hold)];
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const fold = (key, title, list) => (list.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${list.map(decisionCardHtml).join('')}</details>` : '');
@@ -2108,7 +2157,7 @@ function drawDecisions() {
     + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
   const log = decisionLogNow();
   const html = (cards.length
-    ? `${fresh.length ? '' : `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>`}${fresh.map(decisionCardHtml).join('')}${rest}`
+    ? `${fresh.some(c => !c.hold) ? '' : `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>`}${fresh.map(decisionCardHtml).join('')}${rest}`
     : `<div class="panel empty">${esc(t('Nothing waits for your decision. New pull requests, proposals and questions from the manager show up here.'))}</div>`)
     + decisionHistoryHtml(log);
   // What you opened stays open when the cards are drawn again.
@@ -2181,6 +2230,7 @@ $('#decisions').addEventListener('click', async event => {
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
   if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), `${c.label}: ${c.title}. ${how}`, t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
+  if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
   if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
   // Allowing a push is confirmed too: it lets the manager (or the session that asked) send that branch to GitHub once
@@ -2208,6 +2258,7 @@ $('#decisions').addEventListener('click', async event => {
       toast({
         merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: t('Discarded.'),
         already_merged: t('Branch already merged'), branch_deleted: t('Local branch deleted'),
+        waiting_fix: t('Already approved: nothing was merged again. The card shows how its fix goes.'),
         approved: t('Approved: it becomes a task for its agent, in its turn.'),
         allowed: c.session ? t('Allowed: the session is told and may send it once now.') : t('Allowed: the manager may send it once now.'),
         refused: c.session ? t('Refused: the session is told.') : t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
@@ -2231,6 +2282,8 @@ const newsEvent = kind => ({
   away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), repo_allowed: t('repository allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
+  conflict: t('pull request in conflict'),
+  lead_forward: t('passed on by a team lead'),
 }[kind] ?? kind);
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).
@@ -2249,8 +2302,12 @@ function drawChat() {
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   let html = g.messages.length ? '' : `<div class="msg system">${esc(t('No messages yet. Ask the manager how things are going, or ask for a job.'))}</div>`;
   for (const m of g.messages) {
+    // Each message's kind (ui/tones.js): its color, icon and badge; Chiefmate's own lines are gray.
+    const tone = toneOf(m);
+    const badge = tone ? toneBadge(tone, { t, esc }) : '';
     if (m.who === 'system') {
-      html += `<div class="msg system">${esc(m.text)}</div>`;
+      // An answer cut off by the usage limit stands out: when it comes back.
+      html += `<div class="msg system${m.cut ? ' cut' : ''}" data-tone="system">${badge}${esc(m.text)}</div>`;
       continue;
     }
     // An agent's message (chat say from a session or a step): never shown as yours.
@@ -2266,16 +2323,18 @@ function drawChat() {
       m.edited ? t('edited') : '',
       m.model ? shortModel(m.model) : '',
     ].filter(Boolean).join(' · ');
-    const tag = m.interrupted ? `<span class="tag">${esc(t('interrupted'))}</span>` : '';
+    const tag = m.interrupted ? `<span class="tag">${esc(t('interrupted'))}</span>` : m.cut ? `<span class="tag">${esc(t('cut off'))}</span>` : '';
     // A notice: the manager's own news to you, after something happened (it was not an answer to a message of yours).
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${news}${tag}</div><div class="msg-body">${md(m.text)}</div></div>`;
+    // The manager's mark is not shown: its kind is.
+    const text = you ? m.text : takeMark(m.text).text;
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div></div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
     const waiting = renewing ? t('Writing a short summary to renew the conversation…') : t('Looking at the situation…');
     const doing = g.interrupting ? t('interrupting…') : renewing ? t('renewing the conversation…') : t('answering…');
-    html += `<div class="msg manager typing"><div class="msg-head">${face(manager, 'thinking', 20)}<span class="msg-author">${esc(t(manager.name))}</span><span class="msg-meta">${esc(doing)}${g.since ? ` · ${ticking(g.since)}` : ''}</span></div><div class="msg-body">${g.partial && !renewing ? md(g.partial) : `<span class="hint">${esc(waiting)}</span>`}</div><div class="live-last" id="manager-last"></div></div>`;
+    html += `<div class="msg manager typing"><div class="msg-head">${face(manager, 'thinking', 20)}<span class="msg-author">${esc(t(manager.name))}</span><span class="msg-meta">${esc(doing)}${g.since ? ` · ${ticking(g.since)}` : ''}</span></div><div class="msg-body">${g.partial && !renewing ? md(takeMark(g.partial).text) : `<span class="hint">${esc(waiting)}</span>`}</div><div class="live-last" id="manager-last"></div></div>`;
   }
   const signature = JSON.stringify([g.messages.length, g.messages.at(-1)?.at, g.responding, renewing, g.interrupting, g.since, g.partial]);
   const drawn = draw('#chat', signature, html);
@@ -2283,9 +2342,12 @@ function drawChat() {
   // What the manager is doing now, redrawn alone, like the last action of the crew at work.
   if (g.responding) draw('#manager-last', JSON.stringify([g.lastAction?.at, g.lastAction?.text]), managerLastAction(g));
   $('#send').disabled = !online;
-  $('#send').textContent = g.responding || g.pending?.length ? t('Add to the queue') : t('Send');
+  $('#send').textContent = g.responding || g.pending?.length || g.cut ? t('Add to the queue') : t('Send');
   $('#interrupt').hidden = !online || !g.responding;
   $('#interrupt').disabled = !!g.interrupting;
+  // It acts at once, so what it does is on the button itself.
+  const waiting = g.pending?.length ?? 0;
+  $('#interrupt').title = `${t('The manager stops what it is doing now. The conversation goes on in the same session, and your next message tells it the answer was interrupted.')}${waiting ? ` ${t('The {count} message(s) in the queue go right after.', { count: waiting })}` : ''}`;
   // The last action, the queue and Interrupt beside the field change the height: the end comes into view after them.
   const queued = drawChatQueue();
   if ((drawn || queued) && (atBottom || !chatScrolled)) {
@@ -2300,6 +2362,9 @@ function managerLastAction(g) {
   return `<span class="label">${esc(t('Last action'))}</span><time>${p ? clockTime(p.at) : ''}</time><span class="text" title="${esc(text)}">${esc(text)}</span>`;
 }
 
+/** Whether Interrupt delivers the queue at once: the manager answers and no update or stop holds it (held() in src/manager.mjs). */
+const interruptSendsNow = () => !!state?.manager?.responding && !state.update?.installing && state.power?.mode !== 'stopping';
+
 // The messages waiting for the manager. While you edit one, the list is not redrawn under you. True when it was drawn.
 let editingPending = null;
 function drawChatQueue() {
@@ -2311,18 +2376,29 @@ function drawChatQueue() {
     toast(t('The message you were editing is no longer in the queue: it was delivered or removed.'));
   }
   $('#chat-queue').hidden = !list.length;
+  // After an answer cut off by the usage limit, the queue (the news included) waits for the renewal. The time comes
+  // first: on a phone the head is one line, and its end may not fit.
+  const cutUntil = g.cut?.until;
+  const today = cutUntil && new Date(cutUntil).toDateString() === new Date().toDateString();
+  const waiting = cutUntil && (today
+    ? t('They go at {time}, when the usage renews, after the answer that was cut off.', { time: clockTime(cutUntil) })
+    : t('They go on {time}, when the usage renews, after the answer that was cut off.', { time: `${new Date(cutUntil).toLocaleDateString(locale(), { weekday: 'short' }).replace(/\.$/, '')} ${clockTime(cutUntil)}` }));
+  const when = !g.responding ? t('Being delivered…') : interruptSendsNow()
+    ? t('They go together, in order, when the manager finishes this answer, or at once if you click Interrupt.')
+    : t('They go together, in order, when the manager finishes this answer.');
   // On a phone the head is the fold's line: "N in the queue", opening into the messages (html.fold-queue).
   const phone = phoneQuery.matches;
-  const hint = `<span class="hint">${esc(g.responding ? t('They go together, in order, when the manager finishes this answer.') : t('Being delivered…'))}</span>`;
+  const hint = `<span class="hint">${esc(waiting || when)}</span>`;
   const head = phone
     ? `<button type="button" class="chat-queue-head" data-fold="queue" aria-expanded="${!folds.queue}"><span class="label">${esc(t('{count} in the queue', { count: list.length }))}</span>${hint}<span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></button>`
     : `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span>${hint}</div>`;
   const items = list.map(m => (m.from === 'chiefmate'
-    // Chiefmate's news for the manager: not a message of yours, so it can't be edited (only removed).
-    ? `<div class="queued-msg news" data-pending="${esc(m.id)}">
+    // Chiefmate's news for the manager: not a message of yours, so it can't be edited (only removed). Its rule and each
+    // event's icon in their kind's color (ui/tones.js), as the notice will be.
+    ? `<div class="queued-msg news" data-pending="${esc(m.id)}" data-tone="${strongest((m.events ?? []).map(e => eventTone(e.kind))) ?? 'info'}">
       <div class="msg-head"><span class="tag news">${esc(t('news for the manager'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         <span class="queued-actions"><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
-      <div class="msg-body">${(m.events ?? []).map(e => `<div class="news-event"><time>${esc(clockTime(e.at))}</time> ${esc(newsEvent(e.kind))}</div>`).join('')}</div>
+      <div class="msg-body">${(m.events ?? []).map(e => `<div class="news-event" data-tone="${eventTone(e.kind)}"><time>${esc(clockTime(e.at))}</time> ${toneIcon(eventTone(e.kind))}${esc(newsEvent(e.kind))}</div>`).join('')}</div>
     </div>`
     : m.from === 'agent'
     // An agent's message: not yours, so it can't be edited (only removed).
@@ -2336,7 +2412,7 @@ function drawChatQueue() {
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
       <div class="msg-body">${md(m.text)}</div>
     </div>`));
-  return draw('#chat-queue', JSON.stringify([list, g.responding, language(), phone]), list.length ? head + items.join('') : '');
+  return draw('#chat-queue', JSON.stringify([list, g.responding, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
 }
 
 function drawSuggestions() {
@@ -2381,7 +2457,7 @@ function drawBridge() {
     else updateLine = t('Updating: checking the new version; Chiefmate restarts by itself…') + paused;
   }
   let updateButton = '';
-  if (job?.stage === 'manager' && !job.interruptManager) updateButton = `<button type="button" class="button secondary small" data-update-now="interrupt">${esc(t("Interrupt the manager's answer"))}</button>`;
+  if (job?.stage === 'manager' && !job.interruptManager) updateButton = `<button type="button" class="button secondary small" data-update-now="interrupt" title="${esc(t('The manager stops its answer now, so the update can go in. The conversation goes on in the same session after the restart, and your next message tells it the answer was interrupted.'))}">${esc(t("Interrupt the manager's answer"))}</button>`;
   else if (online && !job && update.waiting && !['changes', 'merge'].includes(update.blocked)) updateButton = `<button type="button" class="button small" data-update-now="now">${esc(t('Update now'))}</button>`;
   const roster = others.map(a => {
     const s = agentStatus(a);
@@ -2768,14 +2844,16 @@ function drawRun(a) {
 
 /**
  * What a project's team lead decided in a run: the request, the tasks it planned for the crew (with what it left out
- * and why) and, after its first review, its opinion for the manager. Empty for a run without a lead.
+ * and why), its final review's rounds in a level 1 run (delegated review) and its opinion or last review. Empty for a
+ * run without a lead.
  */
 function leadPlan(a) {
   const plan = a.lead?.plan;
   const planning = a.steps.some(s => s.role === 'plan' && s.status === 'running');
   if (!a.request && !a.lead) return '';
   const who = agentName('lead', a.project);
-  const parts = [`<div class="label">${esc(t("{lead}'s plan", { lead: who }))}</div>`];
+  // A task or a mission has no planning step: only a request (or a plan already made) has a plan to show.
+  const parts = a.request || plan ? [`<div class="label">${esc(t("{lead}'s plan", { lead: who }))}</div>`] : [];
   if (a.request) parts.push(`<p class="lead-request">${esc(a.request)}</p>`);
   if (plan) {
     parts.push(plan.tasks.length
@@ -2784,8 +2862,17 @@ function leadPlan(a) {
     if (plan.note) parts.push(`<div class="hint">${esc(plan.note)}</div>`);
     if (plan.error) parts.push(`<div class="hint">${esc(t('Problem with the plan: {error}', { error: plan.error }))}</div>`);
     if (plan.dropped?.length) parts.push(`<div class="hint">${esc(t('Left out: {list}', { list: plan.dropped.join('; ') }))}</div>`);
-  } else parts.push(`<div class="hint">${esc(planning ? t('Planning the request into tasks for the crew…') : t('The plan comes after the planning step.'))}</div>`);
-  if (a.lead?.opinion) parts.push(`<div class="label">${esc(t("{lead}'s opinion", { lead: who }))}</div><div class="hint lead-opinion">${esc(a.lead.opinion)}</div>`);
+  } else if (a.request) parts.push(`<div class="hint">${esc(planning ? t('Planning the request into tasks for the crew…') : t('The plan comes after the planning step.'))}</div>`);
+  // Its final review in a level 1 run (delegated review): each round's decision, and why the manager took it over.
+  const reviews = a.lead?.reviews ?? [];
+  if (reviews.length) {
+    const decided = r => (r.decision === 'approve' ? t('approved: it goes to you without the manager\'s review, once the checks pass')
+      : r.decision === 'return' ? t('sent back to the crew: {list}', { list: r.fixes.map(x => `${agentName(x.agent, a.project)} (${x.part})`).join('; ') })
+        : r.decision === 'escalate' ? t('handed to the manager') : t('no clear decision'));
+    parts.push(`<div class="label">${esc(t("{lead}'s final review", { lead: who }))}</div><ol class="lead-tasks">${reviews.map(r => `<li><span class="num">${esc(String(r.round))}</span><div><span class="hint">${esc(decided(r))}${r.note ? ` · ${esc(r.note)}` : ''}</span></div></li>`).join('')}</ol>`);
+  }
+  if (a.lead?.escalated) parts.push(`<div class="hint">${esc(t('The manager reviews it after all: {why}', { why: escalationText(a.lead.escalated.why) }))}</div>`);
+  if (a.lead?.opinion) parts.push(`<div class="label">${esc(reviews.length ? t("{lead}'s last review", { lead: who }) : t("{lead}'s opinion", { lead: who }))}</div><div class="hint lead-opinion">${esc(a.lead.opinion)}</div>`);
   return `<div class="lead-plan">${parts.join('')}</div>`;
 }
 
@@ -3115,14 +3202,16 @@ function drawMissions() {
 
 function drawCrew() {
   const cards = state.crew.map(a => {
-    const status = agentStatus(a);
+    // A base agent deactivated (src/agents.mjs) takes no new work in the projects of the general crew.
+    const status = a.inactive ? [t('Deactivated'), 'neutral'] : agentStatus(a);
     const busy = online && a.status !== 'idle';
     let last = t('No work yet');
     if (a.last) last = a.last.chat ? t('Answered you {when}', { when: relative(a.last.at) }) : t('{when}: {title}', { when: relative(a.last.at), title: a.last.title });
-    return `<article class="crew-card" style="--agent:${esc(a.color ?? '#8a93a0')}"${online ? opensPanel(a.runs?.[0]) : ''}>
+    const rank = a.id === 'manager' ? '' : rankMark(agentByKey(a.id)?.rank ?? a.rank);
+    return `<article class="crew-card${a.inactive ? ' inactive' : ''}" style="--agent:${esc(a.color ?? '#8a93a0')}"${online ? opensPanel(a.runs?.[0]) : ''}>
       ${face(a, faceState(a), 72, `${t(a.name)}: ${status[0]}`)}
       <div>
-        <div class="crew-top"><div><h2>${esc(t(a.name))}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>
+        <div class="crew-top"><div><h2>${esc(t(a.name))} ${rank}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>
         ${stateHtml(status)}
         ${busy ? `<div class="crew-now">${esc(agentDetail(a))}</div>` : ''}
         ${speechBubble(speechFor(a.id))}
@@ -3134,7 +3223,7 @@ function drawCrew() {
           <dt>${esc(a.id === 'manager' ? t('Effort (reviews)') : t('Effort'))}</dt><dd>${effortPick(a)}</dd>
           ${a.id === 'manager' ? `<dt>${esc(t('Effort (conversation)'))}</dt><dd>${effortPick(a, { chat: true })}</dd>` : ''}
         </dl>
-        <div class="actions left">${a.id === 'manager' ? `<a href="#manager" class="button secondary small">${esc(t('Talk'))}</a>` : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}">${esc(t('Assign a task'))}</button>`}</div>
+        <div class="actions left">${a.id === 'manager' ? `<a href="#manager" class="button secondary small">${esc(t('Talk'))}</a>` : a.inactive ? `<button type="button" class="button secondary small" data-agent-status="${esc(a.id)}" data-to="active">${esc(t('Reactivate'))}</button>` : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}">${esc(t('Assign a task'))}</button>`}</div>
       </div>
     </article>`;
   });
@@ -3142,6 +3231,7 @@ function drawCrew() {
   const html = `<div class="crew-grid">${cards.join('')}</div>
     <details class="effort-history" data-keep-open="effort-history"><summary>${esc(t('Effort changes ({count})', { count: changes.length }))}</summary>${changes.map(effortChangeHtml).join('') || `<div class="hint">${esc(t('No effort change recorded.'))}</div>`}<p class="hint">${esc(t('A change counts from the next step and shows in the report of the runs going on. Guide: docs/effort.md.'))}</p></details>`;
   if (!pickingEffort('#crew')) draw('#crew', html, html);
+  drawTeamSummary();
   drawTeams();
   drawCallsSettings();
   drawEscalation();
@@ -3169,15 +3259,359 @@ function teamLead(a, project, bubbles = false) {
     a.base ? t('Based on {agent}', { agent: agentName(a.base) }) : '',
     a.extra ? t('with instructions for this project') : '',
     a.memory ? t('memory: {count} line(s), updated {when}', { count: a.memory.lines, when: relative(a.memory.updated) }) : t('no memory yet'),
+    // Its review: the final one of level 1 runs (delegated review) or a first one; and what its crew wrote to it.
+    a.delegated ? t('final review of level 1 runs') : t('first review only'),
+    a.open ? t('{count} open from the crew', { count: a.open }) : '',
   ];
   return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 34)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
 }
 
-/** A project's crew: its lead, then its members, each with what it is doing (with bubbles: its speech bubble too). */
-function teamBody(team, bubbles = false) {
-  const members = team.members.map(a => `<div class="team-member"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 30)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc([a.base && a.base !== a.id ? t('Based on {agent}', { agent: agentName(a.base) }) : t(a.title ?? ''), a.extra ? t('with instructions for this project') : '', (a.mcp ?? []).length ? t('tools: {list}', { list: a.mcp.join(', ') }) : ''].filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, team.project)) : ''}</div><div class="team-side">${effortPick(a, { project: team.project })}${stateHtml(agentStatus(a))}</div></div>`);
-  return `${team.lead ? teamLead(team.lead, team.project, bubbles) : ''}${members.join('') || `<div class="hint">${esc(t('No members.'))}</div>`}`;
+/** A member's row as it was before the agents had cards: for one the state does not list among the agents. */
+const plainRow = (a, project, bubbles) => `<div class="team-member"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 30)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc([a.base && a.base !== a.id ? t('Based on {agent}', { agent: agentName(a.base) }) : t(a.title ?? ''), a.extra ? t('with instructions for this project') : '', (a.mcp ?? []).length ? t('tools: {list}', { list: a.mcp.join(', ') }) : ''].filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
+
+// ---------- The agents (src/agents.mjs, docs/crew.md): the org chart by project and each agent's card ----------
+
+/** An agent the state lists (state.agents), by its key ("ana", "writer", "generalist@site"). */
+const agentByKey = key => (state?.agents?.list ?? []).find(a => a.key === key) ?? null;
+const rankLabel = rank => ({ junior: t('Junior'), mid: t('Mid-level'), senior: t('Senior'), lead: t('Team lead') })[rank] ?? rank ?? '';
+const rankMark = rank => (rank ? `<span class="rank-mark" data-rank="${esc(rank)}" title="${esc(t('Rank'))}">${esc(rankLabel(rank))}</span>` : '');
+const share = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%` : '—');
+const dayLabel = day => (day ? new Date(`${day}T12:00:00`).toLocaleDateString(locale()) : '—');
+
+/** A record in one short line: its tasks and the share approved with no correction. */
+const recordShort = s => (s?.count ? t('{count} task(s) · {rate} with no correction', { count: s.count, rate: share(s.clean, s.count) }) : t('No task recorded yet'));
+
+/** The whole record in words: tasks, approved with no correction, corrected by the review, failed and the mean time. */
+function recordLong(s) {
+  if (!s?.count) return t('No task recorded yet');
+  const mean = s.meanMs ? t('{minutes} min', { minutes: Math.max(1, Math.round(s.meanMs / 60000)) }) : '—';
+  return t('{count} task(s): {clean} approved with no correction ({rate}), {corrected} corrected by the review, {failed} failed; mean time {mean}', {
+    count: s.count, clean: s.clean, rate: share(s.clean, s.count), corrected: s.corrected, failed: s.failed, mean,
+  });
 }
+
+/** What the record suggests for the rank: only a suggestion, the manager proposes and you decide. */
+function adviceText(x) {
+  if (!x) return '';
+  const values = { rank: rankLabel(x.to), clean: x.clean, count: x.count, failed: x.failed };
+  return x.move === 'promote'
+    ? t('The record meets the criteria to promote it to {rank} ({clean} of the latest {count} with no correction, {failed} failed).', values)
+    : t("The record is under its rank's floor: it suggests {rank} ({clean} of the latest {count} with no correction, {failed} failed).", values);
+}
+
+/** Where an agent comes from, in words. */
+function agentOrigin(a) {
+  if (a.kind === 'agent') return a.hired_at ? t('your own agent, hired on {date}', { date: dayLabel(a.hired_at) }) : t('your own agent');
+  if (a.kind === 'member') return t("a member of this project's own crew");
+  return t('the general crew (agents/{id}.md)', { id: a.id });
+}
+
+/** The manager's proposal of a rank, waiting for the owner: what changes, why, and the two answers. */
+function proposalHtml(a) {
+  const p = a.proposal;
+  if (!p) return '';
+  const ranks = state.agents?.ranks ?? [];
+  const values = { name: t(a.name), from: rankLabel(p.from), to: rankLabel(p.to) };
+  return `<div class="agent-proposal">
+      <div class="label">${esc(t("The manager's proposal"))}</div>
+      <p>${esc(ranks.indexOf(p.to) > ranks.indexOf(p.from) ? t('Promote {name} from {from} to {to}.', values) : t('Move {name} down from {from} to {to}.', values))} <span class="hint">${esc(p.why)}</span></p>
+      <div class="actions left">
+        <button type="button" class="button small" data-agent-decide="${esc(p.card)}" data-option="${esc(p.options?.[0] ?? '')}">${esc(t('Approve'))}</button>
+        <button type="button" class="button secondary small" data-agent-decide="${esc(p.card)}" data-option="${esc(p.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button>
+      </div>
+    </div>`;
+}
+
+// An agent's memory, read when the owner opens it: "<key>|<project>": { text, updated }.
+const memoryTexts = {};
+
+/** An agent's memory in a project, folded: its size and date, and the text once opened. */
+function memoryHtml(a, project) {
+  const info = a.memory?.[project] ?? null;
+  const id = `${a.key}|${project}`;
+  const known = memoryTexts[id];
+  const label = info ? t('Memory in this project: {lines} line(s), updated {when}', { lines: info.lines, when: relative(info.updated) }) : t('Memory in this project: none yet');
+  const empty = state.agents?.memoryOn === false
+    ? t('The memory is off in this installation ("agent_memory": false).')
+    : t('It starts at the end of its next task here: short lessons for the next ones (what worked, your preferences, the pitfalls). It never goes to another project.');
+  return `<details class="agent-memory" data-keep-open="memory:${esc(id)}" data-memory="${esc(a.key)}" data-memory-project="${esc(project)}">
+      <summary>${esc(label)}</summary>
+      ${info ? `<pre class="agent-memory-text">${esc(known && known.updated === info.updated ? known.text : t('Reading…'))}</pre>` : `<p class="hint">${esc(empty)}</p>`}
+    </details>`;
+}
+
+/** An agent's card, folded under its row: facts, record, latest tasks, memory and the actions. */
+function agentCard(a, m, project) {
+  const inactive = a.status === 'inactive';
+  const here = a.projects.length > 1 ? a.record.byProject?.[project] ?? { count: 0 } : null;
+  const facts = [
+    [t('Specialty'), esc(a.specialty ? t(a.specialty) : '—')],
+    [t('Rank'), `${rankMark(a.rank)}${a.advice ? `<div class="hint">${esc(adviceText(a.advice))}</div>` : ''}`],
+    [t('Based on'), `${esc(agentName(a.base))} <span class="hint">· ${esc(agentOrigin(a))}</span>`],
+    [t('Works on'), `${toolBadge(a)} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span> ${m && !inactive ? effortPick(m, { project }) : effortBadge(a.effort)}`],
+    [t('Track record'), esc(recordLong(a.record.all))],
+    ...(here ? [[t('In this project'), esc(recordShort(here))]] : []),
+    ...(a.record.defects ? [[t('Defects found'), esc(t('{count} defect(s) of Chiefmate reported', { count: a.record.defects }))]] : []),
+    [t('Last activity'), esc(a.record.all.last ? relative(a.record.all.last) : '—')],
+  ];
+  const latest = a.record.latest ?? [];
+  const mark = x => stateHtml(x.status === 'failed' ? runState('failed') : x.corrected ? [t('Corrected'), 'warn'] : x.clean ? [t('No correction'), 'ok'] : runState(x.status));
+  const actions = [
+    online && m?.runs?.[0] ? `<button type="button" class="button secondary small" data-agent-run="${esc(m.runs[0])}">${esc(t('Watch live'))}</button>` : '',
+    inactive ? '' : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}" data-assign-project="${esc(project)}">${esc(t('Assign a task'))}</button>`,
+    `<button type="button" class="button secondary small" data-agent-adjust="${esc(a.key)}">${esc(t('Adjust'))}</button>`,
+    `<button type="button" class="button secondary small" data-agent-status="${esc(a.key)}" data-to="${inactive ? 'active' : 'inactive'}">${esc(inactive ? t('Reactivate') : t('Deactivate'))}</button>`,
+  ];
+  return `<div class="agent-card">
+      ${proposalHtml(a)}
+      <dl class="facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>
+      ${latest.length ? `<details class="agent-latest" data-keep-open="latest:${esc(a.key)}|${esc(project)}"><summary>${esc(t('Latest tasks ({count})', { count: latest.length }))}</summary><ul>${latest.map(x => `<li>${mark(x)} <a href="#log/${encodeURIComponent(x.run)}">${esc(x.task)}</a> <span class="hint">· ${esc([projectName(x.project), x.at ? relative(x.at) : '', x.note].filter(Boolean).join(' · '))}</span></li>`).join('')}</ul></details>` : ''}
+      ${memoryHtml(a, project)}
+      <div class="actions left wrap">${actions.join('')}</div>
+    </div>`;
+}
+
+/** An agent's row in a project's org chart (summary first: name, rank, specialty, record, state), its card folded. */
+function agentRow(a, m, project, bubbles) {
+  const inactive = a.status === 'inactive';
+  const who = m ?? { ...a, status: 'idle' };
+  const status = inactive ? [t('Deactivated'), 'neutral'] : m ? agentStatus(m) : [t('Standing by'), 'ok'];
+  const waiting = a.proposal ? ` <span class="attn-mark" data-level="important" title="${esc(t("The manager's proposal waits for you"))}">!</span>` : '';
+  return `<details class="agent-row${inactive ? ' inactive' : ''}" data-keep-open="agent:${esc(project)}:${esc(a.key)}">
+      <summary class="team-member">${face(who, inactive ? 'still' : faceState(who), 30)}<div><div class="name">${esc(t(a.name))} ${rankMark(a.rank)}${waiting}</div><div class="hint">${esc([a.specialty ? t(a.specialty) : '', recordShort(a.record.all)].filter(Boolean).join(' · '))}</div>${bubbles && m ? speechBubble(speechFor(m.id, project)) : ''}</div><div class="team-side">${stateHtml(status)}</div></summary>
+      ${agentCard(a, m, project)}
+    </details>`;
+}
+
+/**
+ * Who answers to whom in a project: its crew to its team lead, when it has one, the lead to the manager, the manager
+ * to you; with who reviews and who hears the crew first.
+ */
+function teamChain(team) {
+  const manager = t(member('manager').name ?? 'Manager');
+  const links = [t('Crew'), ...(team.lead ? [t(team.lead.name)] : []), manager, t('You')];
+  const how = !team.lead ? t('No team lead: the crew writes to the manager, who reviews its work.')
+    : team.lead.delegated ? t('The team lead hears the crew first and does the final review of level 1 runs; the manager reviews the rest and decides the merges with you.')
+      : t('The team lead hears the crew first and reviews its work first; the manager does the final review.');
+  return `<div class="team-chain"><span class="label">${esc(t('Who answers to whom'))}</span><span class="chain">${links.map(x => `<span>${esc(x)}</span>`).join('<span class="arrow" aria-hidden="true">→</span>')}</span><div class="hint">${esc(how)}</div></div>`;
+}
+
+/** What the crew wrote to its team lead (the open ones first), and what the lead did with it. */
+function leadInbox(team) {
+  const lead = team.lead;
+  if (!lead) return '';
+  const state = x => ({
+    open: [t('Waiting for the lead'), 'warn'], answered: [t('Answered by the lead'), 'ok'], forwarded: [t('Passed on to the manager'), 'info'], taken: [t('Taken by the manager'), 'neutral'],
+  })[x.status] ?? [x.status, 'neutral'];
+  const items = (lead.inbox ?? []).map(x => `<li>
+      <div>${stateHtml(state(x))} <span class="hint">${esc([x.kind === 'defect' ? t('defect') : t('message'), agentName(x.agent, team.project), shortDate(x.at)].filter(Boolean).join(' · '))}</span></div>
+      <div class="inbox-text">${esc(x.text)}</div>
+      ${x.answer ? `<div class="hint">${esc(t('Answer: {text}', { text: x.answer }))}</div>` : ''}${x.forward ? `<div class="hint">${esc(t('To the manager: {text}', { text: x.forward }))}</div>` : ''}
+    </li>`);
+  return `<div class="lead-inbox"><div class="label">${esc(t('Messages from the crew to {lead} ({count} open)', { lead: t(lead.name), count: lead.open ?? 0 }))}</div>${items.length
+    ? `<ul>${items.join('')}</ul>`
+    : `<div class="hint">${esc(t('Nothing yet: what the crew writes to the manager comes here first, and the lead answers it at its next step.'))}</div>`}</div>`;
+}
+
+/**
+ * A project's org chart: who answers to whom first (teamChain), then the manager, the team lead (and the agents
+ * ranked team lead), then the agents, each row with its card folded (with bubbles: their speech bubbles too). The
+ * deactivated agents of the project come last.
+ */
+function teamBody(team, bubbles = false) {
+  const list = state.agents?.list ?? [];
+  const rows = team.members.map(m => ({ m, a: list.find(a => a.key === (m.key ?? m.id)) ?? null }));
+  const off = list.filter(a => a.status === 'inactive' && a.projects.includes(team.project) && !rows.some(r => r.a?.key === a.key));
+  const row = r => (r.a ? agentRow(r.a, r.m, team.project, bubbles) : plainRow(r.m, team.project, bubbles));
+  const chiefs = rows.filter(r => r.a?.rank === 'lead');
+  const crewRows = rows.filter(r => r.a?.rank !== 'lead');
+  const chief = member('manager');
+  return `<div class="org">
+      ${teamChain(team)}
+      <div class="org-top">${face(chief, faceState(chief), 22)}<span>${esc(t(chief.name ?? 'Chiefmate'))}</span><span class="hint">${esc(team.lead?.delegated ? t('Manager: reviews the runs its team lead does not review, and talks to you') : t('Manager: reviews every run and talks to you'))}</span></div>
+      <div class="org-level org-leads">
+        ${team.lead ? teamLead(team.lead, team.project, bubbles) : ''}${chiefs.map(row).join('')}
+      </div>
+      <div class="org-level org-members">
+        ${crewRows.map(row).join('')}${off.map(a => agentRow(a, null, team.project, bubbles)).join('')}
+        ${rows.length || off.length ? '' : `<div class="hint">${esc(t('No members.'))}</div>`}
+      </div>
+    </div>`;
+}
+
+/** How the ranks work: what each one does and the criteria the record weighs. */
+function rankRulesHtml(v) {
+  const does = {
+    junior: t('Small, well-bounded tasks, always with a final review.'),
+    mid: t('The usual tasks of its role.'),
+    senior: t('Larger tasks and work in several parts; later, reviewing colleagues.'),
+    lead: t("Leads a project's team; later, plans and supervises the requests between agents."),
+  };
+  const up = r => (r ? t('Up: at least {tasks} tasks, {clean} or more with no correction, at most {failed} failure(s).', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
+  const down = r => (r ? t('Down: under {clean} with no correction, or {failed} failures or more (from {tasks} tasks on).', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
+  return `<p class="hint">${esc(t('A higher rank means more autonomy and responsibility. The criteria weigh the latest {window} tasks of each agent; the manager proposes a change and you decide it on its card.', { window: v.window }))}</p>
+    <dl class="facts rank-facts">${(v.ranks ?? []).map(r => `<dt>${rankMark(r)}</dt><dd>${esc(does[r] ?? '')}<div class="hint">${esc([up(v.rules?.[r]?.up), down(v.rules?.[r]?.down)].filter(Boolean).join(' '))}</div></dd>`).join('')}</dl>`;
+}
+
+/** The summary first: how many agents, the manager's proposals waiting for you, what the records suggest, and Hire. */
+function drawTeamSummary() {
+  const v = state.agents;
+  if (!v) return draw('#team-summary', '', '');
+  const active = v.list.filter(a => a.status === 'active');
+  const off = v.list.length - active.length;
+  const waiting = v.list.filter(a => a.proposal);
+  const advised = active.filter(a => a.advice && !a.proposal);
+  const counts = [
+    t('{count} active agent(s) in {projects} project(s)', { count: active.length, projects: new Set(active.flatMap(a => a.projects)).size }),
+    off ? t('{count} deactivated', { count: off }) : '',
+    waiting.length ? t("{count} proposal(s) of the manager waiting for you", { count: waiting.length }) : '',
+  ].filter(Boolean).join(' · ');
+  const html = `<div class="panel team-summary">
+      <div class="team-counts">${esc(counts)}</div>
+      ${waiting.map(a => `<div class="team-proposal"><strong>${esc(t(a.name))}</strong> ${rankMark(a.proposal.from)} → ${rankMark(a.proposal.to)} <span class="hint">${esc(a.proposal.why)}</span>
+        <span class="actions"><button type="button" class="button small" data-agent-decide="${esc(a.proposal.card)}" data-option="${esc(a.proposal.options?.[0] ?? '')}">${esc(t('Approve'))}</button><button type="button" class="button secondary small" data-agent-decide="${esc(a.proposal.card)}" data-option="${esc(a.proposal.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button></span></div>`).join('')}
+      ${advised.length ? `<p class="hint">${esc(t('The records suggest (the manager proposes, you decide): {list}.', { list: advised.map(a => `${t(a.name)} → ${rankLabel(a.advice.to)}`).join('; ') }))}</p>` : ''}
+      <details class="rank-rules" data-keep-open="rank-rules"><summary>${esc(t('How the ranks work'))}</summary>${rankRulesHtml(v)}</details>
+      <div class="actions left"><button type="button" class="button small" data-agent-hire>${esc(t('Hire an agent'))}</button></div>
+    </div>`;
+  draw('#team-summary', html, html);
+}
+
+// The agent the dialog adjusts (null: hiring one) and its own settings as they were read.
+let agentDialog = null;
+
+/** Adjust an agent (its own settings, read from Chiefmate) or hire one (key null). */
+async function openAgentDialog(key = null) {
+  const current = key ? await api(`/api/agents/settings?key=${encodeURIComponent(key)}`) : null;
+  agentDialog = { key, current };
+  const s = current?.settings ?? {};
+  const kind = current?.kind ?? 'agent';
+  const option = (value, label, chosen) => `<option value="${esc(value)}"${chosen ? ' selected' : ''}>${esc(label)}</option>`;
+  const text = (name, label, value, extra = '') => `<label><span>${esc(label)}</span><input name="${name}" type="text" value="${esc(value ?? '')}" autocomplete="off" ${extra}></label>`;
+  const fields = [];
+  if (!key) fields.push(text('id', t('Id: lowercase letters, digits, - or _'), '', 'required pattern="[a-z][a-z0-9_\\-]{1,31}" maxlength="32"'));
+  fields.push(text('name', t('Name'), s.name, 'maxlength="40"'));
+  fields.push(text('specialty', t('Specialty, in one line'), s.specialty, 'maxlength="160"'));
+  if (kind !== 'role') {
+    const base = s.base ?? current?.base ?? 'generalist';
+    fields.push(`<label><span>${esc(t('Based on'))}</span><select name="base">${state.crew.filter(a => a.id !== 'manager').map(a => option(a.id, t(a.name), base === a.id)).join('')}</select></label>`);
+  }
+  fields.push(`<label><span>${esc(t('Rank'))}</span><select name="rank">${(state.agents?.ranks ?? []).map(r => option(r, rankLabel(r), (key ? current.rank : 'junior') === r)).join('')}</select></label>`);
+  fields.push(`<label><span>${esc(t('Tool'))}</span><select name="tool">${option('', t("Its base's (Claude Code by default)"), !s.tool)}${Object.entries(TOOL_LABELS).map(([x, name]) => option(x, name, s.tool === x)).join('')}</select></label>`);
+  fields.push(text('model', t("Model (empty: its base's)"), s.model, 'maxlength="60"'));
+  fields.push(`<label><span>${esc(t('Effort'))}</span><select name="effort">${option('', t('default'), !s.effort)}${EFFORTS.map(e => option(e, e, s.effort === e)).join('')}</select></label>`);
+  fields.push(`<label><span>${esc(t("Minutes per step (empty: its base's)"))}</span><input name="max_minutes" type="number" min="5" max="1440" step="1" value="${esc(s.max_minutes ?? '')}"></label>`);
+  if (kind === 'agent') {
+    fields.push(`<fieldset class="agent-projects"><legend>${esc(t('Projects it works in'))}</legend>${state.projects.map(p => `<label class="option"><input type="checkbox" name="projects" value="${esc(p.id)}"${(s.projects ?? []).includes(p.id) ? ' checked' : ''}> ${esc(p.name)}</label>`).join('')}</fieldset>`);
+  }
+  fields.push(`<label class="wide"><span>${esc(kind === 'agent' ? t('Its own instructions') : t('Instructions for this installation'))}</span><textarea name="instructions" rows="5" maxlength="4000">${esc(s.instructions ?? '')}</textarea></label>`);
+  $('#agent-dialog-title').textContent = key ? t('Adjust {name}', { name: t(current.name) }) : t('Hire an agent');
+  $('#agent-dialog-text').textContent = !key
+    ? t('A new agent, based on one of the base agents, with its own name, specialty, rank, memory and record. It starts as junior unless you choose another rank.')
+    : kind === 'role' ? t('An agent of the general crew: what you change applies to it in every project without a crew of its own.')
+      : kind === 'member' ? t("A member of this project's own crew: what you change applies to it in this project.")
+        : t('Your own agent: what you change applies from its next step.');
+  $('#agent-fields').innerHTML = fields.join('');
+  $('#agent-dialog').returnValue = '';
+  $('#agent-dialog').showModal();
+  $('#agent-fields').querySelector('input')?.focus();
+}
+
+/**
+ * Saves what changed in the dialog: only the fields the owner changed ("" clears one, back to its base's). true once
+ * saved (or nothing changed); false with the reason in a toast, the dialog still open to correct it.
+ */
+async function saveAgentDialog() {
+  const form = $('#agent-dialog form');
+  const data = new FormData(form);
+  const { key, current } = agentDialog ?? {};
+  const s = current?.settings ?? {};
+  const fields = {};
+  for (const f of ['name', 'specialty', 'base', 'rank', 'tool', 'model', 'effort', 'max_minutes', 'instructions']) {
+    if (!form.elements[f]) continue;
+    const value = String(data.get(f) ?? '').trim();
+    const before = f === 'rank' ? current?.rank ?? '' : f === 'base' ? s.base ?? current?.base ?? '' : String(s[f] ?? '');
+    if (key ? value !== before : value) fields[f] = value;
+  }
+  if (form.querySelector('[name="projects"]')) {
+    const chosen = data.getAll('projects').map(String);
+    if (!key || chosen.join(',') !== (s.projects ?? []).join(',')) fields.projects = chosen;
+  }
+  try {
+    if (!key) {
+      const id = String(data.get('id') ?? '').trim();
+      await api('/api/agents', { action: 'add', key: id, fields });
+      toast(t('{name} was hired: it takes work from now on.', { name: fields.name || id }));
+    } else if (Object.keys(fields).length) {
+      await api('/api/agents', { action: 'set', key, fields });
+      toast(t('{name} was adjusted: it counts from its next step.', { name: t(current.name) }));
+    }
+    await refresh();
+    return true;
+  } catch (error) {
+    toast(error.message);
+    return false;
+  }
+}
+
+// Save closes the dialog only once Chiefmate took the change; Cancel closes it at once.
+$('#agent-dialog form').addEventListener('submit', async event => {
+  if (event.submitter?.value !== 'save') return;
+  event.preventDefault();
+  $('#agent-save').disabled = true;
+  try {
+    if (await saveAgentDialog()) $('#agent-dialog').close('save');
+  } finally {
+    $('#agent-save').disabled = false;
+  }
+});
+
+// Enter in a field of the dialog saves it (its first button is Cancel), once the fields are valid.
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || !event.target.matches?.('#agent-fields input')) return;
+  event.preventDefault();
+  $('#agent-dialog form').requestSubmit($('#agent-save'));
+});
+
+// An agent's memory is read only when the owner opens it (the details' toggle does not bubble: caught on the way down).
+document.addEventListener('toggle', async event => {
+  const box = event.target;
+  if (!box.matches?.('details.agent-memory') || !box.open) return;
+  const pre = box.querySelector('.agent-memory-text');
+  const id = `${box.dataset.memory}|${box.dataset.memoryProject}`;
+  if (!pre || (memoryTexts[id] && pre.textContent === memoryTexts[id].text)) return;
+  try {
+    const m = await api(`/api/agents/memory?key=${encodeURIComponent(box.dataset.memory)}&project=${encodeURIComponent(box.dataset.memoryProject)}`);
+    memoryTexts[id] = { text: m.text || t('(empty)'), updated: m.info?.updated ?? null };
+    pre.textContent = memoryTexts[id].text;
+  } catch (error) {
+    pre.textContent = error.message;
+  }
+}, true);
+
+// The agents' actions: hire, adjust, deactivate or reactivate, and the answer to the manager's proposal of a rank.
+document.addEventListener('click', async event => {
+  const b = event.target.closest('[data-agent-hire],[data-agent-adjust],[data-agent-status],[data-agent-decide]');
+  if (!b || b.disabled) return;
+  try {
+    if (b.dataset.agentHire !== undefined) return await openAgentDialog();
+    if (b.dataset.agentAdjust) return await openAgentDialog(b.dataset.agentAdjust);
+    if (b.dataset.agentDecide) {
+      await api('/api/decide', { card: b.dataset.agentDecide, action: 'answer', option: b.dataset.option });
+      toast(t('Answered: the manager hears of it.'));
+      return await refresh();
+    }
+    const key = b.dataset.agentStatus;
+    const name = t(agentByKey(key)?.name ?? state.crew.find(a => a.id === key)?.name ?? key);
+    const off = b.dataset.to === 'inactive';
+    if (off && !(await confirmDialog(t('Deactivate {name}?', { name }), t('{name} takes no new work: tasks, missions, requests and the board stop offering it. What is already in the queue still runs. Its memory and record stay, and you can bring it back with Reactivate.', { name }), t('Deactivate')))) return;
+    await api('/api/agents', { action: off ? 'deactivate' : 'activate', key });
+    toast(off ? t('{name} takes no new work now.', { name }) : t('{name} is back to work.', { name }));
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  }
+});
 
 function drawTeams() {
   const teams = state.teams ?? [];
@@ -3493,7 +3927,7 @@ async function refreshDetail(force = false) {
   const html = `
     <h2>${esc(r.title)}</h2>
     ${r.summary ? `<p class="run-summary">${esc(r.summary)}</p>` : ''}
-    <div class="hint">${stateHtml(runLabel({ ...r, needsYou: (r.requests ?? []).filter(x => x.status === 'open').length }))} · <span class="num">${shortDate(r.created)}</span> · ${esc(projectName(r.project))}${(brief?.tools ?? []).length ? ` · ${esc(runToolsLabel(brief).join(' · '))}` : ''} · ${esc(originLabel(r.origin))}${r.started ? ` · <span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}</div>
+    <div class="hint">${stateHtml(runLabel({ ...r, needsYou: (r.requests ?? []).filter(x => x.status === 'open').length }))} · <span class="num">${shortDate(r.created)}</span> · ${esc(projectName(r.project))}${(brief?.tools ?? []).length ? ` · ${esc(runToolsLabel(brief).join(' · '))}` : ''} · ${esc(originLabel(r.origin))}${r.started ? ` · <span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}${brief?.reviewedBy ? ` · ${esc(t('Reviewed by: {who}', { who: reviewerText(brief) }))}` : ''}</div>
     ${r.result ? `<p>${esc(r.result)}</p>` : ''}${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}
     ${r.outcome ? `<div class="label">${esc(t('Final summary'))}</div>${outcomeHtml(r.outcome)}` : ''}
     ${r.instruction ? `<details class="report-full"><summary>${esc(t('Full instruction'))}</summary><p class="hint">${esc(r.instruction)}</p></details>` : ''}
@@ -3559,20 +3993,55 @@ function accountsPanel() {
     </div>`;
 }
 
+const usageResets = w => (w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
+
+/** A plan's window by its length: the 5-hour window, the week, or its days or hours. */
+function windowLabel(minutes) {
+  if (!minutes) return t('Usage limit');
+  if (minutes === 300) return t('5-hour window');
+  if (minutes === 10080) return t("Plan's week");
+  if (minutes % 1440 === 0) return t('{count}-day window', { count: minutes / 1440 });
+  return t('{count}-hour window', { count: Math.round(minutes / 60) });
+}
+
+/** A panel with the plan of Codex or Grok, as the tool last read it (src/tools.mjs): a window already reset shows no share. */
+function toolPlanPanel(name, reading, hint) {
+  const plan = reading?.plan ? ` · ${reading.plan.charAt(0).toUpperCase()}${reading.plan.slice(1)}` : '';
+  const meters = (reading?.windows ?? []).map(w => (w.resets && Date.parse(w.resets) <= Date.now()
+    ? meter(windowLabel(w.minutes), 0, '—', esc(t('Reset {when}: not measured since.', { when: shortDate(w.resets) })))
+    : meter(windowLabel(w.minutes), w.used, percent(w.used), esc(usageResets(w)))));
+  return `<div class="panel">
+      <div class="label">${esc(name + plan)}</div>
+      ${meters.join('')}
+      <div class="hint">${esc(hint)}</div>
+    </div>`;
+}
+
 function drawUsage() {
-  const { limits: l, account: u } = state.usage;
-  const resets = w => (w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
+  const { limits: l, account: u, tools = {} } = state.usage;
   const measured = u.updated
     ? t('Measured {when}, from what Claude Code reports on every run.', { when: shortDate(u.updated) })
     : t('Measured on the next agent run, from what Claude Code reports.');
+  const steps = (tools.steps ?? []).map(s => `<tr><td>${esc(s.name)}</td><td class="num">${s.today}</td><td class="num">${s.week}</td></tr>`);
   const many = (state.accounts ?? []).length > 1;
   const html = `${many ? accountsPanel() : ''}<div class="usage-grid">
     ${many ? '' : `<div class="panel">
       <div class="label">${esc(t('Your Claude account'))}</div>
-      ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc(resets(u.five_hour)))}
-      ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc(resets(u.seven_day)))}
+      ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc(usageResets(u.five_hour)))}
+      ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc(usageResets(u.seven_day)))}
       <div class="hint">${esc(measured)}</div>
     </div>`}
+    ${toolPlanPanel(tools.codex?.plan ? 'Codex · ChatGPT' : 'Codex', tools.codex, tools.codex?.updated
+      ? t("Read {when}, from what Codex last reported on this computer, in your sessions or the crew's steps.", { when: shortDate(tools.codex.updated) })
+      : t('Not measured yet: Codex reports its plan once it runs on this computer.'))}
+    ${toolPlanPanel('Grok', tools.grok, tools.grok?.updated
+      ? t('Read {when}, from what Grok last wrote in its log: it checks its plan when you open it in a terminal.', { when: shortDate(tools.grok.updated) })
+      : t('Not measured yet: Grok writes its plan in its log once you open it in a terminal.'))}
+    <div class="panel">
+      <div class="label">${esc(t('Steps by tool'))}</div>
+      <table class="table"><thead><tr><th>${esc(t('Tool'))}</th><th class="num">${esc(t('Today'))}</th><th class="num">${esc(t('Last 7 days'))}</th></tr></thead><tbody>${steps.join('')}</tbody></table>
+      <div class="hint">${esc(t("The crew's steps, final reviews included, by the tool they ran on."))}</div>
+    </div>
     <div class="panel">
       <div class="label">${esc(t('How Chiefmate looks after your plan'))}</div>
       <p class="hint">${esc(t("Before every step, Chiefmate checks the current limits: {window} of the session (its mode, below) and {week} of the plan's week. A run paused by these limits returns to the queue after the reset or when you raise the limit enough for the current usage.", { window: percent(state.spending?.session?.limit ?? 0.85), week: l.pause_at_plan_week ? percent(l.pause_at_plan_week) : t('none') }))}</p>
@@ -4287,9 +4756,22 @@ function drawProjectFacts(info) {
 function drawProjectTeam(id) {
   const team = state.teams?.find(x => x.project === id);
   const html = team
-    ? `<div class="team"><div class="team-top"><h3>${esc(t('Crew'))}</h3><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>${teamBody(team, true)}</div>`
+    ? `<div class="team"><div class="team-top"><h3>${esc(t('Crew'))}</h3><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>${teamBody(team, true)}${leadInbox(team)}</div>${projectReviews(id)}`
     : '';
   if (!pickingEffort('#project-team')) draw('#project-team', html, html);
+}
+
+/** Who reviewed each of the project's latest runs: the team lead (delegated review) or the manager, and why. */
+function projectReviews(id) {
+  const info = projectPage.data?.id === id ? projectPage.data : null;
+  const runs = (info?.history ?? []).slice(0, 10);
+  if (!runs.length) return '';
+  const rows = runs.map(r => `<tr>
+      <td class="num">${shortDate(r.created)}</td>
+      <td><span class="primary">${esc(r.title)}</span></td>
+      <td>${r.reviewedBy?.agent ? face(member(r.reviewedBy.agent, r.project), 'still', 20) : ''} ${esc(reviewerText(r))}</td>
+    </tr>`);
+  return `<h2 class="section-title">${esc(t('Who reviewed each run'))}</h2><table class="table"><thead><tr><th>${esc(t('Date'))}</th><th>${esc(t('Run'))}</th><th>${esc(t('Reviewed by'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
 /** The project's runs going on (a click opens the agent's panel) and its runs in the queue. */
@@ -4417,6 +4899,9 @@ function contextPartTitle(key) {
     case 'agent': return t("The agent's instructions");
     case 'installation': return t('Notes for this installation');
     case 'project-member': return t("Notes for this project's crew");
+    case 'agent-identity': return t('Who the agent is (name, specialty, rank)');
+    case 'agent-own': return t("The agent's own instructions");
+    case 'agent-memory': return t("The agent's memory in this project");
     case 'lead-role': return t("The team lead's role");
     case 'lead-notes': return t('Notes for the team lead');
     case 'header': return t('The run and the task');
@@ -4591,6 +5076,7 @@ function contextSessionsHtml(sessions) {
 function extraScopeLabel(scope) {
   if (scope === 'lead') return t("The team lead's extra instructions, in this project");
   if (scope === 'project') return t("Extra instructions for this member, in this project's crew");
+  if (scope === 'agent') return t('Its own instructions, in every project it works in');
   return t('Extra instructions for this agent in every project of this installation');
 }
 
@@ -6205,17 +6691,18 @@ ${typed}` : typed;
     const sent = await api('/api/manager', { message });
     $('#message').value = '';
     fitField($('#message'));
-    if (sent.queued) toast(t('In the queue: it goes when the manager finishes this answer.'));
+    // After an answer cut off by the usage limit, the queue waits for the renewal (its head says when).
+    if (sent.queued) toast(state?.manager?.cut ? t('In the queue: the usage limit ran out, so it goes at the renewal, after the answer that was cut off.')
+      : interruptSendsNow() ? t('In the queue: it goes when the manager finishes this answer, or at once if you click Interrupt.') : t('In the queue: it goes when the manager finishes this answer.'));
     setTimeout(refresh, 300);
   } catch (error) {
     toast(error.message);
   }
 }
 
+// Interrupt acts at once, as in the live sessions: the answer stops, the conversation goes on and the queue goes next.
 $('#interrupt').addEventListener('click', async () => {
-  const waiting = state?.manager.pending?.length ?? 0;
-  const text = `${t('The manager stops what it is doing now. The conversation goes on in the same session, and your next message tells it the answer was interrupted.')}${waiting ? ` ${t('The {count} message(s) in the queue go right after.', { count: waiting })}` : ''}`;
-  if (!(await confirmDialog(t('Interrupt the answer'), text, t('Interrupt')))) return;
+  $('#interrupt').disabled = true; // the next drawing shows the answer stopping, or the button back
   try {
     const r = await api('/api/manager/interrupt', {});
     if (!r.interrupted) toast(t('The manager had already finished.'));
@@ -6225,24 +6712,21 @@ $('#interrupt').addEventListener('click', async () => {
   refresh();
 });
 
-// "Update now": installs the approved update without waiting for the crew, after a confirmation; while the update
-// waits for the manager, the same place offers to interrupt its answer.
+// "Update now": installs the approved update without waiting for the crew, after a confirmation. While the update
+// waits for the manager, the same place interrupts its answer at once: the update itself was already decided.
 $('#bridge').addEventListener('click', async event => {
   const button = event.target.closest('[data-update-now]');
   if (!button) return;
   const interrupt = button.dataset.updateNow === 'interrupt';
-  const runs = going().length;
-  let text;
-  if (interrupt) text = t("The manager stops its answer now, so the update can go in. The conversation goes on in the same session after the restart, and your next message tells it the answer was interrupted.");
-  else {
-    text = [
+  if (!interrupt) {
+    const runs = going().length;
+    const text = [
       runs ? t('The {count} run(s) going on pause at a safe point: each agent finishes the action under way, and its step resumes the same session after the update, told that Chiefmate was updated.', { count: runs }) : t('No run is going on.'),
       state.manager.responding ? t('The manager is answering: the update waits for the answer to end (you can interrupt it here meanwhile).') : '',
       t('Then Chiefmate installs the new version, checks it and restarts. The paused runs and the messages in the queue resume by themselves. If the checks fail, Chiefmate stays on the current version and resumes the same way.'),
     ].filter(Boolean).join(' ');
+    if (!(await confirmDialog(t('Update now'), text, t('Update now')))) return;
   }
-  const ok = await confirmDialog(interrupt ? t("Interrupt the manager's answer") : t('Update now'), text, interrupt ? t('Interrupt') : t('Update now'));
-  if (!ok) return;
   try {
     await api('/api/update-now', { interruptManager: interrupt });
     toast(interrupt ? t("Interrupting the manager's answer…") : t('Updating: the work going on pauses at a safe point.'));
@@ -6512,6 +6996,15 @@ document.addEventListener('click', async event => {
       toast(t('Mission queued.'));
       location.hash = '#operations';
     } else if (target.dataset.assign) {
+      // From a project's org chart: that project's member (the task form is in the Crew section).
+      if (target.dataset.assignProject && $('#task-project').value !== target.dataset.assignProject) {
+        $('#task-project').value = target.dataset.assignProject;
+        fillTaskAgents();
+      }
+      if (location.hash !== '#crew') {
+        location.hash = '#crew';
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
       if (![...$('#task-agent').options].some(o => o.value === target.dataset.assign)) {
         const home = state.teams?.find(x => x.members.some(a => a.id === target.dataset.assign));
         if (home) $('#task-project').value = home.project;

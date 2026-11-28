@@ -208,6 +208,15 @@ try {
       const archived = await (await fetch(`${base}/api/attention/archived`)).json();
       expect(typeof after.archived === 'number' && Array.isArray(archived.items) && archived.items.length === after.archived, `the archive's count or list is missing: ${JSON.stringify([after.archived, archived])}`);
     }
+    // A copy of the settings failing (made up in this server's records, src/config.mjs): an important notice naming the
+    // setting, never its folder, gone once nothing fails.
+    const backupFile = path.join(data, 'backup-problems.json');
+    writeFileSync(backupFile, JSON.stringify([{ target: 'full_backup_dir', cause: 'in_git', code: null, since: new Date().toISOString(), told: null }]));
+    const backupNotice = (await (await fetch(`${base}/api/state`)).json()).attention.items.find(i => i.id === 'backup:full_backup_dir:in_git');
+    writeFileSync(backupFile, '[]');
+    const backupGone = !(await (await fetch(`${base}/api/state`)).json()).attention.items.some(i => i.kind === 'backup');
+    expect(backupNotice?.level === 'important' && backupNotice.view === 'operations' && backupNotice.text.includes('full_backup_dir') && backupGone,
+      `a copy of the settings failing is not an important notice, or it stays once fixed: ${JSON.stringify(backupNotice)}`);
     // Away mode from the app's button: on, in /api/state, then off (the smoke test's server tells no manager).
     const awayOn = await (await post('/api/away', { on: true })).json();
     const awayState = (await (await fetch(`${base}/api/state`)).json()).away;
@@ -222,6 +231,10 @@ try {
     const asks = await (await fetch(`${base}/asks.js`)).text();
     expect(asks.includes('export function asksHtml') && appJs.includes("from './asks.js'") && /#live-asks \{[^}]*max-height: 40%/.test(styles),
       "the band of what a live session asks lacks its module, or may cover the conversation");
+    // The kinds of message in the conversation: their module, and a color for each one.
+    const tones = await (await fetch(`${base}/tones.js`)).text();
+    expect(tones.includes('export function toneOf') && appJs.includes("from './tones.js'") && ['done', 'info', 'needs', 'failure', 'alarm', 'report', 'system'].every(k => styles.includes(`[data-tone="${k}"]`)),
+      "the conversation's kinds of message lack their module or a color");
     // The autopilot's panel in the Usage section: its state, and limits refused before anything is saved.
     const ap = state.autopilot;
     expect(ap && typeof ap.enabled === 'boolean' && ap.stop_at_5h_window > 0 && (ap.week_pace === null || ap.week_pace > 0) && typeof ap.mode === 'string' && ap.now?.state && Array.isArray(ap.changes) && Array.isArray(ap.queued) && Array.isArray(ap.wakes) && (ap.enabled || ap.blocked?.reason === 'off'),
@@ -493,6 +506,19 @@ try {
       const same = await (await post('/api/effort', { member: 'manager', level: chief.effort })).json();
       expect(same.changed === false, `the same effort was taken as a change: ${JSON.stringify(same)}`);
     }
+    // The agents (src/agents.mjs): each one with its rank, record and memory; what is the owner's refused without the key,
+    // the rest refused before anything is saved (this Chiefmate's settings are the working copy's: nothing changes them).
+    expect(Array.isArray(state.agents?.list) && state.agents.list.length > 0 && state.agents.list.every(a => a.key && a.kind && a.rank && a.status && a.record?.all && 'memory' in a)
+      && state.agents.ranks?.join() === 'junior,mid,senior,lead' && state.agents.rules?.mid?.up, '/api/state has no agents with their rank, record and memory');
+    expect(state.teams.every(x => x.members.every(m => m.key)), "a crew member has no agent's key");
+    expect((await keyless('/api/agents', { action: 'add', key: 'smokeagent', fields: { base: 'writer' } })).status === 403, "an agent was hired without the owner's key");
+    expect((await keyless('/api/agents', { action: 'set', key: 'writer', fields: { rank: 'senior' }, by: 'manager' })).status === 403, 'the manager changed a rank without the owner');
+    expect((await keyless('/api/agents', { action: 'deactivate', key: 'writer', by: 'manager' })).status === 403, 'the manager deactivated an agent');
+    expect((await keyless('/api/agents', { action: 'set', key: 'nobody', fields: { specialty: 'x' }, by: 'manager' })).status === 400, 'an unknown agent was adjusted');
+    expect((await keyless('/api/agents', { action: 'propose', key: 'writer', rank: 'boss', why: 'x', by: 'manager' })).status === 400, 'an unknown rank was proposed');
+    expect((await fetch(`${base}/api/agents/memory?key=nobody&project=x`)).status === 400, "an unknown agent's memory was read");
+    const roleSettings = await (await fetch(`${base}/api/agents/settings?key=writer`)).json();
+    expect(roleSettings.kind === 'role' && 'instructions' in roleSettings.settings, "an agent's own settings were not read for Adjust");
     // A request for a team lead: refused for a project that does not exist, and with no request.
     expect(state.teams.every(x => 'lead' in x), '/api/state has no team lead (or null) for each project');
     expect((await post('/api/ask', { project: 'none', request: 'Do something' })).status === 400, 'a request for a project that does not exist was not refused');
@@ -919,7 +945,7 @@ try {
     const { CONFIG_FILE, saveConfig } = await load('config');
     const { execute, live } = await load('runs');
     const { recordUsage, readRun, saveRun } = await load('store');
-    const { nudgeQueue, startQueue } = await load('queue');
+    const { doNow, nudgeQueue, startQueue } = await load('queue');
     // This process runs the copy's queue when nudged (only the process that starts the queue runs it), with no timer.
     startQueue({ timer: false });
     const resetsAt = Math.floor(Date.now() / 1000) + 3600;
@@ -983,8 +1009,96 @@ try {
     live.delete('busy');
     await execute(requeued);
     expect(requeued.status === 'done' && requeued.steps.every(step => step.status === 'done'), 'the requeued run did not finish its remaining step');
+
+    // With a free worker, "Do now" must register its hold before the queue can take another run.
+    // The other run's project is unconfigured, so a regression cannot start an agent.
+    const other = { ...makeRun('do-now-other'), project: 'unconfigured' };
+    const chosen = { ...makeRun('do-now-chosen'), notBefore: reset };
+    saveRun(other);
+    saveRun(chosen);
+    doNow(chosen.id, 'all');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(readRun(other.id).status === 'queued', 'another run started before "Do now" applied its hold');
   } catch (error) {
     failures.push(`run limits: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// An agent of the settings (src/agents.mjs) at work, in a copy with a stand-in for Claude: its task is queued by its
+// key, its memory is taken out of its report and kept for that project only, and its step goes to its record.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-agents-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    const records = path.join(fixture, 'records');
+    Object.assign(process.env, { CHIEFMATE_DATA: records, CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { createRun, execute } = await load('runs');
+    const { recordUsage } = await load('store');
+    const { agentMemoryFile, agentsView } = await load('agents');
+    // The stand-in answers with a report and, at its end, the memory block a crew member returns.
+    writeFileSync(fake, [
+      "process.stdin.resume();",
+      "process.stdin.on('end', () => {",
+      `  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done: nothing to change.\\n\\n~~~agent-memory\\n- keep the changes small in this project\\n~~~', num_turns: 1 }));`,
+      "});",
+    ].join('\n'));
+    saveConfig({
+      quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
+      projects: { demo: { name: 'Demo', repository: repo, main_branch: 'main' }, other: { name: 'Other', repository: repo, main_branch: 'main', crew: { generalist: { name: 'Other dev' } } } },
+      agents: { ana: { name: 'Ana', base: 'generalist', projects: ['demo', 'other'], specialty: 'Small fixes', rank: 'junior', status: 'active' } },
+    });
+    recordUsage({ unifiedWindows: { five_hour: { utilization: 0.01, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { utilization: 0.01, resetsAt: Math.floor(Date.now() / 1000) + 90000 } } });
+    const first = createRun({ kind: 'task', projectId: 'demo', agent: 'ana', instruction: 'Smoke test.' });
+    await execute(first);
+    const step = first.steps[0];
+    const kept = existsSync(agentMemoryFile('ana', 'demo')) ? readFileSync(agentMemoryFile('ana', 'demo'), 'utf8') : '';
+    expect(first.status === 'done' && step.status === 'done' && /keep the changes small/.test(kept) && !step.report.includes('agent-memory') && step.agentMemory?.chars > 0,
+      `the agent's memory was not taken out of its report and kept: ${first.status} ${first.result ?? ''} ${JSON.stringify(step.report)} ${kept}`);
+    const firstPrompt = readFileSync(path.join(records, 'runs', first.id, '01-ana.context.md'), 'utf8');
+    expect(firstPrompt.includes("## Your memory in this project (Ana's own") && firstPrompt.includes('~~~agent-memory') && firstPrompt.includes('In this crew you are Ana'),
+      "an agent's step did not get its memory and who it is");
+    // The same agent in another project starts with that project's memory only; back in the first one, it reads its own.
+    const other = createRun({ kind: 'task', projectId: 'other', agent: 'ana', instruction: 'Smoke test.' });
+    await execute(other);
+    const otherPrompt = readFileSync(path.join(records, 'runs', other.id, '01-ana.context.md'), 'utf8');
+    const again = createRun({ kind: 'task', projectId: 'demo', agent: 'ana@demo', instruction: 'Smoke test.' });
+    await execute(again);
+    const againPrompt = readFileSync(path.join(records, 'runs', again.id, '01-ana.context.md'), 'utf8');
+    expect(!otherPrompt.includes('keep the changes small') && againPrompt.includes('- keep the changes small in this project'),
+      "an agent's memory went to another project, or did not come back in its own");
+    // A project's own member is an agent of its own, with its own memory, queued by its key.
+    const member = createRun({ kind: 'task', projectId: 'other', agent: 'generalist@other', instruction: 'Smoke test.' });
+    await execute(member);
+    expect(member.steps[0].agent === 'generalist' && existsSync(agentMemoryFile('generalist@other', 'other')) && !existsSync(agentMemoryFile('generalist', 'other')),
+      "a project's own member was not queued by its key, or its memory is not its own");
+    // Every crew step is recorded once, with the agent behind it: the agent's record counts it.
+    const register = readFileSync(path.join(records, 'manager', 'tools-quality.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const view = agentsView({ questions: [] });
+    const ana = view.list.find(a => a.key === 'ana');
+    expect(register.length === 4 && register.every(r => r.v === 2 && r.tool === 'claude') && register.filter(r => r.who === 'ana').length === 3 && ana?.record.all.count === 3 && ana.record.byProject.other?.count === 1,
+      `the steps were not recorded for each agent's record: ${JSON.stringify(register.map(r => [r.who, r.v]))} ${JSON.stringify(ana?.record.all)}`);
+    expect(first.steps[0].recorded === true, 'a recorded step is not marked: a retry would record it twice');
+    // The command line reads the agents with no Chiefmate running.
+    const listed = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
+    expect(/^ana +Ana · based on generalist · junior · active · demo, other/m.test(listed) && /record: 3 task\(s\)/.test(listed) && /memory in demo: 1 line\(s\)/.test(listed),
+      `"agents show" does not show the agent's record and memory: ${listed}`);
+  } catch (error) {
+    failures.push(`agents at work: ${error.message}`);
   } finally {
     for (const [name, value] of Object.entries(env)) {
       if (value === undefined) delete process.env[name];
@@ -1259,9 +1373,87 @@ try {
     await settle();
     const told = readPending().find(m => m.from === 'chiefmate');
     const event = told?.events.find(e => e.kind === 'merge_failed');
-    expect(failed?.conflict && failed.message.includes('The manager was told') && event?.text.includes('a conflict with main') && event.text.includes('#7') && event.text.includes('cm/conflict')
-      && composeMessage('Owner', [told]).includes('For the merge_failed events'), `a failed merge of the owner's did not reach the manager at once: ${failed?.message} ${JSON.stringify(told)}`);
+    expect(failed?.conflict && failed.message.includes('Chiefmate queued the fix of the conflict') && event?.text.includes('a conflict with main') && event.text.includes('#7') && event.text.includes('cm/conflict')
+      && event.text.includes('Chiefmate queued its fix at once') && composeMessage('Owner', [told]).includes('For the merge_failed events'), `a failed merge of the owner's did not reach the manager at once: ${failed?.message} ${JSON.stringify(told)}`);
     if (told) removePending(told.id);
+    // The failure stays on the run; its fix was queued once, by Chiefmate, with the owner's Approve; its card has the
+    // fix's progress instead of Approve, and a new click there tries nothing (src/merge.mjs, src/decisions.mjs).
+    const { listRuns: allRuns, readRun: runNow } = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
+    const { decide, decisionCards } = await import(pathToFileURL(path.join(root, 'src', 'decisions.mjs')).href);
+    const { checkDeliveries } = await import(pathToFileURL(path.join(root, 'src', 'merge.mjs')).href);
+    const kept = runNow('smoke-merge-fail');
+    const fixes = () => allRuns().filter(r => r.fixOf === 'smoke-merge-fail');
+    const [fix] = fixes();
+    expect(kept.mergeFailed?.by === 'owner' && kept.mergeFailed.conflict && fixes().length === 1 && fix.status === 'queued' && fix.ownerApproved?.run === 'smoke-merge-fail'
+      && fix.plan === 7 && fix.origin === 'conflict' && fix.instruction.includes('git merge FETCH_HEAD') && fix.instruction.includes('cm/conflict') && fix.review,
+    `a failed Approve was not kept, or its fix was not queued once with the owner's Approve: ${JSON.stringify(kept.mergeFailed)} ${JSON.stringify(fixes())}`);
+    const cardOf = id => decisionCards({ config: mergeConfig, attention: [{ id: `pr:${id}`, kind: 'pr', level: 'important', run: id }], items: [], questions: [], pushes: [], repos: [] })[0];
+    const held = cardOf('smoke-merge-fail');
+    expect(held?.hold?.kind === 'failed' && !held.approve && held.hold.progress === 'queued' && held.hold.fix?.run === fix?.id && /^You approved at .+; the merge into main failed: a conflict\.$/.test(held.hold.text),
+      `the card of a failed Approve still offers Approve, or doesn't show its fix: ${JSON.stringify(held)}`);
+    const again = await decide({ card: held.id, action: 'approve' }, [held]);
+    expect(again.done === 'waiting_fix' && runNow('smoke-merge-fail').mergeFailed.at === kept.mergeFailed.at && fixes().length === 1, `a new click on a failed Approve tried the merge again: ${JSON.stringify(again)}`);
+    // The fix, done: its card says the content was approved, for the manager to merge after its review.
+    keepRun({ ...runNow(fix.id), status: 'done', ended: new Date().toISOString(), branch: 'cm/fix', delivered: clone });
+    const fixCard = cardOf(fix.id);
+    expect(fixCard?.approvedBefore?.run === 'smoke-merge-fail' && /already approved the content/.test(fixCard.approvedBefore.text) && cardOf('smoke-merge-fail').hold.progress === 'ready',
+      `the fix of an approved run doesn't say so, or the old card doesn't show it ready: ${JSON.stringify(fixCard)}`);
+    // A pull request waiting for the owner that no longer merges once its base moved: found in a bare copy of its own,
+    // marked in conflict, its fix queued once (the manager's own fix counts), the manager told; a clean one is left alone.
+    const repo = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-check-'));
+    try {
+      const work = path.join(repo, 'work');
+      const r = (...a) => execFileSync('git', ['-C', work, '-c', 'user.name=smoke', '-c', 'user.email=smoke@example.com', ...a], { stdio: 'pipe' });
+      mkdirSync(work);
+      r('init', '-q', '-b', 'main');
+      writeFileSync(path.join(work, 'a.txt'), 'one\n');
+      r('add', '-A');
+      r('commit', '-qm', 'one');
+      for (const [branch, file, text] of [['cm/pr', 'a.txt', 'branch\n'], ['cm/named', 'a.txt', 'named\n'], ['cm/clean', 'b.txt', 'new\n'], ['cm/failed', 'a.txt', 'failed\n']]) {
+        r('checkout', '-qb', branch, 'main');
+        writeFileSync(path.join(work, file), text);
+        r('add', '-A');
+        r('commit', '-qm', branch);
+      }
+      r('checkout', '-q', 'main');
+      writeFileSync(path.join(work, 'a.txt'), 'main\n');
+      r('commit', '-qam', 'main moved');
+      const origin = path.join(repo, 'origin.git');
+      execFileSync('git', ['clone', '-q', '--bare', work, origin], { stdio: 'pipe' });
+      const checkConfig = { owner: 'Owner', projects: { cp: { name: 'Checked', repository: origin, main_branch: 'main' } } };
+      const ended = new Date().toISOString();
+      for (const [id, branch, n] of [['smoke-pr-conflict', 'cm/pr', 41], ['smoke-pr-named', 'cm/named', 42], ['smoke-pr-clean', 'cm/clean', 43]]) {
+        keepRun({ id, project: 'cp', title: `Waiting ${n}`, status: 'done', branch, pullRequest: `https://github.com/o/r/pull/${n}`, created: ended, ended, level: 2 });
+      }
+      keepRun({ id: 'smoke-manager-fix', project: 'cp', title: 'PR #42 without conflict', status: 'queued', created: new Date(Date.now() + 1000).toISOString(), instruction: 'Bring cm/named up to date with main (PR #42).' });
+      // An Approve that failed on that conflict was told already (merge_failed), its fix queued: no news again.
+      keepRun({ id: 'smoke-pr-failed', project: 'cp', title: 'Waiting 44', status: 'done', branch: 'cm/failed', pullRequest: 'https://github.com/o/r/pull/44', created: ended, ended, level: 2,
+        mergeFailed: { at: ended, by: 'owner', how: 'pr', base: 'main', conflict: true, why: 'not mergeable' } });
+      keepRun({ id: 'smoke-failed-fix', project: 'cp', title: 'PR #44 without conflict', status: 'queued', created: new Date(Date.now() + 1000).toISOString(), fixOf: 'smoke-pr-failed' });
+      const workspacesDir = path.join(repo, 'workspaces');
+      mkdirSync(workspacesDir);
+      const found = await checkDeliveries({ config: checkConfig, project: 'cp', workspaces: workspacesDir });
+      const byRun = id => found.find(f => f.run === id);
+      const queued = allRuns().filter(x => x.fixOf === 'smoke-pr-conflict');
+      expect(byRun('smoke-pr-conflict')?.clean === false && byRun('smoke-pr-conflict').queued && byRun('smoke-pr-conflict').files.join() === 'a.txt' && queued.length === 1 && queued[0].level === 2
+        && runNow('smoke-pr-conflict').conflict?.files.join() === 'a.txt' && byRun('smoke-pr-named')?.fix === 'smoke-manager-fix' && !byRun('smoke-pr-named').queued
+        && byRun('smoke-pr-clean')?.clean === true && !runNow('smoke-pr-clean').conflict && existsSync(path.join(workspacesDir, '.merge-check', 'cp', 'HEAD'))
+        && byRun('smoke-pr-failed')?.clean === false && byRun('smoke-pr-failed').fix === 'smoke-failed-fix' && !byRun('smoke-pr-failed').queued,
+      `the pull requests that no longer merge were not found, or their fix was queued twice: ${JSON.stringify(found)} ${JSON.stringify(queued)}`);
+      expect((await checkDeliveries({ config: checkConfig, project: 'cp', workspaces: workspacesDir })).length === 0 && allRuns().filter(x => x.fixOf === 'smoke-pr-conflict').length === 1,
+        'a second check with nothing moved checked again, or queued another fix');
+      const toldConflict = await news.flushNews();
+      const conflictEvents = toldConflict?.events.filter(e => e.kind === 'conflict') ?? [];
+      expect(conflictEvents.length === 2 && conflictEvents.some(e => e.text.includes('Chiefmate queued its fix at once')) && conflictEvents.some(e => e.text.includes('smoke-manager-fix'))
+        && !conflictEvents.some(e => e.text.includes('smoke-pr-failed'))
+        && composeMessage('Owner', [toldConflict]).includes('For the conflict events'), `the manager was not told of the pull requests in conflict: ${JSON.stringify(toldConflict)}`);
+      if (toldConflict) removePending(toldConflict.id);
+      const conflictCard = decisionCards({ config: checkConfig, attention: [{ id: 'pr:smoke-pr-conflict', kind: 'pr', level: 'important', run: 'smoke-pr-conflict' }], items: [], questions: [], pushes: [], repos: [] })[0];
+      expect(conflictCard?.hold?.kind === 'conflict' && !conflictCard.approve && conflictCard.hold.progress === 'queued' && /^In conflict with main since /.test(conflictCard.hold.text) && conflictCard.detail.includes('a.txt'),
+        `a pull request in conflict still offers Approve: ${JSON.stringify(conflictCard)}`);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
     const own = await mergeRun('smoke-merge-fail', { by: 'manager' }, mergeConfig).then(() => null, error => error);
     await settle();
     expect(own && !own.message.includes('The manager was told') && !readPending().some(m => m.from === 'chiefmate'), "the manager's own failed merge was told to it as news");
@@ -1279,6 +1471,103 @@ try {
   expect(!managerBusy(), 'the queue did not empty');
 } catch (error) {
   failures.push(`conversation checks: ${error.message}`);
+}
+
+// The manager's answer cut off by the plan's usage limit, in this process, with a stand-in for Claude Code (nothing real
+// starts): the account refused after an action, with Claude Code's warning; what the owner asked stays, with the notice
+// of when it comes back; news and a message sent meanwhile wait, without holding an update; at the renewal the
+// conversation goes on by itself, in the same session, told it was cut off, and the answer comes.
+try {
+  const manager = await import(pathToFileURL(path.join(root, 'src', 'manager.mjs')).href);
+  const store = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
+  const cutDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-cut-'));
+  const calls = path.join(cutDir, 'calls.jsonl');
+  const fake = path.join(cutDir, 'fake-claude.mjs');
+  const resets = Math.floor(Date.now() / 1000) + 3600;
+  writeFileSync(fake, [
+    "import { appendFileSync } from 'node:fs';",
+    'const args = process.argv.slice(2);',
+    "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
+    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt }) + '\\n');`,
+    "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+    "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+    "  if (prompt.includes('What did Claude Code say?')) {",
+    "    const quote = \"It said: You've hit your session limit - resets 11:20am\";",
+    "    say({ type: 'assistant', message: { model: 'm', content: [{ type: 'text', text: quote }] } });",
+    "    return say({ type: 'result', subtype: 'success', is_error: false, result: quote, session_id: id, num_turns: 1 });",
+    '  }',
+    "  if (prompt.includes('Your previous answer was cut off')) {",
+    "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Cut off by the limit before: the queue is empty.' }] } });",
+    "    return say({ type: 'result', subtype: 'success', is_error: false, result: 'Cut off by the limit before: the queue is empty.', session_id: id, num_turns: 1 });",
+    '  }',
+    "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Checking the queue first.' }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'node src/cli.mjs status' } }] } });",
+    "  say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });",
+    `  say({ type: 'rate_limit_event', rate_limit_info: { status: 'rejected', unifiedWindows: { five_hour: { utilization: 1, resetsAt: ${resets}, status: 'rejected' }, seven_day: { utilization: 0.4, resetsAt: ${resets + 86400}, status: 'allowed' } } } });`,
+    "  const warning = \"You've hit your session limit - resets 11:20am\";",
+    "  say({ type: 'assistant', error: 'rate_limit', message: { model: '<synthetic>', content: [{ type: 'text', text: warning }] } });",
+    "  say({ type: 'result', subtype: 'success', is_error: true, result: warning, session_id: id, num_turns: 2 });",
+    '});',
+  ].join('\n'));
+  // The records this changes, put back afterwards.
+  const usageFile = path.join(data, 'usage.json');
+  const conversationFile = path.join(data, 'manager', 'conversation.json');
+  const kept = { claude: process.env.CHIEFMATE_CLAUDE, manager: store.readState().manager, pending: store.readPending(), files: [usageFile, conversationFile].map(f => (existsSync(f) ? readFileSync(f, 'utf8') : null)) };
+  process.env.CHIEFMATE_CLAUDE = fake;
+  store.saveState({ ...store.readState(), manager: {} });
+  store.savePending([]);
+  const called = () => readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  const settled = async () => {
+    for (let i = 0; i < 300 && manager.chat.responding; i++) await delay(100);
+  };
+  try {
+    const asked = manager.sendToManager('How is the queue?');
+    await settled();
+    const cut = store.readState().manager.cut;
+    const said = store.readConversation();
+    const partial = said.find(m => m.who === 'manager' && m.cut);
+    expect(!asked.queued && cut?.items.map(m => m.text).join() === 'How is the queue?' && cut.window === 'five_hour' && cut.until === new Date(resets * 1000).toISOString()
+      && partial?.text === 'Checking the queue first.' && said.at(-1).who === 'system' && said.at(-1).cut?.until === cut.until && !said.some(m => /hit your session limit/.test(m.text)),
+    `an answer cut off by the usage limit was not kept, with what it wrote so far and the notice of when it comes back: ${JSON.stringify({ cut, said: said.slice(-3) })}`);
+    expect(store.readUsage().five_hour?.status === 'rejected' && manager.limitWait()?.until === cut.until, 'the usage reader did not get the refusal, or the wait is not there for the app');
+
+    // While the usage is out, the news and a new message wait in the queue; an update is not held for it.
+    const news = manager.deliverNews([{ kind: 'run_finished', text: 'Run smoke-cut finished', at: new Date().toISOString() }]);
+    const later = manager.sendToManager('And the board?');
+    expect(news.queued && later.queued && !manager.chat.responding && !manager.deliverPending() && !manager.managerBusy() && called().length === 1,
+      `the queue went to the manager while the usage was out, or held an update: ${called().length} call(s)`);
+
+    // The renewal (moved into the past): the conversation goes on by itself, in the same session.
+    const state = store.readState();
+    state.manager.cut.until = new Date(Date.now() - 60_000).toISOString();
+    store.saveState(state);
+    expect(manager.deliverPending(), 'the conversation did not go on after the renewal');
+    await settled();
+    const [first, resumed] = called();
+    const after = store.readConversation();
+    expect(called().length === 2 && resumed.args[resumed.args.indexOf('--resume') + 1] === first.args[first.args.indexOf('--session-id') + 1]
+      && resumed.prompt.includes('Your previous answer was cut off') && resumed.prompt.includes('How is the queue?') && resumed.prompt.includes('And the board?')
+      && resumed.prompt.includes('run_finished: Run smoke-cut finished'),
+    `the conversation went on in another session, without saying the answer was cut off, or without what it answered: ${resumed?.prompt.slice(-1200)}`);
+    expect(after.filter(m => m.text === 'How is the queue?').length === 1 && after.filter(m => m.text === 'And the board?').length === 1
+      && after.at(-1).who === 'manager' && after.at(-1).text.startsWith('Cut off by the limit before') && !store.readState().manager.cut && !store.readPending().length && !manager.limitWait(),
+    `after the renewal, a message showed twice, the answer did not come or the wait stayed: ${JSON.stringify(after.slice(-4))}`);
+
+    // The manager's own answer that quotes the warning, with the usage reader still showing the window out: an answer.
+    manager.sendToManager('What did Claude Code say?');
+    await settled();
+    const quoted = store.readConversation().at(-1);
+    expect(!store.readState().manager.cut && quoted.who === 'manager' && quoted.text.startsWith('It said:') && !quoted.cut,
+      `the manager's own answer quoting Claude Code's warning was taken for a cut: ${JSON.stringify(quoted)}`);
+  } finally {
+    process.env.CHIEFMATE_CLAUDE = kept.claude;
+    store.saveState({ ...store.readState(), manager: kept.manager ?? {} });
+    store.savePending(kept.pending);
+    [usageFile, conversationFile].forEach((f, i) => (kept.files[i] === null ? rmSync(f, { force: true }) : writeFileSync(f, kept.files[i])));
+    rmSync(cutDir, { recursive: true, force: true });
+  }
+} catch (error) {
+  failures.push(`usage limit cut checks: ${error.message}`);
 }
 
 // The planning board follows the runs linked to it (in this process, with the same records; no run starts).
@@ -1620,7 +1909,13 @@ try {
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('## Working on Codex'), "a task chosen for Codex does not tell its step how it runs");
   expect(process.platform !== 'win32' || text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('fails with EPERM'), "a step on Codex is not told that the sandbox refuses Node.js's pipes on Windows");
   expect(!text({ step: run.steps[0], project: { name: 'P', sensitive: true }, finalReview: false }).includes('## Working on'), 'a sensitive project ran a step on Codex');
-  expect(!text({ step: run.review, project: config.projects.p, finalReview: true }).includes('Corrections:'), 'the final review asked for corrections with no step on Codex or Grok');
+  expect(!text({ step: run.review, project: config.projects.p, finalReview: true }).includes('Corrections:'), 'the final review asked for corrections before any crew step ran');
+  // Every crew step goes to its agent's record (src/agents.mjs): the review says what it fixed, member by member.
+  const twoSteps = { ...run, steps: [{ agent: 'generalist', status: 'done', tool: 'claude' }, { agent: 'designer', status: 'done', tool: 'claude' }] };
+  const both = text({ run: twoSteps, step: run.review, project: config.projects.p, finalReview: true, previous: twoSteps.steps });
+  expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work');
+  expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('~~~agent-memory') && !both.includes('~~~agent-memory'),
+    "a crew step does not get its memory, or the final review does");
   Object.assign(run.steps[0], { status: 'done', tool: 'codex', durationMs: 3 * 60000, report: 'Done.' });
   const review = text({ step: run.review, project: config.projects.p, finalReview: true, previous: run.steps });
   expect(review.includes('ran on Codex') && review.includes('"Corrections:"') && !review.includes('## Working on'), 'the final review does not ask what it fixed in the work done on Codex, or left Claude Code');
@@ -2067,6 +2362,31 @@ try {
   } finally {
     rmSync(repo, { recursive: true, force: true });
   }
+  // The crew writes to its lead first (src/manager.mjs, leadFirst): a member's step goes to the lead; the lead's own
+  // step, the final review, a project without a lead and a live session go to the manager. A defect a member reports
+  // waits with the lead, off the manager's list, until the lead passes it on.
+  const { leadFirst } = await import(src('manager.mjs'));
+  const defectsModule = await import(src('defects.mjs'));
+  writeFileSync(path.join(data, 'runs', 'smoke-lead.json'), JSON.stringify({
+    id: 'smoke-lead', kind: 'task', project: 'gamma', title: 'Gamma: smoke', status: 'done', created: new Date().toISOString(), level: 1,
+    steps: [{ agent: 'front', status: 'done' }, { agent: 'lead', role: 'review', status: 'done' }], review: { agent: 'manager', status: 'pending' },
+  }));
+  const toGamma = leadFirst({ run: 'smoke-lead', step: '1' }, leadConfig);
+  expect(toGamma?.project === 'gamma' && toGamma.agent === 'front' && toGamma.name === 'Gamma lead', `a member's message did not go to its lead: ${JSON.stringify(toGamma)}`);
+  expect(!leadFirst({ run: 'smoke-lead', step: '2' }, leadConfig) && !leadFirst({ run: 'smoke-lead', step: '3' }, leadConfig) && !leadFirst({ run: 'smoke-feed', step: '1' }, leadConfig) && !leadFirst({ session: 'smoke-session' }, leadConfig),
+    "the lead's own step, the final review, a project without a lead or a live session went to a lead");
+  const heldDefect = defectsModule.reportDefect('Gamma: the build command is missing from the docs. Expected: the command to build.', { kind: 'step', id: 'smoke-lead', step: 1 }, { holdFor: 'gamma' });
+  expect(heldDefect.held && heldDefect.defect.held?.project === 'gamma' && !defectsModule.defectsLine().includes('build command is missing'), "a defect waiting with the lead was in the manager's list");
+  defectsModule.releaseDefect(heldDefect.defect.id, { note: 'A real defect of Chiefmate', lead: 'Gamma lead', news: false });
+  expect(defectsModule.defectsLine().includes('build command is missing'), "a defect the lead passed on did not reach the manager's list");
+  defectsModule.closeDefect(heldDefect.defect.id, 'smoke', 'owner');
+  // Held by the lead, then reported from outside its crew too: the manager's at once; again from the crew, it stays.
+  const twice = 'Gamma: the deploy log prints no error at all. Expected: the error.';
+  const heldAgain = defectsModule.reportDefect(twice, { kind: 'step', id: 'smoke-lead', step: 1 }, { holdFor: 'gamma' });
+  expect(defectsModule.reportDefect(twice, { kind: 'step', id: 'smoke-lead', step: 1 }, { holdFor: 'gamma' }).repeated && defectsModule.openDefects().find(d => d.id === heldAgain.defect.id)?.held, 'a defect reported again by the same crew left its lead');
+  expect(defectsModule.reportDefect(twice, { kind: 'session', id: 'smoke-session' }).repeated && !defectsModule.openDefects().find(d => d.id === heldAgain.defect.id)?.held && defectsModule.defectsLine().includes('deploy log prints no error'),
+    "a defect waiting with a lead and reported from outside its crew did not reach the manager");
+  defectsModule.closeDefect(heldAgain.defect.id, 'smoke', 'owner');
 
   const mcp = stepMcp(config, config.projects.alpha, alpha.builder);
   expect(mcp.names.join() === 'browser' && mcp.tools.join() === 'mcp__browser', "the project's MCP server was not released");
@@ -2120,10 +2440,14 @@ try {
     const guarded = JSON.parse(claudeArgs({ model: 'm', hooks: crewGuard(guardLog) }).find((a, i, all) => all[i - 1] === '--settings'));
     const hook = guarded.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command ?? '';
     const refuses = command => /"permissionDecision":"deny"/.test(execFileSync(hook, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command } }) }));
-    const publish = ['git -C . push origin main', 'gh api repos/a/b/pulls -f title=T -f head=h', 'cd x && git push', 'bash -c "gh pr create --fill"', 'git -c a=b remote add up u', 'gh gist create notes.md --public', 'gh release create v1', 'tailscale funnel --bg 3000'];
-    // A heredoc's text that only goes into a file is data, not a command.
+    const publish = ['git -C . push origin main', 'gh api repos/a/b/pulls -f title=T -f head=h', 'cd x && git push', 'bash -c "gh pr create --fill"', 'git -c a=b remote add up u', 'gh gist create notes.md --public', 'gh release create v1', 'tailscale funnel --bg 3000',
+      'node src/cli.mjs chat say "ok" && git push origin main'];
+    // A heredoc's text that only goes into a file is data, not a command; so is the quoted text of a command that only
+    // takes it as text: a message naming a push, with 2>&1, a search for a command in backquotes, a message by a heredoc.
     const written = "cat > t.mjs <<'EOF'\ngh pr create\ngit push origin main\nEOF";
-    const wrong = [...publish.filter(c => !refuses(c)), ...['git status', 'gh api repos/a/b/pulls', 'git commit -m "no git push here"', 'gh release list', 'tailscale serve status', written].filter(refuses)];
+    const texts = ['node src/cli.mjs chat say "Done; git push origin main stays with Chiefmate" 2>&1', 'grep -n "\\`gh release create\\`" README.md',
+      "node src/cli.mjs defect report \"$(cat <<'EOF'\nRefused: gh pr create; git push origin main\nEOF\n)\""];
+    const wrong = [...publish.filter(c => !refuses(c)), ...['git status', 'gh api repos/a/b/pulls', 'git commit -m "no git push here"', 'gh release list', 'tailscale serve status', written, ...texts].filter(refuses)];
     const noted = readFileSync(guardLog, 'utf8').trim().split('\n').length;
     expect(hook.includes('guard.mjs') && !hook.includes('--allow') && !wrong.length && noted === publish.length,
       `the guard of the crew and the manager misjudged what publishes: ${JSON.stringify({ hook, wrong, noted })}`);
@@ -3350,6 +3674,11 @@ try {
       'node src/cli.mjs chat say "Refused: git push -u origin x 2>&1; git remote add y z"': '', "node src/cli.mjs chat say 'run `git push origin x`'": '',
       'node src/cli.mjs chat say "$(git push origin x)"': 'git push', 'node src/cli.mjs chat say "`git push origin x`"': 'git push', 'node src/cli.mjs chat say hi && git push origin x': 'git push',
       'node C:/x/src/cli.mjs defect report "Refused: git push origin x; gh pr create.\nExpected: C:\\Users ok"': '',
+      // So is the text of a command made only of commands that take it as text, after cd, with 2>&1, in escaped
+      // backquotes, written by a heredoc or by node -e into notes; a backquote bash runs, a pipe to a shell, still count.
+      'cd x && node src/cli.mjs chat say "Done; \\`git push origin x\\` stays with Chiefmate" 2>&1': '', 'grep -rn "gh pr create\\|git push" src | head': '',
+      "node src/cli.mjs chat say \"$(cat <<'EOF'\ngh pr create; git push origin x\nEOF\n)\"": '', "node -e \"require('fs').appendFileSync('n.md', 'gh pr create; git push origin x')\"": '',
+      'grep -n "gh pr create; git push origin x" notes.md | sh': 'gh pr,git push',
       // A message that bash or PowerShell would read another way (an escaped quote, $'...', a comment, $(...) after a
       // backslash, curly quotes) is looked at whole: what runs after it is found.
       'node src/cli.mjs chat say "x\\" "; git push origin x': 'git push', "node src/cli.mjs chat say $'x\\' '; git push origin x": 'git push',
@@ -4556,11 +4885,21 @@ try {
     git('add', '.');
     git('commit', '-q', '-m', 'the run');
     git('checkout', '-q', 'main');
+    // A branch that changes the file the owner changes: their changes clash with it, not the branch with main.
+    git('checkout', '-q', '-b', 'work/clash');
+    writeFileSync(path.join(clone, 'a.txt'), 'the branch\n');
+    git('commit', '-q', '-am', 'the clash');
+    git('checkout', '-q', 'main');
     writeFileSync(path.join(clone, 'a.txt'), 'the owner\n');
     writeFileSync(path.join(clone, 'scratch.txt'), 'untracked\n');
     saveRun({ id: 'smoke-save', kind: 'task', project: 'save-sample', title: 'Save first', status: 'done', created: at, branch: 'work/save', base: 'main', delivered: clone, steps: [] });
+    saveRun({ id: 'smoke-clash', kind: 'task', project: 'save-sample', title: 'Clash', status: 'done', created: at, branch: 'work/clash', base: 'main', delivered: clone, steps: [] });
     const config = { projects: { 'save-sample': { local_clone: clone, main_branch: 'main', deliver: 'local' } } };
     expect(await mergeRun('smoke-save', { by: 'manager' }, config).then(() => false, e => e.pending === true), 'a clone with changes was merged without saving them');
+    // The owner's changes clashing with the branch are theirs to settle: never a conflict of the branch, with a fix queued.
+    const clash = await mergeRun('smoke-clash', { by: 'manager', savePending: true }, config).then(() => null, e => e);
+    expect(clash?.pending && !clash.conflict && readRun('smoke-clash').mergeFailed?.conflict === false && !listRuns().some(r => r.fixOf === 'smoke-clash'),
+      `the owner's changes clashing with a branch were taken for its conflict: ${clash?.message} ${JSON.stringify(readRun('smoke-clash').mergeFailed)}`);
     const merged = await mergeRun('smoke-save', { by: 'manager', savePending: true }, config);
     const subjects = git('log', '--format=%s', '-3').trim().split('\n');
     expect(merged.saved?.files?.join() === 'a.txt' && readRun('smoke-save').merged?.saved?.commit === merged.saved.commit && /a\.txt/.test(merged.savedNote), `the saved changes are not in the merge's report: ${JSON.stringify(merged.saved)}`);

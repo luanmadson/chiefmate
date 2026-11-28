@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
@@ -14,19 +15,19 @@ import { findAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed } from './claude.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
-import { agentTool, runTools, toolModel } from './tools.mjs';
+import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
 import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, openRepoRequests, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
-import { LEAD, memoryInfo } from './leads.mjs';
+import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
 import { changeEscalation, escalationView } from './escalation.mjs';
 import { addNote, engage, isLocked, lockdownView, recordSignal, release } from './lockdown.mjs';
 import { watchView } from './sentinel.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
-import { agentSender, chat, editPending, interruptManager, managerContext, newConversation, removePending, sendToManager } from './manager.mjs';
-import { closeDefect, reportDefect } from './defects.mjs';
+import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, newConversation, removePending, sendToManager } from './manager.mjs';
+import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait } from './needs.mjs';
@@ -149,12 +150,23 @@ const summary = run => ({
   pullRequest: run.pullRequest, needsYou: (run.requests ?? []).filter(r => r.status === 'open').length, onHold: !!run.onHold,
   // The run's speech bubble lines (src/speech.mjs), while it has not ended: a paused or waiting run shows its last ones.
   speech: runEnded(run) ? null : speechView(run),
-  steps: stepsOf(run).map(s => ({ agent: s.agent, status: s.status, review: s === run.review, role: s.role ?? null, task: s.task ?? null, tool: s.tool ?? null })),
+  steps: stepsOf(run).map(s => ({
+    agent: s.agent, status: s.status, review: s === run.review, role: s.role ?? null, task: s.task ?? null, tool: s.tool ?? null,
+    // A team lead's final review (delegated review) and its round, or a fix it sent back to the crew (src/leads.mjs).
+    ...(s.final ? { final: true, round: s.round ?? 1 } : {}), ...(s.fix ? { fix: s.fix } : {}), ...(s.delegated ? { delegated: true } : {}),
+  })),
   // Codex or Grok, when the run's crew steps ran (or were chosen to run) on them: the cards, the queue and the log show it.
   tools: runTools(run),
-  // A request to a project's team lead, and what the lead decided: its plan and its opinion (src/leads.mjs).
+  // A request to a project's team lead, and what the lead decided: its plan, its opinion and, in a delegated review,
+  // each round's decision and why the manager reviewed it after all (src/leads.mjs).
   request: run.kind === 'ask' ? run.instruction : null,
-  lead: run.lead ? { plan: run.lead.plan ?? null, opinion: run.lead.opinion ? clip(run.lead.opinion, 700) : null } : null,
+  lead: run.lead ? {
+    plan: run.lead.plan ?? null, opinion: run.lead.opinion ? clip(run.lead.opinion, 700) : null,
+    reviews: (run.lead.reviews ?? []).map(r => ({ round: r.round, decision: r.decision, note: r.note, fixes: (r.fixes ?? []).map(x => ({ agent: x.agent, part: clip(x.part, 200) })) })),
+    escalated: run.lead.escalated ? { why: run.lead.escalated.why, note: clip(run.lead.escalated.note, 200) } : null,
+  } : null,
+  // Who reviewed it: the manager, or the team lead in a delegated review (src/leads.mjs).
+  reviewedBy: reviewedBy(run),
 });
 
 /**
@@ -166,19 +178,31 @@ function teams(config, agents, general, runs, going, queue, conversation) {
     const mine = r => r.project === id;
     // The project's team lead, shown above its crew: its presence counts on this project's runs only.
     const leader = projectLead(config, id, agents);
+    // With it, whether it does the final review of level 1 runs and what its crew wrote to it (the latest, open first).
+    const inbox = leader ? readInbox(id) : [];
     const lead = leader
-      ? { ...crew({ [LEAD]: leader }, config, runs.filter(mine), going.filter(mine), queue.filter(mine), [])[0], base: leader.base, extra: !!p.lead?.extra_instructions, memory: memoryInfo(id) }
+      ? {
+        ...crew({ [LEAD]: leader }, config, runs.filter(mine), going.filter(mine), queue.filter(mine), [])[0], base: leader.base, extra: !!p.lead?.extra_instructions, memory: memoryInfo(id),
+        delegated: leadReviews(config, id),
+        inbox: [...inbox.filter(x => x.status === 'open'), ...inbox.filter(x => x.status !== 'open').slice(-5).reverse()].slice(0, 12)
+          .map(x => ({ id: x.id, kind: x.kind, text: clip(x.text, 300), at: x.at, status: x.status, agent: x.agent, run: x.run, answer: x.answer ? clip(x.answer, 300) : null, forward: x.forward ? clip(x.forward, 200) : null })),
+        open: inbox.filter(x => x.status === 'open').length,
+      }
       : null;
     // The project's own effort (projects.<id>.effort) over the general crew's.
     const own = projectEfforts(config, id);
     const effortOf = a => (EFFORTS.includes(own[a.id]) ? { ...a, effort: own[a.id], effortFrom: 'project' } : a);
     if (lead) lead.effortFrom = effortSource(config, id, leader);
-    if (!p.crew) return { project: id, name: p.name ?? id, own: false, lead, members: general.filter(a => a.id !== 'manager').map(effortOf) };
+    // Its members who take work (an inactive one takes none); "key" names the agent behind each (src/agents.mjs).
     const team = Object.fromEntries(Object.entries(projectCrew(config, id, agents)).filter(([key]) => key !== 'manager' && key !== LEAD));
-    const members = crew(team, config, runs.filter(mine), going.filter(mine), queue.filter(mine), []).map(m => ({
-      ...m, base: team[m.id].base, extra: !!p.crew?.[m.id]?.extra_instructions, mcp: team[m.id].mcp ?? [], effortFrom: effortSource(config, id, team[m.id]),
-    }));
-    return { project: id, name: p.name ?? id, own: true, lead, members };
+    const facts = (m, key, extra) => ({ ...m, key, base: team[m.id].base, extra, mcp: team[m.id].mcp ?? [], effortFrom: effortSource(config, id, team[m.id]) });
+    // The agents of the settings keep their id in every project: their presence counts on every run.
+    const explicit = Object.fromEntries(Object.entries(team).filter(([, m]) => m.explicit));
+    const theirs = crew(explicit, config, runs, going, queue, []).map(m => facts(m, m.id, !!config.agents?.[m.id]?.instructions));
+    if (!p.crew) return { project: id, name: p.name ?? id, own: false, lead, members: [...general.filter(a => a.id !== 'manager' && team[a.id] && !team[a.id].explicit).map(effortOf).map(a => ({ ...a, key: a.id })), ...theirs] };
+    const others = Object.fromEntries(Object.entries(team).filter(([, m]) => !m.explicit));
+    const members = crew(others, config, runs.filter(mine), going.filter(mine), queue.filter(mine), []).map(m => facts(m, `${m.id}@${id}`, !!p.crew?.[m.id]?.extra_instructions));
+    return { project: id, name: p.name ?? id, own: true, lead, members: [...members, ...theirs] };
   });
 }
 
@@ -337,6 +361,8 @@ function crew(agents, config, runs, going, queue, conversation) {
       effort: agent.effort ?? null, effortFrom: effortSource(config, agent.project ?? null, agent), maxMinutes: agent.max_minutes ?? null,
       ...(agent.id === 'manager' ? { chatEffort: agent.chat_effort ?? agent.effort ?? null } : {}),
       color: agent.color ?? null, face: agent.face ?? null, status, run, last, week, waitingFor,
+      // Its rank and whether it was deactivated (src/agents.mjs): an inactive agent takes no new work.
+      rank: agent.rank ?? null, inactive: agent.status === 'inactive',
       // The runs this member is at work on now: a click on it opens its panel.
       runs: working.map(r => r.id),
     };
@@ -423,6 +449,18 @@ function buildState() {
     crew: (general = crew(agents, config, runs, going.map(x => x.run), queue, conversation)),
     effortHistory: effortHistory().slice(-12).reverse(),
     teams: teams(config, agents, general, runs, going.map(x => x.run), queue, conversation),
+    // The agents as entities (src/agents.mjs): each one's facts, record, rank, the manager's proposal and memory. A
+    // failure here leaves the Crew section with its plain rows (null), never the whole app without its state.
+    agents: (() => {
+      try {
+        return agentsView({ config, runs, agents, questions });
+      } catch (error) {
+        console.error('Agents:', error.message);
+        return null;
+      }
+    })(),
+    // The most rounds of fixes a team lead's final review sends back (src/leads.mjs), for the app's words.
+    leadRounds: MAX_ROUNDS,
     needs,
     // The calls' settings (src/needs.mjs): the longest a step waits for the owner, the waits offered, the on-call.
     calls: callsView(config),
@@ -439,7 +477,8 @@ function buildState() {
     queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
-    usage: { limits: config.limits ?? {}, account: usage },
+    // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
+    usage: { limits: config.limits ?? {}, account: usage, tools: toolsUsage(runs) },
     accounts,
     computer: machine,
     // The crew's browsers open (src/browsers.mjs): project, task, since when and whether the task still goes on.
@@ -460,7 +499,7 @@ function buildState() {
     // What needs the owner, in three levels (src/attention.mjs): the band at the top, the sections, the title and the icon.
     attention: { items: attention, ...attentionSummary(attention), archived: attentionArchive().length },
     // The owner's decisions as cards (src/decisions.mjs): pull requests and branches to merge, proposals, the manager's questions.
-    decisions: decisionCards({ config, attention, items, questions, pushes, repos }),
+    decisions: decisionCards({ config, attention, items, questions, pushes, repos, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
     // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.
@@ -470,6 +509,8 @@ function buildState() {
     manager: {
       messages: conversation.slice(-80), responding: chat.responding, interrupting: chat.interrupting, since: chat.since, partial: chat.partial,
       actions: chat.actions.slice(-12), lastAction: chat.actions.at(-1) ?? null, pending: readPending(), context: managerContext(),
+      // An answer cut off by the plan's usage limit, while it waits for the renewal: { at, until, window, items }, else null.
+      cut: limitWait(),
     },
     // The emergency lockdown (src/lockdown.mjs): whether it is on, why, its evidence and the security warnings of the day.
     lockdown: security,
@@ -637,6 +678,7 @@ const KEYLESS = {
   '/api/quarantine': b => b.action !== 'release' || b.by === 'manager',
   '/api/defect': true,
   '/api/defect/close': b => b.by === 'manager',
+  '/api/inbox': b => b.by === 'manager',
   '/api/manager': b => !!b.from && typeof b.from === 'object', // an agent's message, marked as the agent's
   '/api/request': true,
   '/api/ask-owner': true,
@@ -664,6 +706,8 @@ const KEYLESS = {
   '/api/gap': b => b.by === 'manager',
   // What a restart of the computer would stop, and the manager's restart (src/power.mjs); never the owner's own.
   '/api/power': b => b.action === 'preview' || (b.action === 'reboot' && b.by === 'manager'),
+  // The agents (src/agents.mjs): the manager adjusts them and proposes a rank; hiring, the status and the rank are the owner's.
+  '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
   '/api/lockdown': b => b.action === 'engage' && ['manager', 'step'].includes(b.by),
@@ -748,6 +792,10 @@ export function startServer() {
         if (url.pathname === '/api/lockdown') return reply(res, 200, { lockdown: lockdownView(), language: loadConfig().language || 'en' });
         // The notices that no longer need the owner, most recent first (the app's "Archived").
         if (url.pathname === '/api/attention/archived') return reply(res, 200, { items: attentionArchive() });
+        // An agent's memory in one of its projects, for its card in the Crew section (src/agents.mjs).
+        if (url.pathname === '/api/agents/memory') return reply(res, 200, agentMemoryText(loadConfig(), url.searchParams.get('key'), url.searchParams.get('project')));
+        // An agent's own settings, for the app's "Adjust".
+        if (url.pathname === '/api/agents/settings') return reply(res, 200, agentSettings(loadConfig(), url.searchParams.get('key')));
         if (url.pathname === '/api/computer') {
           await processes(5000);
           return reply(res, 200, computer());
@@ -1015,6 +1063,20 @@ export function startServer() {
           const change = setEffort({ member: body.member, level: body.level, project: body.project || null, chat: !!body.chat, by: 'owner' });
           return reply(res, 200, change);
         }
+        case '/api/agents': {
+          // The agents (src/agents.mjs): hiring, adjusting, deactivating and activating one, and the manager's proposal of
+          // a rank, which becomes the owner's question card (its first option applies it).
+          const config = loadConfig();
+          const by = body.by === 'manager' ? 'manager' : 'owner';
+          if (body.action === 'propose') {
+            const a = findAgent(config, body.key, body.project || null);
+            if (!a) throw new Error(t('Unknown agent: {id}', { id: body.key ?? '' }));
+            const stats = agentPerformance(agentRecords({ config }).filter(r => r.who === a.key)).recent;
+            const q = addQuestion(rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
+            return reply(res, 200, { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to });
+          }
+          return reply(res, 200, changeAgent({ action: body.action, key: body.key, project: body.project || null, fields: body.fields ?? {}, by }));
+        }
         case '/api/level': {
           // The manager's approval level for a run (cli.mjs level), shown on the owner's decision card.
           const run = setRunLevel(body.run, body.level);
@@ -1035,15 +1097,37 @@ export function startServer() {
           // Closes a run's pull request replaced by a newer run's (src/merge.mjs): "preview" only shows it.
           if (body.preview) return reply(res, 200, previewClose(body.run, body.replacedBy));
           return reply(res, 200, await closeReplaced(body.run, body.replacedBy, { by: body.by === 'manager' ? 'manager' : 'owner' }));
-        case '/api/manager':
+        case '/api/manager': {
           // Accepted at any time: while the manager answers, the message waits in the queue. "from": an agent's
-          // (a live session or a step, from the command line), marked as the agent's, never as the owner's.
-          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender: body.from ? agentSender(body.from) : null }) });
-        case '/api/defect':
-          // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager.
-          return reply(res, 200, reportDefect(body.text, agentSender(body.from ?? {})));
+          // (a live session or a step, from the command line), marked as the agent's, never as the owner's. A member
+          // of a project's crew with a team lead writes to its lead first (src/leads.mjs), who answers or passes it on.
+          const sender = body.from ? agentSender(body.from) : null;
+          const lead = sender ? leadFirst(body.from) : null;
+          if (lead) {
+            const item = toLead(lead.project, { kind: 'message', text: body.message, sender, run: lead.run, step: lead.step, agent: lead.agent });
+            return reply(res, 202, { ok: true, id: item.id, lead: lead.name, project: lead.project });
+          }
+          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender }) });
+        }
+        case '/api/defect': {
+          // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager;
+          // from a member of a project's crew with a team lead, the lead sees it first (src/leads.mjs).
+          const sender = agentSender(body.from ?? {});
+          const lead = leadFirst(body.from ?? {});
+          const r = reportDefect(body.text, sender, { holdFor: lead?.project ?? null });
+          if (lead && r.held) toLead(lead.project, { kind: 'defect', text: r.defect.text, sender, run: lead.run, step: lead.step, agent: lead.agent, defect: r.defect.id });
+          return reply(res, 200, { ...r, ...(lead && r.held ? { lead: lead.name, project: lead.project } : {}) });
+        }
         case '/api/defect/close':
           return reply(res, 200, { defect: closeDefect(body.id, body.note, body.by === 'manager' ? 'manager' : 'owner') });
+        case '/api/inbox': {
+          // The manager (or the owner) takes an item of a team lead's inbox itself (src/leads.mjs), when it can't wait
+          // for the lead's next step: it leaves the lead, and a defect becomes the manager's own.
+          if (!loadConfig().projects?.[body.project]) return reply(res, 404, { error: t('Unknown project: {id}', { id: String(body.project ?? '') }) });
+          const item = takeFromLead(body.project, body.id, body.by === 'manager' ? 'manager' : 'owner');
+          if (item.kind === 'defect' && item.defect != null) releaseDefect(item.defect, { news: false });
+          return reply(res, 200, { item });
+        }
         case '/api/manager/edit':
         case '/api/manager/remove': {
           const id = String(body.id ?? '');

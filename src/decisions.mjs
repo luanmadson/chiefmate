@@ -19,12 +19,13 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
+import { settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attention.mjs';
 import { ownerAnswered } from './charge.mjs';
 import { loadConfig } from './config.mjs';
 import { GRANT_MINUTES, logPush, mainPushTarget, mainPushTargets, plainPush, pushesFile, pushFacts, readPushes, repoOf, samePath } from './guard.mjs';
-import { formatDateTime, t } from './i18n.mjs';
-import { discardRun, mergeRun, prNumber, verdict } from './merge.mjs';
+import { formatDateTime, locale, t } from './i18n.mjs';
+import { discardRun, fixFor, fixState, mergeRun, prNumber, verdictOf } from './merge.mjs';
 import { refuseWhileLocked } from './lockdown.mjs';
 import { reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
@@ -32,7 +33,7 @@ import { newsPending, reportEvent, withdrawNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { decideItem, itemUndoBlock, undoItemDecision } from './planning.mjs';
 import { sayToSession } from './sessions.mjs';
-import { readDecisionLog, readRun, readState, recordDecision, saveDecisionLog, UNDO_GRACE_MS } from './store.mjs';
+import { listRuns, readDecisionLog, readRun, readState, recordDecision, saveDecisionLog, UNDO_GRACE_MS } from './store.mjs';
 import { localDeliveryClone } from './workspace.mjs';
 import { clip, DATA, ensureDir, now, parseLevel, readJson, ROOT, writeJson } from './util.mjs';
 
@@ -53,7 +54,7 @@ export const mergedByOwner = (config, project) => config?.projects?.[project]?.m
  * recommend (one of the options), project, level (the approval level, 1 to 3) }. It waits as a card until answered or
  * discarded.
  */
-export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null } = {}, config = loadConfig()) {
+export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null } = {}, config = loadConfig()) {
   const text = clip(question, 300);
   if (!text) throw new Error('The question is missing.');
   const list = (Array.isArray(options) ? options : String(options ?? '').split('|')).map(o => clip(o, 60)).filter(Boolean);
@@ -73,6 +74,8 @@ export function addQuestion({ question, context, options, recommend, project, le
     ...(request != null ? { request: Number(request) } : {}),
     // A restart of the computer the manager asked for (askReboot): its first option starts it.
     ...(reboot ? { reboot } : {}),
+    // The manager's proposal of an agent's rank (rankProposal in src/agents.mjs): its first option applies it.
+    ...(rank ? { rank } : {}),
   };
   saveQuestions([...questions, q]);
   return q;
@@ -409,12 +412,15 @@ export function reposLine() {
 // ---------- The cards ----------
 
 const projectName = (config, id) => config.projects?.[id]?.name ?? id ?? '';
+// The name of a project's team lead ("lead" in its settings; projectLead in src/config.mjs gives the same default).
+const projectLeadName = (config, id) => (typeof config.projects?.[id]?.lead === 'object' && config.projects[id].lead?.name) || 'Team lead';
 const firstLine = text => String(text ?? '').split('\n').map(l => l.trim()).find(Boolean) ?? '';
 const plainVerdict = text => String(text ?? '').replace(/[*_`>#]/g, '').replace(/\s+/g, ' ').trim();
 const verdicts = new Map(); // run id -> the final review's verdict, read once (the file doesn't change after the run)
 
 /**
- * The recommendation in the manager's verdict, which also says what it fixed and the risks: { short, text }. "short"
+ * The recommendation in the final review's verdict (the manager's, or the team lead's in a delegated review), which
+ * also says what it fixed or checked and the risks: { short, text }. "short"
  * is the verdict alone ("Approve with caveats"), "text" the recommendation's own words. Looked for after a
  * "Recommendation:" label (in English or Portuguese), else in the verdict's last paragraph.
  */
@@ -436,8 +442,9 @@ export function verdictRecommendation(review) {
   return { short: short || clip(text.split(/[.:;,(]/)[0], 60), text: clip(text, 240) };
 }
 
+/** The final review's verdict and who wrote it ({ text, by: 'manager' or 'lead' }), or null. */
 function runVerdict(run) {
-  if (!verdicts.has(run.id)) verdicts.set(run.id, verdict(run));
+  if (!verdicts.has(run.id)) verdicts.set(run.id, verdictOf(run));
   return verdicts.get(run.id);
 }
 
@@ -446,6 +453,43 @@ function noticeRun(notice, items) {
   if (notice.run) return readRun(notice.run);
   const item = items.find(i => notice.id.startsWith(`plan:${i.id}:`));
   return item?.run ? readRun(item.run) : null;
+}
+
+/** A time on a card: the hour today ("22:47"), else the date and hour. */
+function cardTime(iso) {
+  const d = new Date(iso);
+  return d.toDateString() === new Date().toDateString() ? new Intl.DateTimeFormat(locale(), { timeStyle: 'short' }).format(d) : formatDateTime(iso);
+}
+
+/**
+ * Why a merge card has no Approve now (src/merge.mjs): a merge that failed ("mergeFailed", until the work is merged or a
+ * check finds it merges cleanly again), or a conflict found before any click ("conflict"). { kind: failed | conflict,
+ * text, files, retry (a failure that was not a conflict: tried again only with "retry", once its cause is fixed),
+ * progress (the fix's: queued, running, ready, merged, or "manager" when there is none), fix }, or null.
+ */
+function mergeHold(run, runs) {
+  const failed = run.mergeFailed;
+  const cleanSince = at => run.mergeCheck?.clean && String(run.mergeCheck.at) > String(at);
+  const kind = failed && !(failed.conflict && cleanSince(failed.at)) ? 'failed' : run.conflict ? 'conflict' : null;
+  if (!kind) return null;
+  let text;
+  if (kind === 'conflict') {
+    text = t('In conflict with {base} since {time}: it no longer merges cleanly, so approving it would fail.', { base: run.conflict.base ?? 'main', time: cardTime(run.conflict.at) });
+  } else {
+    const pr = failed.how !== 'local';
+    const values = { base: failed.base ?? 'main', why: clip(failed.why, 160) };
+    const problem = failed.conflict
+      ? pr ? t('GitHub refused it: a conflict with {base}', values) : t('the merge into {base} failed: a conflict', values)
+      : pr ? t('GitHub refused it: {why}', values) : t('the merge failed: {why}', values);
+    text = failed.by === 'manager' ? t('The manager tried to merge it at {time}; {problem}.', { time: cardTime(failed.at), problem })
+      : t('You approved at {time}; {problem}.', { time: cardTime(failed.at), problem });
+  }
+  const conflict = kind === 'conflict' || failed.conflict;
+  const fix = conflict ? fixFor(run, runs()) : null;
+  return {
+    kind, text, files: run.conflict?.files ?? [], retry: kind === 'failed' && !failed.conflict,
+    progress: conflict ? fixState(fix) : 'manager', fix: fix ? { run: fix.id, title: fix.title, url: fix.pullRequest ?? null } : null,
+  };
 }
 
 /** "PR #34 of Chiefmate", "Branch x of Riffdex": a run's delivery, as its card and the record name it. */
@@ -464,31 +508,42 @@ export function recordMerge(id, { by = 'owner', via = 'app' } = {}, config = loa
   return recordDecision({ kind: 'merge', ref: run.id, label: deliveryLabel(run, config), title: run.title ?? run.id, from: 'pending', to: 'merged', by, via });
 }
 
-function mergeCard(notice, run, item, config) {
+function mergeCard(notice, run, item, config, runs = listRuns) {
   const project = run.project;
   const label = deliveryLabel(run, config);
   const byOwner = mergedByOwner(config, project);
   // A branch left in the crew's working copy (no local_clone) is merged by hand, not from here (src/merge.mjs).
   const inClone = !!run.pullRequest || !!localDeliveryClone(run, config);
   const failed = (run.checks ?? []).filter(c => !c.ok).length;
-  const review = runVerdict(run);
+  const found = runVerdict(run);
+  const review = found?.text ?? null;
+  // A level 1 run its team lead reviewed (delegated review, src/leads.mjs): the verdict is the lead's.
+  const byLead = found?.by === 'lead' || !!run.review?.delegated;
   const needs = run.outcome?.needs && !/^(no|não|nao|none|nenhum)\b/i.test(run.outcome.needs) ? run.outcome.needs : '';
   const risk = [
     failed ? t('{count} check(s) failed: look at them before approving.', { count: failed }) : (run.checks ?? []).length ? t('The checks passed.') : '',
-    review ? '' : t('No final review by the manager.'),
+    review ? '' : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.'),
+    byLead ? t('Reviewed by the team lead {lead} (delegated review, level 1), not by the manager.', { lead: t(projectLeadName(config, project)) }) : '',
     needs,
   ].filter(Boolean).join(' ');
   const how = run.pullRequest ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
   const advice = review ? verdictRecommendation(review) : null;
+  const hold = byOwner ? mergeHold(run, runs) : null;
   return {
     id: notice.id, kind: 'merge', level: notice.level, seen: !!notice.seen, at: notice.at, project, label,
     title: run.title, what: clip(run.summary || run.title, 300),
     change: !byOwner ? '' : inClone ? [how, run.outcome?.change].filter(Boolean).join(' ') : t("The branch is in the crew's working copy, not in a clone of yours (local_clone): merge it by hand."),
     risk: risk || t('No risk noted.'),
     recommend: advice?.text ?? '', recommendShort: advice?.short ?? '',
-    detail: [review ? `${t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : ''].filter(Boolean).join('\n\n'),
-    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone, thirdParty: !byOwner,
-    approval: run.level ?? item?.level ?? null,
+    detail: [
+      hold?.files.length ? listed(t('Files in conflict'), hold.files.slice(0, 10), hold.files.length, true) : '',
+      review ? `${byLead ? t("Team lead's verdict") : t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
+    ].filter(Boolean).join('\n\n'),
+    reviewedBy: byLead ? 'lead' : review ? 'manager' : null,
+    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone && !hold, thirdParty: !byOwner,
+    approval: run.level ?? item?.level ?? null, hold,
+    // The fix of a conflict whose work the owner approved already: the manager merges it after its review.
+    approvedBefore: run.ownerApproved ? { at: run.ownerApproved.at, run: run.ownerApproved.run, text: t('You already approved the content; the manager merges it after the review.') } : null,
   };
 }
 
@@ -507,10 +562,13 @@ function decisionCard(notice, item, config) {
 }
 
 function questionCard(notice, q, config) {
+  // A proposal of an agent's rank (src/agents.mjs) says so, and what its first option changes.
+  const rank = q.rank ? t("The manager's proposal: {name}'s rank (Crew section)", { name: q.rank.name ?? q.rank.agent }) : '';
   return {
     id: notice.id, kind: 'question', level: notice.level, seen: !!notice.seen, at: q.at, project: q.project,
-    label: q.project ? t('Question from the manager about {project}', { project: projectName(config, q.project) }) : t('Question from the manager'),
-    title: q.question, what: q.context, change: '', risk: '', recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', detail: '',
+    label: rank || (q.project ? t('Question from the manager about {project}', { project: projectName(config, q.project) }) : t('Question from the manager')),
+    title: q.question, what: q.context, change: q.rank ? t('"{option}" changes the rank in the settings at once; any other answer keeps it.', { option: q.options[0] }) : '', risk: '',
+    recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', detail: '',
     question: q.id, options: q.options, approve: false, approval: q.level ?? null,
     // A restart's question: its yes takes a strong confirmation in the app, as shutting down does.
     restartYes: q.reboot?.yes ?? null,
@@ -579,8 +637,11 @@ function repoCard(notice, r) {
  * The cards, in the notices' order (not seen first, then by level and time): { id (the notice's), kind (merge,
  * decision, question, push, repo), level, approval, seen, label, title, what, change, risk, recommend, detail, approve, ... }.
  */
-export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), repos = openRepoRequests() } = {}) {
+export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), repos = openRepoRequests(), runs = null } = {}) {
   const cards = [];
+  // Every run, read only when a card needs to find the fix of its conflict.
+  let all = runs;
+  const allRuns = () => (all ??= listRuns());
   for (const n of attention) {
     try {
       if (n.kind === 'repo') {
@@ -598,7 +659,7 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
       } else if (n.id.startsWith('pr:') || n.id.startsWith('plan:')) {
         const run = noticeRun(n, items);
         const item = items.find(i => n.id.startsWith(`plan:${i.id}:`)) ?? items.find(i => run && i.run === run.id) ?? null;
-        if (run?.status === 'done' && !run.merged && !run.discarded && (run.pullRequest || run.delivered)) cards.push(mergeCard(n, run, item, config));
+        if (run?.status === 'done' && !run.merged && !run.discarded && (run.pullRequest || run.delivered)) cards.push(mergeCard(n, run, item, config, allRuns));
       }
     } catch (error) {
       console.error(`Decisions: card ${n.id}:`, error.message);
@@ -643,8 +704,11 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
     return { card: c.id, done: 'later', logged: log({ kind: 'seen', to: 'later', undo: { seen: c.id } }, news) };
   }
   if (c.kind === 'merge') {
-    if (action === 'approve') {
-      if (!c.approve) throw new Error(t('Someone else reviews and merges the work of this project.'));
+    if (action === 'approve' || (action === 'retry' && c.hold?.retry)) {
+      if (!c.approve && !c.hold) throw new Error(t('Someone else reviews and merges the work of this project.'));
+      // An Approve that failed is never tried again by a new click: the card shows how its fix goes. Only "retry" tries
+      // again a failure that was not a conflict, once its cause is fixed.
+      if (c.hold?.kind === 'failed' && action !== 'retry') return { card: c.id, done: 'waiting_fix', progress: c.hold.progress };
       const merge = await mergeRun(c.run, { by: 'owner' });
       const done = merge.discarded ? 'branch_deleted' : merge.merged.by === 'outside' ? 'already_merged' : 'merged';
       if (done === 'merged') recordMerge(c.run, { via });
@@ -727,9 +791,20 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
     const request = !followed ? '' : followed.error
       ? ` Request #${q.request} could not follow it (${followed.error}).`
       : ` Chiefmate applied it to request #${q.request}: ${followed.status}${followed.run ? `, run ${followed.run} queued` : ''}; don't answer that request again.`;
-    const news = tell(questionNews(q) + request, ref);
-    // A request of an agent in charge already followed the answer (a run queued, perhaps): that one can't be undone.
-    const logged = log({ to: q.status, answer: [q.answer, q.note].filter(Boolean).join(' — ') || null, undo: followed ? null : { question: q.id } }, news);
+    // So does a proposal of an agent's rank: the first option applies it.
+    let ranked = '';
+    if (q.rank) {
+      try {
+        const r = settleRank(q);
+        ranked = r.applied ? ` Chiefmate applied it: ${r.name} [${r.agent}] is now ${r.to}.` : ` ${r.name} [${r.agent}] stays ${r.from}.`;
+      } catch (error) {
+        ranked = ` The rank could not change (${error.message}).`;
+      }
+    }
+    const news = tell(questionNews(q) + request + ranked, ref);
+    // A request of an agent in charge already followed the answer (a run queued, perhaps), and a rank proposal is
+    // settled at once (its rank changed, or kept on the agent's record): those can't be undone.
+    const logged = log({ to: q.status, answer: [q.answer, q.note].filter(Boolean).join(' — ') || null, undo: followed || q.rank ? null : { question: q.id } }, news);
     return { card: c.id, done: q.status === 'answered' ? 'answered' : 'discarded', answer: q.answer, note: q.note ?? null, run: followed?.run ?? null, logged };
   }
   throw new Error(t('This decision does not take that action.'));

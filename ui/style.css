@@ -22,6 +22,9 @@
   --urgent-bg: rgba(255, 92, 82, 0.13);
   --important: #e8bd5f;
   --important-bg: rgba(232, 189, 95, 0.1);
+  /* The kinds of message in the conversation (ui/tones.js) with no color above: needs you, a summary. Over 7:1 on the panel. */
+  --needs: #f0883e;
+  --report: #b392f0;
   --mono: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
   --face-tile: #12161c;
   --face-fill: #0e1116;
@@ -372,7 +375,7 @@ textarea { resize: vertical; min-height: 64px; }
 .chat { flex: 1; overflow-y: auto; min-height: 0; }
 .msg { padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .msg.you { background: var(--raised); }
-.msg.system { padding: 8px 18px; color: var(--faint); font-size: 12px; text-align: center; }
+.msg.system { padding: 8px 18px; color: var(--muted); font-size: 12px; text-align: center; }
 .msg-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
 .msg-author { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .msg.manager .msg-author { color: var(--accent); }
@@ -384,13 +387,24 @@ textarea { resize: vertical; min-height: 64px; }
 .msg.error .msg-body { color: var(--error); }
 .msg.typing .live-last { margin-top: 10px; }
 .msg-head .tag { margin: 0; }
-/* The manager's notices (news it gives on its own): a brass rule on the left and a faint brass wash. */
-.msg.news { border-left: 2px solid var(--accent); background: rgba(201, 164, 93, 0.05); }
-.tag.news { color: var(--strong); background: rgba(201, 164, 93, 0.16); border-color: var(--accent); }
+/* A message's kind (ui/tones.js): a rule on the left and a faint wash in its color, and a badge with an icon and a word,
+   so it reads without color too. The manager's notices always have one, from their events; "notice" stays a plain tag. */
+[data-tone="done"] { --tone: var(--ok); }
+[data-tone="info"] { --tone: var(--info); }
+[data-tone="needs"] { --tone: var(--needs); }
+[data-tone="failure"], [data-tone="alarm"] { --tone: var(--urgent); }
+[data-tone="report"] { --tone: var(--report); }
+[data-tone="system"] { --tone: var(--muted); }
+.msg[data-tone]:not(.system) { border-left: 2px solid var(--tone); background: color-mix(in srgb, var(--tone) 5%, transparent); }
+.tone-badge { display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; font: 10.5px/1.7 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; color: var(--tone); border: 1px solid var(--tone); background: color-mix(in srgb, var(--tone) 12%, transparent); }
+.tone-icon { width: 12px; height: 12px; flex: none; }
+.msg.system .tone-badge { margin-right: 8px; vertical-align: 1px; }
+.tag.news { color: var(--muted); border-color: var(--line-strong); }
 .msg-events { font: 11px var(--mono); color: var(--muted); }
-.queued-msg.news { border-left-color: var(--accent); }
+.queued-msg.news[data-tone] { border-left-color: var(--tone); }
 .news-event { font: 11.5px var(--mono); }
 .news-event time { color: var(--faint); }
+.news-event .tone-icon { margin: 0 5px 0 2px; vertical-align: -1px; color: var(--tone); }
 /* Decisions (src/decisions.mjs), in their own tab: compact cards colored by level (what, where, the recommendation's
    verdict and the buttons); what changes, the risk and the rest folded under Details */
 .decisions { max-width: 980px; border: 1px solid var(--line); border-bottom: 0; background: var(--bg); }
@@ -425,6 +439,21 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .decision-buttons .button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; font-size: 13px; }
 .decision-buttons .short { display: none; }
+/* A merge card with no Approve now (a failed Approve, a conflict): the alert color, a square "!" mark, what happened and,
+   in the place of the button, where the fix stands (its state's color in the small square). */
+.decision[data-hold] { --attn: var(--error); --attn-bg: rgba(224, 112, 106, 0.08); }
+.decision[data-hold][data-seen] { --attn-bg: transparent; }
+.decision-hold-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 17px; height: 17px; background: var(--error); color: var(--on-accent); font: 700 11px/1 var(--mono); }
+.decision-hold { margin: 4px 0 0; font-size: 13px; color: var(--error); }
+.decision-approved { margin: 4px 0 0; font-size: 13px; color: var(--ok); }
+.decision-approval[data-approval="approved"] { border-color: var(--ok); color: var(--ok); font-weight: 400; }
+.decision-progress { --state: var(--muted); display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border: 1px solid var(--line-strong); background: var(--panel); color: var(--strong); font-size: 13px; }
+.decision-progress::before { content: ""; flex: none; width: 8px; height: 8px; background: var(--state); }
+.decision-progress[data-state="running"] { --state: var(--info); }
+.decision-progress[data-state="ready"] { --state: var(--accent); }
+.decision-progress[data-state="merged"] { --state: var(--ok); }
+.decision-progress[data-state="manager"], .decision-progress[data-state="stopped"] { --state: var(--warn); }
+.decision-progress a { color: var(--accent); }
 .decisions-later > summary { padding: 10px 18px; color: var(--muted); font-size: 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
 /* Your recent decisions (decisionHistoryHtml in ui/app.js): time, what, from → to, who and where; Undo while it can */
 .decision-history > summary { padding: 10px 18px; color: var(--muted); font-size: 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
@@ -607,6 +636,54 @@ textarea { resize: vertical; min-height: 64px; }
 .team-member .name { color: var(--strong); }
 /* The project's team lead, above its crew: a brass rule on the left and a stronger line below. */
 .team-lead { grid-template-columns: 34px minmax(0, 1fr) auto; padding: 8px 0 8px 10px; border-left: 2px solid var(--accent); border-bottom: 1px solid var(--line-strong); }
+/* In the Crew section's narrow cards, the lead's effort and state go under its name, so its line keeps the width. */
+.teams .team-lead { grid-template-columns: 34px minmax(0, 1fr); }
+.teams .team-lead .team-side { grid-column: 2; justify-content: flex-start; }
+/* The org chart by project (src/agents.mjs): the manager, then the team lead, then the agents, each level a step in
+   with a thin rule on its left; each agent's row folds its card. */
+.org-top { display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; color: var(--strong); font-size: 12.5px; }
+.org-top .hint { margin-left: auto; text-align: right; }
+.org-level { margin-left: 10px; padding-left: 10px; border-left: 1px solid var(--line-strong); }
+.org-members { margin-left: 22px; }
+.agent-row > summary { list-style: none; cursor: pointer; }
+.agent-row > summary::-webkit-details-marker { display: none; }
+.agent-row > summary:hover { background: var(--hover); }
+.agent-row[open] > summary { background: var(--raised); }
+.agent-row.inactive > summary, .crew-card.inactive { opacity: 0.6; }
+.agent-card { padding: 2px 0 12px 40px; border-top: 1px dashed var(--line); }
+.agent-card .facts { grid-template-columns: 104px minmax(0, 1fr); font-size: 12.5px; margin-top: 8px; }
+.rank-mark { display: inline-block; font: 11px/1.6 var(--mono); color: var(--muted); border: 1px solid var(--line-strong); padding: 0 6px; white-space: nowrap; text-transform: uppercase; letter-spacing: .04em; vertical-align: 1px; }
+.rank-mark[data-rank="mid"] { color: var(--text); }
+.rank-mark[data-rank="senior"] { color: var(--accent); border-color: var(--accent); }
+.rank-mark[data-rank="lead"] { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
+.agent-proposal, .team-proposal { margin: 8px 0; padding: 8px 10px; border-left: 2px solid var(--important); background: var(--important-bg); }
+.agent-proposal p { margin: 0; }
+.agent-proposal .actions { margin-top: 8px; }
+.team-proposal { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.team-proposal .actions { margin: 0 0 0 auto; }
+.agent-latest, .agent-memory, .rank-rules { margin-top: 8px; font-size: 12.5px; }
+.agent-latest > summary, .agent-memory > summary, .rank-rules > summary { cursor: pointer; color: var(--muted); }
+.agent-latest ul { margin: 6px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.agent-memory-text { max-height: 260px; overflow-y: auto; }
+.team-counts { color: var(--strong); }
+.rank-facts { grid-template-columns: 130px minmax(0, 1fr); }
+.agent-dialog { width: min(640px, 94vw); }
+.agent-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; margin: 12px 0; }
+.agent-fields label > span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+.agent-fields .wide, .agent-projects { grid-column: 1 / -1; }
+.agent-projects { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 0; padding: 8px 10px; border: 1px solid var(--line); }
+.agent-projects legend { padding: 0 4px; font-size: 12px; color: var(--muted); }
+/* Who answers to whom: the crew, its team lead, the manager and you, in one line with brass arrows. */
+.team-chain { padding: 0 0 8px; }
+.team-chain .label { display: block; margin-bottom: 3px; }
+.team-chain .chain { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; color: var(--strong); }
+.team-chain .arrow { color: var(--accent); }
+.team-chain .hint { margin-top: 3px; }
+/* What the crew wrote to its team lead, and what the lead did with it. */
+.lead-inbox { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line-strong); }
+.lead-inbox ul { list-style: none; margin: 4px 0 0; padding: 0; }
+.lead-inbox li { padding: 6px 0; border-bottom: 1px solid var(--line); }
+.lead-inbox .inbox-text { margin-top: 2px; white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Speech bubbles (src/speech.mjs): what an agent says, in plain words, with a tail toward its name; its state in a
    word and in the color of the left rule (working blue, waiting amber, stuck red, done green). A click opens the run's
    history. Done with its part: quiet, the text in grey. */
@@ -996,7 +1073,7 @@ a.menu-item { text-decoration: none; }
 .msg.first summary { cursor: pointer; list-style: none; margin: 0; }
 .msg.first summary::-webkit-details-marker { display: none; }
 .msg.first[open] summary { margin-bottom: 6px; }
-.msg.system.ask { color: var(--accent); }
+.msg.system.ask, .msg.system.cut { color: var(--accent); }
 .msg.request-answer { border-inline-start: 2px solid currentColor; background: var(--raised); }
 .request-answer .msg-head { flex-wrap: wrap; }
 .request-answer .state { border: 1px solid currentColor; padding: 2px 6px; }
@@ -1258,7 +1335,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
 /* Touch screens: buttons, tabs and fields of 44 px or more */
 @media (pointer: coarse) {
-  .button, .button.small, .decision-buttons .button, .tab, .away, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
+  .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .away, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
   .button, .button.small { display: inline-flex; align-items: center; justify-content: center; }
   .suggestion { padding: 6px 12px; }
 }
@@ -1363,6 +1440,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decision-facts dt { display: inline; }
   .decision-facts dt::after { content: ": "; }
   .decision-facts dd { display: inline; }
+  .decision-progress { flex: 1 1 100%; min-height: 44px; padding: 8px 12px; line-height: 1.35; }
   .decision-buttons { gap: 6px; }
   .decision-buttons .button { min-height: 44px; padding: 0 12px; }
   .decision-buttons .long { display: none; }
@@ -1458,7 +1536,10 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* Long values (addresses, usage lines) wrap instead of widening the page */
   .facts dd, .project-facts dd { overflow-wrap: anywhere; }
   .meter-top .num { white-space: normal; text-align: right; }
-  .msg.news { border-left-width: 3px; }
+  .msg[data-tone]:not(.system) { border-left-width: 3px; }
+  .tone-badge { font-size: 11px; }
+  /* Beside the kind's badge, the events line already says it is a notice: the head keeps to two lines */
+  .msg[data-tone] .msg-head > .tag.news { display: none; }
   /* A message's head wraps between its parts, never inside a word ("MANAGER", the time, "NOTICE") */
   .msg-head { flex-wrap: wrap; row-gap: 2px; }
   .msg-head > * { flex: none; white-space: nowrap; }
@@ -1473,6 +1554,13 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .crew-card .face { width: 48px; height: 48px; }
   .crew-card .state, .team-member .state { white-space: normal; }
   .crew-card .facts { grid-template-columns: 92px minmax(0, 1fr); }
+  /* The org chart: shallower steps, the card under the row's full width, the dialog's fields in one column */
+  .org-level { margin-left: 4px; padding-left: 8px; }
+  .org-members { margin-left: 8px; }
+  .agent-card { padding-left: 0; }
+  .agent-card .facts, .rank-facts { grid-template-columns: 92px minmax(0, 1fr); }
+  .agent-fields { grid-template-columns: minmax(0, 1fr); }
+  .team-proposal .actions { margin-left: 0; }
 
   /* A project's page: "More" beside the name, the description in two lines */
   .project-head-top { flex-wrap: nowrap; }
