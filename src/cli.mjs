@@ -163,11 +163,12 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 for the manager to turn it into a project; "later" leaves it in study
   node src/cli.mjs chat [n]                     the conversation with the manager: the last n messages (10), what it is
                                                 doing now and the messages waiting in the queue
-  node src/cli.mjs chat say "<message>"         writes to the manager; while it answers, the message waits in the queue
-                                                and goes with the others, in order, when the answer ends. From a live
-                                                session or a step, it goes as that agent's message (CHIEFMATE_SESSION,
-                                                --from <session id>, or the step's run), never as the owner's. From a
-                                                member of a project's crew with a team lead, it goes to the lead first
+  node src/cli.mjs chat say "<message>"         writes to the manager; while it answers, yours reaches it at its next
+                                                safe point, in the same answer. From a live session or a step, it goes
+                                                as that agent's message (CHIEFMATE_SESSION, --from <session id>, or the
+                                                step's run), never as the owner's, and waits in the queue for the end of
+                                                the answer. From a member of a project's crew with a team lead, it goes
+                                                to the lead first
   node src/cli.mjs defect report "<text>"       an agent reports a defect of Chiefmate or of the communication between
                                                 agents (also chat say --defect): recorded in data/defects.json, repeats
                                                 joined, and the manager hears of it with its news (from a project's
