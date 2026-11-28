@@ -35,7 +35,7 @@ import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
   advanceClone, baseBranch, changedFiles, checkoutBranch, commitPending, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, headCommit,
-  installSetup, newCommits, noTrace, openPullRequest, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch, runChecks, shelfRef,
+  installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch, runChecks, shelfRef,
   shelveWork, traces,
 } from './workspace.mjs';
 
@@ -107,7 +107,8 @@ function crewRules(config, project, projectId, reportLang = config.language || '
   return `## Chiefmate rules (for the whole crew)
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
 - The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end. A command that would publish, however written, is refused by Chiefmate's guard: don't try another way, and don't stop your work for it.
-- If the project's playbook says to create a branch, push or open a pull request, skip that part.${noTrace(project) ? `
+- If the project's playbook says to create a branch, push or open a pull request, skip that part.
+- \`.tmp/\` (your scratch folder) and \`.playwright-mcp/\` (the pages the browser saves) are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
@@ -954,6 +955,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
 
+  // The crew's scratch folder and Playwright's files stay out of git, the exclude's repeated lines dropped.
+  await keepOutOfGit(dir).catch(error => logAction(l, { type: 'action', text: t("Couldn't update the working copy's local exclude: {error}", { error: error.message }) }));
   // A team lead reads and judges: whatever it changes in the working copy (through the shell) is dropped after its step.
   const before = agent.lead ? await headCommit(dir) : null;
   // Asked to pause for an update while the step was being prepared: it starts after the update, as it would now.
