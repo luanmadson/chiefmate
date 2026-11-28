@@ -819,7 +819,7 @@ const TOOL_CONTEXT = {
 };
 
 /** What the step received, written next to its log as data/runs/<id>/<NN>-<agent>.context.md. */
-function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude' }) {
+function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null }) {
   const builder = built
     ? [
       `- File: \`${built.file}\``,
@@ -841,7 +841,10 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
     '',
     '## Folders',
     `- Working copy (the current folder): \`${dir}\``,
-    ...(access.addDirs.length ? access.addDirs.map(d => `- Also allowed (--add-dir): \`${d}\``) : ['- No other folder.']),
+    ...access.addDirs.map(d => `- Also allowed (--add-dir): \`${d}\``),
+    // A folder of each run's own: never compared between steps (readRecorded in src/context.mjs).
+    ...(browserFiles ? [`- The browser's files, this run's own (--add-dir): \`${browserFiles}\``] : []),
+    ...(access.addDirs.length || browserFiles ? [] : ['- No other folder.']),
     '',
     '## Tools allowed',
     bullets(tools),
@@ -1072,7 +1075,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume) {
       try {
-        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args: proc.args, tool }));
+        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null }));
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }

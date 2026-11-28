@@ -5211,6 +5211,11 @@ try {
       `the parked run's commit took the page Playwright saved, or the local exclude doesn't keep it out once: ${JSON.stringify(excluded)}`);
     // The run's own folder for the browser's files, outside the copy and given to the step: kept while it is parked.
     expect(existsSync(path.join(browserFolder, 'page-2.yml')), "the parked step's browser files were not in the run's folder outside the working copy, or didn't stay while it waits");
+    // The step's context report shows that folder, apart from the folders compared between steps.
+    const { readRecorded } = await load('context');
+    const recorded = readFileSync(path.join(fixture, 'records', 'runs', first.id, '01-generalist.context.md'), 'utf8');
+    expect(recorded.includes(`- The browser's files, this run's own (--add-dir): \`${browserFolder}\``) && !readRecorded(recorded).addDirs.includes(browserFolder),
+      "the step's context report doesn't show the run's browser folder, or compares it between steps");
     // The project's next run takes the copy and finishes.
     expect(pickNext(queued(), [], 3, Date.now(), copyHolders()).some(r => r.id === second.id), "a parked run still keeps its project's working copy");
     await execute(readRun(second.id));
