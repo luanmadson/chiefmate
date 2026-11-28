@@ -2628,7 +2628,7 @@ test('the development environment started from afar runs in the background', asy
 
 test("the usage page: a percentage that is available or remaining is read as what is left, never as used", () => {
   const week = line => parseUsagePage(`Weekly limits\nAll models\n${line}`).seven_day;
-  // The week with no use yet, as the page shows it: read as 100% used, it paused the account's crew for nothing.
+  // The week with no use yet, as the page shows it: read as 100% used, the Usage section showed the week as spent.
   assert.equal(week('Nenhum uso ainda. 100% do seu limite semanal está disponível'), 0);
   assert.equal(week('No usage yet. 100% of your weekly limit is available'), 0);
   assert.equal(week('75% do seu limite semanal está disponível'), 0.25);
