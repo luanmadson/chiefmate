@@ -636,6 +636,9 @@ textarea { resize: vertical; min-height: 64px; }
 .team-member .name { color: var(--strong); }
 /* The project's team lead, above its crew: a brass rule on the left and a stronger line below. */
 .team-lead { grid-template-columns: 34px minmax(0, 1fr) auto; padding: 8px 0 8px 10px; border-left: 2px solid var(--accent); border-bottom: 1px solid var(--line-strong); }
+/* In the Crew section's narrow cards, the lead's effort and state go under its name, so its line keeps the width. */
+.teams .team-lead { grid-template-columns: 34px minmax(0, 1fr); }
+.teams .team-lead .team-side { grid-column: 2; justify-content: flex-start; }
 /* The org chart by project (src/agents.mjs): the manager, then the team lead, then the agents, each level a step in
    with a thin rule on its left; each agent's row folds its card. */
 .org-top { display: flex; align-items: center; gap: 8px; padding: 2px 0 8px; color: var(--strong); font-size: 12.5px; }

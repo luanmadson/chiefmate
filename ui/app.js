@@ -3401,7 +3401,7 @@ function leadInbox(team) {
   const lead = team.lead;
   if (!lead) return '';
   const state = x => ({
-    open: [t('Open'), 'warn'], answered: [t('Answered by the lead'), 'ok'], forwarded: [t('Passed on to the manager'), 'info'], taken: [t('Taken by the manager'), 'neutral'],
+    open: [t('Waiting for the lead'), 'warn'], answered: [t('Answered by the lead'), 'ok'], forwarded: [t('Passed on to the manager'), 'info'], taken: [t('Taken by the manager'), 'neutral'],
   })[x.status] ?? [x.status, 'neutral'];
   const items = (lead.inbox ?? []).map(x => `<li>
       <div>${stateHtml(state(x))} <span class="hint">${esc([x.kind === 'defect' ? t('defect') : t('message'), agentName(x.agent, team.project), shortDate(x.at)].filter(Boolean).join(' · '))}</span></div>
