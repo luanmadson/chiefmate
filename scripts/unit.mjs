@@ -3,9 +3,9 @@
 // the band of what a live session asks; the emergency lockdown, its detection, its emergency watch and the call to the
 // owner outside the app; the warning before Claude Code's sign-in expires; each agent's effort; the agents as entities
 // (their crews, memory, record and ranks); the redacted backup of the settings, and its copies that fail, told once per
-// cause; the usage resets' countdowns; the session's spending modes, the queue's fair turn and the session's spare; the
-// manager's answer cut off by the plan's usage limit; the team leads' delegated review and the crew writing to its lead
-// first.
+// cause; the percentages on claude.ai's usage page (what is left against what is used); the usage resets' countdowns;
+// the session's spending modes, the queue's fair turn and the session's spare; the manager's answer cut off by the plan's
+// usage limit; the team leads' delegated review and the crew writing to its lead first.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -52,6 +52,7 @@ import {
   agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexGuard, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
   namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
+import { parseUsagePage } from '../src/usagepage.mjs';
 import { parseLevel } from '../src/util.mjs';
 import { behindOrigin, checkoutBranch, fastForward, freshenBranch, projectLibraries, restoreShelf, sameRepository, shelfRef, shelveWork } from '../src/workspace.mjs';
 import {
@@ -2621,6 +2622,25 @@ test('the development environment started from afar runs in the background', asy
   assert.equal(plan.log, devLog('demo'));
   assert.ok(plan.log.endsWith(path.join('projects', 'demo', 'dev.log')));
   assert.deepEqual((await startDev('demo', { dryRun: true, config: dev })).window, ['dev-run', 'demo'], 'on the computer, it no longer opens in a window');
+});
+
+// ---------- The percentages on claude.ai's usage page (src/usagepage.mjs) ----------
+
+test("the usage page: a percentage that is available or remaining is read as what is left, never as used", () => {
+  const week = line => parseUsagePage(`Weekly limits\nAll models\n${line}`).seven_day;
+  // The week with no use yet, as the page shows it: read as 100% used, the Usage section showed the week as spent.
+  assert.equal(week('Nenhum uso ainda. 100% do seu limite semanal está disponível'), 0);
+  assert.equal(week('No usage yet. 100% of your weekly limit is available'), 0);
+  assert.equal(week('75% do seu limite semanal está disponível'), 0.25);
+  assert.equal(week('Resets Mon 9:00 AM · 40% remaining'), 0.6);
+  assert.equal(week("You haven't used any of it yet, 100% is available"), 0);
+  // What is used stays used, even with "available" in another sentence or farther from the percentage.
+  assert.equal(week('25% used'), 0.25);
+  assert.equal(week('12,5% usado'), 0.125);
+  assert.equal(week("You've used 100% of your weekly limit. Available again on Monday"), 1);
+  assert.equal(week('Você usou 100% do seu limite semanal, disponível de novo na segunda'), 1);
+  const page = parseUsagePage('Sessão atual\nReinicia em 4 h\n35% usado\nLimites semanais\nTodos os modelos\nNenhum uso ainda. 100% do seu limite semanal está disponível');
+  assert.deepEqual([page.five_hour, page.seven_day], [0.35, 0]);
 });
 
 // ---------- The usage resets' countdowns and the spare notice (ui/countdown.js), on a fixed clock ----------

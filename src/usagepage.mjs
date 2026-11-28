@@ -358,6 +358,24 @@ async function browse(config, account = null) {
   }
 }
 
+// The words that say a percentage counts what is left, or what is used ("uso", as in "Nenhum uso ainda", is neither).
+const LEFT_WORDS = /\b(?:remaining|left|available|restantes?|dispon[íi]ve(?:l|is))\b/gi;
+const USED_WORDS = /\b(?:used|usou|utilizou|usad[oa]s?|utilizad[oa]s?)\b/gi;
+
+/**
+ * Whether the percentage at "at" on a line counts what is left: the word nearest to it in its own sentence says
+ * ("40% remaining", "No usage yet. 100% of your weekly limit is available"); with none, it counts what is used
+ * ("40% used", and "You've used 100% of your limit. Available again on Monday").
+ */
+function countsLeft(line, at, length) {
+  const stop = /[.;!?](?=\s|$)|[·|•]/; // a sentence's end or a separator, never a decimal point
+  const before = line.slice(0, at).split(stop).at(-1);
+  const sentence = before + line.slice(at).split(stop)[0];
+  const end = before.length + length;
+  const nearest = words => Math.min(Infinity, ...[...sentence.matchAll(words)].map(w => (w.index < before.length ? before.length - w.index - w[0].length : w.index - end)));
+  return nearest(LEFT_WORDS) < nearest(USED_WORDS);
+}
+
 /**
  * Finds the account's limits and free resets in the page's text. The page has no fixed format to rely on, so this looks
  * for the usual words, in English and Portuguese, and keeps the lines it relied on so you can check them.
@@ -370,7 +388,7 @@ export function parseUsagePage(text) {
       const m = lines[j].match(/(\d{1,3}(?:[.,]\d+)?)\s*%/);
       if (!m) continue;
       const share = Math.min(1, Number(m[1].replace(',', '.')) / 100);
-      return /remaining|left|restante/i.test(lines[j]) ? 1 - share : share; // "60% remaining" is 40% used
+      return countsLeft(lines[j], m.index, m[0].length) ? 1 - share : share; // "60% remaining" is 40% used
     }
     return null;
   };
