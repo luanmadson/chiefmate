@@ -1813,6 +1813,145 @@ try {
   failures.push(`direct talk checks: ${error.message}`);
 }
 
+// The owner's messages reaching the manager in the middle of an answer (src/manager.mjs), in a copy with a stand-in
+// for Claude (nothing real runs): during a long action, the answer stops once the action finishes and goes on in the
+// same session, on the manager's account, with the owner's two messages together; what it wrote before them stays, in
+// its place; an agent's message and the news wait for the end of the answer; a message taken back lets it go on;
+// Interrupt still stops it at once, and the message on its way goes next.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-mid-answer-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  let settle = async () => {};
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    const calls = path.join(fixture, 'calls.jsonl');
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { chat, deliverNews, interruptManager, removePending, sendToManager } = await load('manager');
+    const { readConversation, readPending, readState, savePending } = await load('store');
+    // A check that failed may leave an answer going on: it stops, with its queue, so no stand-in outlives the test.
+    settle = async () => {
+      for (let i = 0; i < 100 && chat.responding; i++) {
+        savePending([]);
+        interruptManager();
+        await delay(100);
+      }
+    };
+    // The stand-in: a turn asked to wait runs a long action (its result after 1.5 s, or 6 s for a longer wait, and the
+    // answer's end only after 30 s, so a pause that never comes shows); any other turn answers at once with the words
+    // it got. Each call is noted with its session and its account.
+    writeFileSync(fake, [
+      "import { appendFileSync } from 'node:fs';",
+      "const args = process.argv.slice(2);",
+      "const resume = args.includes('--resume');",
+      "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
+      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ resume, id, prompt, account: process.env.CLAUDE_CONFIG_DIR ?? null, at: Date.now() }) + '\\n');`,
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  const wait = prompt.includes('LONGER-WAIT') ? 6000 : prompt.includes('LONG-WAIT') ? 1500 : 0;",
+      "  if (wait) {",
+      "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Waiting for the sign-in to go through.' }] } });",
+      "    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'sleep 60' } }] } });",
+      "    setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'still signed out' }] } }), wait);",
+      "    setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: id, num_turns: 2 }), 30000);",
+      "    return;",
+      "  }",
+      "  const got = (prompt.match(/\\b(?:OWNER|AGENT|NEWS)-\\w+/g) ?? []).join(' ') || 'nothing';",
+      "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Answer: ' + got }] } });",
+      "  say({ type: 'result', subtype: 'success', result: 'Answer: ' + got, session_id: id, num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    const office = path.join(fixture, 'claude-office');
+    saveConfig({
+      owner: 'Owner', language: 'en', quick_model: false, projects: {},
+      accounts: [{ id: 'crew', name: 'Crew', config_dir: path.join(fixture, 'claude-crew') }, { id: 'office', name: 'Office', config_dir: office }],
+      default_account: 'crew', manager_account: 'office',
+    });
+    const turns = () => (existsSync(calls) ? readFileSync(calls, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : []);
+    const waitFor = async (check, ms = 20_000) => {
+      for (const end = Date.now() + ms; !check();) {
+        if (Date.now() > end) return false;
+        await delay(50);
+      }
+      return true;
+    };
+    const conversation = () => readConversation().map(m => `${m.who}${m.partial ? ' (partial)' : ''}${m.midAnswer ? ' (mid-answer)' : ''}${m.interrupted ? ' (interrupted)' : ''}: ${m.text}`);
+
+    // A long action under way: two messages of the owner's in a row, an agent's message and the news meanwhile.
+    sendToManager('Wait for the sign-in, then tell me. LONG-WAIT OWNER-FIRST');
+    expect(await waitFor(() => chat.actions.length > 0), 'the stand-in never started its long action');
+    const sent = Date.now();
+    const one = sendToManager('I already signed in. OWNER-SIGNED');
+    const two = sendToManager('Then check the queue. OWNER-QUEUE');
+    const agent = sendToManager('The deploy needs a look. AGENT-NOTE', { sender: { kind: 'session', id: 's-1', name: 'Demo', agent: 'Heitor', project: 'demo', tool: 'Claude Code' } });
+    deliverNews([{ kind: 'run_finished', text: 'A run finished. NEWS-RUN', at: new Date().toISOString() }]);
+    expect(one.midAnswer && two.midAnswer && !agent.midAnswer && chat.pausing, `the owner's messages were not on their way into the answer going on: ${JSON.stringify([one, two, agent])}`);
+    expect(await waitFor(() => turns().length >= 2), 'the answer did not go on after its long action');
+    const [first, second] = turns();
+    expect(second && second.at - sent >= 1000 && second.at - sent < 20_000, `the answer did not wait for the action under way to finish, or did not stop after it (${second ? second.at - sent : '?'} ms)`);
+    expect(second?.resume && second.id === first.id, `the answer did not go on in the same session: ${JSON.stringify([first.id, second?.id, second?.resume])}`);
+    expect([first, second].every(c => c.account && path.resolve(c.account) === path.resolve(office)), `the answer left the manager's account: ${JSON.stringify([first.account, second?.account])}`);
+    const turn = second?.prompt ?? '';
+    expect(turn.includes('sent while you were answering') && turn.indexOf('OWNER-SIGNED') > 0 && turn.indexOf('OWNER-SIGNED') < turn.indexOf('OWNER-QUEUE')
+      && !turn.includes('AGENT-NOTE') && !turn.includes('NEWS-RUN') && !turn.includes('</situation>'), `the next turn did not carry the owner's two messages alone, in order: ${turn}`);
+    expect(await waitFor(() => !chat.responding && !readPending().length && turns().length >= 3), "the agent's message and the news did not go once the answer ended");
+    const third = turns()[2];
+    expect(third?.resume && third.id === first.id && third.prompt.includes('AGENT-NOTE') && third.prompt.includes('NEWS-RUN') && !third.prompt.includes('OWNER-'),
+      `the agent's message and the news did not wait for the end of the answer: ${third?.prompt}`);
+    const said = conversation();
+    expect(JSON.stringify(said) === JSON.stringify([
+      'you: Wait for the sign-in, then tell me. LONG-WAIT OWNER-FIRST',
+      'manager (partial): Waiting for the sign-in to go through.',
+      'you (mid-answer): I already signed in. OWNER-SIGNED',
+      'you (mid-answer): Then check the queue. OWNER-QUEUE',
+      'manager: Answer: OWNER-SIGNED OWNER-QUEUE',
+      'agent: The deploy needs a look. AGENT-NOTE',
+      'manager: Answer: AGENT-NOTE NEWS-RUN',
+    ]), `the conversation lost the partial answer or is out of order: ${JSON.stringify(said, null, 1)}`);
+    const kept = readConversation();
+    expect(kept[1].at <= kept[2].at && kept[2].queued && kept[2].delivered && kept[6].news?.join() === 'agent_message,run_finished',
+      `the partial answer's time, the delivery or the notice are wrong: ${JSON.stringify(kept.slice(1, 3).concat(kept[6]))}`);
+    expect(readState().manager?.session === first.id && readState().manager?.account === 'office', `the conversation did not keep its session on the manager's account: ${JSON.stringify(readState().manager)}`);
+
+    // A message taken back before the safe point: the answer only goes on.
+    sendToManager('Wait once more. LONG-WAIT OWNER-THIRD');
+    expect(await waitFor(() => chat.actions.length > 0 && turns().length === 4), 'the third answer never started its long action');
+    const regret = sendToManager('Oops. OWNER-OOPS');
+    removePending(regret.id);
+    expect(await waitFor(() => !chat.responding && turns().length >= 5), 'the answer did not go on after a message taken back');
+    const goOn = turns()[4];
+    expect(goOn?.resume && goOn.prompt.includes('took it back') && !goOn.prompt.includes('OWNER-OOPS') && conversation().at(-1) === 'manager: Answer: nothing',
+      `the answer did not simply go on once the message was taken back: ${goOn?.prompt} ${conversation().slice(-3)}`);
+
+    // Interrupt, while a message of the owner's waits for the safe point: the answer stops at once, keeps what it wrote
+    // (marked interrupted), and the message goes next, told the answer was interrupted.
+    sendToManager('Wait longer. LONGER-WAIT OWNER-LONGER');
+    expect(await waitFor(() => chat.actions.length > 0 && turns().length === 6), 'the fourth answer never started its long action');
+    const pressed = Date.now();
+    const pending = sendToManager('Stop that. OWNER-STOP');
+    expect(pending.midAnswer && interruptManager(), 'Interrupt did not act while a message was on its way');
+    expect(await waitFor(() => !chat.responding && turns().length >= 7), 'the message on its way did not go after the interruption');
+    const after = readConversation();
+    const stopped = after.find(m => m.who === 'system' && /interrupted the answer/.test(m.text) && Date.parse(m.at) >= pressed);
+    expect(stopped && Date.parse(stopped.at) - pressed < 4000, `Interrupt waited for the action under way instead of stopping at once (${stopped ? Date.parse(stopped.at) - pressed : '?'} ms)`);
+    const last = turns()[6];
+    expect(conversation().slice(-4).join('\n') === ['manager (interrupted): Waiting for the sign-in to go through.', after.at(-3).who === 'system' ? `system: ${after.at(-3).text}` : '?', 'you: Stop that. OWNER-STOP', 'manager: Answer: OWNER-STOP'].join('\n')
+      && last?.prompt.includes('interrupted your previous answer'), `the interrupted answer or the message after it are wrong: ${JSON.stringify(conversation().slice(-4))} ${last?.prompt}`);
+  } catch (error) {
+    failures.push(`messages in the middle of an answer: ${error.message}`);
+  } finally {
+    await settle();
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // A crew step on Codex and on Grok (src/tools.mjs), in this process, with stand-ins for both programs (nothing real
 // runs): the agent's instructions at the top of the prompt, the text and actions in the step's log, the session kept,
 // Chiefmate's guard given to Codex as its hook and Grok's deny rules noted as the guard's refusals, and an interruption
