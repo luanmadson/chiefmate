@@ -1351,7 +1351,7 @@ function aboutRun(run) {
 
 // The fix of a conflict whose work the owner already approved (src/merge.mjs, queueFix): the manager merges it.
 const approvedLine = run => (run.ownerApproved
-  ? ` The owner already approved this work: their Approve of run ${run.ownerApproved.run} failed on a conflict at ${formatDateTime(run.ownerApproved.at)}, and this run is its fix. Unless your review advised against it, merge it yourself now with node src/cli.mjs merge ${run.id} --yes, then tell the owner in one line.`
+  ? ` The owner already approved this work: their Approve of run ${run.ownerApproved.run} failed on a conflict at ${formatDateTime(run.ownerApproved.at)}, and this run is its fix. Unless its final review (yours, or its team lead's in a delegated review) advised against it, merge it yourself now with node src/cli.mjs merge ${run.id} --yes, then tell the owner in one line.`
   : '');
 
 /**
