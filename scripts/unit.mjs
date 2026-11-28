@@ -15,7 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { browserState, findBrowsers, initials, isPlaywright, launchArgs, PALETTE, projectColor, shouldClose, themeManifest, windowName } from '../src/browsers.mjs';
+import {
+  browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
+} from '../src/browsers.mjs';
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, limitCut, limitWait, outOfUsage } from '../src/manager.mjs';
@@ -1035,6 +1037,22 @@ test("the automatic commit never takes Playwright's pages: without the exclude, 
   // With the exclude Chiefmate puts before every step, the new pages aren't even seen.
   await keepOutOfGit(dir);
   assert.equal(git('status', '--porcelain', '--untracked-files=all'), 'M .playwright-mcp/page-1.yml');
+});
+
+test("a run's browser files go to its own folder in the system's temporary folder, removed with its step, old ones swept", () => {
+  assert.equal(path.dirname(browserOutput('2026-11-28-1712-generalist')), OUTPUTS);
+  assert.equal(path.dirname(OUTPUTS), os.tmpdir());
+  const root = mkdtempSync(path.join(temp, 'browser-files-'));
+  const [mine, other, old] = ['2026-11-28-1712-generalist', 'other', 'old'].map(id => browserOutput(id, root));
+  assert.equal(mine, path.join(root, 'run-2026-11-28-1712-generalist'));
+  for (const dir of [mine, other, old]) write(path.join(dir, 'page-1.yml'), '- heading "Inbox"\n');
+  const longAgo = new Date(Date.now() - 3 * 86_400_000);
+  utimesSync(old, longAgo, longAgo);
+  dropBrowserOutput('2026-11-28-1712-generalist', { olderThan: 2 * 86_400_000, root });
+  assert.deepEqual([mine, other, old].map(dir => existsSync(dir)), [false, true, false]);
+  // Nothing there: no error.
+  dropBrowserOutput('gone', { root });
+  dropBrowserOutput(null, { olderThan: 0, root: path.join(root, 'missing') });
 });
 
 // ---------- The crew's tools (src/tools.mjs): which one a member runs on, until when, and how each is started ----------
