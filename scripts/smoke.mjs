@@ -5145,12 +5145,12 @@ try {
     writeFileSync(path.join(repo, 'app.md'), 'App\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'Start');
-    // The stand-in: for A, it leaves a new file and a changed one and "works" on until it is parked; resumed, it keeps
-    // the turn it got and ends. For B, it writes its own file and ends.
+    // The stand-in: for A, it leaves a new file and a changed one (and a page as Playwright saves it) and "works" on until
+    // it is parked; resumed, it keeps the turn it got and ends. For B, it writes its own file and ends.
     const fake = path.join(fixture, 'fake-claude.mjs');
     const turn = path.join(fixture, 'resumed-turn.txt');
     writeFileSync(fake, [
-      "import { writeFileSync } from 'node:fs';",
+      "import { mkdirSync, writeFileSync } from 'node:fs';",
       "const args = process.argv.slice(2);",
       "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
@@ -5159,6 +5159,7 @@ try {
       `  if (args.includes('--resume')) { writeFileSync(${JSON.stringify(turn)}, prompt); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }`,
       "  if (!prompt.includes('Park the file')) { writeFileSync('b.md', 'B\\n'); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }",
       "  writeFileSync('new.md', 'New\\n'); writeFileSync('app.md', 'App by A\\n');",
+      "  mkdirSync('.playwright-mcp'); writeFileSync('.playwright-mcp/page-1.yml', '- heading \"Inbox\"\\n');",
       "  say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } });",
       "  setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }), 500);",
       "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: id }), 30000);",
@@ -5194,6 +5195,11 @@ try {
       `the parked run did not commit its work and keep its step: ${JSON.stringify({ status: parked.status, parked: parked.parked, shelf: parked.shelf, paused: parked.steps[0].paused })}`);
     expect(git(copy, 'status', '--porcelain') === '' && git(copy, 'log', '-1', '--format=%s', first.branch) === `Chiefmate: work in progress (${first.id})`,
       "the parked run's work was not committed on its branch");
+    // The page Playwright saved stays in the copy, out of git: the step started with it in the local exclude, once.
+    const excluded = readFileSync(path.join(copy, '.git', 'info', 'exclude'), 'utf8');
+    expect(!git(copy, 'show', '--name-only', '--format=', first.branch).includes('.playwright-mcp') && existsSync(path.join(copy, '.playwright-mcp', 'page-1.yml'))
+      && excluded.match(/^\.playwright-mcp\/$/gm)?.length === 1 && excluded.match(/^\.tmp\/$/gm)?.length === 1,
+      `the parked run's commit took the page Playwright saved, or the local exclude doesn't keep it out once: ${JSON.stringify(excluded)}`);
     // The project's next run takes the copy and finishes.
     expect(pickNext(queued(), [], 3, Date.now(), copyHolders()).some(r => r.id === second.id), "a parked run still keeps its project's working copy");
     await execute(readRun(second.id));
@@ -5206,7 +5212,8 @@ try {
     await execute(readRun(first.id));
     const done = readRun(first.id);
     const files = git(copy, 'ls-tree', '-r', '--name-only', first.branch).split('\n');
-    expect(done.status === 'done' && files.includes('new.md') && !files.includes('stray.md') && !files.includes('b.md') && git(copy, 'show', `${first.branch}:app.md`) === 'App by A',
+    expect(done.status === 'done' && files.includes('new.md') && !files.includes('stray.md') && !files.includes('b.md') && !files.some(f => f.includes('.playwright-mcp'))
+      && git(copy, 'show', `${first.branch}:app.md`) === 'App by A',
       `the parked run did not resume on its own work: ${done.status} ${done.result ?? ''} ${files.join(',')}`);
     expect(existsSync(turn) && /parked your run/.test(readFileSync(turn, 'utf8')) && readFileSync(turn, 'utf8').includes('Allow the file in the antivirus'),
       'the resumed step was not told it was parked and what the owner answered');
