@@ -15,7 +15,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { browserState, findBrowsers, initials, isPlaywright, launchArgs, PALETTE, projectColor, shouldClose, themeManifest, windowName } from '../src/browsers.mjs';
+import {
+  browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
+} from '../src/browsers.mjs';
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, limitCut, limitWait, outOfUsage } from '../src/manager.mjs';
@@ -54,7 +56,10 @@ import {
 } from '../src/tools.mjs';
 import { parseUsagePage } from '../src/usagepage.mjs';
 import { parseLevel } from '../src/util.mjs';
-import { behindOrigin, checkoutBranch, fastForward, freshenBranch, projectLibraries, restoreShelf, sameRepository, shelfRef, shelveWork } from '../src/workspace.mjs';
+import {
+  behindOrigin, checkoutBranch, commitPending, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, projectLibraries, restoreShelf, sameRepository, shelfRef,
+  shelveWork,
+} from '../src/workspace.mjs';
 import {
   answerLines, applyAnswers, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
   leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead,
@@ -966,6 +971,89 @@ test("the queue's controls: a held run keeps its place, \"Do now\" holds its pro
   q[2].onHold = { at, by: 'owner' };
   assert.throws(() => place('r3', { down: true }, 'manager'));
   assert.equal(place('r4', { top: true }), 1);
+});
+
+// ---------- What never goes to git: the crew's scratch folder and the pages Playwright saves ----------
+
+test("the local exclude gets the scratch folder and Playwright's once, and its repeated lines go", () => {
+  assert.deepEqual(LOCAL_EXCLUDES, ['.tmp/', '.playwright-mcp/']);
+  const template = '# git ls-files --others --exclude-from=.git/info/exclude\n# *~\n';
+  const once = excludeText(template);
+  assert.equal(once, `${template}.tmp/\n.playwright-mcp/\n`);
+  assert.equal(excludeText(once), once);
+  assert.equal(excludeText(''), '.tmp/\n.playwright-mcp/\n');
+  // The crew added .tmp/ at every step: one copy is left, where the last one was (git's last matching pattern wins).
+  // Comments, blank lines and other forms of the line stay; trailing spaces make no other line.
+  const repeated = '# notes\n.tmp/\nlogs/\n\n.tmp/\n/.tmp/\n.tmp/  \n!logs/keep.md\n.tmp/\n# notes\n';
+  assert.equal(excludeText(repeated, ['.tmp/']), '# notes\nlogs/\n\n/.tmp/\n!logs/keep.md\n.tmp/\n# notes\n');
+  // A line without its slash is there already; the file's line ends are kept.
+  assert.equal(excludeText('.playwright-mcp\r\nbuild/\r\nbuild/\r\n'), '.playwright-mcp\r\nbuild/\r\n.tmp/\r\n');
+  assert.equal(excludeText('a\nb'), 'a\nb\n.tmp/\n.playwright-mcp/\n');
+});
+
+test("a clone and its worktrees keep the scratch folder and Playwright's pages out of git, the exclude rewritten only when it changes", async () => {
+  const { dir, git } = pausedCopy();
+  const exclude = path.join(dir, '.git', 'info', 'exclude');
+  write(exclude, '.tmp/\n.tmp/\n.tmp/\n.tmp/\n.tmp/\n');
+  assert.equal(await keepOutOfGit(dir), true);
+  assert.equal(lf(exclude), '.tmp/\n.playwright-mcp/\n');
+  assert.equal(await keepOutOfGit(dir), false);
+  // A "Work now" worktree shares its clone's exclude, written even when the clone had none.
+  const tree = path.join(path.dirname(dir), 'tree');
+  git('worktree', 'add', '-q', '--detach', tree, 'HEAD');
+  rmSync(exclude);
+  assert.equal(await keepOutOfGit(tree), true);
+  assert.equal(lf(exclude), '.tmp/\n.playwright-mcp/\n');
+  write(path.join(tree, '.playwright-mcp', 'page-1.yml'), '- heading "Inbox"\n');
+  write(path.join(tree, 'site', '.playwright-mcp', 'console-1.log'), 'log\n');
+  write(path.join(tree, '.tmp', 'notes.md'), 'notes\n');
+  assert.equal(gitIn(tree, 'status', '--porcelain', '--untracked-files=all'), '');
+});
+
+test("the automatic commit never takes Playwright's pages: without the exclude, staged by the step, or tracked from before", async () => {
+  const { dir, git } = pausedCopy();
+  write(path.join(dir, '.git', 'info', 'exclude'), '');
+  const page = path.join(dir, '.playwright-mcp', 'page-1.yml');
+  const deep = path.join(dir, 'site', '.playwright-mcp', 'console-1.log');
+  write(page, '- heading "Inbox"\n');
+  write(deep, 'log\n');
+  const commits = () => Number(git('rev-list', '--count', 'HEAD'));
+  // Only Playwright's files: nothing to commit, and no error.
+  assert.equal(await commitPending(dir, 'Work'), false);
+  assert.equal(commits(), 1);
+  // The step's work, staged by the step together with the pages: only the work goes.
+  write(path.join(dir, 'work.md'), 'Work\n');
+  git('add', '-A');
+  assert.equal(await commitPending(dir, 'Work'), true);
+  assert.equal(git('show', '--name-only', '--format=', 'HEAD'), 'work.md');
+  assert.ok(existsSync(page) && existsSync(deep));
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), '?? .playwright-mcp/page-1.yml\n?? site/.playwright-mcp/console-1.log');
+  // A page committed before (history is never rewritten): its changes stay out of the automatic commit too.
+  git('add', '-f', '--', page);
+  git('commit', '-qm', 'old leak');
+  write(page, '- heading "Orders"\n');
+  write(path.join(dir, 'work.md'), 'More work\n');
+  assert.equal(await commitPending(dir, 'More'), true);
+  assert.equal(git('show', '--name-only', '--format=', 'HEAD'), 'work.md');
+  // With the exclude Chiefmate puts before every step, the new pages aren't even seen.
+  await keepOutOfGit(dir);
+  assert.equal(git('status', '--porcelain', '--untracked-files=all'), 'M .playwright-mcp/page-1.yml');
+});
+
+test("a run's browser files go to its own folder in the system's temporary folder, removed with its step, old ones swept", () => {
+  assert.equal(path.dirname(browserOutput('2026-11-28-1712-generalist')), OUTPUTS);
+  assert.equal(path.dirname(OUTPUTS), os.tmpdir());
+  const root = mkdtempSync(path.join(temp, 'browser-files-'));
+  const [mine, other, old] = ['2026-11-28-1712-generalist', 'other', 'old'].map(id => browserOutput(id, root));
+  assert.equal(mine, path.join(root, 'run-2026-11-28-1712-generalist'));
+  for (const dir of [mine, other, old]) write(path.join(dir, 'page-1.yml'), '- heading "Inbox"\n');
+  const longAgo = new Date(Date.now() - 3 * 86_400_000);
+  utimesSync(old, longAgo, longAgo);
+  dropBrowserOutput('2026-11-28-1712-generalist', { olderThan: 2 * 86_400_000, root });
+  assert.deepEqual([mine, other, old].map(dir => existsSync(dir)), [false, true, false]);
+  // Nothing there: no error.
+  dropBrowserOutput('gone', { root });
+  dropBrowserOutput(null, { olderThan: 0, root: path.join(root, 'missing') });
 });
 
 // ---------- The crew's tools (src/tools.mjs): which one a member runs on, until when, and how each is started ----------

@@ -2563,6 +2563,11 @@ try {
   expect(Number.isInteger(JSON.parse(readFileSync(path.join(profileDir, 'Default', 'Preferences'), 'utf8')).browser.theme.user_color), "the profile's color was not seeded");
   expect(browserTask.chosen === servers.chosen && browserTask.other === servers.other, 'a browser chosen in the settings (or another server) was changed');
   expect(JSON.stringify(browserServers(config, { other: servers.other }, { project: 'beta', owner: 'run:smoke-2', task: 'x' })) === JSON.stringify({ other: servers.other }) && !existsSync(path.join(BROWSERS, 'beta')), 'a step without Playwright got a browser profile');
+  // A run's step: Playwright's files go to the run's folder outside the working copy, with absolute paths in its answers.
+  const outputDir = path.join(path.dirname(BROWSERS), 'browser-output-test');
+  const withOutput = JSON.parse(readFileSync(browserServers(config, servers, { project: 'alpha', owner: 'run:smoke-3', task: 'x', output: outputDir }).playwright.args.at(-1), 'utf8'));
+  expect(withOutput.outputDir === outputDir && withOutput.filePaths === 'absolute' && existsSync(outputDir) && !('outputDir' in launch),
+    "Playwright's files don't go to the run's folder outside the working copy, or go there without one");
 
   const args = claudeArgs({ model: 'm', attribution: false, mcpServers: mcp.servers, disallowed: ['Read(//x/**)'], tools: ['Bash'] });
   const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
@@ -5145,12 +5150,12 @@ try {
     writeFileSync(path.join(repo, 'app.md'), 'App\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'Start');
-    // The stand-in: for A, it leaves a new file and a changed one and "works" on until it is parked; resumed, it keeps
-    // the turn it got and ends. For B, it writes its own file and ends.
+    // The stand-in: for A, it leaves a new file and a changed one (and a page as Playwright saves it) and "works" on until
+    // it is parked; resumed, it keeps the turn it got and ends. For B, it writes its own file and ends.
     const fake = path.join(fixture, 'fake-claude.mjs');
     const turn = path.join(fixture, 'resumed-turn.txt');
     writeFileSync(fake, [
-      "import { writeFileSync } from 'node:fs';",
+      "import { mkdirSync, writeFileSync } from 'node:fs';",
       "const args = process.argv.slice(2);",
       "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
@@ -5159,6 +5164,9 @@ try {
       `  if (args.includes('--resume')) { writeFileSync(${JSON.stringify(turn)}, prompt); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }`,
       "  if (!prompt.includes('Park the file')) { writeFileSync('b.md', 'B\\n'); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }",
       "  writeFileSync('new.md', 'New\\n'); writeFileSync('app.md', 'App by A\\n');",
+      "  mkdirSync('.playwright-mcp'); writeFileSync('.playwright-mcp/page-1.yml', '- heading \"Inbox\"\\n');",
+      "  const browserFiles = args.find((a, i) => args[i - 1] === '--add-dir' && a.includes('chiefmate-browser'));",
+      "  if (browserFiles) writeFileSync(browserFiles + '/page-2.yml', '- heading \"Orders\"\\n');",
       "  say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } });",
       "  setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } }), 500);",
       "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: id }), 30000);",
@@ -5173,7 +5181,8 @@ try {
     const { askOwner, finishRequest, parkRun } = await load('needs');
     saveConfig({
       quick_model: false, max_parallel: 3, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
-      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false } },
+      mcp_servers: { playwright: { command: 'npx', args: ['@playwright/mcp@latest'] } },
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, mcp: ['playwright'] } },
     });
     const makeRun = (id, created, instruction) => ({
       id, kind: 'task', project: 'demo', title: id, instruction, created, status: 'queued', branch: `chiefmate/${id}`, steps: [{ agent: 'generalist', status: 'pending', part: instruction }],
@@ -5181,6 +5190,7 @@ try {
     const first = makeRun('parked-a', '2026-11-27T12:00:00.000Z', 'Park the file.');
     const second = makeRun('next-b', '2026-11-27T12:01:00.000Z', 'Write b.');
     saveRun(second);
+    const browserFolder = path.join(os.tmpdir(), 'chiefmate-browser', `run-${first.id}`);
     const going = execute(first);
     const copy = path.join(fixture, 'workspaces', 'demo');
     for (let n = 0; n < 200 && !(live.get(first.id)?.process && existsSync(path.join(copy, 'new.md'))); n++) await new Promise(r => setTimeout(r, 50));
@@ -5194,6 +5204,18 @@ try {
       `the parked run did not commit its work and keep its step: ${JSON.stringify({ status: parked.status, parked: parked.parked, shelf: parked.shelf, paused: parked.steps[0].paused })}`);
     expect(git(copy, 'status', '--porcelain') === '' && git(copy, 'log', '-1', '--format=%s', first.branch) === `Chiefmate: work in progress (${first.id})`,
       "the parked run's work was not committed on its branch");
+    // The page Playwright saved stays in the copy, out of git: the step started with it in the local exclude, once.
+    const excluded = readFileSync(path.join(copy, '.git', 'info', 'exclude'), 'utf8');
+    expect(!git(copy, 'show', '--name-only', '--format=', first.branch).includes('.playwright-mcp') && existsSync(path.join(copy, '.playwright-mcp', 'page-1.yml'))
+      && excluded.match(/^\.playwright-mcp\/$/gm)?.length === 1 && excluded.match(/^\.tmp\/$/gm)?.length === 1,
+      `the parked run's commit took the page Playwright saved, or the local exclude doesn't keep it out once: ${JSON.stringify(excluded)}`);
+    // The run's own folder for the browser's files, outside the copy and given to the step: kept while it is parked.
+    expect(existsSync(path.join(browserFolder, 'page-2.yml')), "the parked step's browser files were not in the run's folder outside the working copy, or didn't stay while it waits");
+    // The step's context report shows that folder, apart from the folders compared between steps.
+    const { readRecorded } = await load('context');
+    const recorded = readFileSync(path.join(fixture, 'records', 'runs', first.id, '01-generalist.context.md'), 'utf8');
+    expect(recorded.includes(`- The browser's files, this run's own (--add-dir): \`${browserFolder}\``) && !readRecorded(recorded).addDirs.includes(browserFolder),
+      "the step's context report doesn't show the run's browser folder, or compares it between steps");
     // The project's next run takes the copy and finishes.
     expect(pickNext(queued(), [], 3, Date.now(), copyHolders()).some(r => r.id === second.id), "a parked run still keeps its project's working copy");
     await execute(readRun(second.id));
@@ -5206,14 +5228,19 @@ try {
     await execute(readRun(first.id));
     const done = readRun(first.id);
     const files = git(copy, 'ls-tree', '-r', '--name-only', first.branch).split('\n');
-    expect(done.status === 'done' && files.includes('new.md') && !files.includes('stray.md') && !files.includes('b.md') && git(copy, 'show', `${first.branch}:app.md`) === 'App by A',
+    expect(done.status === 'done' && files.includes('new.md') && !files.includes('stray.md') && !files.includes('b.md') && !files.some(f => f.includes('.playwright-mcp'))
+      && git(copy, 'show', `${first.branch}:app.md`) === 'App by A',
       `the parked run did not resume on its own work: ${done.status} ${done.result ?? ''} ${files.join(',')}`);
+    expect(!existsSync(browserFolder), "the run's browser files were not removed when its step ended");
     expect(existsSync(turn) && /parked your run/.test(readFileSync(turn, 'utf8')) && readFileSync(turn, 'utf8').includes('Allow the file in the antivirus'),
       'the resumed step was not told it was parked and what the owner answered');
     expect(git(copy, 'ls-tree', '-r', '--name-only', second.branch).split('\n').includes('b.md'), "the next run's branch lost its work");
   } catch (error) {
     failures.push(`parked run in a run: ${error.stack ?? error.message}`);
   } finally {
+    const browserRoot = path.join(os.tmpdir(), 'chiefmate-browser');
+    for (const id of ['parked-a', 'next-b']) rmSync(path.join(browserRoot, `run-${id}`), { recursive: true, force: true });
+    if (existsSync(browserRoot) && !readdirSync(browserRoot).length) rmSync(browserRoot, { recursive: true, force: true });
     for (const [name, value] of Object.entries(env)) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

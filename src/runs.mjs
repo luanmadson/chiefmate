@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { findAccount, projectAccount } from './accounts.mjs';
-import { browserServers, closeAfterRun } from './browsers.mjs';
+import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { contextWindow, runClaude } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
@@ -35,7 +35,7 @@ import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
   advanceClone, baseBranch, changedFiles, checkoutBranch, commitPending, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, headCommit,
-  installSetup, newCommits, noTrace, openPullRequest, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch, runChecks, shelfRef,
+  installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch, runChecks, shelfRef,
   shelveWork, traces,
 } from './workspace.mjs';
 
@@ -107,7 +107,8 @@ function crewRules(config, project, projectId, reportLang = config.language || '
   return `## Chiefmate rules (for the whole crew)
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
 - The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end. A command that would publish, however written, is refused by Chiefmate's guard: don't try another way, and don't stop your work for it.
-- If the project's playbook says to create a branch, push or open a pull request, skip that part.${noTrace(project) ? `
+- If the project's playbook says to create a branch, push or open a pull request, skip that part.
+- \`.tmp/\` (your scratch folder) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
@@ -818,7 +819,7 @@ const TOOL_CONTEXT = {
 };
 
 /** What the step received, written next to its log as data/runs/<id>/<NN>-<agent>.context.md. */
-function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude' }) {
+function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null }) {
   const builder = built
     ? [
       `- File: \`${built.file}\``,
@@ -840,7 +841,10 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
     '',
     '## Folders',
     `- Working copy (the current folder): \`${dir}\``,
-    ...(access.addDirs.length ? access.addDirs.map(d => `- Also allowed (--add-dir): \`${d}\``) : ['- No other folder.']),
+    ...access.addDirs.map(d => `- Also allowed (--add-dir): \`${d}\``),
+    // A folder of each run's own: never compared between steps (readRecorded in src/context.mjs).
+    ...(browserFiles ? [`- The browser's files, this run's own (--add-dir): \`${browserFiles}\``] : []),
+    ...(access.addDirs.length || browserFiles ? [] : ['- No other folder.']),
     '',
     '## Tools allowed',
     bullets(tools),
@@ -939,6 +943,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model);
   const access = stepAccess({ config, projectId: run.project, project, libraries, manager: step.agent === 'manager' });
   const mcp = stepMcp(config, project, agent);
+  // Playwright's browser on the project's own profile, its window named after the project and the run, and its files
+  // in the run's folder outside the working copy: emptied when a step starts afresh, kept while a paused one waits
+  // (src/browsers.mjs). That folder goes to the step's arguments only, so the context's folders stay comparable.
+  const browserFiles = browserOutput(run.id);
+  if (!step.paused) dropBrowserOutput(run.id, { olderThan: 2 * 86_400_000 });
+  const mcpServers = browserServers(config, mcp.servers, { project: run.project, owner: `run:${run.id}`, task: run.title || run.id, output: browserFiles });
   let built = null;
   try {
     built = run.builderPrompt ? writtenInstructions(run.builderPrompt) : projectInstructions(config, project, run.modules ?? []);
@@ -954,6 +964,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
 
+  // The crew's scratch folder and Playwright's files stay out of git, the exclude's repeated lines dropped.
+  await keepOutOfGit(dir).catch(error => logAction(l, { type: 'action', text: t("Couldn't update the working copy's local exclude: {error}", { error: error.message }) }));
   // A team lead reads and judges: whatever it changes in the working copy (through the shell) is dropped after its step.
   const before = agent.lead ? await headCommit(dir) : null;
   // Asked to pause for an update while the step was being prepared: it starts after the update, as it would now.
@@ -1012,9 +1024,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     effort: agent.effort,
     tools,
     disallowed,
-    addDirs: access.addDirs,
-    // Playwright's browser on the project's own profile, its window named after the project and the run (src/browsers.mjs).
-    mcpServers: browserServers(config, mcp.servers, { project: run.project, owner: `run:${run.id}`, task: run.title || run.id }),
+    addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
+    mcpServers,
     hooks: crewGuard(path.join(runDir(run.id), `${name}.guard.jsonl`)),
     guardLog: path.join(runDir(run.id), `${name}.guard.jsonl`),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
@@ -1064,7 +1075,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume) {
       try {
-        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args: proc.args, tool }));
+        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null }));
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
@@ -1196,6 +1207,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     });
     if (blocked && !waitUntil) return quarantined(blocked);
   }
+  // The pages the browser saved go with the step.
+  dropBrowserOutput(run.id);
   saveRun(run);
   return { waitUntil };
 }
@@ -1706,6 +1719,8 @@ export async function execute(run) {
   } finally {
     live.delete(run.id);
     closeAfterRun();
+    // A step cut off by an error leaves its browser's files: they go when the run is over.
+    if (['done', 'failed', 'canceled'].includes(run.status)) dropBrowserOutput(run.id);
     // Each crew step due (stepDue: in a failed run only the one that failed), once (a step redone by retry again, as a
     // new attempt): how it did, for its agent's record (src/agents.mjs) and the manager's choice of tools (cli.mjs tools).
     if (['done', 'failed'].includes(run.status)) {

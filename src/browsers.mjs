@@ -4,6 +4,7 @@
 // Chiefmate closes the crew's browsers when their tasks end.
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { t } from './i18n.mjs';
@@ -103,10 +104,39 @@ function remember(owner, entry) {
   writeJson(LAUNCHES, Object.fromEntries(Object.entries(all).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, LAUNCHES_MAX)));
 }
 
+// The files Playwright's MCP server saves in a run's steps (the pages' snapshots, with whatever they showed, console
+// logs, downloads): a folder of the run in the system's temporary folder, outside the working copy, given to the step
+// and removed when it ends. A live session's stay in its folder's .playwright-mcp/, kept out of git (src/workspace.mjs).
+export const OUTPUTS = path.join(os.tmpdir(), 'chiefmate-browser');
+export const browserOutput = (runId, root = OUTPUTS) => path.join(root, safeName(`run-${runId}`));
+
+/**
+ * Removes a run's browser files and, with olderThan (ms), those any run left there for longer than that (a crash, a
+ * run gone). Never throws: what the browser still holds goes the next time.
+ */
+export function dropBrowserOutput(runId, { olderThan = null, root = OUTPUTS } = {}) {
+  const drop = dir => {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+    } catch {
+      // still held
+    }
+  };
+  if (runId) drop(browserOutput(runId, root));
+  if (olderThan == null || !existsSync(root)) return;
+  for (const name of readdirSync(root)) {
+    try {
+      if (Date.now() - statSync(path.join(root, name)).mtimeMs > olderThan) drop(path.join(root, name));
+    } catch {
+      // gone meanwhile
+    }
+  }
+}
+
 /**
  * Prepares a project's browser for a step or a session: its profile, its theme and the configuration Playwright's MCP
- * server reads (--config). who: { project, owner: "run:<id>" or "session:<id>", task, name (without a project) }.
- * Returns the configuration's path.
+ * server reads (--config). who: { project, owner: "run:<id>" or "session:<id>", task, name (without a project), output
+ * (a run's folder for Playwright's files, see browserOutput) }. Returns the configuration's path.
  */
 export function prepareBrowser(config, who) {
   const look = projectLook(config, who.project, who.name);
@@ -119,7 +149,9 @@ export function prepareBrowser(config, who) {
   seedColor(profile, look.color);
   const file = path.join(dir, `launch-${safeName(who.owner)}.json`);
   const name = windowName(look.name, who.task);
-  writeJson(file, { browser: { userDataDir: profile, launchOptions: { args: launchArgs({ name, theme, owner: who.owner }) } } });
+  // Absolute paths in its answers: the step reads the pages there.
+  const output = who.output ? { outputDir: ensureDir(who.output), filePaths: 'absolute' } : {};
+  writeJson(file, { browser: { userDataDir: profile, launchOptions: { args: launchArgs({ name, theme, owner: who.owner }) } }, ...output });
   remember(who.owner, { project: who.project ?? null, name: look.name, task: clip(who.task ?? '', 120), at: new Date().toISOString() });
   // The configurations of older tasks go after a week.
   for (const f of readdirSync(dir).filter(x => x.startsWith('launch-') && x.endsWith('.json'))) {
