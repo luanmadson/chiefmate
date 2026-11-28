@@ -26,7 +26,7 @@ import { addNote, engage, isLocked, lockdownView, recordSignal, release } from '
 import { watchView } from './sentinel.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
-import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, newConversation, removePending, sendToManager } from './manager.mjs';
+import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, newConversation, reachesNow, removePending, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
@@ -511,6 +511,9 @@ function buildState() {
       actions: chat.actions.slice(-12), lastAction: chat.actions.at(-1) ?? null, pending: readPending(), context: managerContext(),
       // An answer cut off by the plan's usage limit, while it waits for the renewal: { at, until, window, items }, else null.
       cut: limitWait(),
+      // Whether what the owner sends now reaches the answer going on at its next safe point, and whether it is stopping
+      // at one for what they sent (src/manager.mjs).
+      midAnswer: reachesNow(), pausing: chat.pausing,
     },
     // The emergency lockdown (src/lockdown.mjs): whether it is on, why, its evidence and the security warnings of the day.
     lockdown: security,
@@ -1098,7 +1101,8 @@ export function startServer() {
           if (body.preview) return reply(res, 200, previewClose(body.run, body.replacedBy));
           return reply(res, 200, await closeReplaced(body.run, body.replacedBy, { by: body.by === 'manager' ? 'manager' : 'owner' }));
         case '/api/manager': {
-          // Accepted at any time: while the manager answers, the message waits in the queue. "from": an agent's
+          // Accepted at any time: while the manager answers, the owner's message reaches it at its next safe point and
+          // an agent's waits in the queue for the end of the answer. "from": an agent's
           // (a live session or a step, from the command line), marked as the agent's, never as the owner's. A member
           // of a project's crew with a team lead writes to its lead first (src/leads.mjs), who answers or passes it on.
           const sender = body.from ? agentSender(body.from) : null;

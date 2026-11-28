@@ -346,7 +346,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * spentMs: the time the step already worked before this call (a step resumed for the owner's message keeps its clock).
  * Returns { promise, cancel, interrupt, pid, args }. interrupt() stops the agent at a safe point, as soon as the
  * actions under way finish (at most 2 minutes later), so the same session can be resumed with --resume: the result
- * then has "interrupted" and no error.
+ * then has "interrupted" and no error. Once the agent's final result is in, there is nothing left to interrupt:
+ * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
  * "start" carries what Claude Code loaded ({ init: tools, mcp_servers, skills, plugins, ... }). Besides "start", "say", "action" and "usage", onEvent gets "context" ({ used, window }: the tokens the last turn
  * filled) and "compact" (Claude Code compacted the conversation: { trigger, before }). A "say" that is Claude Code's
  * warning of the plan's usage running out, not the agent's words, has "limit".
@@ -399,13 +400,15 @@ export function runClaude(options) {
   }
 
   // The actions under way (tool calls without their result yet): an interruption waits for them, so no command or
-  // edit is cut in the middle and the session resumes cleanly.
+  // edit is cut in the middle and the session resumes cleanly. Nor does it stop the agent before the model first
+  // answers: until then, this call's prompt may not be in the session yet, and a resume would go on without it.
   const inFlight = new Set();
+  let begun = false;
   let interrupting = null;
   function interrupt() {
-    if (cancelReason || interrupting || child.exitCode !== null) return false;
+    if (cancelReason || interrupting || child.exitCode !== null || final) return false;
     interrupting = setTimeout(() => stop(child), 120_000);
-    if (!inFlight.size) stop(child);
+    if (begun && !inFlight.size) stop(child);
     return true;
   }
 
@@ -427,6 +430,7 @@ export function runClaude(options) {
       context.compactions++;
       onEvent({ type: 'compact', trigger: event.compact_metadata?.trigger ?? 'auto', before: event.compact_metadata?.pre_tokens ?? null });
     } else if (event.type === 'assistant') {
+      begun = true;
       // Claude Code's own message about the refused call (its "error", or a message no model wrote), not the agent's.
       const fromClaudeCode = event.error === 'rate_limit' || event.message?.model === '<synthetic>';
       for (const block of event.message?.content ?? []) {
@@ -475,7 +479,7 @@ export function runClaude(options) {
       clearInterval(timer);
       clearTimeout(interrupting);
       logStream?.end();
-      const interrupted = !!interrupting && !cancelReason;
+      const interrupted = !!interrupting && !cancelReason && !final;
       const usage = final?.usage ?? {};
       const result = {
         ok: !!final && !final.is_error && !cancelReason && !interrupted,

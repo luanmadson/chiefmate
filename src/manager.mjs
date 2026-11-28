@@ -43,9 +43,13 @@ const held = () => updating() || stopping();
 
 /**
  * What the app shows while the manager thinks (or writes the summary that renews the conversation): since when, the
- * text so far, its actions ({ at, text }) and how full the context is. "cancel" stops the answer going on.
+ * text so far (partialAt: when it was written), its actions ({ at, text }) and how full the context is. "cancel" stops
+ * the answer going on; "pause" stops it at its next safe point for the owner's messages ("pausing" until it goes on
+ * with them).
  */
-export const chat = { responding: false, renewing: false, interrupting: false, since: null, partial: '', actions: [], context: null, cancel: null };
+export const chat = {
+  responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false,
+};
 
 // Above this share of the context window, the conversation is renewed with a summary as soon as the manager is free.
 // Below it, Claude Code compacts the conversation on its own when it needs to.
@@ -316,8 +320,10 @@ export function leadFirst(from = {}, config = loadConfig()) {
 /**
  * Sends a message to the manager. When it is free, the message goes at once; while it answers (or renews the
  * conversation), the message waits in the queue (data/manager/pending.json), where it can still be edited or removed,
- * and the whole queue goes together, in order, as the next message. Returns the message, with "queued" and "position".
- * sender: an agent's (see agentSender); then the message is marked as the agent's, never as the owner's.
+ * and the whole queue goes together, in order, as the next message. The owner's own message doesn't wait for the
+ * answer to end: it reaches it at its next safe point (midAnswer, see answer). Returns the message, with "queued",
+ * "position" and "midAnswer". sender: an agent's (see agentSender); then the message is marked as the agent's, never
+ * as the owner's, and waits for the end of the answer as the news does.
  */
 export function sendToManager(text, { sender = null } = {}) {
   const message = String(text ?? '').trim();
@@ -329,7 +335,30 @@ export function sendToManager(text, { sender = null } = {}) {
   list.push(item);
   savePending(list);
   deliverPending();
-  return { ...item, position: queued ? list.length : 0 };
+  const midAnswer = !sender && reachesNow() && pauseAnswer();
+  return { ...item, position: queued ? list.length : 0, ...(midAnswer ? { midAnswer: true } : {}) };
+}
+
+/**
+ * Whether a message of the owner's sent now reaches the answer going on, at its next safe point: not during a
+ * renewal (short: they go right after it), an interruption or the emergency lockdown.
+ */
+export const reachesNow = () => chat.responding && !chat.renewing && !chat.interrupting && !isLocked();
+
+/** Asks the answer going on to stop at its next safe point for the owner's messages. Returns whether they reach it there. */
+function pauseAnswer() {
+  if (chat.pausing) return true; // already asked: they go together
+  // With no turn going on yet (the situation is being gathered), they go with the first one.
+  if (!chat.pause || chat.pause()) return (chat.pausing = true);
+  return false; // its result is in: they go right after it, as the next message
+}
+
+/** Takes the owner's messages out of the queue, oldest first; the agents' messages and the news stay for the end of the answer. */
+function takeOwnMessages() {
+  const list = readPending();
+  const mine = list.filter(m => !isNews(m) && !isAgent(m));
+  if (mine.length) savePending(list.filter(m => isNews(m) || isAgent(m)));
+  return mine;
 }
 
 /**
@@ -440,7 +469,7 @@ export function outOfUsage(usage = {}, at = Date.now()) {
  * (a new cut then brings it up to date). actions: how many the answer took.
  */
 export function limitCut(r, { actions = 0, usage = managerUsage(), at = Date.now() } = {}) {
-  if (!r || r.canceled) return null;
+  if (!r || r.canceled || r.interrupted) return null;
   const text = String(r.text ?? '').trim();
   const warned = !!r.limit?.text;
   const silent = !text && (actions > 0 || !!r.limit?.rejected);
@@ -582,7 +611,9 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
   }
   if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${mine[0].text}`);
   else if (mine.length) {
-    const head = mine.length === 1 ? `A message from ${owner}, sent while you were busy` : `${mine.length} messages from ${owner}, sent while you were busy, oldest first`;
+    // Those sent while the situation was gathered join the message that started the answer (see answer).
+    const busy = mine.every(m => m.queued) ? ', sent while you were busy' : '';
+    const head = mine.length === 1 ? `A message from ${owner}${busy}` : `${mine.length} messages from ${owner}${busy}, oldest first`;
     parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${m.text}`).join('\n\n')}`);
   }
   if (agents.length) parts.push(agentMessage(owner, agents));
@@ -590,11 +621,45 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
   return parts.join('\n\n');
 }
 
-/** resuming: the answer cut off by the usage limit this one finishes; its messages are in the conversation already. */
+/**
+ * The turn that carries an answer on after it stopped at a safe point for the owner's messages sent while it went
+ * on: the messages, oldest first, and what to do with them. With none (the owner took theirs back meanwhile), it only
+ * goes on.
+ */
+export function midAnswerMessage(owner, messages) {
+  if (!messages.length) {
+    return `[System message from Chiefmate, not from ${owner}] Your answer was paused at a safe point for a message from ${owner}, who took it back before it reached you. Nothing else changed: go on with your answer from where you stopped.`;
+  }
+  const one = messages.length === 1;
+  return [
+    `${one ? `A message from ${owner}` : `${messages.length} messages from ${owner}, oldest first`}, sent while you were answering. Chiefmate paused your answer at a safe point, after the actions under way (one still running after 2 minutes was stopped: check it before you rely on it), so that ${one ? 'it reaches' : 'they reach'} you now, in this same answer: this session, what you did and what you found are as you left them.`,
+    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${m.text}`).join('\n\n'),
+    `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause, in its place in the conversation: don't repeat it. The <situation> you got at the start of this answer may be out of date: check again what you need. Then carry on: your last text answers ${owner}'s ${one ? 'message' : 'messages'} and closes what you were doing, or says why you left it.`,
+  ].join('\n\n');
+}
+
+// An answer to Chiefmate's news alone is a notice: the app shows it apart, with the events it is about. An answer to
+// agents' messages alone is one too.
+const newsOf = items => (items.every(m => isNews(m) || isAgent(m))
+  ? { news: [...new Set(items.flatMap(m => (isAgent(m) ? ['agent_message'] : (m.events ?? []).map(e => e.kind))))] }
+  : {});
+
+// An owner's message taken from the queue, as the conversation keeps it.
+const delivered = m => ({ at: m.at, queued: true, delivered: now(), ...(m.edited ? { edited: m.edited } : {}) });
+
+/**
+ * One answer of the manager, in turns of the same session: when the owner writes while it goes on, it stops at its
+ * next safe point (once the actions under way finish, as a step does for the owner's direct talk, src/talk.mjs) and
+ * carries on with their messages as its next turn, so they reach it in the middle of the answer and it decides whether
+ * to finish what it was doing or change course. resuming: the answer cut off by the usage limit this one finishes;
+ * its messages are in the conversation already.
+ */
 async function answer(items, resuming = null) {
   // Set before anything else, so a message sent meanwhile goes to the queue.
-  Object.assign(chat, { responding: true, interrupting: false, partial: '', actions: [], cancel: null, since: now() });
+  Object.assign(chat, { responding: true, interrupting: false, partial: '', partialAt: null, actions: [], cancel: null, pause: null, pausing: false, since: now() });
   let state = null;
+  // What the answer is about: the items it was given and the owner's messages it gets on the way.
+  const answered = [...items];
   try {
     for (const m of items.filter(x => !isNews(x) && !x.cut)) addMessage(isAgent(m) ? 'agent' : 'you', m.text, { ...(isAgent(m) ? { sender: m.sender } : {}), at: m.at, ...(m.queued ? { queued: true, delivered: now() } : {}), ...(m.edited ? { edited: m.edited } : {}) });
     const config = loadConfig();
@@ -610,7 +675,15 @@ async function answer(items, resuming = null) {
     if (state.manager.session && state.manager.account && state.manager.account !== account.id) delete state.manager.session;
     const libraries = await chatLibraries(config);
     await processes(60_000).catch(() => {}); // the projects running on this computer, for the situation
-    const prompt = `<situation>\n${situation(libraries)}\n</situation>\n\n${composeMessage(config.owner, items, state.manager.interrupted, resuming)}`;
+    const snapshot = situation(libraries);
+    // The first turn: the situation and the message. The owner's messages sent while the situation was gathered join it
+    // (unless it was interrupted meanwhile: then they wait in the queue for the next message).
+    const opening = () => {
+      const early = chat.interrupting ? [] : takeOwnMessages();
+      for (const m of early) addMessage('you', m.text, delivered(m));
+      answered.push(...early);
+      return `<situation>\n${snapshot}\n</situation>\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming)}`;
+    };
     // What the guard refuses in this answer, read when it ends; and whether the owner allowed a push (the guard decides which).
     // A log left by an answer cut short goes to the history first, with its push requests.
     try {
@@ -619,13 +692,19 @@ async function answer(items, resuming = null) {
       console.error('Push requests:', error.message);
     }
     const granted = readPushes(pushesFile()).some(g => g.status === 'allowed' && Date.parse(g.expires) > Date.now() && !g.session);
-    const attempt = session => {
-      // Interrupted while the situation was being gathered: nothing to stop.
+    let sessionId = null; // the session of the turn going on (Claude Code's own id, once it starts)
+    let acted = 0; // the actions of the turn going on
+    // One turn of the answer, on the manager's account. spentMs: the time it already took (kept when it only goes on).
+    const attempt = (session, turn, spentMs = 0) => {
+      // Interrupted while the situation was being gathered, or between two turns: nothing to stop.
       if (chat.interrupting) return Promise.resolve({ ok: false, canceled: true, text: '', error: t('interrupted by you') });
+      sessionId = session.id;
+      acted = 0;
+      chat.pausing = false;
       const run = runClaude({
         dir: ROOT,
         // A conversation renewed for its size starts with the summary of the previous one and the manager's notes.
-        prompt: !session.resume && state.manager.handoff ? `${handoff()}${prompt}` : prompt,
+        prompt: !session.resume && state.manager.handoff ? `${handoff()}${turn}` : turn,
         system: manager.instructions,
         model,
         effort: manager.chat_effort ?? manager.effort,
@@ -638,40 +717,70 @@ async function answer(items, resuming = null) {
         account,
         attribution: config.attribution !== false,
         maxMinutes: 15,
+        spentMs,
         session,
         log: conversationLog(),
         onEvent: event => {
+          if (event.type === 'start' && event.session) sessionId = event.session;
           // Claude Code's warning that the usage ran out is not the manager's words.
-          if (event.type === 'say' && !event.limit && !limitWarning(event.text)) chat.partial = event.text;
-          if (event.type === 'action') chat.actions = [...chat.actions, { at: now(), text: event.text }].slice(-40);
+          if (event.type === 'say' && !event.limit && !limitWarning(event.text)) Object.assign(chat, { partial: event.text, partialAt: now() });
+          if (event.type === 'action') {
+            acted++;
+            chat.actions = [...chat.actions, { at: now(), text: event.text }].slice(-40);
+          }
           if (event.type === 'context') chat.context = { ...chat.context, used: event.used, window: event.window };
         },
       });
-      chat.cancel = run.cancel;
+      Object.assign(chat, { cancel: run.cancel, pause: run.interrupt });
       return run.promise;
     };
-
     let r;
     let resumed = false;
     let cut = null;
+    // What the turns add up to: the compactions of each, and how full the context was at the last one that said.
+    let compactions = 0;
+    let filled = null;
+    const tally = () => {
+      r.session ??= sessionId;
+      compactions += r.context?.compactions ?? 0;
+      if (r.context?.used) filled = r.context;
+    };
     if (state.manager.session) {
-      r = await attempt({ id: state.manager.session, resume: true });
-      cut = limitCut(r, { actions: chat.actions.length });
-      resumed = r.ok || !!r.text || !!cut;
+      r = await attempt({ id: state.manager.session, resume: true }, opening());
+      tally();
+      cut = limitCut(r, { actions: acted });
+      // Stopped at a safe point for the owner's messages (below), it carried the conversation on too.
+      resumed = r.ok || !!r.text || !!cut || !!r.interrupted;
       // The old conversation is gone: start another one. Not when the answer was stopped (interrupted, over the time
       // limit, or cut off by the usage limit): the session is still there, and the next message carries on in it.
       if (!resumed && !r.canceled) r = null;
     }
     if (!r) {
-      const id = randomUUID();
-      r = await attempt({ id, resume: false });
-      if (!r.session) r.session = id;
-      cut = limitCut(r, { actions: chat.actions.length });
+      r = await attempt({ id: randomUUID(), resume: false }, opening());
+      tally();
+      cut = limitCut(r, { actions: acted });
     }
-    // An answer to Chiefmate's news alone is a notice: the app shows it apart, with the events it is about.
-    // An answer to agents' messages alone is one too.
-    const news = items.every(m => isNews(m) || isAgent(m)) ? { news: [...new Set(items.flatMap(m => (isAgent(m) ? ['agent_message'] : (m.events ?? []).map(e => e.kind))))] } : {};
-    if (r.canceled && chat.interrupting) {
+    // The owner wrote while it answered (sendToManager): stopped at a safe point, the answer goes on in the same session,
+    // on the same account, with their messages as its next turn. What it wrote before them stays, in its place; the
+    // agents' messages and the news wait in the queue for its end.
+    while (r.interrupted && !chat.interrupting && !isLocked()) {
+      const mine = takeOwnMessages();
+      if (mine.length) {
+        if (chat.partial) addMessage('manager', chat.partial, { model, partial: true, at: chat.partialAt ?? now(), ...newsOf(answered) });
+        for (const m of mine) addMessage('you', m.text, { ...delivered(m), midAnswer: true });
+        answered.push(...mine);
+        Object.assign(chat, { partial: '', partialAt: null });
+      }
+      const step = mine.length ? t('Your message reached the manager at a safe point: it goes on in the same answer') : t('Your message was taken back: the manager goes on with its answer');
+      chat.actions = [...chat.actions, { at: now(), text: step }].slice(-40);
+      // Each message of the owner's gets the whole time of an answer; going on without one keeps the clock.
+      r = await attempt({ id: r.session, resume: true }, midAnswerMessage(config.owner, mine), mine.length ? 0 : r.spentMs ?? 0);
+      tally();
+      cut = limitCut(r, { actions: acted });
+    }
+    const news = newsOf(answered);
+    if ((r.canceled && chat.interrupting) || r.interrupted) {
+      // Interrupted (by the owner, an update, a stop or the lockdown), at once or right after a safe point.
       if (chat.partial) addMessage('manager', chat.partial, { model, interrupted: true, ...news });
       addMessage('system', t('You interrupted the answer. The conversation goes on in the same session, and the manager is told in your next message.'));
       state.manager.interrupted = now();
@@ -679,8 +788,8 @@ async function answer(items, resuming = null) {
       // Cut off by the plan's usage limit: what it wrote so far stays, marked, and what it answered (the owner's
       // messages, the agents' and the news) is kept to go again, by itself, once the usage renews (deliverPending).
       if (chat.partial) addMessage('manager', chat.partial, { model, cut: true, ...news });
-      addMessage('system', cutNotice(items, cut.until), { cut: { until: cut.until } });
-      state.manager.cut = { at: now(), until: cut.until, window: cut.window, items: items.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
+      addMessage('system', cutNotice(answered, cut.until), { cut: { until: cut.until } });
+      state.manager.cut = { at: now(), until: cut.until, window: cut.window, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
       delete state.manager.interrupted; // this answer told it
     } else {
       addMessage('manager', r.text || t("I couldn't answer: {error}", { error: r.error }), { model, ...news, ...(r.ok ? {} : { error: r.error }) });
@@ -691,11 +800,11 @@ async function answer(items, resuming = null) {
       if (!resumed && (r.ok || r.text)) delete state.manager.handoff; // the summary went into the new conversation
       state.manager.session = r.session;
       state.manager.account = account.id;
-      compacted = r.context?.compactions ?? 0;
+      compacted = compactions;
       const before = resumed ? state.manager.context ?? {} : {};
-      if (r.context?.used) {
+      if (filled) {
         state.manager.context = {
-          used: r.context.used, window: r.context.window, updated: now(),
+          used: filled.used, window: filled.window, updated: now(),
           compactions: (before.compactions ?? 0) + compacted, compacted: compacted ? now() : before.compacted ?? null,
         };
       }
@@ -714,7 +823,7 @@ async function answer(items, resuming = null) {
     } catch (error) {
       console.error('Push requests:', error.message);
     }
-    Object.assign(chat, { responding: false, interrupting: false, partial: '', actions: [], context: null, cancel: null, since: null });
+    Object.assign(chat, { responding: false, interrupting: false, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, since: null });
     // The messages sent meanwhile go first; the renewal waits for a quiet moment.
     if (!deliverPending()) setImmediate(() => renewIfFull().catch(error => console.error('Renewal:', error.message)));
   }

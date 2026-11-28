@@ -2323,7 +2323,9 @@ function drawChat() {
       m.edited ? t('edited') : '',
       m.model ? shortModel(m.model) : '',
     ].filter(Boolean).join(' · ');
-    const tag = m.interrupted ? `<span class="tag">${esc(t('interrupted'))}</span>` : m.cut ? `<span class="tag">${esc(t('cut off'))}</span>` : '';
+    // What the manager wrote before a message of yours reached it in the middle of the answer, then that message.
+    const mark = m.interrupted ? t('interrupted') : m.cut ? t('cut off') : m.partial ? t('partial') : m.midAnswer ? t('received mid-answer') : '';
+    const tag = mark ? `<span class="tag">${esc(mark)}</span>` : '';
     // A notice: the manager's own news to you, after something happened (it was not an answer to a message of yours).
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
     // The manager's mark is not shown: its kind is.
@@ -2333,16 +2335,17 @@ function drawChat() {
   const renewing = !!g.context?.renewing;
   if (g.responding) {
     const waiting = renewing ? t('Writing a short summary to renew the conversation…') : t('Looking at the situation…');
-    const doing = g.interrupting ? t('interrupting…') : renewing ? t('renewing the conversation…') : t('answering…');
+    const doing = g.interrupting ? t('interrupting…') : renewing ? t('renewing the conversation…') : g.pausing ? t('taking your message at the next safe point…') : t('answering…');
     html += `<div class="msg manager typing"><div class="msg-head">${face(manager, 'thinking', 20)}<span class="msg-author">${esc(t(manager.name))}</span><span class="msg-meta">${esc(doing)}${g.since ? ` · ${ticking(g.since)}` : ''}</span></div><div class="msg-body">${g.partial && !renewing ? md(takeMark(g.partial).text) : `<span class="hint">${esc(waiting)}</span>`}</div><div class="live-last" id="manager-last"></div></div>`;
   }
-  const signature = JSON.stringify([g.messages.length, g.messages.at(-1)?.at, g.responding, renewing, g.interrupting, g.since, g.partial]);
+  const signature = JSON.stringify([g.messages.length, g.messages.at(-1)?.at, g.responding, renewing, g.interrupting, g.pausing, g.since, g.partial]);
   const drawn = draw('#chat', signature, html);
   if (drawn) delete signatures['#manager-last'];
   // What the manager is doing now, redrawn alone, like the last action of the crew at work.
   if (g.responding) draw('#manager-last', JSON.stringify([g.lastAction?.at, g.lastAction?.text]), managerLastAction(g));
   $('#send').disabled = !online;
-  $('#send').textContent = g.responding || g.pending?.length || g.cut ? t('Add to the queue') : t('Send');
+  // While it answers, what you send reaches it at its next safe point (midAnswer): it doesn't queue for the end.
+  $('#send').textContent = g.cut || (g.responding ? !g.midAnswer : g.pending?.length) ? t('Add to the queue') : t('Send');
   $('#interrupt').hidden = !online || !g.responding;
   $('#interrupt').disabled = !!g.interrupting;
   // It acts at once, so what it does is on the button itself.
@@ -2383,9 +2386,12 @@ function drawChatQueue() {
   const waiting = cutUntil && (today
     ? t('They go at {time}, when the usage renews, after the answer that was cut off.', { time: clockTime(cutUntil) })
     : t('They go on {time}, when the usage renews, after the answer that was cut off.', { time: `${new Date(cutUntil).toLocaleDateString(locale(), { weekday: 'short' }).replace(/\.$/, '')} ${clockTime(cutUntil)}` }));
-  const when = !g.responding ? t('Being delivered…') : interruptSendsNow()
-    ? t('They go together, in order, when the manager finishes this answer, or at once if you click Interrupt.')
-    : t('They go together, in order, when the manager finishes this answer.');
+  // Yours reach the answer going on at its next safe point; the news and the agents' messages wait for its end.
+  const yours = list.filter(m => !m.from).length;
+  const when = !g.responding ? t('Being delivered…')
+    : g.midAnswer && yours ? (yours === list.length ? t('They reach the manager at its next safe point, in this answer.') : t('Yours reach the manager at its next safe point; the rest go when it finishes this answer.'))
+      : interruptSendsNow() ? t('They go together, in order, when the manager finishes this answer, or at once if you click Interrupt.')
+        : t('They go together, in order, when the manager finishes this answer.');
   // On a phone the head is the fold's line: "N in the queue", opening into the messages (html.fold-queue).
   const phone = phoneQuery.matches;
   const hint = `<span class="hint">${esc(waiting || when)}</span>`;
@@ -2408,11 +2414,11 @@ function drawChatQueue() {
       <div class="msg-body">${md(m.text)}</div>
     </div>`
     : `<div class="queued-msg" data-pending="${esc(m.id)}">
-      <div class="msg-head"><span class="tag">${esc(t('queued'))}</span><span class="msg-meta">${esc([clockTime(m.at), m.edited ? t('edited') : ''].filter(Boolean).join(' · '))}</span>
+      <div class="msg-head"><span class="tag">${esc(g.responding && g.midAnswer ? t('on its way') : t('queued'))}</span><span class="msg-meta">${esc([clockTime(m.at), m.edited ? t('edited') : ''].filter(Boolean).join(' · '))}</span>
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
       <div class="msg-body">${md(m.text)}</div>
     </div>`));
-  return draw('#chat-queue', JSON.stringify([list, g.responding, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
+  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
 }
 
 function drawSuggestions() {
@@ -6691,8 +6697,10 @@ ${typed}` : typed;
     const sent = await api('/api/manager', { message });
     $('#message').value = '';
     fitField($('#message'));
-    // After an answer cut off by the usage limit, the queue waits for the renewal (its head says when).
-    if (sent.queued) toast(state?.manager?.cut ? t('In the queue: the usage limit ran out, so it goes at the renewal, after the answer that was cut off.')
+    // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
+    // queue waits for the renewal (its head says when).
+    if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
+    else if (sent.queued) toast(state?.manager?.cut ? t('In the queue: the usage limit ran out, so it goes at the renewal, after the answer that was cut off.')
       : interruptSendsNow() ? t('In the queue: it goes when the manager finishes this answer, or at once if you click Interrupt.') : t('In the queue: it goes when the manager finishes this answer.'));
     setTimeout(refresh, 300);
   } catch (error) {
