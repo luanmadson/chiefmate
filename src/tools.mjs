@@ -132,7 +132,8 @@ export function namedCorrections(said, members = {}) {
  * The records of a run that ended, one per crew step due (stepDue: never the manager's nor the team lead's; in a
  * failed run, only the step that failed): the tool, the kind of task, how long it took, whether the checks passed
  * (null: none ran) and whether the final review had to correct the step's work (null: no review), with one line on what. The review's "Corrections:"
- * line decides, for each member it names; else its commits or a line about the whole work count for every step.
+ * line decides, for each member it names; else its commits or a line about the whole work count for every step, as
+ * the fixes a team lead's final review sent back do in a delegated review.
  * reviewCommits: the subjects of the commits the final review made. who: the agent behind a member id (src/agents.mjs,
  * agentKey); names: { member id: name }, to read the line; only: which of the steps that ran (the ones not recorded
  * yet). Each record has v: 2 (every crew step of its run is recorded).
@@ -148,7 +149,11 @@ export function stepRecords(run, reviewCommits = [], { who = () => null, names =
   // Every member of the run may be named, the ones recorded before too: a line that names any member is read by member.
   const crew = (run.steps ?? []).filter(s => s.agent !== 'manager' && s.agent !== 'lead');
   const named = said && !saidNone ? namedCorrections(said, Object.fromEntries(crew.map(s => [s.agent, names[s.agent] ?? null]))) : new Map();
-  const whole = { corrected: review ? reviewCommits.length > 0 || !saidNone : null, note: !review ? '' : said && !saidNone ? said : reviewCommits.length ? clip(reviewCommits.join('; '), 200) : '' };
+  // A run its team lead reviewed (delegated review, src/leads.mjs): corrected when the lead sent the work back, as a
+  // line about the whole work (its fixes name who fixes, not whose work was wrong).
+  const fixes = !review && run.review?.delegated ? run.steps.filter(s => s.fix) : null;
+  const whole = fixes ? { corrected: fixes.length > 0, note: clip(fixes.map(s => s.part).join('; '), 200) }
+    : { corrected: review ? reviewCommits.length > 0 || !saidNone : null, note: !review ? '' : said && !saidNone ? said : reviewCommits.length ? clip(reviewCommits.join('; '), 200) : '' };
   const verdict = s => (!review || !named.size ? whole : named.has(s.agent) ? { corrected: !!named.get(s.agent), note: named.get(s.agent) } : { corrected: false, note: '' });
   return ran.map(s => ({
     v: 2, at, ended: s.ended ?? null, run: run.id, project: run.project, tool: s.tool ?? 'claude', agent: s.agent, who: who(s.agent) ?? null,
