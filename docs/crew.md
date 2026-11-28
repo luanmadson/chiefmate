@@ -42,14 +42,14 @@ An agent of your own joins the crew of each project it lists, whether that proje
 
 Every crew step that runs is recorded once when its run ends: each step of a run done and, in a failed run, only the step that failed (the steps done wait for its end after a retry or resume, so a failure after them, such as another member's step or the delivery, is not counted against them). It goes to the same register that tells how Codex and Grok do (`data/manager/tools-quality.jsonl`, now for every tool), with the agent behind it. A step redone by `retry` is recorded again, as a new attempt. The runs that ended before this record existed are read from their own files, so the record starts with the history already there.
 
-- **Tasks**: steps that ran. **Approved with no correction**: the step done, no check failed, the run done and the final review fixed nothing in it. **Corrected by the review**: what the review's "Corrections:" line names for the agent (the review writes one line, member by member: `Corrections: writer: two claims without a source; curator: none`); without names, its commits or a line about the whole work count for every step. **Failed**: the step failed. **Mean time** of a step and **last activity**.
+- **Tasks**: steps that ran. **Approved with no correction**: the step done, no check failed, the run done and the final review fixed nothing in it. **Corrected by the review**: what the review's "Corrections:" line names for the agent (the review writes one line, member by member: `Corrections: writer: two claims without a source; curator: none`); without names, its commits or a line about the whole work count for every step. In a delegated review (a level 1 run whose final review is its team lead's, see "The delegated review" in the README), the fixes the lead sent back to the crew count as such a line about the whole work. **Failed**: the step failed. **Mean time** of a step and **last activity**.
 - **Defects found**: the defects of Chiefmate the agent reported from a step (`defect report`).
 
 ## Its rank
 
 | Rank | What it means | Up, over its latest 20 tasks | Down, over its latest 20 tasks (from 5 tasks on) |
 |---|---|---|---|
-| Junior | Small, well-bounded tasks, always with the manager's review | 5 tasks or more, 70% or more with no correction, no failure | — |
+| Junior | Small, well-bounded tasks, always with a final review (the manager's, or its team lead's in a delegated review) | 5 tasks or more, 70% or more with no correction, no failure | — |
 | Mid-level | The usual tasks of its role (the rank by default) | 10 tasks or more, 80% or more, at most 1 failure | under 50%, or 3 failures or more |
 | Senior | Larger tasks and work in several parts | 20 tasks or more, 85% or more, at most 1 failure | under 60%, or 3 failures or more |
 | Team lead | Leads a project's team | — | under 70%, or 3 failures or more |
@@ -64,11 +64,11 @@ Hiring, deactivating and changing a rank directly are yours: the app, or the com
 
 ## Where to see and change it
 
-- **The app**, Crew section: the summary first (agents active, the manager's proposals waiting for you, what the records suggest, how the ranks work), then the org chart of each project (the manager, the team lead and the agents ranked team lead, then the agents), each agent's row with its rank, specialty and record; its card unfolds with the tool, model and effort, the whole record, its latest tasks, its memory in that project (read when opened) and **Adjust**, **Deactivate** or **Reactivate**. **Hire an agent** opens the same form for a new one. A project's Crew tab shows its org chart.
+- **The app**, Crew section: the summary first (agents active, the manager's proposals waiting for you, what the records suggest, how the ranks work), then the org chart of each project (who answers to whom first, as in the README's "The crew writes to its lead first"; then the manager, the team lead and the agents ranked team lead, then the agents), each agent's row with its rank, specialty and record; its card unfolds with the tool, model and effort, the whole record, its latest tasks, its memory in that project (read when opened) and **Adjust**, **Deactivate** or **Reactivate**. **Hire an agent** opens the same form for a new one. A project's Crew tab shows its org chart, with what the crew wrote to its team lead and who reviewed each of its latest runs.
 - **The command line**: `agents` (all of them, or `--project <id>`), `agents show <key>`, `agents memory <key> --project <id>`, `agents history [<key>]`, `agents add <id> --base <agent> --projects <id>[,<id>]`, `agents set <key> ...`, `agents deactivate|activate <key>` and `agents propose`. Every change goes to `data/agents/history.jsonl` (who, when, from and to).
 - **The manager** sees the agents by project in its situation, with their names, ranks and records, the inactive ones, its proposals waiting for you and what the records suggest.
 
 ## What comes next
 
-- **Phase 2: requests between agents.** An agent asks another for help or a review through Chiefmate, never directly: the request goes to the project's team lead (or to the manager where there is none), who accepts it, sends it to the right agent and follows it, all on the record. The rank sets what each one may ask and review (seniors review juniors' work; team leads plan and supervise). An agent ranked team lead may become a project's `lead`.
+- **Phase 2: requests between agents.** An agent asks another for help or a review through Chiefmate, never directly: the request goes to the project's team lead (or to the manager where there is none), as the crew's messages and defects already do, who accepts it, sends it to the right agent and follows it, all on the record. The rank sets what each one may ask and review (seniors review juniors' work; team leads plan and supervise). An agent ranked team lead may become a project's `lead`.
 - **Phase 3: HR.** The manager proposes hiring an agent (its base, specialty, projects and why) and dismissing one whose record stays under its rank's floor, on cards like the rank's; you decide. A dismissal deactivates; its memory and record stay.
