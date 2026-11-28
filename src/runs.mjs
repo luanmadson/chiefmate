@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { findAccount, projectAccount } from './accounts.mjs';
-import { browserServers, closeAfterRun } from './browsers.mjs';
+import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { contextWindow, runClaude } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
@@ -108,7 +108,7 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
 - The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end. A command that would publish, however written, is refused by Chiefmate's guard: don't try another way, and don't stop your work for it.
 - If the project's playbook says to create a branch, push or open a pull request, skip that part.
-- \`.tmp/\` (your scratch folder) and \`.playwright-mcp/\` (the pages the browser saves) are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them.${noTrace(project) ? `
+- \`.tmp/\` (your scratch folder) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
@@ -940,6 +940,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model);
   const access = stepAccess({ config, projectId: run.project, project, libraries, manager: step.agent === 'manager' });
   const mcp = stepMcp(config, project, agent);
+  // Playwright's browser on the project's own profile, its window named after the project and the run, and its files
+  // in the run's folder outside the working copy: emptied when a step starts afresh, kept while a paused one waits
+  // (src/browsers.mjs). That folder goes to the step's arguments only, so the context's folders stay comparable.
+  const browserFiles = browserOutput(run.id);
+  if (!step.paused) dropBrowserOutput(run.id, { olderThan: 2 * 86_400_000 });
+  const mcpServers = browserServers(config, mcp.servers, { project: run.project, owner: `run:${run.id}`, task: run.title || run.id, output: browserFiles });
   let built = null;
   try {
     built = run.builderPrompt ? writtenInstructions(run.builderPrompt) : projectInstructions(config, project, run.modules ?? []);
@@ -1015,9 +1021,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     effort: agent.effort,
     tools,
     disallowed,
-    addDirs: access.addDirs,
-    // Playwright's browser on the project's own profile, its window named after the project and the run (src/browsers.mjs).
-    mcpServers: browserServers(config, mcp.servers, { project: run.project, owner: `run:${run.id}`, task: run.title || run.id }),
+    addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
+    mcpServers,
     hooks: crewGuard(path.join(runDir(run.id), `${name}.guard.jsonl`)),
     guardLog: path.join(runDir(run.id), `${name}.guard.jsonl`),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
@@ -1199,6 +1204,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     });
     if (blocked && !waitUntil) return quarantined(blocked);
   }
+  // The pages the browser saved go with the step.
+  dropBrowserOutput(run.id);
   saveRun(run);
   return { waitUntil };
 }
@@ -1709,6 +1716,8 @@ export async function execute(run) {
   } finally {
     live.delete(run.id);
     closeAfterRun();
+    // A step cut off by an error leaves its browser's files: they go when the run is over.
+    if (['done', 'failed', 'canceled'].includes(run.status)) dropBrowserOutput(run.id);
     // Each crew step due (stepDue: in a failed run only the one that failed), once (a step redone by retry again, as a
     // new attempt): how it did, for its agent's record (src/agents.mjs) and the manager's choice of tools (cli.mjs tools).
     if (['done', 'failed'].includes(run.status)) {
