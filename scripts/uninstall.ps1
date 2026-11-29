@@ -15,6 +15,12 @@ foreach ($folder in @([Environment]::GetFolderPath('Desktop'), [Environment]::Ge
   $shortcut = Join-Path $folder 'Chiefmate.lnk'
   if (Test-Path $shortcut) { Remove-Item $shortcut; Write-Host "Shortcut removed: $shortcut" }
 }
+# The SOS shortcut, whatever its name in your language: the one that opens scripts\sos.vbs
+$shell = New-Object -ComObject WScript.Shell
+Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter '*.lnk' | Where-Object { $shell.CreateShortcut($_.FullName).Arguments -like '*scripts\sos.vbs*' } | ForEach-Object {
+  Remove-Item $_.FullName
+  Write-Host "Shortcut removed: $($_.FullName)"
+}
 if (Test-Path 'HKCU:\Software\Classes\chiefmate') {
   Remove-Item 'HKCU:\Software\Classes\chiefmate' -Recurse
   Write-Host 'Address chiefmate: removed.'

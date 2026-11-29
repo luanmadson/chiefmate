@@ -23,6 +23,7 @@ import {
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { calledBy, engineeringBrief, limitingRescue, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
@@ -38,7 +39,7 @@ import {
   secretsFolder, weigh, WINDOW_MINUTES,
 } from '../src/lockdown.mjs';
 import {
-  escalate, escalationView, handleUpdate, hashPin, pinMatches, pinProblem, pollOnce, readSecrets, removeChannel, sendTest, setEmail, setPin, setToken, startLinking, wantsOwner, warnOwner,
+  escalate, escalationView, handleUpdate, hashPin, listening, pinMatches, pinProblem, pollOnce, readSecrets, removeChannel, sendTest, setEmail, setPin, setToken, startLinking, wantsOwner, warnOwner,
 } from '../src/escalation.mjs';
 import { sendMail } from '../src/smtp.mjs';
 import { analystPrompt, commandsInLog, decide, githubRead, parseVerdict, protectedChanges, reviewIncident, sendsOut } from '../src/sentinel.mjs';
@@ -4149,11 +4150,12 @@ test('the manager failing: two failed answers in a row open the alert, told once
   assert.ok(alert.before && alert.text.includes('ReferenceError: queue is not defined (src/manager.mjs:269)'), alert.text);
   assert.ok(!('stack' in alert));
   assert.equal(told.length, 1);
-  // What "Call engineering" gives the agent: the error, its place, the stack, the record and the end of the log.
+  // What "Call engineering" gives Chiefmate's team lead (the same from the SOS and from the notice): the error, its
+  // place, the stack and the record, with the end of the server's log.
   const log = path.join(dir, 'server.log');
   writeFileSync(log, 'Chiefmate started\nManager: ReferenceError: queue is not defined\n');
-  const incident = managerIncident('Owner', { file, log });
-  for (const part of ['2 answers in a row failed', 'Owner clicked "Call engineering"', 'The error: ReferenceError: queue is not defined\nWhere: src/manager.mjs:269', 'before Claude Code got anything', 'The stack:\nReferenceError', 'The latest failures', 'Manager: ReferenceError: queue is not defined', 'fix it once they agree']) {
+  const incident = engineeringBrief({ owner: 'Owner', manager: managerIncident({ file }), log, watch: {} });
+  for (const part of ['Owner called engineering', '2 answers in a row failed', 'The error: ReferenceError: queue is not defined\nWhere: src/manager.mjs:269', 'before Claude Code got anything', 'The stack:\nReferenceError', 'The latest failures', 'Manager: ReferenceError: queue is not defined', 'fix it once they agree']) {
     assert.ok(incident.includes(part), `missing "${part}": ${incident}`);
   }
   // Claude Code failing too: the alert goes on, not told again.
@@ -4164,7 +4166,7 @@ test('the manager failing: two failed answers in a row open the alert, told once
   // An answer that goes through closes it.
   noteAnswered({ file, at: Date.parse('2026-11-28T22:00:00Z') });
   assert.equal(managerFailing({ file }), null);
-  assert.ok(managerIncident('Owner', { file, log }).includes('it answered again'));
+  assert.ok(managerIncident({ file }).includes('it answered again'));
   // The same error again, not in a row: the alert opens again, told again only past TELL_AGAIN_MS (6 hours).
   noteFailure(broke(), { before: true, ...io(60) });
   assert.equal(managerFailing({ file }).count, 1);
@@ -4216,6 +4218,116 @@ test('Escalation: a warning that needs no answer (the watchdog\'s) goes to the l
   const before = locked.tg.sent().length;
   assert.equal(await warnOwner({ subject: 'S', text: 'T' }, locked.o), null);
   assert.equal(locked.tg.sent().length, before);
+});
+
+test('the SOS on Telegram: "socorro" from the linked chat calls the rescuer and answers there; anyone else gets nothing; Telegram is read all the time once a chat is linked', async () => {
+  const tg = fakeTelegram();
+  const asked = [];
+  const o = { dir: mkdtempSync(path.join(temp, 'sos-')), secretsDir: mkdtempSync(path.join(temp, 'sos-secrets-')), fetch: tg.fetch, sos: async sentAt => (asked.push(sentAt), 'Calling the rescuer.') };
+  await setToken(BOT_TOKEN, { ...o, fetch: fakeTelegram().fetch });
+  assert.equal(listening(o), false, 'read with no chat linked');
+  const { command } = startLinking(o);
+  await handleUpdate(chatMessage(command), { ...o, fetch: fakeTelegram().fetch });
+  assert.equal(listening(o), 'sos');
+  assert.equal(listening({ ...o, sos: null }), false, 'read all the time without the SOS');
+  // The word alone, as a command too, from the linked private chat: called with when it was sent, answered there.
+  const sent = word => ({ ...chatMessage(word), message: { ...chatMessage(word).message, date: 1764400000 } });
+  for (const word of ['socorro', 'Socorro!', '/sos', 'SOS']) await handleUpdate(sent(word), o);
+  assert.deepEqual(asked, Array(4).fill(new Date(1764400000 * 1000).toISOString()));
+  assert.deepEqual(tg.sent().map(c => [c.body.chat_id, c.body.text]), Array(4).fill([OWNER_CHAT, 'Calling the rescuer.']));
+  // Another chat, a group or a sentence: no rescuer; the sentence gets the usual answer, which tells of "socorro".
+  await handleUpdate(chatMessage('socorro', 1234), o);
+  await handleUpdate({ update_id: 5, message: { message_id: 41, chat: { id: OWNER_CHAT, type: 'group' }, from: { id: OWNER_CHAT }, text: 'socorro' } }, o);
+  await handleUpdate(chatMessage('socorro, the app is slow'), o);
+  assert.equal(asked.length, 4);
+  assert.equal(tg.sent().length, 5);
+  assert.ok(tg.sent().at(-1).body.text.includes('"socorro"'));
+  // A wait only for "socorro" ends when a lockdown begins ("until"), so the alarm's call is not held up; nothing is lost.
+  let cut = false;
+  const hanging = async (url, init) => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error(String(cut = true)))));
+  assert.equal(await pollOnce({ ...o, fetch: hanging }, { until: () => true, every: 20 }), 0);
+  assert.ok(cut);
+  // A lockdown refuses the SOS: while it sent no message (not escalated yet, or the owner's own), nothing is read for it.
+  const locked = await escalatedAlarm();
+  assert.equal(listening({ ...locked.o, sos: o.sos }), false, 'read for "socorro" in a lockdown');
+});
+
+test("the SOS: the rescuer's instructions when the owner calls it, its answer read, its report in plain words, one rescue at a time", () => {
+  const found = { problems: [{ level: 'pending', text: 'The queue may be stuck.' }, { level: 'warn', text: 'Low memory.' }] };
+  const config = { owner: 'Owner', language: 'pt-BR' };
+  const byApp = rescuePrompt(found, config, 'app');
+  for (const part of ["Owner called you by hand, from the app's SOS button", '[just seen] The queue may be stuck.', '[warn] Low memory.', 'rescue restart', 'stop-orphans', 'rescue resume', 'Never change a file', '"Call engineering"', 'Brazilian Portuguese', 'plain words']) {
+    assert.ok(byApp.includes(part), `missing "${part}": ${byApp}`);
+  }
+  assert.ok(rescuePrompt({ problems: [] }, config, 'telegram').includes('They found:\n- nothing'));
+  const byWatchdog = rescuePrompt(found, config);
+  assert.ok(byWatchdog.includes('seems stuck') && !byWatchdog.includes('just seen') && !byWatchdog.includes('Call engineering'), byWatchdog);
+  // Its answer: the two lines ("no": nothing for the owner) and the report around them.
+  assert.deepEqual(readAnswer('Looked at the log.\nSUMMARY: The server was hung; I restarted it.\nNEEDS OWNER: não\nIt answers again.'),
+    { summary: 'The server was hung; I restarted it.', needs: '', report: 'Looked at the log.\n\nIt answers again.' });
+  assert.equal(readAnswer('SUMMARY: s\nNEEDS OWNER: Sign in to Claude again.').needs, 'Sign in to Claude again.');
+  // One rescue at a time: a place the server held for an SOS counts 2 minutes; a rescue at work, while its process
+  // runs, its limit and 5 more at most.
+  const at = Date.parse('2026-11-29T12:00:00Z');
+  const ago = minutes => new Date(at - minutes * 60_000).toISOString();
+  const settings = { maxMinutes: 15 };
+  const runs = () => true;
+  assert.ok(rescueGoingOn({ rescuing: { pid: null, since: ago(1) } }, at, settings, () => false));
+  assert.equal(rescueGoingOn({ rescuing: { pid: null, since: ago(3) } }, at, settings), null);
+  assert.ok(rescueGoingOn({ rescuing: { pid: 42, since: ago(19) } }, at, settings, runs));
+  assert.equal(rescueGoingOn({ rescuing: { pid: 42, since: ago(21) } }, at, settings, runs), null);
+  assert.equal(rescueGoingOn({ rescuing: null }, at, settings), null);
+  // Its process gone (the shortcut's window closed mid-rescue), the place is free at once.
+  assert.equal(rescueGoingOn({ rescuing: { pid: 42, since: ago(1) } }, at, settings, () => false), null);
+  assert.ok(processRuns(process.pid));
+  assert.equal(processRuns(2147483644), false);
+  // Its report for the owner: the diagnosis, what its actions did and what needs them; and Telegram's answers.
+  const record = { ok: true, at: ago(5), summary: 'The server was hung; I restarted it.', done: ['Restarted Chiefmate: it answers again.'], needs: '' };
+  const [diagnosis, did, needs] = rescueLines(record);
+  assert.ok(diagnosis.includes(record.summary) && did.includes(record.done[0]) && needs);
+  assert.ok(rescueLines({ ok: false, error: 'timed out', done: [], needs: 'Look at it.' }).join('\n').includes('timed out'));
+  assert.equal(sosReply({ refused: 'Off.' }), 'Off.');
+  assert.ok(sosReply({ answered: record }).includes(record.summary));
+  assert.notEqual(sosReply({ started: true }), sosReply({ going: { since: ago(1) } }));
+  assert.ok(sosReply({ late: ago(90) }).includes('"socorro"') && sosReply({ late: ago(90) }) !== sosReply({ started: true }));
+  assert.notEqual(calledBy('telegram'), calledBy('app'));
+});
+
+test("the watchdog's hourly limit: its own rescues count, and an SOS only when it saw what is stuck now", () => {
+  const at = Date.parse('2026-11-29T10:30:00Z');
+  const ago = minutes => new Date(at - minutes * 60_000).toISOString();
+  const settings = { everyMinutes: 60 };
+  const down = [{ id: 'server_down', level: 'stuck' }];
+  // The owner tried the button 10 minutes ago and the checks saw nothing (or something else): Chiefmate down now is rescued.
+  assert.equal(limitingRescue([{ by: 'app', at: ago(10), problems: [] }], down, at, settings), null);
+  assert.equal(limitingRescue([{ by: 'telegram', at: ago(10), problems: ['memory_low'] }], down, at, settings), null);
+  // An SOS that saw it down holds it; the watchdog's own rescue always does (one from before the SOS has no "by").
+  assert.ok(limitingRescue([{ by: 'shortcut', at: ago(10), problems: ['server_down'] }], down, at, settings));
+  assert.ok(limitingRescue([{ by: 'watchdog', at: ago(10), problems: ['orphans'] }], down, at, settings));
+  assert.ok(limitingRescue([{ at: ago(10), problems: [] }], down, at, settings));
+  // The last that counts decides, an SOS after it or not; past every_minutes, nothing holds.
+  assert.equal(limitingRescue([{ by: 'watchdog', at: ago(30), problems: [] }, { by: 'app', at: ago(5), problems: [] }], down, at, settings)?.by, 'watchdog');
+  assert.equal(limitingRescue([{ by: 'watchdog', at: ago(61), problems: ['server_down'] }, { by: 'app', at: ago(5), problems: [] }], down, at, settings), null);
+  assert.equal(limitingRescue(undefined, down, at, settings), null);
+});
+
+test("Call engineering: one picture, from the SOS and from the notice alike: the checks, the state, the manager, the end of the log and the rescuer's last report", () => {
+  const dir = mkdtempSync(path.join(temp, 'brief-'));
+  const log = path.join(dir, 'server.log');
+  writeFileSync(log, `${Array.from({ length: 80 }, (_, i) => `line ${i}`).join('\n')}\nManager: Error: boom\n`);
+  const state = {
+    version: '0.5.1', started: '2026-11-29T10:00:00Z', power: { mode: 'on' }, running: [{ id: 'r1', title: 'Fix', project: 'chiefmate', step: 2, agent: 'generalist' }],
+    queue: [{ status: 'queued' }, { status: 'done' }], update: { waiting: 1, blocked: 'changes' }, manager: { responding: false }, sessions: { open: [] },
+  };
+  const watch = { rescues: [{ at: '2026-11-29T11:00:00Z', by: 'telegram', ok: true, summary: 'Restarted it.', done: ['Restarted Chiefmate: it answers again.'], needs: '', report: 'The server was hung.', log: 'data/watch/rescue-1.jsonl' }] };
+  const brief = engineeringBrief({ owner: 'Owner', state, problems: [{ level: 'warn', text: 'Low memory.' }], log, watch });
+  for (const part of ['Owner called engineering', '[warn] Low memory.', 'Chiefmate 0.5.1', '"Fix" [r1] (chiefmate, step 2, generalist); queued: 1', '1 change(s) waiting, blocked (changes)', 'no failure of its answers', 'Manager: Error: boom',
+    "The rescuer's last report", 'called by Telegram', 'Summary: Restarted it.', 'Restarted Chiefmate: it answers again.', 'The server was hung.', 'data/watch/rescue-1.jsonl', 'fix it once they agree']) {
+    assert.ok(brief.includes(part), `missing "${part}": ${brief}`);
+  }
+  assert.ok(!brief.includes('line 10\n'), 'the whole log came, not its end');
+  const empty = engineeringBrief({ owner: 'Owner', log: path.join(dir, 'none.log'), watch: {} });
+  assert.ok(empty.includes('- no problem') && empty.includes('The rescuer: not called yet.') && !empty.includes("server's log"), empty);
 });
 
 test("the manager's answer cut off: Claude Code's warning, or no final text after actions with the usage out", () => {

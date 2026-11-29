@@ -32,12 +32,15 @@ const KEEP_INCIDENTS = 20;
 const SCRYPT = { N: 16384, r: 8, p: 1 };
 const API = 'https://api.telegram.org';
 
-// What the server's start gives (src/cli.mjs): telling the owner and the manager ({ kind, title, text, news }).
-const hooks = { tell: () => {} };
+// What the server's start gives (src/cli.mjs): telling the owner and the manager ({ kind, title, text, news }), and the
+// owner's SOS (sos: when the "socorro" was sent → the answer for the chat; src/watch.mjs).
+const hooks = { tell: () => {}, sos: null };
 export const setEscalationHooks = h => Object.assign(hooks, h);
+// The owner's SOS on Telegram: the word alone ("socorro", or "sos"), as a command too.
+const SOS_WORD = /^\/?(socorro|sos)(@\w+)?[.!]*$/i;
 
-/** The surroundings, made up by the tests: { secretsDir, dir, fetch, mail, lockHooks, tell }. */
-const io = (o = {}) => ({ fetch: (...a) => fetch(...a), mail: sendMail, tell: hooks.tell, ...o });
+/** The surroundings, made up by the tests: { secretsDir, dir, fetch, mail, lockHooks, tell, sos }. */
+const io = (o = {}) => ({ fetch: (...a) => fetch(...a), mail: sendMail, tell: hooks.tell, sos: hooks.sos, ...o });
 
 // ---------- Where it is kept ----------
 
@@ -86,16 +89,17 @@ export function pinMatches(pin, stored) {
 
 // ---------- Telegram ----------
 
-/** One call to the Bot API. The token never shows in an error. */
-async function telegram(method, params, o, token = readSecrets(o).telegram?.token) {
+/** One call to the Bot API. The token never shows in an error. stop: a signal that cuts it short. */
+async function telegram(method, params, o, token = readSecrets(o).telegram?.token, stop = null) {
   if (!token) throw new Error(t('Telegram is not set up.'));
   let answer;
   try {
+    const limit = AbortSignal.timeout(((params?.timeout ?? 0) + 15) * 1000);
     const r = await o.fetch(`${API}/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(params ?? {}),
-      signal: AbortSignal.timeout(((params?.timeout ?? 0) + 15) * 1000),
+      signal: stop ? AbortSignal.any([limit, stop]) : limit,
     });
     answer = await r.json().catch(() => ({ ok: false, description: `HTTP ${r.status}` }));
   } catch (error) {
@@ -297,9 +301,12 @@ export async function handleUpdate(update, options = {}) {
   if (!chats.includes(m.chat.id)) return;
   const state = readState(o);
   if (state.awaiting?.chat === m.chat.id) return pinGiven(text, m, o);
+  // The owner's SOS ("socorro"): the watchdog's rescuer now, as the app's button (src/watch.mjs); the answer says
+  // whether it was called, and its summary comes here when it ends. When it was sent counts: Chiefmate may have been down.
+  if (o.sos && SOS_WORD.test(text)) return say(m.chat.id, await o.sos(new Date((m.date ?? Date.now() / 1000) * 1000).toISOString()), o);
   // A PIN sent late, out of turn: it leaves the chat too.
   if (/^\d{4,12}$/.test(text)) await telegram('deleteMessage', { chat_id: m.chat.id, message_id: m.message_id }, o).catch(() => null);
-  await say(m.chat.id, t('Chiefmate writes here only when an emergency lockdown needs you.'), o);
+  await say(m.chat.id, o.sos ? t('Chiefmate writes here when an emergency lockdown needs you. Send "socorro" to call the rescuer now.') : t('Chiefmate writes here only when an emergency lockdown needs you.'), o);
 }
 
 async function onButton(action, code, chat, o) {
@@ -378,7 +385,7 @@ async function linkChat(code, chat, o) {
   const chats = [...new Set([...(secrets.telegram?.chats ?? []), chat])];
   saveSecrets({ ...secrets, telegram: { ...secrets.telegram, chats } }, o);
   saveState({ ...state, linking: null }, o);
-  await say(chat, t('Linked: this chat gets the calls of the emergency lockdown when it needs you. Nothing else is written here.'), o);
+  await say(chat, o.sos ? t('Linked: this chat gets the calls of the emergency lockdown when it needs you. Send "socorro" here to call the rescuer at any time.') : t('Linked: this chat gets the calls of the emergency lockdown when it needs you. Nothing else is written here.'), o);
 }
 
 /** Takes the buttons off the messages of alarms that are over (released anywhere). */
@@ -392,11 +399,24 @@ async function tidy(o) {
   }
 }
 
-/** Reads Telegram's updates once (long polling) and handles them. Returns how many came. */
-export async function pollOnce(options = {}, { timeout = POLL_SECONDS } = {}) {
+/**
+ * Reads Telegram's updates once (long polling) and handles them. until: checked every "every" ms; true cuts the wait
+ * short (nothing is lost: what wasn't read comes again). Returns how many came.
+ */
+export async function pollOnce(options = {}, { timeout = POLL_SECONDS, until = null, every = 5000 } = {}) {
   const o = io(options);
   if (!readSecrets(o).telegram?.token) return 0;
-  const updates = await telegram('getUpdates', { offset: readState(o).offset ?? 0, timeout, allowed_updates: ['message', 'callback_query'] }, o);
+  const stop = new AbortController();
+  const check = until && setInterval(() => until() && stop.abort(), every);
+  let updates;
+  try {
+    updates = await telegram('getUpdates', { offset: readState(o).offset ?? 0, timeout, allowed_updates: ['message', 'callback_query'] }, o, undefined, until ? stop.signal : null);
+  } catch (error) {
+    if (stop.signal.aborted) return 0;
+    throw error;
+  } finally {
+    if (check) clearInterval(check);
+  }
   for (const u of updates) {
     // The offset first: an update that fails is never handled twice.
     saveState({ ...readState(o), offset: u.update_id + 1 }, o);
@@ -409,20 +429,27 @@ export async function pollOnce(options = {}, { timeout = POLL_SECONDS } = {}) {
   return updates.length;
 }
 
-/** Whether Telegram needs reading now: a chat being linked, or an alarm with messages sent still going on. */
-function listening(o) {
-  if (!readSecrets(o).telegram?.token) return false;
+/**
+ * Whether Telegram needs reading now: a chat being linked, an alarm with messages sent still going on, or, with a
+ * chat linked and the SOS on (hooks.sos), all the time out of a lockdown, for "socorro" ("sos": only for it). false: no need.
+ */
+export function listening(o) {
+  const secrets = readSecrets(o);
+  if (!secrets.telegram?.token) return false;
   const state = readState(o);
   if (state.linking && Date.now() < Date.parse(state.linking.until)) return true;
   // A PIN asked for: its message is read (and deleted) even when the alarm ended meanwhile.
   if (state.awaiting && Date.now() < Date.parse(state.awaiting.until) + PIN_WAIT_MINUTES * 60_000) return true;
   const lock = readLockdown(o.dir);
-  return lock.active === true && !!state.incidents?.[lock.since]?.messages?.length;
+  if (lock.active === true && !!state.incidents?.[lock.since]?.messages?.length) return true;
+  // A lockdown refuses the SOS (src/watch.mjs): nothing to read for it then.
+  return o.sos && secrets.telegram.chats?.length && lock.active !== true ? 'sos' : false;
 }
 
 /**
  * The server's loop: an escalation as soon as the alarm waits for the owner, Telegram read only while it matters (no
- * request at all otherwise), and the buttons of alarms that are over taken off.
+ * request at all otherwise: with a chat linked, it matters all the time out of a lockdown, for "socorro"), and the buttons
+ * of alarms that are over taken off. A wait only for "socorro" ends when a lockdown begins, so its call goes at once.
  */
 export function startEscalation(options = {}) {
   const o = io(options);
@@ -433,7 +460,8 @@ export function startEscalation(options = {}) {
       try {
         if (wantsOwner(readLockdown(o.dir))) await escalate(null, o);
         await tidy(o);
-        if (listening(o)) await pollOnce(o);
+        const why = listening(o);
+        if (why) await pollOnce(o, { until: why === 'sos' ? () => readLockdown(o.dir).active === true : null });
         else await sleep(5000);
         failures = 0;
       } catch (error) {

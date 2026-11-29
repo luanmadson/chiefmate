@@ -5,7 +5,7 @@ import path from 'node:path';
 import { format } from 'node:util';
 import { loadConfig, saveConfig } from './config.mjs';
 import { fullReport, outcomeMarkdown } from './digest.mjs';
-import { formatDateTime, formatDuration } from './i18n.mjs';
+import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notify } from './notify.mjs';
 import { forAgent, ownerHeaders } from './owner.mjs';
 import { listRuns, readRun, stepsOf } from './store.mjs';
@@ -363,6 +363,9 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs rescue restart|stop-orphans [<pid> ...]|resume <run> [--dry-run]
                                                 the rescuer's safe actions (yours too): restart Chiefmate, stop the orphan
                                                 processes left by the crew, resume a paused or failed run (once a day)
+  node src/cli.mjs sos [--pause]                your SOS: calls the watchdog's rescuer now, even with Chiefmate stopped,
+                                                and shows what it found and did (the desktop shortcut "Chiefmate SOS"
+                                                runs it in a window; --pause waits for Enter at the end). Yours only
   node src/cli.mjs notify "<title>" "<text>"    tests a Windows notification`;
 
 /** The API when Chiefmate is running, else the same work done here. */
@@ -1443,6 +1446,11 @@ async function main() {
             notify(title, text, 'chiefmate:operations', { urgent: true });
             reportEvent(kind, news ?? text, { urgent: true });
           },
+          // "socorro" from the owner's linked chat: the watchdog's rescuer now, as the app's SOS button (src/watch.mjs).
+          sos: async sentAt => {
+            const { callRescuerNow, sosReply } = await import('./watch.mjs');
+            return sosReply(callRescuerNow({ by: 'telegram', sentAt }));
+          },
         });
         escalation.startEscalation();
         // A change of the owner's focus (src/steer.mjs), its automatic return included: the projects now free start
@@ -2221,6 +2229,28 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
         const r = await watch.rescueResume(args[0], { dryRun });
         console.log(r.dryRun ? `Would resume ${r.run} (${r.status}).` : `Run ${r.run}: ${r.status}.`);
       } else throw new Error('Use: rescue restart | stop-orphans [<pid> ...] | resume <run> [--dry-run]');
+      return;
+    }
+    case 'sos': {
+      // The owner's (the app's SOS button, the desktop shortcut, Telegram, a terminal): never a step of a run, the
+      // manager, a live session or the rescuer itself.
+      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER) throw new Error("Calling the rescuer by hand is the owner's only: the app's SOS button, the desktop shortcut or Telegram.");
+      const { sosNow } = await import('./watch.mjs');
+      const from = ['app', 'telegram', 'shortcut'].includes(option('--from')) ? option('--from') : 'terminal';
+      if (has('--pause')) process.title = t('Chiefmate SOS'); // the window's title
+      try {
+        const r = await sosNow({ by: from, claimed: has('--claimed'), print: line => console.log(line) });
+        if (r?.refused) process.exitCode = 1;
+      } catch (error) {
+        console.error(`Error: ${error.message}`);
+        process.exitCode = 1;
+      }
+      // The shortcut's window stays open until Enter, so the owner reads it.
+      if (has('--pause')) {
+        console.log(`\n${t('Press Enter to close this window.')}`);
+        await new Promise(resolve => process.stdin.once('data', resolve));
+        process.stdin.pause();
+      }
       return;
     }
     case 'notify':

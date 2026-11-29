@@ -595,23 +595,22 @@ export function managerFailing({ file = FAILURES_FILE } = {}) {
 }
 
 /**
- * What "Call engineering" gives the agent of Chiefmate's own project in "Work now" (src/worknow.mjs): the error, its
- * file and line, the stack, the latest failures and the end of the server's log. null with nothing to tell.
+ * The manager's part of what "Call engineering" gives Chiefmate's team lead in "Work now" (engineeringBrief in
+ * src/watch.mjs): the error of its failing answers, its file and line, the stack and the latest failures. null with
+ * nothing to tell.
  */
-export function managerIncident(owner = 'the owner', { file = FAILURES_FILE, log = path.join(DATA, 'server.log') } = {}) {
+export function managerIncident({ file = FAILURES_FILE } = {}) {
   const record = readJson(file, {}) ?? {};
   const alert = record.alert ?? record.last;
-  if (!alert) return null;
-  const parts = [
-    `The manager's conversation is failing: ${alert.count >= 2 ? `${alert.count} answers in a row failed` : 'the same error came back'}${alert.ended ? ` (it answered again at ${formatDateTime(alert.ended)})` : ''}. ${owner} clicked "Call engineering" on the app's notice.`,
-    [`The error: ${alert.error}`, alert.where ? `Where: ${alert.where}, in Chiefmate's own code (this clone).` : '', alert.before ? "It broke before Claude Code got anything: what the answer was given went back to the manager's queue." : ''].filter(Boolean).join('\n'),
-  ];
-  if (alert.stack) parts.push(`The stack:\n${alert.stack}`);
   const list = (record.list ?? []).slice(-10);
+  if (!alert && !list.length) return null;
+  const parts = [];
+  if (alert) {
+    parts.push(`The manager's conversation is failing: ${alert.count >= 2 ? `${alert.count} answers in a row failed` : 'the same error came back'}${alert.ended ? ` (it answered again at ${formatDateTime(alert.ended)})` : ''}.`);
+    parts.push([`The error: ${alert.error}`, alert.where ? `Where: ${alert.where}, in Chiefmate's own code (this clone).` : '', alert.before ? "It broke before Claude Code got anything: what the answer was given went back to the manager's queue." : ''].filter(Boolean).join('\n'));
+    if (alert.stack) parts.push(`The stack:\n${alert.stack}`);
+  }
   if (list.length) parts.push(`The latest failures (data/manager/failures.json):\n${list.map(f => `- ${formatDateTime(f.at)}: ${f.error}${f.where ? ` (${f.where})` : ''}${f.before ? ', before Claude Code' : ''}`).join('\n')}`);
-  const tail = readText(log).split('\n').slice(-40).join('\n').slice(-4000);
-  if (tail) parts.push(`The end of the server's log (data/server.log):\n${tail}`);
-  parts.push(`Start with this: find the cause in the code, tell ${owner} in plain words what broke and how you would fix it, and fix it once they agree, under the project's rules (its checks before anything goes in).`);
   return parts.join('\n\n');
 }
 

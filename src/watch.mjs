@@ -4,14 +4,16 @@
 // Only when Chiefmate is stuck does it call the rescuer: Claude Code with a closed list of safe actions (restart
 // Chiefmate, stop orphan processes, resume a run: "rescue" in src/cli.mjs); anything else is left for the owner.
 // The owner hears of it in a Windows notification, and the manager through its news ("watchdog").
+// The owner may call the same rescuer at once (the SOS: the app's button, the desktop shortcut, "socorro" on Telegram):
+// "node src/cli.mjs sos", in a process of its own, so a restart of Chiefmate doesn't stop it (sosNow, callRescuerNow).
 import { execFile, spawn } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, openSync, readdirSync, readSync, renameSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { denyRules } from './access.mjs';
 import { loadConfig } from './config.mjs';
-import { t } from './i18n.mjs';
-import { ownerKeyFile, secretsFolder } from './lockdown.mjs';
+import { formatDateTime, t } from './i18n.mjs';
+import { isLocked, ownerKeyFile, secretsFolder } from './lockdown.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { offOnPurpose } from './power.mjs';
@@ -31,6 +33,12 @@ const RENOTIFY_MS = 6 * 60 * MINUTE;
 const ORPHAN_MS = 30 * MINUTE;
 const LOW_MEMORY = 0.08;
 const CHIEFMATE_RAM = 2 * 1024 ** 3;
+// A rescue the server claimed for the owner's SOS holds the place this long, until its process takes it over.
+const LAUNCH_MS = 2 * MINUTE;
+// A "socorro" read this long after it was sent (the computer asleep, Chiefmate off on purpose) calls no rescuer.
+const LATE_MS = 30 * MINUTE;
+// Where the owner's SOS came from, as the rescuer and the manager read it.
+const CALLED_FROM = { app: "the app's SOS button", shortcut: 'the desktop shortcut', telegram: 'Telegram', terminal: 'a terminal' };
 
 /** "watchdog" in the settings: { "rescuer": true, "model": null (the default_model), "max_minutes": 15, "every_minutes": 60 }. */
 export function watchSettings(config = loadConfig()) {
@@ -61,6 +69,13 @@ function log(line) {
   } catch {
     // the log never stops the watchdog
   }
+}
+
+/** What a rescue action did: in the log, and in plain words for the owner ("acted": the SOS's report, runRescue). */
+function did(line, said) {
+  log(line);
+  const watch = readWatch();
+  saveWatch({ ...watch, acted: [...(watch.acted ?? []), { at: now(), text: said }].slice(-20) });
 }
 
 async function api(route, body, { timeout = 15_000, config } = {}) {
@@ -255,29 +270,20 @@ export async function watchOnce({ dryRun = false, config = loadConfig() } = {}) 
   const reportable = result.problems.filter(p => p.level !== 'pending');
   const stuck = reportable.filter(p => p.level === 'stuck');
   const settings = watchSettings(config);
-  const lastRescue = watch.rescues?.at(-1);
-  const busy = !!watch.rescuing && age(watch.rescuing.since, at) < (settings.maxMinutes + 5) * MINUTE;
-  const rescueNow = stuck.length > 0 && settings.rescuer && !busy && (!lastRescue || age(lastRescue.at, at) >= settings.everyMinutes * MINUTE);
+  // Read again: the owner's SOS may have started or ended a rescue while this check looked.
+  const latest = readWatch();
+  const busy = !!rescueGoingOn(latest, at, settings);
+  const rescueNow = stuck.length > 0 && settings.rescuer && !busy && !limitingRescue(latest.rescues, stuck, at, settings);
   const checked = new Date(at).toISOString();
-  saveWatch({ ...watch, seen, notified, last: { at: checked, problems: result.problems.map(p => p.id) } });
+  saveWatch({ ...latest, seen, notified, last: { at: checked, problems: result.problems.map(p => p.id) } });
   // What is new calls the owner on the emergency channel first, when it should (a rescue takes minutes).
   const fresh = reportable.filter(p => !notified[p.id] || age(notified[p.id], at) >= RENOTIFY_MS);
   if (fresh.some(p => p.call)) await callOwner(fresh.filter(p => p.call));
 
   if (rescueNow) {
-    saveWatch({ ...readWatch(), rescuing: { pid: process.pid, since: now() } });
-    const rescue = await callRescuer(result, config, settings).catch(error => ({ ok: false, error: error.message, summary: '', needs: '', actions: [], log: null }));
+    const rescue = await runRescue(result, { config, settings });
     const after = readWatch();
-    delete after.rescuing;
-    after.rescues = [...(after.rescues ?? []), { at: now(), problems: stuck.map(p => p.id), ok: rescue.ok, summary: rescue.summary, needs: rescue.needs, log: rescue.log }].slice(-30);
-    after.notified = { ...after.notified, ...Object.fromEntries(reportable.map(p => [p.id, checked])) };
-    saveWatch(after);
-    const answers = await alive({ tries: 2, gap: 15_000, config });
-    const needs = rescue.needs || (answers ? '' : t('Chiefmate still does not answer.'));
-    const said = rescue.ok ? rescue.summary : t('The rescuer could not act: {error}', { error: rescue.error ?? '?' });
-    notify(t('Chiefmate watchdog'), [said, needs ? t('Needs you: {what}', { what: needs }) : ''].filter(Boolean).join(' '), 'chiefmate:operations', { urgent: !!needs || !rescue.ok });
-    await tellManager(`The watchdog found Chiefmate stuck: ${stuck.map(p => p.text).join(' ')} The rescuer ${rescue.ok ? 'acted' : `could not act (${rescue.error})`}: ${rescue.summary || '-'}${rescue.actions.length ? ` Its actions: ${rescue.actions.join('; ')}.` : ''} Needs the owner: ${needs || 'no'}.${rescue.log ? ` Its full log: ${rescue.log}.` : ''}`, config);
-    log(`rescue ${stuck.map(p => p.id).join(',')} ok=${rescue.ok} ${clip(rescue.summary || rescue.error, 200)}`);
+    saveWatch({ ...after, notified: { ...after.notified, ...Object.fromEntries(reportable.map(p => [p.id, checked])) } });
     return { ...result, rescue, told: reportable.map(p => p.id) };
   }
 
@@ -295,12 +301,269 @@ export async function watchOnce({ dryRun = false, config = loadConfig() } = {}) 
   return { ...result, rescue: null, told: told.map(p => p.id) };
 }
 
-/** The rescuer's instructions: what was found and the closed list of what it may do. */
-export function rescuePrompt(found, config = loadConfig()) {
+/**
+ * The rescue that holds the watchdog's own for every_minutes, or null: the last one it started, or an SOS that saw one
+ * of the stuck problems found now (stuck). An SOS on anything else, or on nothing (the owner trying the button), never
+ * holds the rescue of a problem it didn't see.
+ */
+export function limitingRescue(rescues = [], stuck = [], at = Date.now(), settings = watchSettings()) {
+  const ids = new Set(stuck.map(p => p.id));
+  const last = rescues.findLast(r => (r.by ?? 'watchdog') === 'watchdog' || (r.problems ?? []).some(id => ids.has(id)));
+  return last && age(last.at, at) < settings.everyMinutes * MINUTE ? last : null;
+}
+
+/** Whether a process runs: signal 0 only looks (EPERM: it runs, as another user). */
+export function processRuns(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+/**
+ * The rescue going on ({ pid, since, by, telegram }), or null: while its process runs (runs: a stand-in for the tests),
+ * for the rescuer's limit and 5 minutes more at most; one the server claimed for an SOS (no pid yet) holds for LAUNCH_MS.
+ */
+export function rescueGoingOn(watch = readWatch(), at = Date.now(), settings = watchSettings(), runs = processRuns) {
+  const r = watch.rescuing;
+  if (!r?.since) return null;
+  if (!r.pid) return age(r.since, at) < LAUNCH_MS ? r : null;
+  return age(r.since, at) < (settings.maxMinutes + 5) * MINUTE && runs(r.pid) ? r : null;
+}
+
+/** Who called a rescue, in the owner's words. */
+export function calledBy(by) {
+  switch (by) {
+    case 'app': return t("the app's SOS button");
+    case 'shortcut': return t('the desktop shortcut');
+    case 'telegram': return t('Telegram');
+    case 'terminal': return t('a terminal');
+    default: return t('the watchdog');
+  }
+}
+
+/** A rescue's record in plain words, for the owner: its diagnosis, what its actions did and what needs them. */
+export function rescueLines(r) {
+  return [
+    r.ok ? t('Diagnosis: {what}', { what: r.summary || t('the rescuer gave no summary.') }) : t('The rescuer could not act: {error}', { error: r.error ?? '?' }),
+    r.done?.length ? t('What it did: {what}', { what: r.done.join(' ') }) : t('What it did: nothing.'),
+    r.needs ? t('Needs you: {what}', { what: r.needs }) : t('Needs you: no.'),
+  ];
+}
+
+/**
+ * A rescue: the rescuer called on what was found, then the owner (a Windows notification; on Telegram too when a
+ * "socorro" came for it: rescuing.telegram) and the manager hear what it found and did. by: "watchdog" (Chiefmate
+ * stuck) or where the owner's SOS came from (CALLED_FROM). Kept in "rescues" with what its actions did, in plain words
+ * ("done", from "acted"). call, answers, notice, tell, warn: stand-ins for the tests; onAction: each action, as it
+ * goes. Returns the record, with the rescuer's actions.
+ */
+export async function runRescue(found, { by = 'watchdog', config = loadConfig(), settings = watchSettings(config), call = callRescuer, onAction = null, answers = () => alive({ tries: 2, gap: 15_000, config }), notice = notify, tell = tellManager, warn = null } = {}) {
+  const since = now();
+  const before = readWatch();
+  saveWatch({ ...before, rescuing: { pid: process.pid, since, by, telegram: !!before.rescuing?.telegram } });
+  const rescue = await call(found, config, settings, { by, onAction }).catch(error => ({ ok: false, error: error.message, summary: '', needs: '', actions: [], report: '', log: null }));
+  const up = await answers();
+  const after = readWatch();
+  const telegram = !!after.rescuing?.telegram;
+  delete after.rescuing;
+  const seen = found.problems.filter(p => p.level !== 'pending');
+  const record = {
+    since, at: now(), by, problems: seen.map(p => p.id), ok: rescue.ok, summary: rescue.summary,
+    needs: rescue.needs || (up ? '' : t('Chiefmate still does not answer.')),
+    done: (after.acted ?? []).filter(a => a.at >= since).map(a => a.text), report: rescue.report ?? '', log: rescue.log,
+    ...(rescue.ok ? {} : { error: rescue.error ?? '?' }),
+  };
+  after.rescues = [...(after.rescues ?? []), record].slice(-30);
+  saveWatch(after);
+  const [said, , needs] = rescueLines(record);
+  notice(by === 'watchdog' ? t('Chiefmate watchdog') : t('Chiefmate SOS'), [said, record.needs ? needs : ''].filter(Boolean).join(' '), 'chiefmate:operations', { urgent: !!record.needs || !rescue.ok });
+  const what = by === 'watchdog' ? `The watchdog found Chiefmate stuck: ${seen.filter(p => p.level === 'stuck').map(p => p.text).join(' ')}` : `${config.owner || 'The owner'} called the rescuer (the SOS, from ${CALLED_FROM[by] ?? by}); the watchdog's checks found: ${seen.map(p => p.text).join(' ') || 'nothing'}.`;
+  await tell(`${what} The rescuer ${rescue.ok ? 'acted' : `could not act (${rescue.error})`}: ${rescue.summary || '-'}${rescue.actions.length ? ` Its actions: ${rescue.actions.join('; ')}.` : ''} Needs the owner: ${record.needs || 'no'}.${rescue.log ? ` Its full log: ${rescue.log}.` : ''}`, config);
+  // The "socorro" sent on Telegram gets its answer there (src/escalation.mjs: every linked chat, else the e-mail).
+  if (telegram) {
+    try {
+      await (warn ?? (await import('./escalation.mjs')).warnOwner)({ subject: t('Chiefmate: the rescuer finished'), text: rescueLines(record).join('\n') });
+    } catch (error) {
+      log(`could not answer on Telegram: ${clip(error.message, 200)}`);
+    }
+  }
+  log(`rescue${by === 'watchdog' ? '' : ` (sos: ${by})`} ${record.problems.join(',') || '-'} ok=${rescue.ok} ${clip(rescue.summary || rescue.error, 200)}`);
+  return { ...record, actions: rescue.actions };
+}
+
+/** The answer to the owner's "socorro" on Telegram (src/escalation.mjs), from what callRescuerNow did. */
+export function sosReply(r) {
+  if (r.refused) return r.refused;
+  if (r.going) return t('The rescuer is already at work, since {time}: its summary comes here when it ends.', { time: formatDateTime(r.going.since) });
+  if (r.answered) return [t('The rescuer already acted after your message, at {time}:', { time: formatDateTime(r.answered.at) }), ...rescueLines(r.answered)].join('\n');
+  if (r.late) return t('Your message from {time} only arrived now: Chiefmate answers again. If you still need the rescuer, send "socorro" again.', { time: formatDateTime(r.late) });
+  return t('Calling the rescuer: its summary comes here in a few minutes.');
+}
+
+/** Why the owner's SOS can't call the rescuer now, or null. */
+export function sosRefusal(config = loadConfig()) {
+  if (isLocked()) return t('In an emergency lockdown the rescuer is not called: release the lockdown first.');
+  if (!watchSettings(config).rescuer) return t('The rescuer is turned off in the settings ("watchdog": { "rescuer": false }).');
+  return null;
+}
+
+/**
+ * Starts "node src/cli.mjs sos" with no window, apart from Chiefmate's process: through wscript (scripts/sos.vbs), which
+ * ends at once, so the rescue is under no process of Chiefmate's (crewUnder) and a restart of Chiefmate doesn't stop it.
+ */
+export function launchSos(by) {
+  const windows = process.platform === 'win32';
+  const command = windows ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe') : process.execPath;
+  const args = windows ? [path.join(ROOT, 'scripts', 'sos.vbs'), by] : [path.join(ROOT, 'src', 'cli.mjs'), 'sos', '--from', by, '--claimed'];
+  // A start that fails never takes the server down: the place held lapses in LAUNCH_MS.
+  spawn(command, args, { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).on('error', error => log(`could not start the SOS: ${clip(error.message, 200)}`)).unref();
+}
+
+/**
+ * The owner's SOS from the app or Telegram (src/server.mjs, src/escalation.mjs): the rescuer now, past the watchdog's
+ * hourly limit, in a process of its own (launchSos). Never two at once: a call while one goes on gets that one's report
+ * (on Telegram too). sentAt: when a Telegram message was sent; a rescue started since then answers it (Chiefmate may
+ * have been down meanwhile), and one read over LATE_MS after it was sent calls none (late: Chiefmate answers again, the
+ * owner sends it again if still needed). dryRun: only says what it would do. launch: a stand-in for the tests. Returns
+ * { started } | { going } | { answered } | { late } | { refused }.
+ */
+export function callRescuerNow({ by = 'app', sentAt = null, dryRun = false, config = loadConfig(), launch = launchSos, at = Date.now() } = {}) {
+  const refused = sosRefusal(config);
+  if (refused) return { refused };
+  const watch = readWatch();
+  const going = rescueGoingOn(watch, at, watchSettings(config));
+  if (going) {
+    if (by === 'telegram' && !going.telegram && !dryRun) saveWatch({ ...watch, rescuing: { ...going, telegram: true } });
+    return { going: { since: going.since, by: going.by } };
+  }
+  const last = watch.rescues?.at(-1);
+  if (sentAt && last?.since && Date.parse(last.since) >= Date.parse(sentAt)) return { answered: last };
+  if (sentAt && at - Date.parse(sentAt) > LATE_MS) return { late: sentAt };
+  if (dryRun) return { started: false, dryRun: true };
+  // The place is held before the process starts, so a second click doesn't start another.
+  saveWatch({ ...watch, rescuing: { pid: null, since: new Date(at).toISOString(), by, telegram: by === 'telegram' } });
+  launch(by);
+  return { started: true };
+}
+
+/**
+ * "node src/cli.mjs sos": the owner's SOS in this process (the desktop shortcut's window, a terminal, or launched by the
+ * server: "claimed", the place it held). Refused in an emergency lockdown or with the rescuer off; with a rescue going
+ * on, it waits for that one's report (and calls the rescuer itself when that one left none). A failure before its
+ * rescue is recorded gives the place back. print: each line for the owner, in their language. Returns the record.
+ */
+export async function sosNow({ by = 'terminal', claimed = false, print = () => {}, config = loadConfig(), see = () => look(config, readWatch()), call = callRescuer, answers, notice, tell, warn } = {}) {
+  const watch = readWatch();
+  const settings = watchSettings(config);
+  const going = rescueGoingOn(watch, Date.now(), settings);
+  const ours = claimed && going && !going.pid;
+  const refused = sosRefusal(config);
+  if (refused) {
+    if (ours) saveWatch({ ...watch, rescuing: null });
+    print(refused);
+    return { refused };
+  }
+  if (going && !ours) {
+    print(t('The rescuer is already at work, since {time} (called by {who}): its report comes here when it ends.', { time: formatDateTime(going.since), who: calledBy(going.by) }));
+    while (rescueGoingOn(readWatch(), Date.now(), settings)) await sleep(5000);
+    const last = readWatch().rescues?.at(-1) ?? null;
+    // No record since that place was taken (its process ended first, or a claimed place lapsed): this one calls it.
+    if (!last || Date.parse(last.since ?? last.at) < Date.parse(going.since)) {
+      print(t('That rescue ended with no report: calling the rescuer now.'));
+      return sosNow({ by, print, config, see, call, answers, notice, tell, warn });
+    }
+    for (const line of rescueLines(last)) print(line);
+    return last;
+  }
+  // The place is this process's from now on (looking takes up to a minute or two when Chiefmate doesn't answer).
+  saveWatch({ ...watch, rescuing: { pid: process.pid, since: now(), by, telegram: !!(ours && going.telegram) } });
+  try {
+    print(t('Checking Chiefmate…'));
+    const found = await see();
+    print(found.health ? t('Chiefmate answers.') : t("Chiefmate doesn't answer."));
+    const seen = found.problems.map(p => p.say || p.text);
+    print(seen.length ? t('The checks found: {what}', { what: seen.join(' ') }) : t('The checks found no problem.'));
+    print(t('Calling the rescuer: it takes a few minutes.'));
+    const record = await runRescue(found, { by, config, settings, call, onAction: text => print(`  · ${text}`), ...(answers ? { answers } : {}), ...(notice ? { notice } : {}), ...(tell ? { tell } : {}), ...(warn ? { warn } : {}) });
+    print('');
+    for (const line of rescueLines(record)) print(line);
+    if (record.report) print(`\n${record.report}`);
+    return record;
+  } catch (error) {
+    // Recorded, the rescue gave its place back already; before that, it is given back here while it is still this process's.
+    const after = readWatch();
+    if (after.rescuing?.pid === process.pid) saveWatch({ ...after, rescuing: null });
+    throw error;
+  }
+}
+
+/** The end of a file: its last lines, at most about 4,000 characters ('' when there is none). */
+function tailOf(file, lines = 40) {
+  try {
+    const size = statSync(file).size;
+    const length = Math.min(size, 16 * 1024);
+    const buffer = Buffer.alloc(length);
+    const fd = openSync(file, 'r');
+    try {
+      readSync(fd, buffer, 0, length, size - length);
+    } finally {
+      closeSync(fd);
+    }
+    return buffer.toString('utf8').split(/\r?\n/).slice(-lines - 1).join('\n').trim().slice(-4000);
+  } catch {
+    return '';
+  }
+}
+
+/** Chiefmate's state (its /api/state) in a few lines, for engineering. */
+function stateLines(s) {
+  const running = s.running ?? [];
+  const u = s.update ?? {};
+  const failing = s.manager?.failing;
+  return [
+    `- Chiefmate ${s.version ?? '?'}, started at ${s.started ?? '?'}; power: ${s.power?.mode ?? 'on'}${s.lockdown?.active ? `; in emergency lockdown since ${s.lockdown.since} (${s.lockdown.reason})` : ''}.`,
+    `- Runs going on: ${running.map(r => `"${r.title}" [${r.id}] (${r.project}, step ${r.step ?? '-'}, ${r.agent ?? 'preparing'})`).join('; ') || 'none'}; queued: ${(s.queue ?? []).filter(r => r.status === 'queued').length}.`,
+    `- Updates: ${u.installing ? `installing since ${u.installing.since} (stage ${u.installing.stage})` : u.waiting ? `${u.waiting} change(s) waiting${u.blocked ? `, blocked (${u.blocked})` : ''}` : 'none waiting'}.`,
+    `- The manager: ${s.manager?.responding ? 'answering now' : 'free'}${failing ? `; its answers keep failing: ${failing.text ?? failing.error}` : ''}.`,
+    `- Live sessions open: ${(s.sessions?.open ?? []).map(x => `"${x.name}" (${x.status})`).join('; ') || 'none'}.`,
+  ];
+}
+
+/**
+ * What "Call engineering" gives Chiefmate's team lead in "Work now" (src/worknow.mjs, "about"), the same from the app's
+ * SOS button and from the notice of the manager failing: what the watchdog's checks see now (problems, from
+ * findProblems), the state, the manager's failures (manager: managerIncident in src/manager.mjs), the end of the
+ * server's log and the rescuer's last report.
+ */
+export function engineeringBrief({ owner = 'the owner', state = null, problems = [], manager = null, log = path.join(DATA, 'server.log'), watch = readWatch() } = {}) {
+  const parts = [`${owner} called engineering ("Call engineering" in the app): something may be wrong with Chiefmate, whose team lead you are. What its emergency tools know now:`];
+  parts.push(`What the watchdog's checks see now:\n${problems.map(p => `- [${p.level === 'pending' ? 'just seen' : p.level}] ${p.text}`).join('\n') || '- no problem'}`);
+  if (state) parts.push(`The state:\n${stateLines(state).join('\n')}`);
+  parts.push(manager ?? 'The manager: no failure of its answers in the last day.');
+  const tail = tailOf(log);
+  if (tail) parts.push(`The end of the server's log (data/server.log):\n${tail}`);
+  const last = watch.rescues?.at(-1);
+  parts.push(last
+    ? [`The rescuer's last report (${formatDateTime(last.at)}, called by ${CALLED_FROM[last.by] ?? 'the watchdog'}${last.ok ? '' : `; it could not act: ${last.error ?? '?'}`}):`,
+      `Summary: ${last.summary || '-'}`, `What its actions did: ${last.done?.join(' ') || 'nothing'}`, `Needs the owner: ${last.needs || 'no'}`,
+      last.report ? `Its report:\n${last.report}` : '', last.log ? `Its full log: ${last.log}` : ''].filter(Boolean).join('\n')
+    : 'The rescuer: not called yet.');
+  parts.push(`Start with this: tell ${owner} in plain words what you see (what is wrong, if anything, and why) and how you would fix it; fix it once they agree, under the project's rules (its checks before anything goes in).`);
+  return parts.join('\n\n');
+}
+
+/** The rescuer's instructions: what was found and the closed list of what it may do. by: who called it (runRescue). */
+export function rescuePrompt(found, config = loadConfig(), by = 'watchdog') {
   const owner = config.owner || 'the owner';
   const language = languageName(config.language || 'en');
-  return `You are Chiefmate's rescuer. Chiefmate (the command center for AI agents installed in this folder) seems stuck. The watchdog, a check that runs outside Chiefmate every 10 minutes, found:
-${found.problems.filter(p => p.level !== 'pending').map(p => `- [${p.level}] ${p.text}`).join('\n')}
+  const seen = found.problems.filter(p => by !== 'watchdog' || p.level !== 'pending').map(p => `- [${p.level === 'pending' ? 'just seen' : p.level}] ${p.text}`);
+  const intro = by === 'watchdog'
+    ? `Chiefmate (the command center for AI agents installed in this folder) seems stuck. The watchdog, a check that runs outside Chiefmate every 10 minutes, found:\n${seen.join('\n')}`
+    : `${owner} called you by hand, from ${CALLED_FROM[by] ?? by} (the SOS): something may be wrong with Chiefmate (the command center for AI agents installed in this folder), even if the watchdog's checks, run just now, found nothing. They found:\n${seen.join('\n') || '- nothing'}`;
+  return `You are Chiefmate's rescuer. ${intro}
 
 Diagnose it, then fix it only with these safe actions, and only when they fit:
 - node src/cli.mjs rescue restart: stops Chiefmate (and the crew's processes under it) and starts it again; runs going on start their step over. Not while an update installs.
@@ -309,18 +572,21 @@ Diagnose it, then fix it only with these safe actions, and only when they fit:
 To look: Read, Grep and Glob (the server's log is data/server.log, the watchdog's is data/watch/watch.log), node src/cli.mjs status | history | report <id> | ram | watch --dry-run, git status and git log.
 
 Rules:
-- Never change a file and never try anything outside this list. What needs more (code to fix, settings, a decision, a sign-in) is for ${owner}: say exactly what to do.
+- Never change a file and never try anything outside this list. What needs more (code to fix, settings, a decision, a sign-in) is for ${owner}: say exactly what to do${by === 'watchdog' ? '' : ` (a fix in the code: "Call engineering", under the app's SOS button, opens it with Chiefmate's team lead and your report)`}.
 - Don't act on a guess: if the evidence doesn't point to an action of the list, do nothing.
 - Be quick: a few minutes at most.
 
-End with these lines, in ${language}, as plain text:
+End with these lines, in ${language}, as plain text, in plain words for ${owner} (no code terms):
 SUMMARY: <one sentence: what was wrong and what you did>
 NEEDS OWNER: <no, or what ${owner} must do>
 then, below, a short report of what you saw and did.`;
 }
 
-/** Calls the rescuer (Claude Code, headless, with the closed list only). Returns { ok, summary, needs, actions, log, error }. */
-export async function callRescuer(found, config = loadConfig(), settings = watchSettings(config)) {
+/**
+ * Calls the rescuer (Claude Code, headless, with the closed list only). by: who called it (rescuePrompt); onAction: each
+ * of its actions, in plain words, as it goes. Returns { ok, summary, needs, report, actions, log, error }.
+ */
+export async function callRescuer(found, config = loadConfig(), settings = watchSettings(config), { by = 'watchdog', onAction = null } = {}) {
   const { runClaude } = await import('./claude.mjs');
   const dir = watchDir();
   // Only the latest 20 rescues' logs are kept.
@@ -331,7 +597,7 @@ export async function callRescuer(found, config = loadConfig(), settings = watch
   const actions = [];
   const job = runClaude({
     dir: ROOT,
-    prompt: rescuePrompt(found, config),
+    prompt: rescuePrompt(found, config, by),
     model: settings.model,
     maxMinutes: settings.maxMinutes,
     log: file,
@@ -340,16 +606,26 @@ export async function callRescuer(found, config = loadConfig(), settings = watch
     disallowed: [...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder()), 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Agent', 'Task'],
     env: { CHIEFMATE_RESCUER: '1' },
     onEvent: e => {
-      if (e.type === 'action' && /rescue\s/.test(e.text)) actions.push(clip(e.text, 160));
+      if (e.type !== 'action') return;
+      if (/rescue\s/.test(e.text)) actions.push(clip(e.text, 160));
+      onAction?.(clip(e.text, 160));
     },
   });
   const r = await job.promise;
-  const text = r.text ?? '';
-  const line = name => (text.match(new RegExp(`^\\s*\\**${name}\\**:\\s*(.+)$`, 'mi'))?.[1] ?? '').trim();
+  return { ...readAnswer(r.text ?? ''), ok: r.ok, error: r.error ?? null, actions, log: file };
+}
+
+/** The rescuer's answer: its SUMMARY and NEEDS OWNER lines ("no" is none), and the report around them. */
+export function readAnswer(text) {
+  const pattern = name => new RegExp(`^\\s*\\**${name}\\**:\\s*(.+)$`, 'mi');
+  const line = name => (text.match(pattern(name))?.[1] ?? '').trim();
   const needs = line('NEEDS OWNER');
+  // the report keeps its lines (clip would make it one)
+  const report = text.replace(pattern('SUMMARY'), '').replace(pattern('NEEDS OWNER'), '').replace(/\n{3,}/g, '\n\n').trim();
   return {
-    ok: r.ok, error: r.error ?? null, summary: clip(line('SUMMARY') || text, 300), actions, log: file,
+    summary: clip(line('SUMMARY') || text, 300),
     needs: /^(no|não|nao|none|nenhum|-)\.?$/i.test(needs) ? '' : clip(needs, 300),
+    report: report.length > 2000 ? `${report.slice(0, 1999)}…` : report,
   };
 }
 
@@ -411,7 +687,8 @@ export async function rescueRestart({ dryRun = false, config = loadConfig() } = 
   const viaTask = await powershell("Start-ScheduledTask -TaskPath '\\Chiefmate\\' -TaskName 'Start at sign-in' -ErrorAction Stop").then(() => true, () => false);
   if (!viaTask) spawn(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe'), [path.join(ROOT, 'scripts', 'start-hidden.vbs')], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   const started = await alive({ tries: 12, gap: 5000, config });
-  log(`rescue restart: stopped ${server?.pid ?? 'nothing'}${crew.length ? ` and ${crew.length} crew process(es)` : ''}; ${started ? 'started' : 'did not start'}`);
+  did(`rescue restart: stopped ${server?.pid ?? 'nothing'}${crew.length ? ` and ${crew.length} crew process(es)` : ''}; ${started ? 'started' : 'did not start'}`,
+    started ? t('Restarted Chiefmate: it answers again.') : t('Restarted Chiefmate, but it did not answer within a minute.'));
   return { ...plan, started };
 }
 
@@ -421,7 +698,7 @@ export async function rescueStopOrphans(pids = [], { dryRun = false } = {}) {
   if (pids.length) orphans = orphans.filter(p => pids.map(Number).includes(p.pid));
   if (!dryRun) {
     await stopPids(orphans.map(p => p.pid));
-    if (orphans.length) log(`rescue stop-orphans: ${orphans.map(p => `${p.name} ${p.pid}`).join(', ')}`);
+    if (orphans.length) did(`rescue stop-orphans: ${orphans.map(p => `${p.name} ${p.pid}`).join(', ')}`, t('Stopped {count} process(es) the crew left behind ({names}).', { count: orphans.length, names: [...new Set(orphans.map(p => p.name))].join(', ') }));
   }
   return orphans.map(({ pid, name, ram, cmd }) => ({ pid, name, ram, command: clip(cmd, 160) }));
 }
@@ -437,6 +714,6 @@ export async function rescueResume(id, { dryRun = false, config = loadConfig() }
   if (dryRun) return { dryRun: true, run: id, status: run.status };
   const { status } = await api('/api/resume', { id }, { config });
   saveWatch({ ...readWatch(), resumed: { ...watch.resumed, [id]: now() } });
-  log(`rescue resume ${id}: ${status}`);
+  did(`rescue resume ${id}: ${status}`, t('Resumed the run "{title}".', { title: run.title ?? id }));
   return { run: id, status };
 }

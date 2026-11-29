@@ -1352,6 +1352,70 @@ document.addEventListener('click', event => {
   setPower(button.dataset.power);
 });
 
+// ---------- The SOS (src/watch.mjs): the watchdog's rescuer or engineering, at once ----------
+
+/** Who called a rescue, in the owner's words. */
+const sosCaller = by => ({ app: t("the app's SOS button"), shortcut: t('the desktop shortcut'), telegram: t('Telegram'), terminal: t('a terminal') })[by] ?? t('the watchdog');
+
+/** The SOS at the top of every page: marked while the rescuer is at work; its dialog follows the state while open. */
+function drawSos() {
+  const going = online && !!state?.sos?.going;
+  $('#sos').classList.toggle('going', going);
+  $('#sos').title = going ? t('The rescuer is at work: see how it goes') : t('Call the rescuer or engineering now');
+  if ($('#sos-dialog').open) drawSosDialog();
+}
+
+/** The SOS dialog: its two calls, then the rescue going on, or the last one's diagnosis, what it did and what needs you. */
+function drawSosDialog() {
+  const s = online ? state?.sos ?? {} : null;
+  const going = s?.going ?? null;
+  const engineering = s?.project ? `data-call-engineering="${esc(s.project)}"` : 'disabled';
+  draw('#sos-options', JSON.stringify([!!s, s?.refused, !!going, s?.project]), `
+    <button type="button" class="power-mode" data-sos-rescue${!s || s.refused || going ? ' disabled' : ''}><strong>${esc(t('Call the rescuer'))}</strong><span>${esc(t('It checks Chiefmate and, when one fits, restarts it, stops processes the crew left behind or resumes a run: nothing else. It takes a few minutes; its diagnosis shows here.'))}</span></button>
+    <button type="button" class="power-mode" ${engineering}><strong>${esc(t('Call engineering'))}</strong><span>${esc(!s ? t("Chiefmate doesn't answer: Work now opens once it is back.") : s.project ? t("Opens Work now on Chiefmate with its team lead, who gets the state, the recent errors of the manager and of the server, and the rescuer's last report.") : t('Chiefmate is not among your projects: add it to call engineering here.'))}</span></button>`);
+  const last = s?.last;
+  const lines = [];
+  if (!s) lines.push(`<p class="hint">${esc(t("Chiefmate doesn't answer. On this computer, the desktop shortcut \"Chiefmate SOS\" calls the rescuer even so; the watchdog also checks every 10 minutes and calls it by itself when Chiefmate is stopped."))}</p>`);
+  else if (s.refused) lines.push(`<p class="hint">${esc(s.refused)}</p>`);
+  if (going) lines.push(`<p class="sos-going">${esc(t('The rescuer is at work since {time}, called by {who}. Its diagnosis shows here when it ends, in a few minutes.', { time: clockTime(going.since), who: sosCaller(going.by) }))}</p>`);
+  if (last) {
+    lines.push(`<div class="sos-last">
+      <div class="label">${esc(t('Last rescue · {when} · called by {who}', { when: shortDate(last.at), who: sosCaller(last.by) }))}</div>
+      <p>${last.ok ? `<strong>${esc(t('Diagnosis'))}:</strong> ${esc(last.summary || t('the rescuer gave no summary.'))}` : esc(t('The rescuer could not act: {error}', { error: last.error ?? '?' }))}</p>
+      <p><strong>${esc(t('What it did'))}:</strong> ${esc(last.done?.length ? last.done.join(' ') : t('nothing.'))}</p>
+      <p${last.needs ? ' class="sos-needs"' : ''}><strong>${esc(t('Needs you'))}:</strong> ${esc(last.needs || t('no.'))}</p>
+      ${last.report ? `<details data-keep-open="sos-report"><summary>${esc(t("The rescuer's report"))}</summary><pre>${esc(last.report)}</pre></details>` : ''}
+    </div>`);
+  }
+  draw('#sos-status', JSON.stringify([!!s, s?.refused, going, last?.at]), lines.join(''));
+}
+
+function openSosDialog() {
+  drawSosDialog();
+  $('#sos-dialog').showModal();
+}
+
+/** "Call the rescuer": the watchdog's rescuer now, in a process of its own; the dialog shows how it goes. */
+async function callRescuer(button) {
+  button.disabled = true;
+  try {
+    const r = await api('/api/sos', {});
+    toast(r.refused ?? (r.going ? t('The rescuer is already at work: its diagnosis shows here when it ends.') : t('The rescuer is on its way: its diagnosis shows here in a few minutes.')));
+    await refresh();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    delete signatures['#sos-options'];
+    drawSosDialog();
+  }
+}
+
+document.addEventListener('click', event => {
+  if (event.target.closest('[data-sos-open]')) return openSosDialog();
+  const rescue = event.target.closest('[data-sos-rescue]');
+  if (rescue && !rescue.disabled) callRescuer(rescue);
+});
+
 /** The project in focus: the run going on now, else the next one in the queue. */
 function drawFocus() {
   const f = online ? state.focus : null;
@@ -6460,6 +6524,7 @@ function drawOffline() {
   drawPresence();
   drawLockdownButton();
   drawPower();
+  drawSos();
   drawAway();
   drawFocus();
   drawAlerts();
@@ -6680,6 +6745,7 @@ async function refresh() {
   drawPresence();
   drawLockdownButton();
   drawPower();
+  drawSos();
   drawAway();
   drawFocus();
   drawMics();
@@ -6976,7 +7042,10 @@ document.addEventListener('click', async event => {
       await workNow(pageProject(), target.dataset.workNow, target);
       return;
     } else if (target.dataset.callEngineering) {
-      await workNow(target.dataset.callEngineering, 'claude', target, { incident: 'manager' });
+      // "Call engineering", the same in the SOS dialog and on the notice of the manager failing: "Work now" on
+      // Chiefmate's own project, with the state, the recent errors and the rescuer's last report (src/watch.mjs).
+      if (target.closest('#sos-dialog')) $('#sos-dialog').close();
+      await workNow(target.dataset.callEngineering, 'claude', target, { incident: 'engineering' });
       return;
     } else if (target.dataset.workRelease) {
       target.disabled = true;
