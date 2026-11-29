@@ -5,7 +5,8 @@
 // (their crews, memory, record and ranks); the redacted backup of the settings, and its copies that fail, told once per
 // cause; the usage resets' countdowns; the session's spending modes, the queue's fair turn and the session's spare; the
 // manager's answer cut off by the plan's usage limit; the team leads' delegated review and the crew writing to its lead
-// first.
+// first; what a step that comes back to its work knows of it (its work, its log, its conversation, carried to another
+// account).
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -46,14 +47,19 @@ import {
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pausedLine, stepTool } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
+import {
+  carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, workLines,
+} from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
   agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexGuard, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
   namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
 import { parseLevel } from '../src/util.mjs';
-import { behindOrigin, checkoutBranch, fastForward, freshenBranch, projectLibraries, restoreShelf, sameRepository, shelfRef, shelveWork } from '../src/workspace.mjs';
+import {
+  behindOrigin, checkoutBranch, commitsSince, fastForward, freshenBranch, pendingChanges, projectLibraries, restoreShelf, sameRepository, shelfRef, shelveWork,
+} from '../src/workspace.mjs';
 import {
   answerLines, applyAnswers, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
   leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead,
@@ -767,6 +773,169 @@ test('the step feed shows a recovery action written after an interrupted log lin
   const log = path.join(temp, 'git-recovery.jsonl');
   write(log, '{"type":\n{"type":"chiefmate_action","text":"The unfinished Git merge was aborted before resuming: the commits are kept."}\n');
   assert.deepEqual(readFeed(log, temp).items, [{ type: 'action', text: 'The unfinished Git merge was aborted before resuming: the commits are kept.' }]);
+});
+
+test("a resumed step's work: its commits since it started, with their files, and the files it left uncommitted", async () => {
+  const dir = mkdtempSync(path.join(temp, 'resume-work-'));
+  const [remote, seedDir, copy] = ['origin.git', 'seed', 'copy'].map(n => path.join(dir, n));
+  gitIn(dir, 'init', '-q', '--bare', '-b', 'main', remote);
+  gitIn(dir, 'clone', '-q', remote, seedDir);
+  const commit = (at, files, subject) => {
+    for (const [name, text] of Object.entries(files)) write(path.join(at, name), text);
+    gitIn(at, 'add', '-A');
+    gitIn(at, 'commit', '-qm', subject);
+    return gitIn(at, 'rev-parse', 'HEAD');
+  };
+  const oldMain = commit(seedDir, { 'app.md': 'App\n' }, 'Start');
+  gitIn(seedDir, 'push', '-q', 'origin', 'main');
+  gitIn(dir, 'clone', '-q', remote, copy);
+  gitIn(copy, 'checkout', '-q', '-b', 'run');
+  const head = gitIn(copy, 'rev-parse', 'HEAD');
+  commit(copy, { 'a.md': 'A\n' }, 'Add a');
+  const auto = commit(copy, { 'b.md': 'B\n', 'sub/c.md': 'C\n' }, 'Chiefmate: work in progress (x)');
+  write(path.join(copy, 'a.md'), 'A changed\n');
+  write(path.join(copy, 'd.md'), 'D\n');
+  write(path.join(copy, 'my notes.md'), 'N\n');
+  const work = { commits: await commitsSince(copy, head, 'main'), pending: await pendingChanges(copy) };
+  assert.deepEqual(work.commits.map(c => [c.subject, c.files]), [['Add a', ['a.md']], ['Chiefmate: work in progress (x)', ['b.md', 'sub/c.md']]]);
+  assert.ok(auto.startsWith(work.commits[1].sha));
+  assert.deepEqual([...work.pending].sort(), ['a.md', 'd.md', 'my notes.md']);
+  const lines = workLines(work, { auto: [auto] });
+  assert.match(lines[0], /^Commits of this step so far, oldest first:$/);
+  assert.ok(!lines[1].includes("Chiefmate's own commit") && lines[2].includes("(Chiefmate's own commit of what you had left uncommitted): b.md, sub/c.md"), lines.join('\n'));
+  assert.match(lines.at(-1), /^Changed and not committed yet \(git status\): .*my notes\.md/);
+  assert.deepEqual(workLines({ commits: [], pending: [], run: true }), ["No commits on this run's branch (the steps before yours included) yet.", 'Nothing is left uncommitted in the working copy.']);
+  // A branch with no commits of its own moved to its base as it is now: the base's new commits are not the step's.
+  commit(seedDir, { 'pr.md': 'PR\n' }, 'Merged meanwhile');
+  gitIn(seedDir, 'push', '-q', 'origin', 'main');
+  gitIn(copy, 'fetch', '-q', 'origin');
+  gitIn(copy, 'checkout', '-q', '-f', '-B', 'fresh', 'origin/main');
+  assert.deepEqual(await commitsSince(copy, oldMain, 'main'), []);
+  assert.equal((await commitsSince(copy, oldMain)).length, 1);
+});
+
+test("a step's earlier attempt read from its log: files, commands and their results, the checks' last runs, its last words", () => {
+  const dir = path.join(temp, 'resume-log-work');
+  const use = (id, name, input) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (id, error = false) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: error, content: 'x' }] } });
+  const events = [
+    { type: 'system', subtype: 'init', session_id: 's1' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Reading the code.' }, { type: 'tool_use', id: 'r1', name: 'Read', input: { file_path: path.join(dir, 'src', 'a.mjs') } }] } },
+    use('e1', 'Edit', { file_path: path.join(dir, 'src', 'a.mjs') }),
+    use('b1', 'Bash', { command: 'npm test' }), result('b1', true),
+    use('b2', 'Bash', { command: 'npm run check' }), result('b2'),
+    { ...use('x1', 'Write', { file_path: path.join(dir, 'helper.md') }), parent_tool_use_id: 'task-1' },
+    use('w1', 'Write', { file_path: path.join(dir, 'docs', 'new.md') }),
+    use('p1', 'mcp__playwright__browser_navigate', { url: 'https://example.com/page' }),
+    use('b3', 'Bash', { command: 'node C:/chiefmate/src/cli.mjs say "running the test again"' }), result('b3'),
+    use('b4', 'Bash', { command: 'npm run smoke' }),
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Fixing the failing test now.' }] } },
+  ];
+  const log = path.join(temp, 'resume-attempt.jsonl');
+  write(log, `not json\n${events.map(e => JSON.stringify(e)).join('\n')}\n`);
+  const seen = readAttempt(log, { dir, checks: ['npm test', 'npm run check', 'npm run smoke', 'npm run lint'] });
+  assert.deepEqual(seen.files, ['src/a.mjs', 'docs/new.md']);
+  assert.deepEqual(seen.checks.map(c => [c.command, c.ran, c.ok, c.changedAfter]), [
+    ['npm test', true, false, true], ['npm run check', true, true, true], ['npm run smoke', true, null, false], ['npm run lint', false, null, false],
+  ]);
+  assert.deepEqual([seen.visits, seen.tools, seen.looks, seen.said], [['https://example.com/page'], { mcp__playwright__browser_navigate: 1 }, 1, ['Reading the code.', 'Fixing the failing test now.']]);
+  const checks = checkLines(seen.checks).join('\n');
+  assert.match(checks, /`npm test`: failed at its last run, and files were written after it\./);
+  assert.match(checks, /`npm run smoke`: cut off before it finished\./);
+  assert.match(checks, /`npm run lint`: not run\./);
+  const recap = recapLines(seen).join('\n');
+  assert.match(recap, /Files it wrote or edited: src\/a\.mjs, docs\/new\.md\./);
+  assert.match(recap, /`npm test` \(failed\)/);
+  assert.match(recap, /`npm run smoke` \(no result: cut off\)/);
+  assert.ok(!recap.includes('running the test again'), 'its speech bubble came as a command');
+  assert.match(recap, /> Fixing the failing test now\./);
+  // With no checks in the project, the commands that look like tests.
+  assert.deepEqual(readAttempt(log, { dir }).checks.map(c => c.command), ['npm test', 'npm run check', 'npm run smoke']);
+  assert.deepEqual(readAttempt(path.join(temp, 'no-such-log.jsonl')).files, []);
+});
+
+test("a step's conversation for its resumption: the owner's answers as decisions taken, the calls still open, the direct talk", () => {
+  const at = '2026-11-28T10:00:00.000Z';
+  const run = {
+    requests: [
+      { id: 'q1', step: 1, at, what: 'Can I send the order now?', options: ['Yes', 'No'], status: 'done', done: at, by: 'owner', answer: 'Yes', note: 'Go ahead today' },
+      { id: 'q2', step: 1, at, what: 'Sign in to the store', status: 'done', done: at, by: 'owner', read: at },
+      { id: 'q3', step: 1, at, what: 'Confirm the price', status: 'done', done: at, by: 'manager', ownerSaid: 'You can order now' },
+      { id: 'q4', step: 1, at, what: 'Which color?', status: 'open', deferred: at },
+      { id: 'q5', step: 2, at, what: 'A call of another step', status: 'done', done: at, answer: 'No' },
+    ],
+    talk: [
+      { id: 't1', step: 1, at, who: 'owner', text: 'Use the blue logo', status: 'delivered' },
+      { id: 't2', step: 1, at, who: 'manager', text: 'Keep the report short', status: 'undelivered' },
+      { id: 't3', step: 1, at, who: 'agent', kind: 'request', request: 'q1', text: 'Can I send the order now?' },
+      { id: 't4', step: 1, at, who: 'owner', request: 'q3', via: 'resume', status: 'delivered', text: 'About your request "Confirm the price": ...' },
+      { id: 't5', step: 1, at, who: 'agent', kind: 'answer', text: 'Done, the blue logo is in.' },
+    ],
+  };
+  // Not read by its waiting command, nor delivered as a message: the answer the step never heard.
+  assert.deepEqual(unheardAnswers(run, 1).map(r => r.id), ['q1']);
+  assert.deepEqual(unheardAnswers(run, 1, ['q1']), []);
+  const lines = conversationLines(run, 1, { cli: 'node cli.mjs', skip: ['t1'] }).join('\n');
+  assert.match(lines, /Decisions the owner already took on your calls \(needs-you\): they stand, so follow them and don't ask again\./);
+  assert.match(lines, /"Can I send the order now\?" \[Yes \| No\]\. the owner answered \([^)]+\): "Yes" — "Go ahead today"\./);
+  assert.match(lines, /"Sign in to the store"\. the owner answered \([^)]+\): they say they did what you asked\./);
+  assert.match(lines, /"You can order now" \(said in their conversation with the manager, who passed it on\)/);
+  assert.match(lines, /Calls still open, not answered yet: .*`node cli\.mjs needs-you --id <id>`/);
+  assert.match(lines, /id q4\) "Which color\?" \(the owner said "not now"\)/);
+  assert.match(lines, /the manager \(guidance, to follow as the owner's\) \([^)]+\): "Keep the report short" \(it never reached you\)/);
+  assert.match(lines, /you answered \([^)]+\): "Done, the blue logo is in\."/);
+  for (const text of ['Use the blue logo', 'About your request', 'A call of another step']) assert.ok(!lines.includes(text), `"${text}" came where it should not`);
+  markTold(unheardAnswers(run, 1));
+  assert.ok(run.requests[0].read);
+  assert.equal(run.requests[1].read, at, 'an answer already read was marked again');
+  assert.deepEqual(unheardAnswers(run, 1), []);
+});
+
+test("a paused step's conversation goes with it to another Claude account, or says it is not there", () => {
+  const home = mkdtempSync(path.join(temp, 'resume-home-'));
+  const [a, b] = ['a', 'b'].map(id => ({ id, configDir: path.join(home, id) }));
+  const place = path.join(a.configDir, 'projects', 'C--work-demo');
+  write(path.join(place, 'sess-1.jsonl'), '{"type":"user"}\n');
+  write(path.join(place, 'sess-1', 'tool-results', 'out.txt'), 'output');
+  assert.equal(conversationFile(a.configDir, 'sess-1'), path.join(place, 'sess-1.jsonl'));
+  assert.equal(carryConversation('sess-1', a, b, home), 'carried');
+  assert.equal(readFileSync(path.join(b.configDir, 'projects', 'C--work-demo', 'sess-1.jsonl'), 'utf8'), '{"type":"user"}\n');
+  assert.ok(existsSync(path.join(b.configDir, 'projects', 'C--work-demo', 'sess-1', 'tool-results', 'out.txt')), 'the outputs beside the conversation stayed behind');
+  assert.equal(carryConversation('sess-2', a, b, home), 'missing');
+  write(path.join(b.configDir, 'projects', 'other', 'sess-3.jsonl'), '{}');
+  assert.equal(carryConversation('sess-3', a, b, home), 'there');
+  assert.equal(carryConversation('sess-1', a, { id: 'a2', configDir: a.configDir }, home), 'same');
+  // A session from before accounts: on Claude Code's own configuration (~/.claude of the user folder given).
+  write(path.join(home, '.claude', 'projects', 'p', 'old.jsonl'), '{}');
+  assert.equal(carryConversation('old', { id: 'main', configDir: null }, b, home), 'carried');
+  assert.ok(conversationFile(b.configDir, 'old'));
+  assert.equal(conversationFile(b.configDir, '../old'), null);
+});
+
+test('the first message of a new session for a step that ran before, and the turn of one resumed in its session', () => {
+  const seen = readAttempt(null);
+  const section = resumeSection({
+    started: '2026-11-28T10:00:00.000Z', stopped: { why: 'limit', at: '2026-11-28T11:00:00.000Z' }, lost: 'carry', seen,
+    work: { commits: [{ sha: 'abc1234', subject: 'Chiefmate: work in progress (x)', files: ['a.md'] }], pending: ['b.md'] }, conversation: ['Decisions the owner already took...'], auto: ['abc1234def'],
+  }).join('\n');
+  assert.match(section, /^## Resuming this step$/m);
+  assert.match(section, /stopped before it finished: the Claude account's usage limit ran out in the middle of it/);
+  assert.match(section, /You are in a new session \(its conversation could not be brought to the Claude account the step now runs on\)/);
+  assert.match(section, /Don't redo what is done/);
+  assert.match(section, /- abc1234 Chiefmate: work in progress \(x\) \(Chiefmate's own commit of what you had left uncommitted\): a\.md/);
+  assert.match(section, /Changed and not committed yet \(git status\): b\.md\./);
+  assert.match(section, /Chiefmate found no run of the checks in that attempt/);
+  assert.match(section, /### Its conversation with the owner and the manager\nDecisions the owner/);
+  const redone = resumeSection({ stopped: { why: 'done' }, lost: 'retry', work: {}, seen }).join('\n');
+  assert.match(redone, /This step already ran before and finished\. You are in a new session \(the step is being redone\)/);
+  assert.match(redone, /Keep what still holds/);
+  assert.match(redone, /Its log holds nothing of that attempt/);
+  assert.ok(!redone.includes('### Its conversation'));
+  assert.match(resumeSection({ work: {}, seen }).join('\n'), /stopped before it finished: it was cut off/);
+  const turn = updatedTurn([], { owner: 'The owner' }, 'limit', '', '', ['Your work in the working copy now:', '- abc1234 Add a: a.md']);
+  assert.match(turn, /The usage limit of the Claude account ran out in the middle of your work/);
+  assert.match(turn, /Your work in the working copy now:\n- abc1234 Add a: a\.md\nWhen you finish/);
+  assert.match(updatedTurn([], { owner: 'The owner' }, 'cut'), /with no pause at a safe point/);
 });
 
 test('a run waiting for a usage limit goes back to the queue once the limit is raised above the usage or taken out', () => {
