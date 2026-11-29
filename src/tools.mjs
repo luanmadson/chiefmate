@@ -455,10 +455,11 @@ const shQuote = s => `'${String(s).replace(/'/g, "'\\''")}'`;
 /**
  * Codex runs Chiefmate's guard (src/guard.mjs) before each shell command, as Claude Code does: a PreToolUse hook
  * given on the command line (-c), with the same input and answer. Codex runs a hook's command through PowerShell on
- * Windows (sh elsewhere), so the words go in single quotes. Returns the value of "-c".
+ * Windows (sh elsewhere), so the words go in single quotes; there its own commands may be PowerShell's too, so the
+ * guard reads them both ways (--shell powershell). Returns the value of "-c".
  */
 export function codexGuard(log) {
-  const words = [process.execPath, GUARD, '--log', log];
+  const words = [process.execPath, GUARD, '--log', log, ...(process.platform === 'win32' ? ['--shell', 'powershell'] : [])];
   const command = process.platform === 'win32' ? `& ${words.map(psQuote).join(' ')}` : words.map(shQuote).join(' ');
   return `hooks.PreToolUse=[{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(command)},timeout=30}]}]`;
 }

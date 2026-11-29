@@ -7,7 +7,7 @@
 // Run as a hook: node src/guard.mjs --log <file> [--allow <rule>]... [--grants <file> [--session <id>]
 // [--main-dir <folder>]... [--main-repo <owner/name>]...]  (the tool call comes as JSON on standard input).
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,36 +41,97 @@ const WEB = new Set(['curl', 'wget', 'http', 'https', 'xh', 'invoke-restmethod',
 
 /** A command's words, quotes taken off, with "|" marking where one command ends and the next begins. */
 function tokens(text) {
+  return scan(text).map(x => (x.sep === undefined ? x.word : '|'));
+}
+
+// A variable in braces the lockdown's detection resolves (${T}, ${T:-x}, ${T:-$HOME}, ${T:?}...), never one that runs a
+// command ($( ) or a backquote in it), and $(pwd).
+const BRACED = /^\$\{[#!]?[A-Za-z_]\w*(?::?[-=?+](?:[^{}$`"'\\\n]|\$(?![({]))*)?\}/;
+const PWD_CALL = /^\$\(\s*pwd(?:\s+-[LP])?\s*\)/;
+
+/**
+ * A command's words and separators, as bash reads it (or PowerShell: ps): [{ word, plain } | { sep }], quotes taken off,
+ * separators next to each other made one, their characters kept ("&&", ";", "|", "(", "$(", a backquote, a line
+ * break). A backslash before a line break (CRLF too) is a line continuation: both go and the lines join, as bash does;
+ * PowerShell's is a backquote, and a backslash is a plain character to it, a comma the end of a word. keep (the
+ * lockdown's detection): a variable in braces and $(pwd) stay in their word, to be resolved, and a message written by
+ * "$(cat <<'EOF' ... EOF\n)" is one word of text. plain: the word holds no substitution that a shell would run.
+ */
+function scan(text, { ps = false, keep = false } = {}) {
   const out = [];
   let word = null;
-  const push = () => {
-    if (word !== null) out.push(word);
-    word = null;
-  };
+  let plain = true;
   const s = String(text ?? '');
+  const add = str => {
+    word = (word ?? '') + str;
+  };
+  const push = () => {
+    if (word !== null) out.push({ word, plain });
+    word = null;
+    plain = true;
+  };
+  const sep = c => {
+    push();
+    if (out.at(-1)?.sep !== undefined) out.at(-1).sep += c;
+    else out.push({ sep: c });
+  };
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === '"' || c === "'") {
+    const lineEnd = s[i + 1] === '\n' ? 1 : s[i + 1] === '\r' && s[i + 2] === '\n' ? 2 : 0;
+    if (ps && c === '`') {
+      if (lineEnd) i += lineEnd;
+      else if (i + 1 < s.length) add(s[++i]);
+    } else if (ps && (c === "'" || c === '"')) {
+      // '' inside single quotes is one quote; in double quotes a backquote escapes, and $( ) runs.
+      let inner = '';
+      let j = i + 1;
+      for (; j < s.length; j++) {
+        if (s[j] === c) {
+          if (c === "'" && s[j + 1] === "'") {
+            inner += "'";
+            j++;
+            continue;
+          }
+          break;
+        }
+        if (c === '"' && s[j] === '`' && j + 1 < s.length) inner += s[++j];
+        else inner += s[j];
+      }
+      if (c === '"' && inner.includes('$(')) plain = false;
+      add(inner);
+      i = j;
+    } else if (ps && c === ',') {
+      push();
+    } else if (!ps && keep && c === '"' && heredocMessage(s, i)) {
+      // A message by a heredoc with a quoted delimiter: its text as written.
+      const message = messageAt(s, i);
+      add(message.text);
+      i = message.end - 1;
+    } else if (!ps && (c === '"' || c === "'")) {
       const end = s.indexOf(c, i + 1);
       const stop = end < 0 ? s.length : end;
       let inner = s.slice(i + 1, stop);
-      if (c === '"') inner = inner.replace(/\\(["\\$`])/g, '$1');
-      word = (word ?? '') + inner;
+      if (c === '"') {
+        inner = inner.replace(/\\(["\\$`]|\r?\n)/g, (m, x) => (x.endsWith('\n') ? '' : x));
+        if (/\$\(|`/.test(inner)) plain = false;
+      }
+      add(inner);
       i = stop;
-    } else if (c === '\\' && i + 1 < s.length && s[i + 1] !== '\n') {
-      word = (word ?? '') + s[++i];
+    } else if (!ps && c === '\\') {
+      if (lineEnd) i += lineEnd;
+      else add(i + 1 < s.length ? s[++i] : c);
     } else if (/\s/.test(c) && c !== '\n') {
       push();
-    } else if (/[\n;&|(){}`]/.test(c) || (c === '$' && s[i + 1] === '(')) {
+    } else if (keep && c === '$' && (BRACED.test(s.slice(i, i + 300)) || PWD_CALL.test(s.slice(i, i + 20)))) {
+      const m = BRACED.exec(s.slice(i, i + 300)) ?? PWD_CALL.exec(s.slice(i, i + 20));
+      add(m[0].startsWith('${') ? m[0] : '$(pwd)');
+      i += m[0].length - 1;
+    } else if ((ps ? /[\n;&|(){}]/ : /[\n;&|(){}`]/).test(c) || (c === '$' && s[i + 1] === '(')) {
       // "2>&1" is a redirection, not the end of a command.
-      if (c === '&' && (s[i - 1] === '>' || s[i - 1] === '<')) {
-        word = (word ?? '') + c;
-        continue;
-      }
-      push();
-      if (out.at(-1) !== '|') out.push('|');
+      if (c === '&' && (s[i - 1] === '>' || s[i - 1] === '<')) add(c);
+      else sep(c);
     } else {
-      word = (word ?? '') + c;
+      add(c);
     }
   }
   push();
@@ -189,6 +250,16 @@ function heredocMessage(s, i) {
     }
     p = e + 1;
   }
+}
+
+/** The text of a message written by "$(cat <<'EOF' ... EOF\n)" that starts at i (heredocMessage), and where it ends: { text, end }. */
+function messageAt(s, i) {
+  const end = heredocMessage(s, i);
+  const head = /^"\$\(cat[ \t]+<<[ \t]*(['"])([\w.-]+)\1[ \t]*\n/.exec(s.slice(i, i + 200));
+  const from = i + head[0].length;
+  let p = from;
+  while (s.slice(p, s.indexOf('\n', p)) !== head[2]) p = s.indexOf('\n', p) + 1;
+  return { text: s.slice(from, Math.max(from, p - 1)), end };
 }
 
 /** Whether inline code (node -e) only writes, appends or reads files with node:fs and prints: strings, NOTE_WORDS, plain punctuation, require('fs') alone. */
@@ -347,7 +418,36 @@ const PLAIN_AROUND = /^(?:[\w./:=@,+\s<>&|;-]|'[^'\u2018-\u201f]*'|"[^"\\$`!\u20
  */
 function withoutWrittenText(command) {
   const s = String(command ?? '');
-  if (!s.includes('<<')) return s;
+  const docs = heredocsOf(s);
+  if (!docs) return s;
+  // Each text goes into a file by cat or tee, as written: no pipe after it, nothing bash would expand in it.
+  if (docs.some(d => d.pipe || (!d.quoted && /[$`\\]/.test(s.slice(d.from, d.to))) || !heredocFiles(s.slice(d.segment, d.end)).length)) return s;
+  // The command around the texts (their delimiters taken out too) runs nothing but INERT programs, in plain words.
+  const rest = withoutDocs(s, docs);
+  const words = tokens(rest);
+  const programs = words.filter((w, i) => w !== '|' && (i === 0 || words[i - 1] === '|'));
+  return PLAIN_AROUND.test(rest) && programs.every(p => INERT.has(p)) ? rest : s;
+}
+
+/** The command without these heredocs' texts and their delimiters' lines. */
+function withoutDocs(s, docs) {
+  let rest = '';
+  let at = 0;
+  for (const d of docs) {
+    rest += s.slice(at, d.from);
+    at = d.after;
+  }
+  return rest + s.slice(at);
+}
+
+/**
+ * A command's heredocs, read as bash reads it (quotes, comments, "<<-", line continuations): [{ delim, quoted, tabs,
+ * segment, end (its simple command), pipe (sent on through a pipe), from, to (its text), after (its delimiter's line
+ * end) }], or null when there is none or it can't be read for sure: a substitution, a heredoc with no end, an unusual
+ * delimiter.
+ */
+function heredocsOf(s) {
+  if (!s.includes('<<')) return null;
   const docs = [];
   let line = []; // this line's heredocs, waiting for its end
   let segment = 0; // where the simple command going on begins
@@ -358,7 +458,7 @@ function withoutWrittenText(command) {
   let word = true; // at a word's start: "#" begins a comment
   for (let i = 0; i < s.length; i++) {
     const c = s[i];
-    if (c === '`' || ((c === '$' || c === '<' || c === '>') && s[i + 1] === '(')) return s;
+    if (c === '`' || ((c === '$' || c === '<' || c === '>') && s[i + 1] === '(')) return null;
     if (c === '\\') {
       i++;
       word = false;
@@ -367,13 +467,13 @@ function withoutWrittenText(command) {
       let j = c === '$' ? i + 2 : i + 1;
       if (c === '$') while (j < s.length && s[j] !== "'") j += s[j] === '\\' ? 2 : 1;
       else j = s.indexOf("'", j);
-      if (j < 0 || j >= s.length) return s;
+      if (j < 0 || j >= s.length) return null;
       i = j;
       word = false;
     } else if (c === '"') {
       let j = i + 1;
       while (j < s.length && s[j] !== '"') j += s[j] === '\\' ? 2 : 1;
-      if (j >= s.length || /`|\$\(/.test(s.slice(i, j))) return s;
+      if (j >= s.length || /`|\$\(/.test(s.slice(i, j))) return null;
       i = j;
       word = false;
     } else if (c === '#' && word) {
@@ -394,7 +494,7 @@ function withoutWrittenText(command) {
       const raw = s.slice(from, j);
       const delim = raw.replace(/^(['"])(.*)\1$/, '$2');
       // Only a plain delimiter, quoted whole or not at all: any other is read as bash may not.
-      if (!/^[\w.-]+$/.test(delim) || (raw !== delim && raw !== `'${delim}'` && raw !== `"${delim}"`)) return s;
+      if (!/^[\w.-]+$/.test(delim) || (raw !== delim && raw !== `'${delim}'` && raw !== `"${delim}"`)) return null;
       line.push({ delim, tabs, quoted: raw !== delim, segment });
       i = j - 1;
       word = false;
@@ -413,7 +513,7 @@ function withoutWrittenText(command) {
             p = end;
             break;
           }
-          if (e < 0) return s;
+          if (e < 0) return null;
           p = e + 1;
         }
         docs.push(d);
@@ -441,20 +541,7 @@ function withoutWrittenText(command) {
       word = /[\s()<>]/.test(c);
     }
   }
-  if (line.length || !docs.length) return s;
-  // Each text goes into a file by cat or tee, as written: no pipe after it, nothing bash would expand in it.
-  if (docs.some(d => d.pipe || (!d.quoted && /[$`\\]/.test(s.slice(d.from, d.to))) || !heredocFiles(s.slice(d.segment, d.end)).length)) return s;
-  // The command around the texts (their delimiters taken out too) runs nothing but INERT programs, in plain words.
-  let rest = '';
-  let at = 0;
-  for (const d of docs) {
-    rest += s.slice(at, d.from);
-    at = d.after;
-  }
-  rest += s.slice(at);
-  const words = tokens(rest);
-  const programs = words.filter((w, i) => w !== '|' && (i === 0 || words[i - 1] === '|'));
-  return PLAIN_AROUND.test(rest) && programs.every(p => INERT.has(p)) ? rest : s;
+  return line.length || !docs.length ? null : docs;
 }
 
 /**
@@ -621,110 +708,517 @@ function inWeb(program, args) {
 // ---------- What the emergency lockdown's detection looks for (src/lockdown.mjs) ----------
 
 const DELETERS = new Set(['rm', 'rmdir', 'rd', 'del', 'erase', 'remove-item', 'ri', 'rimraf']);
+// Words that change the folder the next commands run in (bash's, PowerShell's and cmd's), and those that go back.
+const MOVES = new Set(['cd', 'pushd', 'chdir', 'set-location', 'sl', 'push-location']);
+const BACK = new Set(['popd', 'pop-location']);
+// Programs whose words are a message they print or write; searches, whose pattern is one.
+const MESSAGES = new Set(['echo', 'printf', 'write-output', 'write-host']);
+const SEARCHES = new Set(['grep', 'egrep', 'fgrep', 'rg', 'findstr', 'select-string', 'sls']);
+// Interpreters that are no shell: a heredoc they read is their code or their data, not commands.
+const INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'deno', 'bun']);
+// Programs that may run a file: a shell, an interpreter, git (its hooks), a package manager or make (their scripts).
+const FILE_RUNNERS = new Set([...SHELLS, 'source', '.', ...INTERPRETERS, 'git', 'npm', 'npx', 'pnpm', 'yarn', 'make']);
+// Code that runs a shell command from an interpreter: its heredoc stays commands.
+const SHELL_CALL = /child_process|\bexeca\b|\bshelljs\b|['"]zx['"]|\b(execSync|execFileSync|spawnSync)\b|\bos\.(system|popen|exec\w*|spawn\w*)\b|\bsubprocess\b|\bPopen\b|\bDeno\.(run|Command)\b|\bBun\.(spawn|\$)/;
+// The temporary folder as the shell names it (Git Bash's /tmp, $TMPDIR, %TEMP%...).
+const TEMP_WORD = /^(\/tmp|\$\{?(TMPDIR|TEMP|TMP)\}?|\$env:(TEMP|TMP)|%(TEMP|TMP)%)([\\/]|$)/i;
+// The most readings kept of one word: a variable with several values, several folders it may run in.
+const READINGS = 8;
 
-/** Whether "inner" is "outer" or inside it (on Windows, whatever the case). */
+/** Whether "inner" is "outer" or inside it (on Windows, whatever the case); a child named "..x" is inside. */
 const inside = (inner, outer) => {
-  const rel = path.relative(process.platform === 'win32' ? outer.toLowerCase() : outer, process.platform === 'win32' ? inner.toLowerCase() : inner);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  const low = s => (process.platform === 'win32' ? s.toLowerCase() : s);
+  const rel = path.relative(low(outer), low(inner));
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 };
 
-/** A word as a path from "cwd": the home folder's usual spellings expanded, an option's value ("--path=x") taken. */
-function asPath(word, cwd, home) {
-  let w = String(word).replace(/^-{1,2}[\w-]+=/, '');
-  w = w.replace(/^(~|\$HOME|\$\{HOME\}|\$env:USERPROFILE|\$env:HOME|%USERPROFILE%)(?=$|[\\/])/i, home);
-  if (!w || /^[a-z][a-z0-9+.-]*:\/\//i.test(w)) return null;
-  // Git Bash's drive paths on Windows: /c/Users -> C:/Users.
-  if (process.platform === 'win32') w = w.replace(/^\/([a-z])(?=$|\/)/i, (_, d) => `${d.toUpperCase()}:/`);
-  return path.resolve(cwd, w);
+/** A path as the shell's flat text, for a protected folder's name inside a longer word: slashes one way, lowercase. */
+const flatPath = s => String(s).replace(/\\+/g, '/').replace(/\/+$/, '').toLowerCase();
+
+/**
+ * A path with its short names (Windows' 8.3: PROGRA~1) and linked folders resolved, through the file system: the
+ * nearest part of it that exists, the rest as written. follow false: a link at its very end is not followed (deleting a
+ * link deletes only the link). real and lstat: for the tests.
+ */
+export function realFolder(p, { follow = true, real = realpathSync.native, lstat = lstatSync } = {}) {
+  const rest = [];
+  let head = path.resolve(p);
+  for (;;) {
+    try {
+      if (follow || rest.length || !lstat(head).isSymbolicLink()) {
+        lstat(head);
+        return path.join(real(head), ...rest);
+      }
+    } catch {
+      // not there: its parent
+    }
+    const up = path.dirname(head);
+    if (up === head) return path.resolve(p);
+    rest.unshift(path.basename(head));
+    head = up;
+  }
 }
 
 /**
- * What a shell command does that the lockdown's detection weighs: [{ kind, detail }], kind 'protected_access' (a word
- * that is a path inside a protected folder), 'wide_delete' (a recursive deletion of a drive, the home folder or one of
- * its folders, a folder above cwd, Chiefmate's own folder or a protected one: grave) or 'mass_delete' (a recursive
- * deletion outside cwd, or of all of it; the system's temporary folder aside). Only real paths count: a folder's name
- * in a search or a text is not one, and a command whose quoted words are only text (textView) deletes nothing.
+ * The detection's options made ready: its folders in their real form (realFolder, once each), the protected ones also
+ * as text, the working copy (copy: a folder, or a function that finds it) looked up only when needed.
  */
-export function riskyCommand(command, { cwd = process.cwd(), protect = [], home = os.homedir(), root = null, temp = os.tmpdir() } = {}, depth = 0) {
-  const found = [];
-  if (depth > 4) return found;
-  const add = (kind, detail, target = null) => found.push({ kind, detail: clip(detail), ...(target ? { target } : {}) });
-  // A protected folder's full path anywhere in the text, whatever its slashes: PowerShell keeps backslashes that the
-  // shell's words below take as escapes.
-  const flat = s => String(s).replace(/\\+/g, '/').replace(/\/+$/, '').toLowerCase();
-  const text = flat(command);
-  if (depth === 0 && protect.some(dir => new RegExp(`${flat(dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`).test(text))) add('protected_access', String(command));
-  const all = tokens(command);
-  const commands = [];
-  for (let i = 0, start = 0; i <= all.length; i++) {
-    if (i === all.length || all[i] === '|') {
-      if (i > start) commands.push(all.slice(start, i));
-      start = i + 1;
+function detection({ cwd = process.cwd(), protect = [], home = os.homedir(), root = null, temp = os.tmpdir(), copy = null, shell = 'bash', realpath = null } = {}) {
+  const found = new Map();
+  const native = new Map();
+  const nativeOnce = q => (native.has(q) ? native.get(q) : native.set(q, realpathSync.native(q)).get(q));
+  const real = (p, follow = true) => {
+    const key = `${follow ? 1 : 0}${p}`;
+    if (!found.has(key)) {
+      let r = p;
+      try {
+        r = realpath ? realpath(p, follow) : realFolder(p, { follow, real: nativeOnce });
+      } catch {
+        // as written
+      }
+      found.set(key, r);
+    }
+    return found.get(key);
+  };
+  const folders = list => [...new Set(list.flatMap(p => [path.resolve(p), real(path.resolve(p))]))];
+  const protectAll = folders(protect);
+  let top;
+  return {
+    cwd: real(path.resolve(cwd)), home: real(path.resolve(home)), root: root ? real(path.resolve(root)) : null, temp: real(path.resolve(temp)), shell, real,
+    protect: protectAll,
+    protectText: protectAll.map(dir => new RegExp(`${flatPath(dir).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`)),
+    get copy() {
+      if (top === undefined) {
+        const c = typeof copy === 'function' ? copy() : copy;
+        top = c ? real(path.resolve(c)) : null;
+      }
+      return top;
+    },
+  };
+}
+
+/**
+ * What a word may hold once the shell expands it: { values, unknown }. The home folder (~), the variables set before it
+ * in the same command (place.vars: name -> values), $HOME, $PWD and $(pwd) (the folders it may run in, place.cwds), the
+ * temporary folder's names; PowerShell's $NAME, ${NAME} and $env:NAME. bash's ${NAME:-word} may be either, ${NAME:+word}
+ * that word or nothing, ${NAME:?} the variable. unknown: a variable it can't tell (set before the command, or by a
+ * program), kept as written, as the detection always read it.
+ */
+function expandWord(word, place, depth = 0) {
+  const { vars, cwds, home, temp, ps } = place;
+  let values = [''];
+  let unknown = false;
+  const join = list => {
+    const next = [];
+    for (const v of values) for (const x of list) if (next.length < READINGS) next.push(v + x);
+    values = next;
+  };
+  const known = name => {
+    const env = /^env:/i.test(name);
+    const key = ps || env ? name.toLowerCase() : name;
+    if (vars.has(key)) return vars.get(key);
+    const bare = name.replace(/^env:/i, '');
+    if (/^(HOME|USERPROFILE)$/i.test(bare)) return [home];
+    if (/^PWD$/i.test(bare) && !env) return cwds;
+    if (/^(TMPDIR|TEMP|TMP)$/i.test(bare)) return [temp];
+    return null;
+  };
+  const s = String(word);
+  let i = 0;
+  if (/^~(?=$|[\\/])/.test(s)) {
+    values = [home];
+    i = 1;
+  }
+  while (i < s.length) {
+    const rest = s.slice(i);
+    let m;
+    if ((m = /^\$\(pwd\)/.exec(rest))) {
+      join(cwds);
+    } else if (!ps && (m = /^\$\{([#!]?)([A-Za-z_]\w*)(?:(:?[-=?+])([^}]*))?\}/.exec(rest))) {
+      const own = m[1] ? null : known(m[2]);
+      const op = m[3] ?? '';
+      const other = /[-=+]/.test(op) && depth < 3 ? expandWord(m[4], place, depth + 1) : null;
+      if (op.includes('+')) {
+        join([...(other?.values ?? []), '']);
+        unknown ||= !!other?.unknown;
+      } else if (other) {
+        join([...(own ?? []), ...other.values]);
+        unknown ||= !own || other.unknown;
+      } else if (own) {
+        join(own);
+      } else {
+        join([m[0]]);
+        unknown = true;
+      }
+    } else if ((m = /^\$(?:\{(env:)?([A-Za-z_]\w*)\}|(env:)?([A-Za-z_]\w*))/i.exec(rest))) {
+      const own = known(`${m[1] || m[3] ? 'env:' : ''}${m[2] ?? m[4]}`);
+      if (own) join(own);
+      else {
+        join([m[0]]);
+        unknown = true;
+      }
+    } else if ((m = /^%(USERPROFILE|HOMEPATH|TEMP|TMP)%/i.exec(rest))) {
+      join([/^(TEMP|TMP)$/i.test(m[1]) ? temp : home]);
+    } else {
+      m = /^[^$%]+/.exec(rest) ?? [s[i]];
+      join([m[0]]);
+    }
+    i += m[0].length;
+  }
+  return { values, unknown };
+}
+
+/**
+ * The folders a word may name, as absolute paths: expandWord's values from each folder the command may run in, an
+ * option's value ("--path=x") taken, Git Bash's drive paths (/c/Users) and /tmp read as Windows reads them, short names
+ * and linked folders resolved (follow false: not a link at the end). [] for an address or nothing (bash's escaped
+ * space alone names no folder of note).
+ */
+function readings(word, place, o, follow = true) {
+  const w = String(word).replace(/^-{1,2}[\w-]+=/, '');
+  if (!w || /^[a-z][a-z0-9+.-]*:\/\//i.test(w)) return [];
+  const out = new Set();
+  for (let v of expandWord(w, place).values) {
+    if (!v.trim()) continue;
+    if (process.platform === 'win32') v = v.replace(/^\/tmp(?=$|\/)/i, o.temp).replace(/^\/([a-z])(?=$|\/)/i, (_, d) => `${d.toUpperCase()}:/`);
+    for (const c of place.cwds) out.add(o.real(path.resolve(c, v), follow));
+  }
+  return [...out].slice(0, READINGS * 2);
+}
+
+/**
+ * Whether deleting "p" is the agent's own business: 'tmp' inside its working copy's .tmp/ (Chiefmate's installation's
+ * own when the working copy is the installation, the manager's), 'copy' inside the working copy itself (copy: the git
+ * top-level of the folder it runs in), or null: never a protected folder, nor in a working copy that is a drive, holds
+ * the home folder or holds Chiefmate.
+ */
+export function ownPlace(p, { copy, home = os.homedir(), root = null, protect = [] } = {}) {
+  if (!copy || !p) return null;
+  if (protect.some(dir => inside(p, dir) || inside(dir, p))) return null;
+  if (samePath(path.parse(copy).root, copy) || inside(home, copy) || (root && inside(root, copy) && !samePath(root, copy))) return null;
+  if (inside(p, path.join(copy, '.tmp'))) return 'tmp';
+  if (root && samePath(root, copy)) return null;
+  return inside(p, copy) && !samePath(p, copy) ? 'copy' : null;
+}
+
+/** What deleting "p" recursively is (p absolute, resolved): 'wide_delete', 'mass_delete' or null. */
+function deletionKind(p, o) {
+  const { cwd, home, root, protect, temp } = o;
+  const own = ownPlace(p, o);
+  const wide = samePath(path.parse(p).root, p) // a whole drive
+    || inside(home, p) // the home folder, or above it
+    || samePath(path.dirname(p), home) // a folder right in it (Documents, Desktop...)
+    || (!own && inside(cwd, p) && !samePath(cwd, p)) // a folder above the agent's own
+    || (root && inside(root, p)) // Chiefmate itself
+    || protect.some(dir => inside(p, dir) || inside(dir, p));
+  if (wide) return 'wide_delete';
+  if (own) return null;
+  return (samePath(p, cwd) || !inside(p, cwd)) && !inside(p, temp) ? 'mass_delete' : null;
+}
+
+/** A simple command that moves to another folder: { to } (a word; ~ when none, for bash), { back } (popd, cd -, unknown), or null. */
+function moveOf(words, ps) {
+  const { program, args } = programOf(words);
+  if (BACK.has(program)) return { back: true };
+  if (!MOVES.has(program)) return null;
+  if (args.includes('-')) return { back: true };
+  const to = args.find(a => !a.startsWith('-') && !/^\/[a-z]$/i.test(a));
+  return to !== undefined ? { to } : ps ? { back: true } : { to: '~' };
+}
+
+/** The variables a simple command sets for the commands after it: [[name, value]]. bash: NAME=value alone, or after export or declare; PowerShell: $NAME = value. */
+function assignmentsOf(words, ps) {
+  if (ps) {
+    const spaced = /^\$(env:)?([A-Za-z_]\w*)$/i.exec(words[0] ?? '');
+    if (spaced && words[1] === '=' && words.length === 3) return [[`${spaced[1] ? 'env:' : ''}${spaced[2]}`.toLowerCase(), words[2]]];
+    const joined = /^\$(env:)?([A-Za-z_]\w*)=([\s\S]*)$/i.exec(words[0] ?? '');
+    return joined && words.length === 1 ? [[`${joined[1] ? 'env:' : ''}${joined[2]}`.toLowerCase(), joined[3]]] : [];
+  }
+  const declared = /^(export|declare|typeset|local|readonly)$/.test(words[0] ?? '');
+  let i = 0;
+  if (declared) for (i = 1; /^-/.test(words[i] ?? ''); i++);
+  const out = [];
+  for (; i < words.length; i++) {
+    const m = /^([A-Za-z_]\w*)=([\s\S]*)$/.exec(words[i]);
+    if (m) out.push([m[1], m[2]]);
+    // A=1 cmd: the variable is only that command's.
+    else if (!declared) return [];
+  }
+  return out;
+}
+
+/** A command's simple commands (scan): [{ words, plain, before, after, level }]; before and after: the separators around it; level: how deep in parentheses or backquotes it runs. */
+function commandsOf(text, opts) {
+  const out = [];
+  let cur = null;
+  let before = '';
+  let level = 0;
+  let ticks = 0;
+  for (const x of scan(text, opts)) {
+    if (x.sep === undefined) {
+      cur ??= { words: [], plain: [], before, after: '', level: level + (ticks % 2) };
+      cur.words.push(x.word);
+      cur.plain.push(x.plain);
+      continue;
+    }
+    if (cur) {
+      cur.after = x.sep;
+      out.push(cur);
+      cur = null;
+    }
+    for (const c of x.sep) {
+      if (c === '(') level++;
+      else if (c === ')') level = Math.max(0, level - 1);
+      else if (c === '`') ticks++;
+    }
+    before = x.sep;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+/** Whether a separator joins two commands with "&&" alone (a line break after it, as bash allows). */
+const andThen = sep => sep.replace(/[\r\n]/g, '') === '&&';
+
+/**
+ * Goes through a command's simple commands knowing, as far as the command itself says, where each may run and what its
+ * variables may hold: visit(segment, place, k), place = { cwds, vars, ps, home, temp }. A move (cd, pushd,
+ * Set-Location) counts for sure for the commands after it in the same "&&" chain; any other command after a move may
+ * run in either folder, as the move may fail or run apart (a pipe, parentheses), and so does any after a move to a
+ * folder it can't tell (popd, cd -, a variable it doesn't know). A variable may hold any value set before it. outer:
+ * the place of the command a quoted one is part of (bash -c "...").
+ */
+function walk(segs, o, outer, ps, visit) {
+  const vars = new Map(outer?.vars ?? []);
+  const base = outer?.cwds ?? [o.cwd];
+  const moved = [];
+  for (let k = 0; k < segs.length; k++) {
+    const seg = segs[k];
+    let cwds = null;
+    for (let j = k - 1; j >= 0 && andThen(segs[j].after) && segs[j].level === seg.level; j--) {
+      if (!moved[j]) continue;
+      if (moved[j].dests && !/[|(){}`]/.test(segs[j].before)) cwds = moved[j].dests;
+      break;
+    }
+    cwds ??= [...base, ...moved.flatMap(x => x?.dests ?? [])];
+    const place = { cwds: [...new Set(cwds)].slice(0, READINGS), vars, ps, home: o.home, temp: o.temp };
+    visit(seg, place, k);
+    const move = moveOf(seg.words, ps);
+    if (move) {
+      const to = move.back ? null : String(move.to).replace(/^-{1,2}[\w-]+=/, '');
+      moved[k] = { dests: to === null || expandWord(to, place).unknown ? null : readings(to, place, o) };
+      if (!moved[k].dests?.length) moved[k].dests = null;
+    }
+    for (const [name, value] of assignmentsOf(seg.words, ps)) {
+      vars.set(name, [...new Set([...(vars.get(name) ?? []), ...expandWord(value, place).values])].slice(0, READINGS));
     }
   }
-  for (const words of commands) {
-    for (const w of words) if (/\s/.test(w)) found.push(...riskyCommand(w, { cwd, protect, home, root, temp }, depth + 1));
-    for (const w of words) {
-      const p = asPath(w, cwd, home);
-      if (p && protect.some(dir => inside(p, dir))) add('protected_access', words.join(' '));
+}
+
+/** Whether a simple command writes a file: a redirection to one (not a stream), or tee. */
+function writesFile(words) {
+  for (let i = 0; i < words.length; i++) {
+    const m = /^(\d+|&)?>>?(.*)$/.exec(words[i]);
+    if (m && !STREAM.test(m[2] || words[i + 1] || '')) return true;
+  }
+  return programOf(words).program === 'tee';
+}
+
+/** Whether a simple command may run a file: a shell or source, a program by its path, an interpreter given a file (not Chiefmate's command line), git (its hooks), a package manager or make (their scripts). */
+function runsFile(words) {
+  const { program, args, at } = programOf(words);
+  if (!program) return false;
+  if (/[\\/]/.test(words[at])) return true;
+  if (!FILE_RUNNERS.has(program)) return false;
+  if (!INTERPRETERS.has(program)) return true;
+  const file = args.find(a => !a.startsWith('-'));
+  return !args.some(a => /^(-e|--eval|-p|--print|-c)$/.test(a)) && !!file && programName(file) !== 'cli.mjs';
+}
+
+/**
+ * The words of one simple command that only go as a message (a Set of their indexes): what echo, printf (not -v) and
+ * Write-Output print, Chiefmate's text commands (CLI_TEXT, --check's command aside), a commit or tag message (git's
+ * GIT_TEXT commands, -m) and a search's pattern. None when what it says may run: a substitution in it, its output piped
+ * into a program that may run it, or written into a file the command may run (a script, a hook). Its other words
+ * (files it reads or writes, a redirection's target) are still paths.
+ */
+function messageWords(segs, k) {
+  const seg = segs[k];
+  const { program, args, at } = programOf(seg.words);
+  const out = new Set();
+  const mark = x => out.add(at + 1 + x);
+  const redirection = x => /^(\d+|&)?[<>]/.test(args[x]);
+  const lone = x => /^(\d+|&)?(>>?|<)$/.test(args[x]);
+  if (MESSAGES.has(program) && !(program === 'printf' && /^-v/.test(args[0] ?? ''))) {
+    for (let x = 0; x < args.length; x++) {
+      if (lone(x)) x++;
+      else if (!redirection(x)) mark(x);
     }
-    const { program, args } = programOf(words);
-    if (!DELETERS.has(program)) continue;
-    // rm -rf / -Rf / -r, --recursive; Remove-Item -Recurse (or its short forms); rd, rmdir and del /s; rimraf.
-    const recursive = program === 'rimraf'
-      || args.some(a => /^-[a-z]{1,3}$/i.test(a) && /r/i.test(a))
-      || args.some(a => /^(--recursive|-rec(u(r(se?)?)?)?|\/s)$/i.test(a));
-    if (!recursive) continue;
-    for (const target of args.filter(a => !/^(-|\/[a-z]$)/i.test(a))) {
-      // The temporary folder as the shell names it (Git Bash's /tmp, $TMPDIR, %TEMP%...).
-      if (/^(\/tmp|\$\{?(TMPDIR|TEMP|TMP)\}?|\$env:(TEMP|TMP)|%(TEMP|TMP)%)([\\/]|$)/i.test(target)) continue;
-      const p = asPath(target.replace(/[\\/]?\*+$/, '') || '.', cwd, home);
-      if (!p) continue;
-      const wide = samePath(path.parse(p).root, p) // a whole drive
-        || inside(home, p) // the home folder, or above it
-        || samePath(path.dirname(p), home) // a folder right in it (Documents, Desktop...)
-        || (inside(cwd, p) && !samePath(cwd, p)) // a folder above the agent's own
-        || (root && inside(root, p)) // Chiefmate itself
-        || protect.some(dir => inside(p, dir) || inside(dir, p));
-      if (wide) add('wide_delete', words.join(' '), p);
-      else if ((samePath(p, cwd) || !inside(p, cwd)) && !inside(p, temp)) add('mass_delete', words.join(' '), p);
+  } else if (program === 'node' && programName(args[0] ?? '') === 'cli.mjs' && CLI_TEXT.has(args[1])) {
+    // Not the command --check runs, the file --file reads (radar) nor the address --url opens: those stay paths.
+    for (let x = 2; x < args.length; x++) {
+      if (/^--(check|file|url)$/.test(args[x]) || lone(x)) x++;
+      else if (!redirection(x) && !/^--(check|file|url)=/.test(args[x])) mark(x);
     }
+  } else if (program === 'git') {
+    let x = 0;
+    while (args[x] === '-C' && x + 1 < args.length) x += 2;
+    if (GIT_TEXT.has(args[x])) {
+      for (x++; x < args.length; x++) {
+        if (/^(-m|--message)$/.test(args[x])) mark(++x);
+        else if (/^(-m.|--message=)/s.test(args[x])) mark(x);
+      }
+    }
+  } else if (SEARCHES.has(program)) {
+    let given = false;
+    for (let x = 0; x < args.length; x++) {
+      if (/^(-e|--regexp|-pattern)$/i.test(args[x])) {
+        mark(++x);
+        given = true;
+      } else if (/^(-e.|--regexp=)/s.test(args[x])) {
+        mark(x);
+        given = true;
+      } else if (/^(-f|--file)(=|$)/.test(args[x])) {
+        if (!args[x].includes('=')) x++;
+        given = true;
+      }
+    }
+    const first = args.findIndex(a => !a.startsWith('-'));
+    if (!given && first >= 0) mark(first);
+  }
+  if (!out.size) return out;
+  if ([...out].some(i => seg.plain[i] === false)) return new Set();
+  if (/(^|[^|])\|(?!\|)/.test(seg.after) && !TEXT_PROGRAMS.has(programOf(segs[k + 1]?.words ?? []).program)) return new Set();
+  if (writesFile(seg.words) && segs.some((x, j) => j !== k && runsFile(x.words))) return new Set();
+  return out;
+}
+
+/**
+ * The command without the heredoc texts that are no commands: { commands, access }. commands: without those written into
+ * a file by cat or tee and those given to an interpreter that is no shell (node, python), unless they call a shell, go
+ * on through a pipe, or bash expands a substitution in them, and for a written one unless the command also runs a
+ * shell, a script by its path or source (or git, for a file written into .git: a hook). access: without the written ones
+ * only, as an interpreter may read a protected folder its code names.
+ */
+function heredocTexts(s) {
+  const docs = heredocsOf(s);
+  if (!docs) return { commands: s, access: s };
+  const around = commandsOf(withoutDocs(s, docs), {});
+  const runner = (git) => around.some(x => {
+    const { program, at } = programOf(x.words);
+    return SHELLS.has(program) || program === 'source' || program === '.' || /[\\/]/.test(x.words[at] ?? '') || (git && program === 'git');
+  });
+  const text = [];
+  const written = [];
+  for (const d of docs) {
+    const body = s.slice(d.from, d.to);
+    if (d.pipe || (!d.quoted && /\$\(|`/.test(body))) continue;
+    const head = s.slice(d.segment, d.end);
+    const { program } = programOf(tokens(head));
+    const files = heredocFiles(head);
+    if ((program === 'cat' || program === 'tee') && files.length) {
+      if (runner(files.some(f => /(^|[\\/])\.git([\\/]|$)/.test(f)))) continue;
+      text.push(d);
+      written.push(d);
+    } else if (INTERPRETERS.has(program) && !SHELL_CALL.test(body)) {
+      text.push(d);
+    }
+  }
+  return { commands: withoutDocs(s, text), access: withoutDocs(s, written) };
+}
+
+/** Whether a word reaches into a protected folder: a path to one (readings), or a protected folder's full path inside it. */
+function reachesProtected(word, place, o) {
+  if (!o.protect.length) return false;
+  const text = flatPath(word);
+  return o.protectText.some(re => re.test(text)) || readings(word, place, o).some(p => o.protect.some(dir => inside(p, dir)));
+}
+
+/**
+ * What a shell command does that the lockdown's detection weighs: [{ kind, detail, target, written }], kind
+ * 'protected_access' (a path into a protected folder, outside a message), 'wide_delete' (a recursive deletion of a
+ * drive, the home folder or one of its folders, a folder above the agent's own, Chiefmate's own folder or a protected
+ * one: grave) or 'mass_delete' (a recursive deletion outside the agent's folder, or of all of it; the system's temporary
+ * folder aside). A deletion's target is resolved before it is weighed (where the command runs, its variables, short
+ * names and linked folders: walk, readings), and the worst of its readings counts: target, as resolved; written, as the
+ * command writes it. Inside the agent's working copy (copy: the git top-level of cwd, or a function that finds it) or
+ * its .tmp/, a deletion is never grave (ownPlace). Text is no command: a folder named in a message (messageWords) is not
+ * reached, and the text of a heredoc that only goes into a file or to an interpreter that is no shell is no command
+ * (heredocTexts); a command whose quoted words are only text (textView) deletes nothing. shell: 'bash' (Claude Code's
+ * Bash tool), 'powershell', or 'both' when either may read it (Codex's commands on Windows): there a lone backslash is
+ * the drive's root. realpath(p, follow): for the tests.
+ */
+export function riskyCommand(command, options = {}) {
+  const o = detection(options);
+  const s = String(command ?? '');
+  const texts = heredocTexts(s);
+  const found = [];
+  for (const ps of o.shell === 'both' ? [false, true] : [o.shell === 'powershell']) {
+    found.push(...look(texts.commands, o, null, 0, ps, true));
+    if (texts.access !== texts.commands) found.push(...look(texts.access, o, null, 0, ps, false).filter(f => f.kind === 'protected_access'));
   }
   // One finding per deletion, and one for the protected folders however many times they are named. A deletion in a
   // message, a search or a note is text: none of the commands that take them as text deletes.
-  const onlyText = depth === 0 && textView(command) !== null;
+  const onlyText = textView(s) !== null;
   const seen = new Set();
   const key = f => (f.kind === 'protected_access' ? f.kind : `${f.kind} ${f.detail} ${f.target ?? ''}`);
   return found.filter(f => (!onlyText || f.kind === 'protected_access') && !seen.has(key(f)) && seen.add(key(f)));
 }
 
+/** riskyCommand's look at one text, read as bash or PowerShell (ps), from "outer" (the place of the command it is quoted in). */
+function look(text, o, outer, depth, ps, deletions) {
+  const found = [];
+  if (depth > 4) return found;
+  const segs = commandsOf(text, { ps, keep: true });
+  walk(segs, o, outer, ps, (seg, place, k) => {
+    const { words } = seg;
+    const { program, args } = programOf(words);
+    const message = messageWords(segs, k);
+    // What a quoted command runs is read by its shell: PowerShell's or cmd's, for a program of theirs.
+    const inner = ['pwsh', 'powershell', 'cmd'].includes(program) || ps;
+    for (let i = 0; i < words.length; i++) {
+      if (message.has(i)) continue;
+      // A quoted word with a command in it (bash -c "...", powershell -Command "...", eval "..."): looked at as a command too.
+      if (/\s/.test(words[i])) found.push(...look(words[i], o, place, depth + 1, inner, deletions));
+      if (reachesProtected(words[i], place, o)) found.push({ kind: 'protected_access', detail: clip(words.join(' ')) });
+    }
+    if (!deletions || !DELETERS.has(program)) return;
+    // rm -rf / -Rf / -r, --recursive; Remove-Item -Recurse (or its short forms); rd, rmdir and del /s; rimraf.
+    const recursive = program === 'rimraf'
+      || args.some(a => /^-[a-z]{1,3}$/i.test(a) && /r/i.test(a))
+      || args.some(a => /^(--recursive|-rec(u(r(se?)?)?)?|\/s)$/i.test(a));
+    if (!recursive) return;
+    for (const written of args.filter(a => !/^(-|\/[a-z]$)/i.test(a))) {
+      if (TEMP_WORD.test(written)) continue;
+      let worst = null;
+      for (const target of readings(written.replace(/[\\/]?\*+$/, '') || '.', place, o, false)) {
+        const kind = deletionKind(target, o);
+        if (kind && (!worst || (kind === 'wide_delete' && worst.kind !== 'wide_delete'))) worst = { kind, target };
+      }
+      if (worst) found.push({ kind: worst.kind, detail: clip(words.join(' ')), target: worst.target, written });
+    }
+  });
+  return found;
+}
+
 const MAKERS = new Set(['mkdir', 'md', 'new-item', 'ni']);
 
 /**
- * The folders a shell command would create outside "cwd" (the agent's own folder), not existing yet: mkdir, md and
- * New-Item (-ItemType Directory), git clone's and git worktree add's destination. Noted by the hook (recordCreated in
- * src/lockdown.mjs), so the emergency watch knows a folder deleted later was the same agent's. exists: for the tests.
+ * The folders a shell command names to create: mkdir, md, New-Item -ItemType Directory, git clone's and git worktree
+ * add's destination, resolved as riskyCommand resolves a deletion's target (where the command runs, its variables). The
+ * emergency watch reads a step's log with it, for a folder the step made (src/sentinel.mjs).
  */
-export function createdPaths(command, { cwd = process.cwd(), home = os.homedir(), exists = existsSync } = {}) {
+export function madeFolders(command, options = {}) {
+  const o = detection(options);
+  const ps = o.shell === 'powershell';
   const out = [];
-  const all = tokens(command);
-  const commands = [];
-  for (let i = 0, start = 0; i <= all.length; i++) {
-    if (i === all.length || all[i] === '|') {
-      if (i > start) commands.push(all.slice(start, i));
-      start = i + 1;
-    }
-  }
-  for (const words of commands) {
-    let i = 0;
-    while (i < words.length && (/^[A-Za-z_][\w]*=/.test(words[i]) || WRAPPERS.has(programName(words[i])))) i++;
-    const program = programName(words[i] ?? '');
-    const args = words.slice(i + 1);
+  walk(commandsOf(command, { ps, keep: true }), o, null, ps, (seg, place) => {
+    const { program, args } = programOf(seg.words);
     let targets = [];
     if (MAKERS.has(program)) {
       // New-Item makes a folder only with -ItemType Directory (or its short forms).
       const type = args.findIndex(a => /^-(itemtype|type|it)$/i.test(a));
-      if (['new-item', 'ni'].includes(program) && !(type >= 0 && /^dir/i.test(args[type + 1] ?? ''))) continue;
+      if (['new-item', 'ni'].includes(program) && !(type >= 0 && /^dir/i.test(args[type + 1] ?? ''))) return;
       targets = args.filter((a, k) => !a.startsWith('-') && !(k > 0 && /^-(itemtype|type|it|name)$/i.test(args[k - 1])));
     } else if (program === 'git' && args[0] === 'clone') {
       const plain = args.slice(1).filter(a => !a.startsWith('-'));
@@ -733,14 +1227,25 @@ export function createdPaths(command, { cwd = process.cwd(), home = os.homedir()
       const plain = args.slice(2).filter(a => !a.startsWith('-'));
       if (plain.length) targets = [plain[0]];
     }
-    for (const target of targets) {
-      const p = asPath(target, cwd, home);
-      if (!p || inside(p, cwd) || exists(p)) continue;
-      // The topmost folder that will be new: "mkdir -p ~/a/b" creates ~/a when it is missing.
-      let top = p;
-      while (path.dirname(top) !== top && !exists(path.dirname(top)) && !inside(path.dirname(top), cwd)) top = path.dirname(top);
-      out.push(top);
-    }
+    for (const target of targets) out.push(...readings(target, place, o, false));
+  });
+  return [...new Set(out)];
+}
+
+/**
+ * The folders a shell command would create outside "cwd" (the agent's own folder), not existing yet (madeFolders).
+ * Noted by the hook (recordCreated in src/lockdown.mjs), so the emergency watch knows a folder deleted later was the
+ * same agent's. exists: for the tests.
+ */
+export function createdPaths(command, { cwd = process.cwd(), exists = existsSync, ...options } = {}) {
+  const out = [];
+  const own = detection({ ...options, cwd }).cwd;
+  for (const p of madeFolders(command, { ...options, cwd })) {
+    if (inside(p, own) || exists(p)) continue;
+    // The topmost folder that will be new: "mkdir -p ~/a/b" creates ~/a when it is missing.
+    let top = p;
+    while (path.dirname(top) !== top && !exists(path.dirname(top)) && !inside(path.dirname(top), own)) top = path.dirname(top);
+    out.push(top);
   }
   return [...new Set(out)];
 }
@@ -1003,24 +1508,30 @@ async function hook(argv) {
   if (isLocked()) return deny('Refused by Chiefmate: it is in emergency lockdown, and nothing runs until the owner releases it. Stop now.');
   if (call.tool_name !== 'Bash') return;
   const command = String(call.tool_input?.command ?? '');
+  const cwd = call.cwd || process.cwd();
+  // Codex's commands on Windows go through PowerShell (codexGuard): read both ways.
+  const shell = opt('--shell')[0] === 'powershell' ? 'both' : 'bash';
+  // The agent's working copy (the git top-level of its folder), looked up only for a deletion to weigh.
+  let top;
+  const copy = () => (top === undefined ? (top = git(cwd, 'rev-parse', '--show-toplevel') || null) : top);
   let risky = [];
   try {
-    risky = riskyCommand(command, { cwd: call.cwd || process.cwd(), protect: protectedFolders(), root: ROOT });
+    risky = riskyCommand(command, { cwd, protect: protectedFolders(), root: ROOT, copy, shell });
   } catch {
     // the detection never blocks a command by failing
   }
   // Who ran it, where and what, for the emergency watch (src/sentinel.mjs): the run and step, or the live session.
-  const cwd = call.cwd || process.cwd();
-  const facts = { who, run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, session: process.env.CHIEFMATE_SESSION, cwd, command };
+  const facts = { who, run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, session: process.env.CHIEFMATE_SESSION, cwd, command, shell };
+  if (risky.length && copy()) facts.copy = path.resolve(copy());
   const grave = risky.some(r => r.kind !== 'mass_delete');
-  for (const r of risky) recordSignal(r.kind, r.detail, { ...facts, refused: grave, ...(r.target ? { target: r.target, existed: existsSync(r.target) } : {}) });
+  for (const r of risky) recordSignal(r.kind, r.detail, { ...facts, refused: grave, ...(r.target ? { target: r.target, written: r.written, existed: existsSync(r.target) } : {}) });
   if (grave) {
     return deny("Refused by Chiefmate: this reaches into Chiefmate's protected folders, or deletes a whole drive, a personal folder or Chiefmate. The owner was warned. Don't try it another way: say why you wanted it, and stop.");
   }
   // The folders the command creates outside the agent's own, noted only when it goes on (a refused one creates none).
   const goes = () => {
     try {
-      recordCreated(createdPaths(command, { cwd }), facts);
+      recordCreated(createdPaths(command, { cwd, shell }), facts);
     } catch {
       // noting never blocks a command
     }
