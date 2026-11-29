@@ -440,14 +440,18 @@ function countsLeft(line, at, length) {
 // "Full reset"); one of a model ("Redefinição do Fable", "Fable reset") resets the 5-hour window. What follows a label,
 // up to the next one, says how many are left ("3", "3 left"), until when ("Expira em 10 de dez.", "Expires Dec 10")
 // and, by its button ("Redefinir grátis", "Reset for free"), that one is there.
-// Kept as [source, flags], so the same words also go into the page (src/windowreset.mjs) as plain data.
+// Kept as [source, flags], so the same words also go into the page (src/windowreset.mjs) as plain data. A model's name
+// starts with a capital ("Fable", "Opus 5"), so a sentence such as "your limit will reset" is no reset's label.
 const pair = r => [r.source, r.flags];
 export const RESET_WORDS = {
   full: pair(/^(?:redefini[çc][ãa]o (?:completa|total|do plano)|(?:full|complete|plan)(?: plan)? reset)\b/i),
-  models: [/^redefini[çc][ãa]o d[oae]s? (.{2,30})$/i, /^reset (?:for|of) (.{2,30})$/i, /^(.{2,30}?) reset$/i].map(pair),
-  counted: [/^(\d{1,2}) redefini[çc][õo]es d[oae]s? (.{2,30})$/i, /^(\d{1,2}) (.{2,30}?) resets$/i].map(pair),
+  models: [
+    /^[Rr]edefini[çc][ãa]o d[oae]s? ([A-Z][\w.-]{1,20}(?: [A-Z0-9][\w.-]{0,20})?)$/, /^[Rr]eset (?:for|of) ([A-Z][\w.-]{1,20}(?: [A-Z0-9][\w.-]{0,20})?)$/,
+    /^([A-Z][\w.-]{1,20}(?: [A-Z0-9][\w.-]{0,20})?) [Rr]eset$/, /^(redefini[çc][ãa]o d[ao] (?:sess[ãa]o|janela)(?: de 5 horas)?|(?:session|5-hour(?: window)?|window) reset)$/i,
+  ].map(pair),
+  counted: [/^(\d{1,2}) [Rr]edefini[çc][õo]es d[oae]s? ([A-Z][\w.-]{1,20}(?: [A-Z0-9][\w.-]{0,20})?)$/, /^(\d{1,2}) ([A-Z][\w.-]{1,20}(?: [A-Z0-9][\w.-]{0,20})?) [Rr]esets?$/].map(pair),
   notModel: pair(/^(?:free|full|complete|plan|weekly|week|bonus|next|last|the|your|gr[áa]tis|semanal|completa|total)$/i),
-  window: pair(/^(?:5[- ]?h(?:ou)?rs?|5 horas|cinco horas|sess[ãa]o|session|janela|window)$/i),
+  window: pair(/^(?:sess[ãa]o|session|janela|window|5-hour|redefini[çc][ãa]o d[ao] (?:sess[ãa]o|janela)(?: de 5 horas)?|(?:session|5-hour(?: window)?|window) reset)$/i),
   action: pair(/^(?:redefinir|reset|usar|use)(?:\s+(?:gr[áa]tis|for free|free|now|agora))?$/i),
   count: pair(/^[x×]?\s*(\d{1,2})(?:\s*(?:restantes?|dispon[íi]ve(?:l|is)|left|remaining|available))?$/i),
   none: pair(/^(?:nenhuma|none|sem redefini)/i),

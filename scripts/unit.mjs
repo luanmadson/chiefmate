@@ -2752,9 +2752,11 @@ test("the usage page: its free resets, the full one and a model's, with how many
   // none left of a model's, and only a model's listed: no full reset either
   const empty = parseUsagePage('Current session\n99% used\nFable reset · 0', at);
   assert.deepEqual([empty.window_resets.count, empty.grants.count], [0, 0]);
-  // a page without the list: the older words, and no window reset read
+  // a page without the list: the older words, and no window reset read; a sentence is no model's label
   const old = parseUsagePage('Current session\n10% used\n1 free reset available, expires 2026-12-01', at);
   assert.deepEqual([old.grants.count, old.window_resets], [1, null]);
+  assert.deepEqual(parseUsagePage('Current session\n10% used\nYour limit will reset\nRedefinição do limite\nFree reset', at).resets, []);
+  assert.deepEqual(parseUsagePage('Sessão atual\n10% usado\n2 redefinições do Opus 5', at).window_resets, { count: 2, expires: null, models: ['Opus 5'] });
   // a date with no year is the next such day
   assert.equal(pageDate('10 de jan.', at), new Date(2027, 0, 10, 23, 59).toISOString());
   assert.equal(pageDate('December 10, 2026', at), tenth);
