@@ -52,8 +52,9 @@ export function withinAccounts(picked, going, config = loadConfig(), at = Date.n
 const starting = new Set();
 
 /**
- * If Chiefmate was shut down in the middle of a step, that step goes back to the queue and starts over. A run that had
- * prepared its working copy keeps it (holdsCopy in src/runs.mjs): what its step left uncommitted is still there.
+ * If Chiefmate was shut down in the middle of a step, that step goes back to the queue and goes on where it stopped (in
+ * its session while Claude Code keeps it, else told what it did: src/resume.mjs). A run that had prepared its working
+ * copy keeps it (holdsCopy in src/runs.mjs): what its step left uncommitted is still there.
  */
 function recoverInterrupted() {
   for (const run of listRuns().filter(r => r.status === 'running')) {

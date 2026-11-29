@@ -1311,17 +1311,21 @@ try {
     expect(git(copy, 'show', '--name-only', '--format=%s', 'HEAD').includes('draft.md') && limited.attempt?.autos?.includes(auto),
       "what the step left uncommitted at the limit was not committed, or not noted as Chiefmate's commit");
     answer('resume-limit', 'Can I place the order now?', 'Yes', 'Go ahead');
+    // A message the owner sent as the limit cut the call: left undelivered then, it goes with the step's next turn.
+    const unsent = { id: 'm1', at: new Date().toISOString(), who: 'owner', step: 1, agent: 'generalist', text: 'Use the blue logo', status: 'undelivered' };
+    saveRun(Object.assign(readRun('resume-limit'), { talk: [...(readRun('resume-limit').talk ?? []), unsent] }));
     saveConfig(settings('b'));
     await execute(Object.assign(readRun('resume-limit'), { status: 'queued' }));
     const back = madeCalls()[1];
     const limitDone = readRun('resume-limit');
     expect(back?.resume && back.id === limited.paused.session && back.home === homes.b && existsSync(path.join(homes.b, 'projects', 'demo', `${back.id}.jsonl`)),
       `the step did not go on in its session, carried to the account its project moved to: ${JSON.stringify({ resume: back?.resume, home: back?.home })}`);
-    for (const text of ['usage limit of the Claude account ran out', auto.slice(0, 7), "Chiefmate's own commit of what you had left uncommitted", 'Can I place the order now?', '"Yes" — "Go ahead"']) {
+    for (const text of ['usage limit of the Claude account ran out', auto.slice(0, 7), "Chiefmate's own commit of what you had left uncommitted", 'Can I place the order now?', '"Yes" — "Go ahead"', 'Use the blue logo']) {
       expect(back?.prompt.includes(text), `the step back from the limit was not told: ${text}`);
     }
     expect(limitDone.status === 'done' && limitDone.steps[0].account === 'b' && limitDone.requests[0].read,
       `the step back from the limit did not finish on the account b with the owner's answer read: ${limitDone.status} ${limitDone.result ?? ''}`);
+    expect(limitDone.talk.find(m => m.id === 'm1')?.status === 'delivered', "the owner's message left undelivered at the limit is not marked delivered");
 
     // Cut off with no pause: the run as it was when the computer went down, back in the queue as after the restart,
     // with an edit the agent had not committed yet.
@@ -1346,6 +1350,22 @@ try {
       expect(again.prompt.includes(text), `the step cut off was not told: ${text}`);
     }
     expect(readRun('resume-cut').status === 'done', `the step cut off did not finish: ${readRun('resume-cut').status}`);
+
+    // Canceled in the middle, then resumed: it goes on in its session, told that it was canceled (not a crash).
+    writeFileSync(plan, JSON.stringify(['hang', 'done']));
+    rmSync(hung, { force: true });
+    const stopping = execute(makeRun('resume-canceled'));
+    for (let n = 0; n < 400 && !existsSync(hung); n++) await new Promise(r => setTimeout(r, 50));
+    cancelLive('resume-canceled', 'smoke');
+    await stopping;
+    const canceled = readRun('resume-canceled');
+    for (const s of canceled.steps) if (s.status === 'failed') s.status = 'pending';
+    saveRun(Object.assign(canceled, { status: 'queued', ended: null }));
+    await execute(readRun('resume-canceled'));
+    const goneOn = madeCalls().at(-1);
+    expect(goneOn.resume && goneOn.id === canceled.steps[0].session && goneOn.prompt.includes('stopped before it finished: it was canceled') && !goneOn.prompt.includes('a power cut'),
+      `the step canceled and resumed did not go on in its session, told that it was canceled: ${JSON.stringify({ resume: goneOn.resume, prompt: goneOn.prompt.slice(0, 300) })}`);
+    expect(readRun('resume-canceled').status === 'done', `the step canceled and resumed did not finish: ${readRun('resume-canceled').status}`);
 
     // The same, with that session gone: a new session told that it is a resumption, with its conversation.
     const gone = await crash('resume-new');

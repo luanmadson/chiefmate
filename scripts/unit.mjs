@@ -49,9 +49,9 @@ import {
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
-  carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, workLines,
+  carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -893,6 +893,9 @@ test("a step's conversation for its resumption: the owner's answers as decisions
   assert.ok(run.requests[0].read);
   assert.equal(run.requests[1].read, at, 'an answer already read was marked again');
   assert.deepEqual(unheardAnswers(run, 1), []);
+  // The messages that never reached the step: sent while it was stopped, or left undelivered when it stopped.
+  run.talk.push({ id: 't6', step: 1, at, who: 'owner', text: 'Sent while it waited', status: 'pending' }, { id: 't7', step: 2, at, who: 'owner', text: 'Another step', status: 'pending' });
+  assert.deepEqual(untoldTalk(run, 1).map(m => m.id), ['t2', 't6']);
 });
 
 test("a paused step's conversation goes with it to another Claude account, or says it is not there", () => {
@@ -940,6 +943,13 @@ test('the first message of a new session for a step that ran before, and the tur
   assert.match(turn, /The usage limit of the Claude account ran out in the middle of your work/);
   assert.match(turn, /Your work in the working copy now:\n- abc1234 Add a: a\.md\nWhen you finish/);
   assert.match(updatedTurn([], { owner: 'The owner' }, 'cut'), /with no pause at a safe point/);
+  // Failed or canceled, then resumed: it goes on in its session, told why that attempt stopped.
+  const failed = pauseAbout({}, { why: 'cut', stopped: { why: 'failed', at: '2026-11-28T11:00:00.000Z', error: 'Timed out after 60 minutes.' } });
+  assert.match(failed, /^it failed \([^)]+\): Timed out after 60 minutes\.$/);
+  const resumed = updatedTurn([], { owner: 'The owner' }, 'cut', '', failed);
+  assert.match(resumed, /Your previous attempt at this step stopped before it finished: it failed \([^)]+\): Timed out after 60 minutes\. The run was resumed/);
+  assert.ok(!resumed.includes('a power cut'), resumed);
+  assert.equal(pauseAbout({}, { why: 'cut' }), '');
 });
 
 test('a run waiting for a usage limit goes back to the queue once the limit is raised above the usage or taken out', () => {

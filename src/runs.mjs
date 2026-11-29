@@ -27,7 +27,9 @@ import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
-import { carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, unheardAnswers, workLines } from './resume.mjs';
+import {
+  carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+} from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
@@ -518,7 +520,7 @@ export function updatedTurn(messages, config = loadConfig(), why = 'update', git
       : why === 'focus' ? 'Your project was paused by its owner (or another project was put in focus) while you were working: your work was paused at a safe point, and this session now resumes.'
       : why === 'reboot' ? 'The computer was restarted while you were working: your work was paused at a safe point first, and this session now resumes. Programs started from this step (a development server, a watcher) did not survive the restart: start them again if you need them.'
       : why === 'limit' ? "The usage limit of the Claude account ran out in the middle of your work, cutting the call that was going on. Chiefmate waited until the account could be used again, and this session now resumes. Whatever you had left uncommitted then, Chiefmate committed on your branch (see your work below), so another run of this project could use the working copy meanwhile."
-      : why === 'cut' ? 'Your work stopped in the middle, with no pause at a safe point (a crash, a power cut, or Chiefmate ended), and this session now resumes. Programs started from this step (a development server, a watcher) did not survive: start them again if you need them.'
+      : why === 'cut' ? `${about ? `Your previous attempt at this step stopped before it finished: ${about.replace(/[.\s]+$/, '')}. The run was resumed, and this session now goes on with it.` : 'Your work stopped in the middle, with no pause at a safe point (a crash, a power cut, or Chiefmate ended), and this session now resumes.'} Programs started from this step (a development server, a watcher) did not survive: start them again if you need them.`
       : `Chiefmate was ${why === 'standby' ? 'put on standby' : 'shut down'} by its owner while you were working: your work was paused at a safe point, and this session now resumes.`,
     gitRecovery || (why === 'park' || why === 'limit'
       ? 'Meanwhile another run of this project may have used the working copy: your branch and its commits are as you left them. Check with git status and git log before you go on.'
@@ -538,9 +540,13 @@ const quarantineLine = lost => t('Probable antivirus quarantine: {path} {state} 
 /** The step's log line for a file gone or unreadable that Microsoft Defender has no record of: no hold. */
 const clearedLine = file => t('Not an antivirus quarantine: Microsoft Defender has no record of {path}', { path: file });
 
-/** What a resumed step hears of its pause: the owner's answer to the request it was parked on, or the file restored. */
+/**
+ * What a resumed step hears of its pause: the owner's answer to the request it was parked on, the file restored, or why
+ * the attempt it goes on with stopped (failed or canceled, then resumed).
+ */
 export function pauseAbout(run, paused) {
   if (paused?.why === 'quarantine') return paused.file ? `the file was ${paused.file}` : '';
+  if (paused?.why === 'cut') return paused.stopped ? stoppedText(paused.stopped) : '';
   if (paused?.why !== 'park') return '';
   const request = run.requests?.find(r => r.id === paused.request);
   if (!request) return '';
@@ -615,7 +621,7 @@ export function limitWaitCleared(run, limits, usage, account = null, legacy = nu
     && !blockingWindow(limits, usage);
 }
 
-/** If the account the step ran on ran out in the middle of it, the step starts over once that account's limit resets. */
+/** If the account the step ran on ran out in the middle of it, when it resets: the step goes on in its session then (src/resume.mjs). */
 function limitHit(result, account) {
   if (result.ok || result.canceled) return null;
   const usage = readUsage(account);
@@ -1025,8 +1031,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Asked to pause for an update while the step was being prepared: it starts after the update, as it would now.
   if (l.pauseRequest) return { paused: true };
   // A step paused (for an update, the account's limit...) resumes its own session, with its clock and its counts; so
-  // does one cut off, in the session Claude Code kept.
-  const paused = step.paused ?? (cutIn ? { session: cutIn, why: 'cut' } : null);
+  // does one cut off, in the session Claude Code kept (stopped: why, when it failed or was canceled, then resumed).
+  const paused = step.paused ?? (cutIn ? { session: cutIn, why: 'cut', stopped: prior?.stopped ?? null } : null);
   // The Claude account it runs on (src/accounts.mjs): its project's, now. A session on another account (the owner moved
   // the project, or it ran before accounts) has its conversation brought there; when that fails, the step goes on in a
   // new session told what it did.
@@ -1127,8 +1133,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const total = paused?.total ?? { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, turns: 0, durationMs: 0, subagents: 0 };
   let resuming = resumable;
   const owner = config.owner || 'the owner';
-  // The owner's messages sent while the step was stopped go with its first turn.
-  const told = ranBefore ? pendingTalk(run, index + 1) : [];
+  // The owner's messages sent while the step was stopped, or left undelivered when it stopped, go with its first turn.
+  const told = ranBefore ? untoldTalk(run, index + 1) : [];
   for (const m of told) Object.assign(m, { status: 'delivered', delivered: now(), via: 'resume' });
   if (told.length) l.reply = told.at(-1).id;
   // The first turn of a new session for a step that ran before: its prompt, then what it did, its work and its

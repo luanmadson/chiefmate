@@ -191,6 +191,13 @@ export function unheardAnswers(run, step, skip = []) {
   return (run.requests ?? []).filter(r => r.step === step && r.status === 'done' && !r.read && !delivered.has(r.id) && !skip.includes(r.id));
 }
 
+/**
+ * The owner's and the manager's messages to a step that never reached it (src/talk.mjs): sent while it was stopped
+ * ("pending"), or left "undelivered" when it stopped before a safe point (the account's limit, a failure, a cancel).
+ */
+export const untoldTalk = (run, step) =>
+  (run.talk ?? []).filter(m => m.step === step && (m.who === 'owner' || m.who === 'manager') && (m.status === 'pending' || m.status === 'undelivered'));
+
 /** The answers given to the step from now on count as read (src/needs.mjs): it has them, so they can't be taken back. */
 export function markTold(requests) {
   for (const r of requests) r.read ??= now();
