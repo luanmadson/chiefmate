@@ -1493,8 +1493,9 @@ try {
 }
 
 // The owner's SOS (src/watch.mjs), in this process, with a made-up rescuer: one rescue at a time, never with the rescuer
-// off, a "socorro" sent meanwhile answered on Telegram, one sent before a rescue answered by its report, and the rescue's
-// report (the shortcut's window, the manager, the record) with what its actions did, in plain words.
+// off, a "socorro" sent meanwhile answered on Telegram, one sent before a rescue answered by its report, one read late
+// calling none, and the rescue's report (the shortcut's window, the manager, the record) with what its actions did, in
+// plain words; a failed SOS gives its place back, and one waiting on a place that lapsed calls the rescuer itself.
 try {
   const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
   // The watchdog's state where the modules keep it (their data folder, fixed at their first import).
@@ -1536,12 +1537,51 @@ try {
       `the shortcut's window did not show the checks, the progress, the diagnosis and what was done: ${JSON.stringify(said)}`);
     expect(warned.length === 1 && warned[0].text.includes('It was hung') && told.length === 1 && told[0].includes("the SOS, from the app's SOS button") && told[0].includes('Low memory.') && noticed.length === 1,
       `the "socorro" got no summary on Telegram, or the manager or the owner did not hear of the SOS: ${JSON.stringify({ warned, told, noticed })}`);
+    // An SOS failing before its rescue is recorded gives its place back, unless another rescue took it meanwhile.
+    const broke = async () => {
+      throw new Error('the checks broke');
+    };
+    const failed = await watch.sosNow({ by: 'shortcut', config, see: broke }).then(() => 'no error', error => error.message);
+    expect(failed === 'the checks broke' && !watch.readWatch().rescuing, `an SOS that failed kept its place: ${JSON.stringify({ failed, rescuing: watch.readWatch().rescuing })}`);
+    // A place kept would hold the next SOS here for 20 minutes: the check above fails, and the rest goes on without it.
+    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: null }));
+    const other = { pid: 4, since: new Date().toISOString(), by: 'watchdog' };
+    const taken = await watch.sosNow({
+      by: 'shortcut', config,
+      see: () => {
+        writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: other }));
+        return broke();
+      },
+    }).then(() => 'no error', error => error.message);
+    expect(taken === 'the checks broke' && watch.readWatch().rescuing?.pid === other.pid, `an SOS that failed gave back a place another rescue had taken: ${JSON.stringify(watch.readWatch().rescuing)}`);
+    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: null }));
     // A "socorro" sent before that rescue started (Chiefmate was down): its report is the answer, with no new rescue.
-    const late = watch.callRescuerNow({ by: 'telegram', sentAt: new Date(Date.now() - 3600_000).toISOString(), config, launch });
-    expect(late.answered?.summary === 'It was hung; I restarted it.' && launched.join() === 'app' && watch.sosReply(late).includes('It was hung'), `a "socorro" sent before the last rescue started another: ${JSON.stringify(late)}`);
+    const earlier = watch.callRescuerNow({ by: 'telegram', sentAt: new Date(Date.now() - 3600_000).toISOString(), config, launch });
+    expect(earlier.answered?.summary === 'It was hung; I restarted it.' && launched.join() === 'app' && watch.sosReply(earlier).includes('It was hung'), `a "socorro" sent before the last rescue started another: ${JSON.stringify(earlier)}`);
+    // One sent after the last rescue but read over 30 minutes later (the computer asleep, Chiefmate off on purpose):
+    // no rescuer, and the answer says to send it again; one sent 10 minutes ago calls it.
+    const minutesAgo = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescues: watch.readWatch().rescues.map(r => ({ ...r, since: minutesAgo(120), at: minutesAgo(115) })) }));
+    const late = watch.callRescuerNow({ by: 'telegram', sentAt: minutesAgo(45), config, launch });
+    expect(late.late && launched.join() === 'app' && !watch.readWatch().rescuing && watch.sosReply(late).includes('"socorro"') && watch.sosReply(late) !== watch.sosReply({ started: true }),
+      `a "socorro" read long after it was sent called the rescuer: ${JSON.stringify({ late, reply: watch.sosReply(late) })}`);
+    const recent = watch.callRescuerNow({ by: 'telegram', sentAt: minutesAgo(10), config, launch });
+    expect(recent.started && launched.join() === 'app,telegram', `a "socorro" sent 10 minutes ago did not call the rescuer: ${JSON.stringify(recent)}`);
+    // That call's process never took its place, which lapses: an SOS waiting on it calls the rescuer itself, never
+    // giving the older rescue's report as its result.
+    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: { ...watch.readWatch().rescuing, since: new Date(Date.now() - 116_000).toISOString() } }));
+    const waitSaid = [];
+    const waited = await watch.sosNow({
+      by: 'shortcut', config, print: line => waitSaid.push(line),
+      see: async () => ({ health: true, state: null, orphans: [], problems: [] }),
+      call: async () => ({ ok: true, error: null, summary: 'Nothing was wrong.', needs: '', report: '', actions: [], log: null }),
+      answers: async () => true, notice: () => {}, tell: async () => {}, warn: async () => {},
+    });
+    expect(waitSaid[0]?.includes(watch.calledBy('telegram')) && waited.by === 'shortcut' && waited.summary === 'Nothing was wrong.' && watch.readWatch().rescues.at(-1).by === 'shortcut' && !watch.readWatch().rescuing && !waitSaid.some(line => line.includes('It was hung')),
+      `an SOS waiting on a place that lapsed gave an older rescue's report, or called no rescuer: ${JSON.stringify({ waited, waitSaid })}`);
     // The watchdog's own rescue holds its place too: no SOS while it works.
     writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: { pid: process.pid, since: new Date().toISOString(), by: 'watchdog' } }));
-    expect(watch.callRescuerNow({ by: 'app', config, launch }).going?.by === 'watchdog' && launched.join() === 'app', 'an SOS started a rescue while the watchdog\'s was at work');
+    expect(watch.callRescuerNow({ by: 'app', config, launch }).going?.by === 'watchdog' && launched.join() === 'app,telegram', 'an SOS started a rescue while the watchdog\'s was at work');
   } finally {
     if (kept === null) rmSync(watchFile, { force: true });
     else writeFileSync(watchFile, kept);
