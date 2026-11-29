@@ -9,7 +9,7 @@ import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notify } from './notify.mjs';
 import { forAgent, ownerHeaders } from './owner.mjs';
 import { listRuns, readRun, stepsOf } from './store.mjs';
-import { DATA, ensureDir } from './util.mjs';
+import { DATA, clip, ensureDir } from './util.mjs';
 
 const [command, ...rest] = process.argv.slice(2);
 const option = name => {
@@ -1824,7 +1824,7 @@ async function main() {
         const { calls } = await api('/api/calls', { action: 'list' });
         if (!calls.length) console.log('No open call to the owner.');
         const mark = c => (c.parked ? ' [parked]' : c.deferred ? ' [left for later by the owner; the step goes on]' : c.waiting ? '' : ' [the step goes on]');
-        for (const c of calls) console.log(`${c.run} ${c.id}  ${c.at.slice(0, 16).replace('T', ' ')}  ${c.project}: ${c.title}${mark(c)}\n    ${c.options ? `${c.what} (options: ${c.options.join(' | ')})` : c.what}`);
+        for (const c of calls) console.log(`${c.run} ${c.id}  ${c.at.slice(0, 16).replace('T', ' ')}  ${c.project}: ${c.title}${mark(c)}\n    ${c.options ? `${clip(c.what, 500)} (options: ${c.options.join(' | ')})` : clip(c.what, 500)}`);
         return;
       }
       if (!run) throw new Error('Which run? node src/cli.mjs calls done|park <run> [<request>]');

@@ -357,7 +357,7 @@ export function parkRun(runId, { by = 'manager', request: requestId = null } = {
   run.parked = { request: request.id, at: now(), by };
   request.parked = now();
   saveRun(run);
-  if (by !== 'manager') reportEvent('run_parked', `Run ${run.id} "${run.title}" (project ${run.project}) was parked${by === 'away' ? ' by away mode' : ' by the owner'}: it waited for the owner (${request.what}). Its project's next run takes the turn; it resumes first once the owner answers.`);
+  if (by !== 'manager') reportEvent('run_parked', `Run ${run.id} "${run.title}" (project ${run.project}) was parked${by === 'away' ? ' by away mode' : ' by the owner'}: it waited for the owner (${clip(request.what, 500)}). Its project's next run takes the turn; it resumes first once the owner answers.`);
   return { run: run.id, request: request.id, parked: run.parked };
 }
 
