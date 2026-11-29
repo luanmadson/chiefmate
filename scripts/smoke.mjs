@@ -377,6 +377,15 @@ try {
     await post('/api/needs-you/done', { run: waitingRun.id, id: answered.id, answer: 'B', note: 'My reason' });
     // A question also goes in the agent's speech bubble, as a call for the owner written by Chiefmate.
     expect((JSON.parse(readFileSync(waitingFile, 'utf8')).speech ?? []).some(x => x.by === 'auto' && x.state === 'calling' && x.text.includes('Which?')), "a question for the owner left no call in the speech bubble");
+    // A long request is kept whole, its lines too (the app shows it all, "See more" in the call bar); past 4000
+    // characters it is cut, and the answer tells the agent so (cli.mjs needs-you prints it).
+    const paragraphs = `First line.\n\nSecond paragraph, ${'long '.repeat(200)}end.`;
+    const whole = await (await post('/api/needs-you', { run: waitingRun.id, what: paragraphs })).json();
+    const tooLong = await (await post('/api/needs-you', { run: waitingRun.id, what: 'x'.repeat(4500) })).json();
+    const talked = JSON.parse(readFileSync(waitingFile, 'utf8')).talk ?? [];
+    expect(whole.what === paragraphs && !whole.clipped && tooLong.clipped === 4000 && tooLong.what.length === 4000 && tooLong.what.endsWith('…')
+      && talked.some(m => m.request === whole.id && m.text === paragraphs),
+    `a long request was cut or flattened, or one past the limit went without telling the agent: ${JSON.stringify([whole.what?.length, whole.clipped, tooLong.what?.length, tooLong.clipped])}`);
     // "Not now" (the owner's only): the call stays open, as important, out of the call bar; the calls' settings in the state.
     const toAct = await (await post('/api/needs-you', { run: waitingRun.id, what: 'Sign in to the bank', wait: true })).json();
     expect((await keyless('/api/needs-you/later', { run: waitingRun.id, id: toAct.id })).status === 403, '"Not now" went without the owner\'s key');
