@@ -6,6 +6,20 @@ const REFRESH = 3200; // the app reads Chiefmate every 2.5 s while in view: a bi
 const replyField = '.call-bar .call-answer textarea[data-reply]';
 const replySend = '.call-bar .call-answer [data-reply-send]';
 
+// The keyboard closed (the field left): everything back in place, the app on the whole screen.
+async function closeKeyboard({ page, sleep }) {
+  await page.eval('document.activeElement?.blur()');
+  await sleep(900);
+  return page.eval(`(() => {
+    const app = document.querySelector('.app').getBoundingClientRect();
+    const panel = document.querySelector('#agent-panel');
+    return {
+      keyboard: !!window.__keyboard?.().open, typing: document.documentElement.className.includes('typing'), appTop: Math.round(app.top), appBottom: Math.round(app.bottom),
+      screen: innerHeight, nav: getComputedStyle(document.querySelector('.nav')).display !== 'none', panelTop: panel.hidden ? null : Math.round(panel.getBoundingClientRect().top),
+    };
+  })()`);
+}
+
 export const FLOWS = {
   // The call bar: "Answer here" on a request to act, three lines typed, then a reading of Chiefmate.
   'call-answer': {
@@ -67,20 +81,20 @@ export const FLOWS = {
       const typed = await measure({ field: '#agent-form textarea', send: '#agent-form button[type=submit]' });
       await capture('agent-panel');
       const value = await page.eval("document.querySelector('#agent-form textarea').value");
-      return { opened, typed, enterMadeNewLine: value.includes('\n') };
+      return { opened, typed, enterMadeNewLine: value.includes('\n'), closed: await closeKeyboard({ page, sleep }) };
     },
   },
   // The manager's conversation: a tap on the field and a line typed.
   manager: {
     scene: 'none',
-    async run({ open, tap, type, measure, capture, sleep }) {
+    async run({ open, tap, type, measure, capture, sleep, page }) {
       await open('#manager');
       await tap('#message');
       await type(['Pode adiantar a revisão do manual para agora?']);
       await sleep(1500);
       const typed = await measure({ field: '#message', send: '#send' });
       await capture('manager');
-      return { typed };
+      return { typed, closed: await closeKeyboard({ page, sleep }) };
     },
   },
   // A live session in the app: a tap on its field and a line typed.

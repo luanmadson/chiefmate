@@ -15,6 +15,6 @@ const line = x => {
 };
 for (const r of results) {
   console.log(`\n## ${r.screen} · ${r.model}${r.error ? ` ERROR ${r.error}` : ''}`);
-  for (const key of ['opened', 'typed', 'afterReading', 'sent', 'closed']) if (r[key]) console.log(`  ${key}: ${line(r[key])}`);
-  for (const [key, value] of Object.entries(r)) if (!['screen', 'model', 'opened', 'typed', 'afterReading', 'sent', 'closed', 'error'].includes(key)) console.log(`  ${key}: ${JSON.stringify(value)}`);
+  for (const key of ['opened', 'typed', 'afterReading', 'sent']) if (r[key]) console.log(`  ${key}: ${line(r[key])}`);
+  for (const [key, value] of Object.entries(r)) if (!['screen', 'model', 'opened', 'typed', 'afterReading', 'sent', 'error'].includes(key)) console.log(`  ${key}: ${JSON.stringify(value)}`);
 }
