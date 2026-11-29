@@ -299,7 +299,7 @@ export const cutOff = ({ power = readState().power, last = lastBeat(), boot = bo
  * After the computer went down without a stop: the runs it cut off go back to the front of the queue, where they
  * stopped (their working copy kept). Cut off: still "running" in its record, or failed within CUT_WINDOW_MS before
  * Chiefmate's last note of being alive (its tool killed a moment before Chiefmate) and before the computer's start.
- * A run still running starts over only its steps cut off (running, or failed in that window): one that failed earlier
+ * A run still running takes up again only its steps cut off (running, or failed in that window): one that failed earlier
  * for a reason of its own, or was skipped on purpose, stays so. A run that failed then comes back as a resume does
  * (src/queue.mjs). last: that note (ISO); boot: the start (ms). Returns the ids.
  */

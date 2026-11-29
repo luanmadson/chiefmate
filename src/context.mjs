@@ -264,7 +264,7 @@ export function lineDiff(before, after) {
 }
 
 // The prompt's sections that belong to one run (its task, the reports before): never compared.
-const RUN_SECTIONS = /^(Your part|What to do in this review|The request to plan|The request|The request this task is part of|What the previous steps did|Crew reports|Changed files|The team lead's plan|The team lead's opinion|The team lead's final reviews|The team lead's last review|The team lead sent the work back|The request this run is for|Open messages from your crew|The team lead's answers)\b/;
+const RUN_SECTIONS = /^(Your part|Resuming this step|What to do in this review|The request to plan|The request|The request this task is part of|What the previous steps did|Crew reports|Changed files|The team lead's plan|The team lead's opinion|The team lead's final reviews|The team lead's last review|The team lead sent the work back|The request this run is for|Open messages from your crew|The team lead's answers)\b/;
 
 /** A prompt by its "## " sections, without the header (the run's title, date and branch) and the run's own sections. */
 function promptSections(prompt) {

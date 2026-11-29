@@ -1227,6 +1227,181 @@ try {
   }
 }
 
+// A step that comes back to its work, in this process with a stand-in for Claude on two made-up accounts: cut by the
+// account's limit in the middle of a call, it goes on in the same session on the account its project moved to, told
+// what Chiefmate committed for it and the owner's answer given meanwhile; cut off with no pause (a crash), it goes on in
+// the session Claude Code kept or, with that session gone, in a new one told that it is a resumption, with its commits,
+// what it left uncommitted, its checks and its conversation.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-resume-'));
+  const identity = { GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.com', GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.com' };
+  const env = Object.fromEntries(['CHIEFMATE_DATA', 'CHIEFMATE_SMOKE', 'CHIEFMATE_CLAUDE', ...Object.keys(identity)].map(name => [name, process.env[name]]));
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (dir, ...args) => execFileSync('git', ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, windowsHide: true, stdio: 'pipe', encoding: 'utf8' }).trim();
+    git(repo, 'init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, 'app.md'), 'App\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-q', '-m', 'Start');
+    const homes = { a: path.join(fixture, 'account-a'), b: path.join(fixture, 'account-b') };
+    const plan = path.join(fixture, 'plan.json');
+    const calls = path.join(fixture, 'calls.jsonl');
+    const hung = path.join(fixture, 'hung');
+    // The stand-in keeps each new session's conversation under its account's folder, as Claude Code does, and resumes
+    // only one saved there; each call does the next action of the plan: "limit" (a file left uncommitted, then the
+    // account's limit), "hang" (a commit, a failed test, then it hangs until stopped) or anything else (it ends).
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      `const plan = ${JSON.stringify(plan)}, calls = ${JSON.stringify(calls)}, hung = ${JSON.stringify(hung)};`,
+      "const args = process.argv.slice(2);",
+      "const resume = args.includes('--resume');",
+      "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
+      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      "  const use = (tid, name, input, error = false) => { say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: tid, name, input }] } }); say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: tid, is_error: error, content: 'x' }] } }); };",
+      "  appendFileSync(calls, JSON.stringify({ id, resume, home, prompt }) + '\\n');",
+      "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
+      "  if (!resume) { mkdirSync(path.join(home, 'projects', 'demo'), { recursive: true }); writeFileSync(path.join(home, 'projects', 'demo', id + '.jsonl'), '{}\\n'); }",
+      "  const steps = JSON.parse(readFileSync(plan, 'utf8')); const action = steps.shift(); writeFileSync(plan, JSON.stringify(steps));",
+      "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  if (action === 'limit') {",
+      "    writeFileSync('draft.md', 'Draft\\n'); use('w1', 'Write', { file_path: path.resolve('draft.md') }); use('b1', 'Bash', { command: 'npm test' });",
+      "    return say({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1764370800', session_id: id });",
+      "  }",
+      "  if (action === 'hang') {",
+      "    writeFileSync('a.md', 'A\\n'); execFileSync('git', ['add', 'a.md']); execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'Add a']);",
+      "    use('w2', 'Write', { file_path: path.resolve('a.md') }); use('b2', 'Bash', { command: 'npm test' }, true);",
+      "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'a.md is committed; b.md comes next.' }] } });",
+      "    writeFileSync(hung, id); return setTimeout(() => {}, 120000);",
+      "  }",
+      "  say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, identity, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { cancelLive, execute } = await load('runs');
+    const { readRun, saveRun } = await load('store');
+    const { finishRequest } = await load('needs');
+    const { recoverCutOff } = await load('power');
+    const settings = account => ({
+      quick_model: false, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
+      accounts: [{ id: 'a', config_dir: homes.a }, { id: 'b', config_dir: homes.b }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account } },
+    });
+    saveConfig(settings('a'));
+    const makeRun = id => ({
+      id, kind: 'task', project: 'demo', title: id, created: new Date().toISOString(), status: 'queued',
+      branch: `chiefmate/${id}`, steps: [{ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' }],
+    });
+    const copy = path.join(fixture, 'workspaces', 'demo');
+    const madeCalls = () => readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const call = { id: 'q1', step: 1, agent: 'generalist', options: ['Yes', 'No'], status: 'open', wait: true };
+    const answer = (run, what, choice, note) => {
+      const at = new Date().toISOString();
+      saveRun(Object.assign(readRun(run), { requests: [{ ...call, at, what, waitEnded: { at, why: 'timeout' } }] }));
+      finishRequest(run, 'q1', 'owner', choice, note);
+    };
+
+    // The account's limit in the middle of the call; the owner answers the step's call meanwhile, and moves the
+    // project to the account b.
+    writeFileSync(plan, JSON.stringify(['limit', 'done']));
+    await execute(makeRun('resume-limit'));
+    const waiting = readRun('resume-limit');
+    const limited = waiting.steps[0];
+    expect(waiting.status === 'waiting' && limited.status === 'pending' && limited.paused?.why === 'limit' && limited.paused.session === madeCalls()[0].id,
+      `the step cut by the account's limit did not keep its session: ${JSON.stringify({ status: waiting.status, step: limited.status, paused: limited.paused ?? null })}`);
+    const auto = git(copy, 'rev-parse', 'HEAD');
+    expect(git(copy, 'show', '--name-only', '--format=%s', 'HEAD').includes('draft.md') && limited.attempt?.autos?.includes(auto),
+      "what the step left uncommitted at the limit was not committed, or not noted as Chiefmate's commit");
+    answer('resume-limit', 'Can I place the order now?', 'Yes', 'Go ahead');
+    // A message the owner sent as the limit cut the call: left undelivered then, it goes with the step's next turn.
+    const unsent = { id: 'm1', at: new Date().toISOString(), who: 'owner', step: 1, agent: 'generalist', text: 'Use the blue logo', status: 'undelivered' };
+    saveRun(Object.assign(readRun('resume-limit'), { talk: [...(readRun('resume-limit').talk ?? []), unsent] }));
+    saveConfig(settings('b'));
+    await execute(Object.assign(readRun('resume-limit'), { status: 'queued' }));
+    const back = madeCalls()[1];
+    const limitDone = readRun('resume-limit');
+    expect(back?.resume && back.id === limited.paused.session && back.home === homes.b && existsSync(path.join(homes.b, 'projects', 'demo', `${back.id}.jsonl`)),
+      `the step did not go on in its session, carried to the account its project moved to: ${JSON.stringify({ resume: back?.resume, home: back?.home })}`);
+    for (const text of ['usage limit of the Claude account ran out', auto.slice(0, 7), "Chiefmate's own commit of what you had left uncommitted", 'Can I place the order now?', '"Yes" — "Go ahead"', 'Use the blue logo']) {
+      expect(back?.prompt.includes(text), `the step back from the limit was not told: ${text}`);
+    }
+    expect(limitDone.status === 'done' && limitDone.steps[0].account === 'b' && limitDone.requests[0].read,
+      `the step back from the limit did not finish on the account b with the owner's answer read: ${limitDone.status} ${limitDone.result ?? ''}`);
+    expect(limitDone.talk.find(m => m.id === 'm1')?.status === 'delivered', "the owner's message left undelivered at the limit is not marked delivered");
+
+    // Cut off with no pause: the run as it was when the computer went down, back in the queue as after the restart,
+    // with an edit the agent had not committed yet.
+    const crash = async id => {
+      writeFileSync(plan, JSON.stringify(['hang', 'done']));
+      rmSync(hung, { force: true });
+      const going = execute(makeRun(id));
+      for (let n = 0; n < 400 && !existsSync(hung); n++) await new Promise(r => setTimeout(r, 50));
+      const snapshot = readRun(id);
+      cancelLive(id, 'smoke');
+      await going;
+      writeFileSync(path.join(copy, 'b.md'), 'B\n');
+      saveRun(snapshot);
+      recoverCutOff({ last: new Date().toISOString(), boot: Date.now() + 1000, runs: [readRun(id)] });
+      return snapshot.steps[0].session;
+    };
+    const kept = await crash('resume-cut');
+    await execute(readRun('resume-cut'));
+    const again = madeCalls().at(-1);
+    expect(again.resume && again.id === kept, `the step cut off did not go on in the session Claude Code kept: ${JSON.stringify({ resume: again.resume })}`);
+    for (const text of ['with no pause at a safe point', 'Add a: a.md', 'Changed and not committed yet (git status): b.md']) {
+      expect(again.prompt.includes(text), `the step cut off was not told: ${text}`);
+    }
+    expect(readRun('resume-cut').status === 'done', `the step cut off did not finish: ${readRun('resume-cut').status}`);
+
+    // Canceled in the middle, then resumed: it goes on in its session, told that it was canceled (not a crash).
+    writeFileSync(plan, JSON.stringify(['hang', 'done']));
+    rmSync(hung, { force: true });
+    const stopping = execute(makeRun('resume-canceled'));
+    for (let n = 0; n < 400 && !existsSync(hung); n++) await new Promise(r => setTimeout(r, 50));
+    cancelLive('resume-canceled', 'smoke');
+    await stopping;
+    const canceled = readRun('resume-canceled');
+    for (const s of canceled.steps) if (s.status === 'failed') s.status = 'pending';
+    saveRun(Object.assign(canceled, { status: 'queued', ended: null }));
+    await execute(readRun('resume-canceled'));
+    const goneOn = madeCalls().at(-1);
+    expect(goneOn.resume && goneOn.id === canceled.steps[0].session && goneOn.prompt.includes('stopped before it finished: it was canceled') && !goneOn.prompt.includes('a power cut'),
+      `the step canceled and resumed did not go on in its session, told that it was canceled: ${JSON.stringify({ resume: goneOn.resume, prompt: goneOn.prompt.slice(0, 300) })}`);
+    expect(readRun('resume-canceled').status === 'done', `the step canceled and resumed did not finish: ${readRun('resume-canceled').status}`);
+
+    // The same, with that session gone: a new session told that it is a resumption, with its conversation.
+    const gone = await crash('resume-new');
+    rmSync(path.join(homes.b, 'projects', 'demo', `${gone}.jsonl`));
+    answer('resume-new', 'Which supplier?', 'No', 'The cheaper one');
+    await execute(readRun('resume-new'));
+    const fresh = madeCalls().at(-1);
+    expect(!fresh.resume && fresh.id !== gone, 'the step whose session was gone did not start a new one');
+    for (const text of ['## Resuming this step', 'it was cut off', 'Add a: a.md', 'Changed and not committed yet (git status): b.md', '`npm test`: failed at its last run',
+      '> a.md is committed; b.md comes next.', 'Decisions the owner already took', '"No" — "The cheaper one"']) {
+      expect(fresh.prompt.includes(text), `the new session of a step that ran before was not told: ${text}`);
+    }
+    const newDone = readRun('resume-new');
+    expect(newDone.status === 'done' && newDone.requests[0].read, `the resumed step did not finish with the owner's answer read: ${newDone.status}`);
+  } catch (error) {
+    failures.push(`resumed step: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // The watchdog's checks, in this process with made-up states: no AI, nothing stopped, nothing told.
 try {
   const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
