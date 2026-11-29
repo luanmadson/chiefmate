@@ -51,6 +51,12 @@
     "enabled": false,
     "every_hours": 4
   },
+  "window_reset": {
+    "auto": false,
+    "at_window": 0.98,
+    "below_week": 0.9,
+    "min_minutes": 60
+  },
   "mcp_servers": {},
   "needs_you": {
     "max_wait_minutes": 30,
