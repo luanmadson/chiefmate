@@ -30,8 +30,8 @@ const screens = arg('screens', 'call-answer,call-question,agent-panel,manager,li
 const prefix = arg('prefix', 'shot');
 const WORK = path.join(ROOT, '.tmp', 'phone-keyboard'); // its working folders, in the copy's scratch folder
 const out = path.resolve(arg('out', path.join(WORK, 'out')));
-const keep = process.argv.includes('--keep');
-const FROM = path.resolve(arg('app-from', ROOT)); // where the app's files come from: the working copy, or an older version // keeps the temporary app and data after the run, to look at them
+const keep = process.argv.includes('--keep'); // keeps the temporary app and data after the run, to look at them
+const FROM = path.resolve(arg('app-from', ROOT)); // where the app's files come from: the working copy, or an older version
 for (const s of screens) if (!FLOWS[s]) throw new Error(`Unknown screen ${s}: ${Object.keys(FLOWS).join(', ')}`);
 
 const APP = path.join(WORK, 'app');
