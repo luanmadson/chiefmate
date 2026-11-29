@@ -25,6 +25,7 @@ import { quarantineHold } from './quarantine.mjs';
 import { activeDoNow, heldByDoNow } from './queue.mjs';
 import { holdReason, readSteer } from './steer.mjs';
 import { listRuns, readState, readUsage, saveState } from './store.mjs';
+import { terminalHold } from './terminal.mjs';
 import { clip, now, readJson, writeJson } from './util.mjs';
 
 const MINUTE = 60_000;
@@ -186,12 +187,13 @@ export function forecast({ usage, samples = [], session, running = 0, capacity =
 
 /**
  * How many projects the crew could work on at once now: with a run going on, queued or waiting, and, with the
- * autopilot on, with an item it may start (approved, or triaged "now"); none held by the owner's focus or waiting for a
- * quarantined file, and no queued run on hold or waiting for the owner's "Do now" (doing: the one in force, src/queue.mjs).
+ * autopilot on, with an item it may start (approved, or triaged "now"); none held by the owner's focus, waiting for a
+ * quarantined file or for the owner's free terminal (src/terminal.mjs), and no queued run on hold or waiting for the
+ * owner's "Do now" (doing: the one in force, src/queue.mjs).
  */
 export function projectsWithWork(config = loadConfig(), runs = listRuns(), items = null, steer = readSteer(), doing = activeDoNow(runs), account = null) {
   // with an account, only its projects count (its session spends its own window)
-  const free = id => !holdReason(id, steer) && !quarantineHold(id) && (!account || projectAccount(config, id).id === account.id);
+  const free = id => !holdReason(id, steer) && !quarantineHold(id) && !terminalHold(id) && (!account || projectAccount(config, id).id === account.id);
   const startable = r => r.status === 'running' || (['queued', 'waiting'].includes(r.status) && !r.onHold && !heldByDoNow(r, doing));
   const projects = new Set(runs.filter(r => startable(r) && free(r.project)).map(r => r.project));
   if (config.autopilot?.enabled === true) {

@@ -2997,14 +2997,23 @@ function sessionState(x) {
 
 const sessionWhere = x => (x.project ? projectName(x.project) : x.folder ?? x.cwd ?? '');
 
+/** What the owner's free terminal does to the crew of its project (src/terminal.mjs), in one line, or ''. */
+function terminalCrewLine(x) {
+  if (!x.terminal || !x.project) return '';
+  const text = x.released ? t('The crew goes on in this project.')
+    : x.held?.length ? t('Paused while it is open: {tasks}. The crew waits in this project until you close it.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') })
+      : t('The crew waits in this project until you close it.');
+  return `<span class="secondary">${esc(text)}</span>`;
+}
+
 /** The sessions open, as a table (or a line saying there is none): in the app (with its conversation) or in a window. */
 function sessionTable(open) {
   const rows = open.map(x => `<tr>
-      <td><span class="primary">${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span></td>
+      <td><span class="primary">${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
       <td>${stateHtml(sessionState(x))}</td>
       <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
       <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
-      <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
+      <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}${x.terminal && x.project && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
     </tr>`);
   return rows.length
     ? `<table class="table"><thead><tr><th>${esc(t('Session'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Open for'))}</th><th>${esc(t('Memory'))}</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`
@@ -3027,7 +3036,7 @@ function drawSessions() {
       ${sessionTable(s.open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : `<p class="hint">${esc(t('No session profiles yet: add them under "sessions" in the settings (see the README).'))}</p>`}
     </div>`;
-  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started]), profiles]), html);
+  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held]), profiles]), html);
 }
 
 // ---------- A live session's conversation, in the app ----------
@@ -4642,9 +4651,13 @@ const workSession = id => {
   return sid ? allSessions().find(x => x.id === sid) ?? null : null;
 };
 
+/** The owner's free terminal open on a project (src/terminal.mjs), or null. */
+const terminalOf = id => (state?.sessions?.open ?? []).find(x => x.terminal && x.project === id) ?? null;
+
 /**
- * The main actions: work now (a live session with the agent in charge that acts, in your clone), talk to the manager
- * and to the team lead (or the agent in charge) without leaving the page, and ask the crew (the queue's way).
+ * The main actions: work now (a live session with the agent in charge that acts, in your clone), your free terminal
+ * (Claude Code in a window of its own, only on this computer; while it is open, "Let the crew go on"), talk to the
+ * manager and to the team lead (or the agent in charge) without leaving the page, and ask the crew (the queue's way).
  */
 function drawProjectActions(id, info) {
   const noClone = noCloneAttr(info);
@@ -4655,11 +4668,16 @@ function drawProjectActions(id, info) {
   const workNow = !c ? ''
     : work ? big(`data-work-open="${esc(work.id)}"`, t('Back to your session'), `${agent} · ${sessionState(work)[0]}`, ' primary')
       : big(`data-work-now="claude"${noClone}`, t('Work now'), t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
+  const term = terminalOf(id);
+  const terminal = !offered('terminal-open') ? ''
+    : !term ? big(`data-terminal-open${noClone}`, t('Open in terminal'), t('Claude Code in a window of its own, free: you approve each action'))
+      : term.released ? big('disabled', t('Terminal open'), t('Since {time} · the crew goes on', { time: clockTime(term.started) }))
+        : big(`data-terminal-release="${esc(term.id)}"`, t('Let the crew go on'), t('Your terminal is open since {time}: the crew waits here', { time: clockTime(term.started) }), ' accent');
   const manager = t(member('manager').name ?? 'Manager');
   const talk = big('data-project-manager', t('Talk to {name} (manager)', { name: manager }), t('Here, without leaving the project'));
   const lead = c ? big(`data-charge-open="${esc(id)}"`, c.lead ? t('Talk to the team lead') : t('Talk to the agent in charge'), t('{name} plans with you; the manager authorizes', { name: agent })) : '';
   const crew = big('data-project-task', t('Ask the crew to do it'), t('It goes to the queue; you approve the result'));
-  const html = [workNow, talk, lead, crew].join('');
+  const html = [workNow, terminal, talk, lead, crew].join('');
   draw('#project-actions', html, html);
 }
 
@@ -7023,7 +7041,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7057,6 +7075,24 @@ document.addEventListener('click', async event => {
     } else if (target.dataset.workOpen) {
       const x = allSessions().find(s => s.id === target.dataset.workOpen);
       if (x) location.hash = sessionHash(x);
+      return;
+    } else if (target.hasAttribute('data-terminal-open')) {
+      // "Open in terminal" (src/terminal.mjs): the owner's free Claude Code, in a window of its own on this computer.
+      target.disabled = true;
+      try {
+        const r = await api('/api/terminal', { project: pageProject() });
+        const held = r.terminal?.held?.length ? ` ${t("The crew's task is paused and resumes when you close the window.")}` : '';
+        toast(r.existing ? t('Your terminal is already open: look for its window.') : `${t('Terminal open in a window of its own: Claude Code reads the project and answers you there.')} ${t('The first time in a folder, it asks whether you trust it: choose "Yes, I trust this folder".')}${held}`);
+        await refresh();
+      } finally {
+        target.disabled = false;
+      }
+      return;
+    } else if (target.dataset.terminalRelease) {
+      target.disabled = true;
+      await api('/api/terminal/release', { id: target.dataset.terminalRelease });
+      toast(t('The crew goes on in this project, while your terminal stays open.'));
+      await refresh();
       return;
     } else if (target.hasAttribute('data-project-manager')) {
       const hash = projectHash(pageProject(), 'manager');

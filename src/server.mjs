@@ -11,6 +11,7 @@ import { attentionArchive, attentionItems, attentionSummary, markSeen } from './
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openWork, releaseWork, workNotesView } from './worknow.mjs';
+import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { findAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed } from './claude.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
@@ -681,6 +682,8 @@ export function fromAfar(route, body) {
       return { body: body.action === 'start' ? { ...body, background: true } : body };
     case '/api/project/open':
     case '/api/files/open':
+    // The owner's free terminal: a window on the computer, where the owner approves each of its actions.
+    case '/api/terminal':
       return { body, refused: true };
     case '/api/browser':
       return { body, refused: body.action === 'focus' };
@@ -1020,6 +1023,13 @@ export function startServer() {
         case '/api/work-now/release':
           // "Let it go on": the crew's runs paused by a "Work now" session go on now, in their own working copy.
           return reply(res, 200, { released: await releaseWork(String(body.id ?? '')) });
+        case '/api/terminal':
+          // "Open in terminal" (src/terminal.mjs): the owner's free Claude Code in a window of its own, on a project or, with
+          // no "project", on Chiefmate itself. Only with the owner's key, never from another device; "dryRun" opens nothing.
+          return reply(res, 200, await openTerminal(body.project ? String(body.project) : null, { by: body.origin === 'cli' ? 'terminal' : body.origin === 'shortcut' ? 'shortcut' : 'app', dryRun: !!body.dryRun }));
+        case '/api/terminal/release':
+          // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
+          return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });
         case '/api/session/say':
           return reply(res, 200, sayToSession(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
         case '/api/session/interrupt':

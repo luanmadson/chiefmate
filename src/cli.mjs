@@ -26,11 +26,15 @@ const brief = () => ({ title: option('--title'), summary: option('--summary'), l
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
 
-// The owner's terminal sends the owner's key (src/owner.mjs); an agent's command, never.
-async function api(route, body) {
+// The owner's terminal sends the owner's key (src/owner.mjs); an agent's command, never. timeout: how long a Chiefmate
+// that is stuck may take to answer (ms), else no limit.
+async function api(route, body, { timeout = 0 } = {}) {
   const r = await fetch(
     `http://localhost:${port()}${route}`,
-    body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...ownerHeaders() }, body: JSON.stringify(body) } : {},
+    {
+      ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...ownerHeaders() }, body: JSON.stringify(body) } : {}),
+      ...(timeout ? { signal: AbortSignal.timeout(timeout) } : {}),
+    },
   );
   const data = await r.json();
   if (!r.ok) throw new Error(data.owner ? `${data.error}\nIt goes only from the app, or from a command the owner runs in a terminal on this computer.` : data.error ?? `HTTP ${r.status}`);
@@ -193,6 +197,13 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 writes to a session in the app (queued while the agent works); the
                                                 manager does it only when the owner asks, with --owner-asked
   node src/cli.mjs session end <id>             ends a live session (its turn stops, or its window closes)
+  node src/cli.mjs terminal [<project>] [--dry-run]
+                                                your free Claude Code in a window of its own, on a project (your clone)
+                                                or, with none, on Chiefmate itself (its installation folder), even with
+                                                Chiefmate stopped or stuck (the desktop shortcut runs it): outside the
+                                                queue, the reviews and the cards, you approve each action; the crew's
+                                                runs of the project wait while it is open, and the manager gets its
+                                                summary when it closes. Yours only
   node src/cli.mjs dev <project> [--dry-run]    starts the project's development environment ("dev_start" in its settings)
                                                 in a window of its own, in your clone; --dry-run shows what would run
   node src/cli.mjs dev stop <project>           stops it, with everything it started
@@ -820,17 +831,23 @@ async function sessionCommand() {
     return;
   }
   if (first === 'log') {
-    // A session's history (data/sessions/<id>.jsonl): what the owner wrote, what the agent said and did.
+    // A session's history (data/sessions/<id>.jsonl): what the owner wrote, what the agent said and did. A session in a
+    // window on Claude Code: the conversation Claude Code saved itself (src/terminal.mjs, readConversation).
     if (!second) throw new Error('Which session? node src/cli.mjs session log <id> [n]');
     const record = sessions.readSession(second);
     if (!record) throw new Error(`Session not found: ${second}`);
     const count = Number(rest.filter(x => !x.startsWith('--'))[2]) || 40;
-    const { items } = sessions.sessionHistory(second, null, count);
+    const { conversationOf, readConversation } = await import('./terminal.mjs');
+    const saved = record.mode === 'app' ? null : conversationOf(record);
+    const items = saved ? readConversation(saved, record.cwd).items.slice(-count) : sessions.sessionHistory(second, null, count).items;
     console.log(`${record.name} [${record.id}] (${record.tool}, ${record.mode === 'app' ? 'in the app' : 'in a window'}), ${record.status}, in ${record.cwd}`);
-    if (record.mode !== 'app') console.log('A session in a window: its conversation stays in the tool itself, not in Chiefmate.');
+    if (saved) console.log(`Its conversation, as Claude Code saved it: ${saved}`);
+    else if (record.mode !== 'app') console.log('A session in a window: its conversation stays in the tool itself, and none of it is saved where Chiefmate can read it.');
     const who = { owner: 'Owner', say: 'Agent', action: '  >', note: '  *', permission: '  !' };
     for (const e of items) console.log(`${formatDateTime(e.at)} ${who[e.kind] ?? e.kind}${e.first ? ' (first message)' : ''}${e.failed ? ' (failed)' : ''}${e.kind === 'permission' ? ` [${e.status}]` : ''}: ${e.first ? `${e.text.length} characters, in data/sessions/${record.id}.md` : e.text}`);
     if (!items.length) console.log('No history yet.');
+    const summary = record.terminal?.summary;
+    if (summary) console.log(`\nSummary for the manager:\nDone: ${summary.done}${summary.decided ? `\nDecided: ${summary.decided}` : ''}${summary.open ? `\nLeft open: ${summary.open}` : ''}`);
     return;
   }
   if (first === 'say') {
@@ -885,6 +902,48 @@ async function sessionCommand() {
   else if (s.mode === 'app') console.log(`Session ${s.id} opened in the app, in ${s.cwd}. Follow it in the app, or with: node src/cli.mjs session log ${s.id}`);
   else console.log(`Session ${s.id} opened (${s.window === 'terminal' ? 'Windows Terminal' : 'PowerShell'}), in ${s.cwd}. First message: data/sessions/${s.id}.md`);
   if (s.missing?.length) console.log(`Not found in the prompt builder: ${s.missing.join(', ')}`);
+}
+
+/**
+ * "terminal": the owner's free Claude Code in a window of its own (src/terminal.mjs), on a project or on Chiefmate
+ * itself. Through the running Chiefmate, which pauses the crew's runs going on in the project; when it is stopped or
+ * doesn't answer within seconds (stuck: the desktop shortcut is the way in then), opened from here. Never inside a step,
+ * the manager's answer, a live session or the rescuer.
+ */
+async function terminalCommand() {
+  if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER) {
+    throw new Error("The free terminal is the owner's only: the project page's button, the desktop shortcut or a command they run in their own terminal.");
+  }
+  const { openTerminal } = await import('./terminal.mjs');
+  const [project = null] = words();
+  const shortcut = option('--from') === 'shortcut';
+  const dryRun = has('--dry-run');
+  let r;
+  try {
+    try {
+      r = await api('/api/terminal', { project, dryRun, origin: shortcut ? 'shortcut' : 'cli' }, { timeout: 8000 });
+    } catch (error) {
+      const down = error.cause?.code === 'ECONNREFUSED' || /fetch failed/.test(error.message);
+      const stuck = error.name === 'TimeoutError';
+      if (!down && !stuck) throw error;
+      // A Chiefmate slow to answer may still open it: a moment later, the one it opened is given, never a second window.
+      if (stuck) await sleep(3000);
+      r = await openTerminal(project, { by: shortcut ? 'shortcut' : 'terminal', dryRun });
+    }
+  } catch (error) {
+    // The shortcut runs with no window: the owner hears of a failure through Windows.
+    if (shortcut) notify(t('Chiefmate terminal'), t('The free terminal did not open: {error}', { error: error.message }), 'chiefmate:operations', { urgent: true });
+    throw error;
+  }
+  if (r.dryRun) {
+    console.log(`Folder: ${r.cwd}${r.crew.length ? `\nThe crew's runs it would pause: ${r.crew.map(c => `${c.title} [${c.run}]`).join(', ')}` : ''}`);
+    console.log(`Claude Code's options: ${r.args.map(a => (/[\s"{}]/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
+    console.log(`\nFirst message (${r.prompt.length} characters):\n\n${r.prompt}`);
+    return;
+  }
+  if (r.existing) console.log(`Your free terminal is already open: ${r.name} [${r.id}], since ${formatDateTime(r.started ?? r.created)}. Look for its window.`);
+  else console.log(`Free terminal opened (${r.window === 'terminal' ? 'Windows Terminal' : 'PowerShell'}): ${r.name} [${r.id}], in ${r.cwd}. First message: data/sessions/${r.id}.md\nThe first time in a folder, Claude Code asks whether you trust it: choose "Yes, I trust this folder".`);
+  if (r.terminal?.held?.length) console.log(`The crew's runs paused while it is open: ${r.terminal.held.join(', ')}.`);
 }
 
 /** The power mode, in one line. */
@@ -1657,6 +1716,9 @@ async function main() {
     }
     case 'session':
       await sessionCommand();
+      return;
+    case 'terminal':
+      await terminalCommand();
       return;
     case 'session-run': {
       // Inside the session's window (see src/sessions.mjs).

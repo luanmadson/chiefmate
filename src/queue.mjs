@@ -17,6 +17,7 @@ import { listAccounts, projectAccount } from './accounts.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
 import { checkQuarantine, quarantineHold } from './quarantine.mjs';
 import { holdReason, readSteer } from './steer.mjs';
+import { terminalHold } from './terminal.mjs';
 import { updating } from './update.mjs';
 import { clip, now } from './util.mjs';
 
@@ -428,12 +429,12 @@ export function focus(config = loadConfig()) {
   if (running.length) return { ...running[0], others: running.slice(1) };
   // a run of a project the owner's focus holds (src/steer.mjs) is never next: it waits for the focus to end; nor one
   // that waits for a paused run of its project (copyHolders), nor one held in the queue or by the owner's "Do now", nor
-  // one of a project waiting for a quarantined file
+  // one of a project waiting for a quarantined file or for the owner's free terminal (src/terminal.mjs)
   const steer = readSteer();
   const runs = listRuns();
   const holders = copyHolders(runs);
   const d = activeDoNow(runs);
-  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project));
+  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project));
   const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs))[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
   if (!next) return null;
   const agent = stepsOf(next).find(s => s.status === 'pending')?.agent ?? null;
@@ -476,10 +477,11 @@ function tick() {
   const going = busyProjects();
   // The owner's focus (src/steer.mjs): a paused project, or one out of the focus, starts nothing; its runs wait in order.
   // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
-  // owner's "Do now" holds (a held run is never ready: see pickNext).
+  // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
+  // (src/terminal.mjs), until it closes or the owner lets the crew go on.
   const steer = readSteer();
   // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
   for (const next of withinAccounts(picked, going, config).slice(0, free)) {
     starting.add(next.id);
     // Each run goes on by itself; the queue looks again as soon as one ends.
