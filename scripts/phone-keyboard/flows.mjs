@@ -6,26 +6,60 @@ const REFRESH = 3200; // the app reads Chiefmate every 2.5 s while in view: a bi
 const replyField = '.call-bar .call-answer textarea[data-reply]';
 const replySend = '.call-bar .call-answer [data-reply-send]';
 
-// The keyboard closed (the field left): everything back in place, the app on the whole screen.
-async function closeKeyboard({ page, sleep }) {
+// Where the page is, the keyboard closed: the app on the whole screen, the bottom bar, the title bar, the screen's own
+// scrolling and the field ("field": its selector).
+const placeOf = (page, field = null) => page.eval(`(() => {
+  const app = document.querySelector('.app').getBoundingClientRect();
+  const panel = document.querySelector('#agent-panel');
+  const shown = s => { const e = document.querySelector(s); return !!e && getComputedStyle(e).display !== 'none'; };
+  const view = document.querySelector('.view.active');
+  const el = ${JSON.stringify(field)} ? document.querySelector(${JSON.stringify(field)}) : null;
+  return {
+    keyboard: !!window.__keyboard?.().open, typing: document.documentElement.className.includes('typing'), appTop: Math.round(app.top), appBottom: Math.round(app.bottom),
+    screen: innerHeight, nav: shown('.nav'), title: shown('.app-header'), panelTop: panel.hidden ? null : Math.round(panel.getBoundingClientRect().top),
+    viewScroll: view ? Math.round(view.scrollTop) : null, fieldTop: el ? Math.round(el.getBoundingClientRect().top) : null,
+  };
+})()`);
+
+// The keyboard closed (the field left): everything back in place, the app on the whole screen. With "before" (placeOf
+// before the field was tapped), what is not where it was ("moved") and where it was then ("was").
+async function closeKeyboard({ page, sleep, capture }, { field = null, before = null, shot = null } = {}) {
   await page.eval('document.activeElement?.blur()');
   await sleep(900);
-  return page.eval(`(() => {
-    const app = document.querySelector('.app').getBoundingClientRect();
-    const panel = document.querySelector('#agent-panel');
-    return {
-      keyboard: !!window.__keyboard?.().open, typing: document.documentElement.className.includes('typing'), appTop: Math.round(app.top), appBottom: Math.round(app.bottom),
-      screen: innerHeight, nav: getComputedStyle(document.querySelector('.nav')).display !== 'none', panelTop: panel.hidden ? null : Math.round(panel.getBoundingClientRect().top),
-    };
-  })()`);
+  const after = await placeOf(page, field);
+  if (before) {
+    after.moved = Object.keys(before).filter(k => before[k] !== after[k]);
+    after.was = Object.fromEntries(after.moved.map(k => [k, before[k]]));
+  }
+  if (shot) await capture(shot);
+  return after;
 }
+
+// A toast or the Undo band with an agent's panel open: where it is, whether it is seen (not drawn under the panel: what
+// the point at its middle shows; a toast lets taps through, so it takes them for this one look) and what of the panel
+// it covers.
+const overPanel = (page, selector) => page.eval(`(() => {
+  const b = document.querySelector(${JSON.stringify(selector)});
+  if (!b || b.hidden || (b.id === 'toast' && !b.classList.contains('visible'))) return null;
+  const r = b.getBoundingClientRect(), vv = visualViewport;
+  b.style.pointerEvents = 'auto';
+  const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  b.style.pointerEvents = '';
+  const over = s => { const x = document.querySelector(s)?.getBoundingClientRect(); return !!x && r.bottom > x.top && r.top < x.bottom && r.right > x.left && r.left < x.right; };
+  return {
+    top: Math.round(r.top - vv.offsetTop), bottom: Math.round(r.bottom - vv.offsetTop), left: Math.round(r.left), right: Math.round(r.right), seen: !!hit && b.contains(hit),
+    overField: over('#agent-form textarea'), overSend: over('#agent-form button[type=submit]'), overClose: over('#agent-close'), text: b.textContent.trim().slice(0, 60),
+  };
+})()`);
 
 export const FLOWS = {
   // The call bar: "Answer here" on a request to act, three lines typed, then a reading of Chiefmate.
   'call-answer': {
     scene: 'action',
-    async run({ open, tap, type, measure, capture, sleep, page, model, afterReading }) {
+    async run(ctx) {
+      const { open, tap, type, measure, capture, sleep, page, model, afterReading } = ctx;
       await open('#operations');
+      const before = await placeOf(page);
       await tap('.call-bar [data-call-answer]');
       const opened = await measure({ field: replyField, send: replySend });
       await afterReading(); // typed between two readings, to see it before the next one
@@ -45,14 +79,16 @@ export const FLOWS = {
         await sleep(200);
         composing = await page.eval(`document.querySelector(${JSON.stringify(replyField)})?.value.split('\\n').pop() ?? null`);
       }
-      return { opened, typed, afterReading: after, lastLineAfterComposing: composing };
+      return { opened, typed, afterReading: after, lastLineAfterComposing: composing, closed: await closeKeyboard(ctx, { before, shot: 'call-answer-closed' }) };
     },
   },
   // The call bar: "Answer here" on a question (its options), a tap on the field, one line typed, a reading.
   'call-question': {
     scene: 'question',
-    async run({ open, tap, type, measure, capture, sleep, afterReading }) {
+    async run(ctx) {
+      const { open, tap, type, measure, capture, sleep, afterReading, page } = ctx;
       await open('#operations');
+      const before = await placeOf(page);
       await tap('.call-bar [data-call-answer]');
       const opened = await measure({ field: replyField, send: replySend });
       await tap(replyField);
@@ -63,16 +99,18 @@ export const FLOWS = {
       await sleep(REFRESH);
       const after = await measure({ field: replyField, send: replySend });
       await capture('call-question-reading');
-      return { opened, typed, afterReading: after };
+      return { opened, typed, afterReading: after, closed: await closeKeyboard(ctx, { before, shot: 'call-question-closed' }) };
     },
   },
   // "Open" in the call bar: the agent's panel; then a tap on its field and a line typed; Enter on a touch screen.
   'agent-panel': {
     scene: 'action',
-    async run({ open, tap, type, measure, capture, sleep, page }) {
+    async run(ctx) {
+      const { open, tap, type, measure, capture, sleep, page } = ctx;
       await open('#operations');
       await tap('.call-bar [data-call-open]');
       await sleep(800);
+      const before = await placeOf(page, '#agent-form textarea');
       const opened = await measure({ field: '#agent-form textarea', send: '#agent-form button[type=submit]' });
       await capture('agent-panel-opened');
       await tap('#agent-form textarea');
@@ -81,36 +119,41 @@ export const FLOWS = {
       const typed = await measure({ field: '#agent-form textarea', send: '#agent-form button[type=submit]' });
       await capture('agent-panel');
       const value = await page.eval("document.querySelector('#agent-form textarea').value");
-      return { opened, typed, enterMadeNewLine: value.includes('\n'), closed: await closeKeyboard({ page, sleep }) };
+      return { opened, typed, enterMadeNewLine: value.includes('\n'), closed: await closeKeyboard(ctx, { field: '#agent-form textarea', before, shot: 'agent-panel-closed' }) };
     },
   },
   // The manager's conversation: a tap on the field and a line typed.
   manager: {
     scene: 'none',
-    async run({ open, tap, type, measure, capture, sleep, page }) {
+    async run(ctx) {
+      const { open, tap, type, measure, capture, sleep, page } = ctx;
       await open('#manager');
+      await sleep(800);
+      const before = await placeOf(page, '#message');
       await tap('#message');
       await type(['Pode adiantar a revisão do manual para agora?']);
       await sleep(1500);
       const typed = await measure({ field: '#message', send: '#send' });
       await capture('manager');
-      return { typed, closed: await closeKeyboard({ page, sleep }) };
+      return { typed, closed: await closeKeyboard(ctx, { field: '#message', before, shot: 'manager-closed' }) };
     },
   },
   // A live session in the app: a tap on its field and a line typed.
   'live-session': {
     scene: 'none',
-    async run({ open, tap, type, measure, capture, sleep, page }) {
+    async run(ctx) {
+      const { open, tap, type, measure, capture, sleep, page } = ctx;
       await open('#session/pesquisa-embalagens');
       await sleep(800);
       await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })"); // the owner scrolls down to the conversation
       await sleep(300);
+      const before = await placeOf(page, '#live-text');
       await tap('#live-text');
       await type(['Compare também com frete para Porto Alegre.']);
       await sleep(1500);
       const typed = await measure({ field: '#live-text', send: '#live-send' });
       await capture('live-session');
-      return { typed };
+      return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'live-session-closed' }) };
     },
   },
   // The answer sent from the bar: the call closes, the undo band shows where it can be seen, the other call stays.
@@ -133,6 +176,7 @@ export const FLOWS = {
   // A message sent from the agent's panel: the keyboard stays open, the field empties, the toast off the field.
   'agent-send': {
     scene: 'action',
+    desktop: true, // the toast over the panel on the computer too
     async run({ open, tap, type, measure, capture, sleep, page }) {
       await open('#operations');
       await tap('.call-bar [data-call-open]');
@@ -142,10 +186,25 @@ export const FLOWS = {
       await tap('#agent-form button[type=submit]');
       await sleep(1800);
       const sent = await measure({ field: '#agent-form textarea', send: '#agent-form button[type=submit]' });
-      const toast = await page.eval(`(() => { const b = document.querySelector('#toast'); if (!b.classList.contains('visible')) return null; const r = b.getBoundingClientRect(), vv = visualViewport, f = document.querySelector('#agent-form textarea').getBoundingClientRect(); return { top: Math.round(r.top - vv.offsetTop), bottom: Math.round(r.bottom - vv.offsetTop), overField: r.bottom > f.top && r.top < f.bottom, text: b.textContent.slice(0, 80) }; })()`);
+      const toast = await overPanel(page, '#toast');
       const talk = await page.eval("document.querySelector('#agent-talk').textContent.includes('Pode seguir com Sul e Sudeste.')");
       await capture('agent-sent');
       return { sent, toast, messageInTalk: talk, fieldEmpty: await page.eval("document.querySelector('#agent-form textarea').value === ''") };
+    },
+  },
+  // "I did it" in the agent's panel (its talk), the keyboard closed: the Undo band off the field, Send and Close.
+  'agent-done': {
+    scene: 'action',
+    desktop: true,
+    async run({ open, tap, capture, sleep, page }) {
+      await open('#operations');
+      await tap('.call-bar [data-call-open]');
+      await sleep(800);
+      await tap('#agent-talk [data-needs-done]');
+      await sleep(1200);
+      const undo = await overPanel(page, '#undo-bar');
+      await capture('agent-done');
+      return { undo };
     },
   },
   // A long call (defect: cut at 500 characters): its first lines and "See more", then whole, then answered.
@@ -224,15 +283,19 @@ export const FLOWS = {
   // A project's conversation with the agent in charge (its In charge tab).
   'project-charge': {
     scene: 'none',
-    async run({ open, tap, type, measure, capture, sleep }) {
+    async run(ctx) {
+      const { open, tap, type, measure, capture, sleep, page } = ctx;
       await open('#project/loja/charge');
       await sleep(1200);
+      await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })"); // the owner scrolls down to the conversation
+      await sleep(300);
+      const before = await placeOf(page, '#live-text');
       await tap('#live-text');
       await type(['Coloque o cupom de primeira compra antes das fotos.']);
       await sleep(1500);
       const typed = await measure({ field: '#live-text', send: '#live-send' });
       await capture('project-charge');
-      return { typed };
+      return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'project-charge-closed' }) };
     },
   },
 };

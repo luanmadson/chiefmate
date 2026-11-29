@@ -60,5 +60,6 @@ export function startProxy({ port, target, data }) {
       out.end(body);
     });
   });
+  server.forget = () => sent.clear(); // a fresh Chiefmate for the next screen: no message of the one before
   return new Promise(resolve => server.listen(port, '127.0.0.1', () => resolve(server)));
 }

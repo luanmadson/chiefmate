@@ -56,6 +56,7 @@ function copyApp(port) {
 let server = null;
 async function startServer(scene) {
   await stopServer();
+  proxy?.forget();
   const port = await freePort();
   copyApp(port);
   rmSync(DATA, { recursive: true, force: true });
@@ -220,10 +221,19 @@ function measure(page, { field, send }) {
       return hit && hit !== x && !x.contains(hit) ? name(hit) : null;
     };
     const kb = window.__keyboard?.() ?? {};
+    // What a finger can tap in the visible area smaller than 44 px (the app's rule on a touch screen); a link inside a
+    // sentence is left out, as is anything covered there.
+    const small = [...document.querySelectorAll('button, a[href], summary, select, input:not([type=hidden]), textarea, [role=button]')].filter(x => {
+      const r = x.getBoundingClientRect();
+      if (!r.width || !r.height || r.bottom <= top || r.top >= top + height || (r.height >= 43.5 && r.width >= 43.5)) return false;
+      if (x.matches('a') && getComputedStyle(x).display === 'inline') return false;
+      const hit = document.elementFromPoint(r.left + r.width / 2, Math.min(Math.max(r.top + r.height / 2, top + 1), top + height - 1));
+      return !!hit && (hit === x || x.contains(hit));
+    }).map(x => { const r = x.getBoundingClientRect(); return name(x) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ' "' + (x.textContent || x.placeholder || x.getAttribute('aria-label') || '').trim().slice(0, 24) + '"'; });
     return {
       keyboard: !!kb.open, visible: { top: Math.round(top), height: Math.round(height) }, innerHeight,
       focused: name(document.activeElement), field: el ? { box: box(el), inView: seen(el), coveredBy: over(el), hiddenText: Math.max(0, el.scrollHeight - el.clientHeight), rows: el.value?.split('\\n').length ?? 0, focused: el === document.activeElement } : null,
-      send: button ? { box: box(button), inView: seen(button), coveredBy: over(button), disabled: !!button.disabled } : null,
+      send: button ? { box: box(button), inView: seen(button), coveredBy: over(button), disabled: !!button.disabled } : null, small,
       classes: document.documentElement.className, scrollY,
       log: (window.__phoneLog ?? []).map(e => e.what + (e.why ? ' (' + e.why + ')' : '') + (e.from ? ' ' + e.from : '')),
     };
