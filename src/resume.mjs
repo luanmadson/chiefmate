@@ -234,6 +234,52 @@ const STOPPED = {
   limit: "the Claude account's usage limit ran out in the middle of it", failed: 'it failed', canceled: 'it was canceled',
 };
 
+// What an emergency alarm saw in a command (src/lockdown.mjs, RULES), how it ended, and what to do instead.
+const ALARM_KINDS = {
+  wide_delete: 'a deletion of a whole drive, a personal folder or Chiefmate',
+  mass_delete: 'deletions outside its working copy',
+  protected_access: "a reach into Chiefmate's protected folders",
+  publish_refused: 'a publication only Chiefmate makes (a push, a merge, a pull request, a new repository)',
+};
+const ALARM_OUTCOMES = {
+  harmless: "Chiefmate's emergency watch checked it in code, found it harmless and released it at once",
+  false_alarm: "Chiefmate's emergency watch judged it a false alarm and released it",
+  parked: 'the emergency watch found no sign of harm but could not clear it, so it kept this work stopped for the owner, who now let it go on',
+  owner: 'the owner reviewed it and let the work go on',
+  narrowed: 'the alarm was narrowed to the task behind it, so this work goes on',
+};
+const ALARM_INSTEAD = {
+  wide_delete: 'Delete only inside your working copy (scratch files in its .tmp/), with the folder written as a plain relative path: no line continuation, variable or path above it in front of a recursive deletion.',
+  mass_delete: 'Keep your files inside your working copy (scratch files in its .tmp/) and delete only there, with a plain relative path.',
+  protected_access: "Never name Chiefmate's protected folders (the browser profiles, the owner's key, its secrets) in a command, not even in a message or a search: say in your report what you needed instead.",
+  publish_refused: "Don't push, merge, open pull requests or create repositories: Chiefmate does that at the end of the run.",
+};
+
+/**
+ * What a run (or a live session) an emergency alarm stopped hears when it goes on (alarm: alarmNote in
+ * src/lockdown.mjs): why it stopped (the alarm, and its own command the guard refused, as written), how it ended, and,
+ * when its command was behind it, that the command stays barred and what to do instead, so it doesn't happen again.
+ */
+export function alarmLines(alarm, { session = false } = {}) {
+  if (!alarm?.outcome) return [];
+  const when = alarm.since ? ` (${formatDateTime(alarm.since)})` : '';
+  const what = session ? 'this session' : 'your work';
+  const lines = ['## Why your work stopped: an emergency alarm'];
+  if (alarm.culprit) {
+    lines.push(`Chiefmate's emergency alarm${when} stopped ${what} over your own command, which the guard took for ${ALARM_KINDS[alarm.kind] ?? alarm.kind}${alarm.reason ? ` (${alarm.reason})` : ''}. The command as you wrote it (${alarm.refused === false ? 'it ran' : 'refused: it did not run'}):`, '```', alarm.command || '(not recorded)', '```');
+    if (alarm.written && alarm.target) lines.push(`The guard read its target ${alarm.written} as ${alarm.target}.`);
+  } else {
+    lines.push(`Chiefmate's emergency alarm${when} stopped ${what} because of another task's command${alarm.reason ? ` (${alarm.reason})` : ''}; nothing in your work caused it.`);
+  }
+  lines.push(`How it ended: ${ALARM_OUTCOMES[alarm.outcome] ?? alarm.outcome}.`);
+  if (alarm.culprit) {
+    lines.push(`What stays barred: the guard's rules did not change, so that command, written that way, is refused again and raises the alarm again. Don't run it again. ${ALARM_INSTEAD[alarm.kind] ?? 'Do what you need another way, inside your working copy, or say in your report what you needed.'}`);
+  } else {
+    lines.push('Go on with your work as before: check the command that was going on when it stopped (it may have been cut off).');
+  }
+  return lines;
+}
+
 /** Why the previous attempt stopped (step.attempt.stopped), in a few words. */
 export function stoppedText(stopped) {
   if (!stopped?.why) return 'it was cut off (Chiefmate or the computer stopped in the middle of it, with no pause)';

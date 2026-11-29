@@ -28,7 +28,7 @@ import { notify } from './notify.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+  alarmLines, carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -418,6 +418,15 @@ export function cancelLive(id, reason) {
 }
 
 /**
+ * Resolves once a run is no longer going on (a canceled one has saved its end), checked every "every" ms, "wait" ms at
+ * most: what the emergency lockdown resumes or notes on a run it stopped comes after the run's own last save.
+ */
+export async function whenStopped(id, { every = 500, wait = 120_000, going = runId => live.has(runId) } = {}) {
+  for (const until = Date.now() + wait; going(id) && Date.now() < until;) await new Promise(resolve => setTimeout(resolve, every));
+  return !going(id);
+}
+
+/**
  * Asks a run going on to pause for an update of Chiefmate: its agent is interrupted at a safe point (once the actions
  * under way finish) and the step is kept to resume the same Claude Code session after the update; the run goes back
  * to the front of the queue. A run preparing its working copy stops at once (a download, say) and prepares it again
@@ -531,6 +540,17 @@ export function updatedTurn(messages, config = loadConfig(), why = 'update', git
     "When you finish, your last message is still the step's full report.",
   ];
   return messages.length ? `${lines.join('\n')}\n\n${ownerTurn(messages, config)}` : lines.join('\n');
+}
+
+/**
+ * A step's first turn followed by why an emergency alarm stopped its run and how the alarm ended (run.alarm, noted
+ * when the alarm resumed it or once it ended: src/lockdown.mjs, alarmNote), told once (alarm.told). Returns the turn.
+ */
+export function alarmTurn(turn, run, at = now()) {
+  const alarm = run?.alarm;
+  if (!alarm?.outcome || alarm.told) return turn;
+  run.alarm = { ...alarm, told: at };
+  return [turn, alarmLines(alarm).join('\n')].filter(Boolean).join('\n\n');
 }
 
 /** The step's log line for a file the antivirus probably took. */
@@ -1163,6 +1183,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back, in a new session, with a summary of what I had done; going on where I stopped.") });
     logAction(l, { type: 'action', text: t('The step goes on in a new session, told what it did before') });
   }
+  // An emergency alarm stopped the run: why, and how it ended, told once to the step that goes on.
+  turn = alarmTurn(turn, run);
   let r;
   let pausedNow = false;
   l.talking = true;
