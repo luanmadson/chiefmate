@@ -85,6 +85,13 @@ import {
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
+import { denyRules } from '../src/access.mjs';
+import { senderLabel } from '../src/defects.mjs';
+import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
+import {
+  closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
+} from '../src/terminal.mjs';
+import { DATA } from '../src/util.mjs';
 import { forAgent, isOwner, openAppWindow, OWNER_HEADER, ownerHeaders, ownerKey, pairingCode, redeemCode } from '../src/owner.mjs';
 
 const windows = process.platform === 'win32';
@@ -4540,4 +4547,133 @@ test("the owner's Approve that failed goes only with Chiefmate's own fix, never 
   const named = { id: 'm1', project: 'p', status: 'queued', created: '2026-11-27T11:00:00.000Z', instruction: 'A follow-up of PR #41: another feature' };
   const found = queueFix(old, { approved: { at: '2026-11-27T10:30:00.000Z' }, config: { projects: { p: {} } }, runs: [named] });
   assert.deepEqual([found.fix?.id, found.queued, found.fix?.ownerApproved], ['m1', false, undefined]);
+});
+
+// ---------- The owner's free terminal (src/terminal.mjs) ----------
+
+const terminalConfig = {
+  owner: 'Sam', language: 'en', port: 4747, projects: {
+    site: { name: 'Site', repository: 'https://github.com/o/site', about: 'A site.', no_trace: true },
+    chiefmate: { name: 'Chiefmate', repository: 'https://github.com/o/chiefmate' },
+  },
+};
+
+test("the free terminal's first message: who it is, where, the rules that always hold and what happens when it closes", () => {
+  const site = terminalContext(terminalConfig, 'site', { dir: 'C:\\code\\site', chiefmate: false, crew: [{ run: 'r1', title: 'Fix the menu', paused: true }] });
+  for (const piece of [
+    '## You: Claude Code, working freely with Sam', 'No guard of Chiefmate checks your commands here', "Sam's own clone of Site: C:\\code\\site",
+    '"Fix the menu" (paused at a safe point while this window is open', 'no run of the crew starts in Site', 'carries no trace of Chiefmate',
+    'never goes into a public repository', "## The project's notes\nA site.", '## When the window closes',
+  ]) assert.ok(site.includes(piece), piece);
+  assert.ok(!site.includes('running installation'));
+  // Chiefmate itself: its installation folder, how to see how it is, and no change left there uncommitted.
+  const own = terminalContext(terminalConfig, 'chiefmate', { dir: ROOT, chiefmate: true, crew: [] }, { cli: 'node C:/chiefmate/src/cli.mjs' });
+  for (const piece of [
+    "Chiefmate's installation folder, the copy of Chiefmate that is running", '`node C:/chiefmate/src/cli.mjs status`', 'server.log',
+    "blocks Chiefmate's automatic update", 'end with a commit and a pull request', 'commit on the main branch here only if Sam tells you to',
+  ]) assert.ok(own.includes(piece), piece);
+  assert.ok(!own.includes('carries no trace'));
+  // No project for Chiefmate in the settings: the installation still, with no project's sections nor crew to wait.
+  const bare = terminalContext({ owner: 'Sam', projects: {} }, null, { dir: ROOT, chiefmate: true });
+  assert.ok(bare.includes('running installation') && !bare.includes('no run of the crew starts') && !bare.includes("project's notes"));
+});
+
+test('the free terminal: Claude Code in its default permission mode, only the protected places out of reach, no guard hook', () => {
+  const config = { owner: 'Sam', projects: {} };
+  const args = sessionArgs({ tool: 'claude', cwd: temp, terminal: {}, toolSession: 'f00d' }, config, 'Hello', {});
+  const mode = args.indexOf('--permission-mode');
+  assert.deepEqual(args.slice(mode, mode + 2), ['--permission-mode', 'default']);
+  // The rules' list ends at the next option: the first message is never read as one more rule.
+  const from = args.indexOf('--disallowedTools') + 1;
+  const rules = args.slice(from, args.findIndex((a, i) => i >= from && a.startsWith('--')));
+  assert.deepEqual(rules, [...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())]);
+  assert.deepEqual(args.slice(-3), ['--session-id', 'f00d', 'Hello']);
+  assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).hooks, undefined);
+  assert.ok(!args.some(a => /skip-permissions|bypassPermissions|dontAsk/.test(a)));
+  // Any other session in a window keeps its own: no permission mode given, nothing denied.
+  const other = sessionArgs({ tool: 'claude', cwd: temp }, config, 'Hello', {});
+  assert.ok(!other.includes('--permission-mode') && !other.includes('--disallowedTools'));
+});
+
+test("ending a session in a window stops its own processes, never Windows Terminal's, which may carry its words and serve other windows", () => {
+  const words = 'node C:/chiefmate/src/cli.mjs session-run s-1';
+  assert.equal(windowSessionOf({ name: 'node.exe', cmd: words }), 's-1');
+  assert.equal(windowSessionOf({ name: 'powershell.exe', cmd: `powershell.exe -NoLogo -Command "& 'C:\\node.exe' 'C:\\chiefmate\\src\\cli.mjs' session-run s-1"` }), 's-1');
+  for (const name of ['WindowsTerminal.exe', 'wt.exe', 'OpenConsole.exe']) assert.equal(windowSessionOf({ name, cmd: `${name} -w new new-tab -d C:\\x ${words}` }), null, name);
+  assert.equal(windowSessionOf({ name: 'node.exe', cmd: 'node C:/chiefmate/src/cli.mjs server' }), null);
+});
+
+test('the free terminal opens only its own way: its profile is no session to open with "session", and it knows its project', () => {
+  assert.deepEqual([findTerminalProfile(terminalConfig, 'project-site-terminal')?.terminal, findTerminalProfile(terminalConfig, 'project-site-terminal')?.project], [true, 'site']);
+  assert.equal(findTerminalProfile(terminalConfig, 'chiefmate-terminal')?.project, null);
+  assert.equal(findTerminalProfile(terminalConfig, 'project-nope-terminal'), null);
+  assert.equal(findTerminalProfile(terminalConfig, 'project-site-claude'), null);
+  assert.throws(() => planSession(terminalConfig, 'project-site-terminal'), /opens only from its button|só abre pelo botão/);
+});
+
+test("the free terminal's conversation, from the file Claude Code saved: what was said and done, the files written and the commits", () => {
+  const dir = path.join(temp, 'terminal-clone');
+  const file = path.join(temp, 'terminal-conversation.jsonl');
+  const at = n => `2026-11-29T10:0${n}:00.000Z`;
+  const tool = (id, name, input) => ({ type: 'assistant', timestamp: at(3), message: { content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (id, content) => ({ type: 'user', timestamp: at(4), message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+  writeFileSync(file, [
+    { type: 'summary', summary: 'An earlier title' },
+    { type: 'user', timestamp: at(0), message: { role: 'user', content: '# Free terminal\nTHE-OPENING-CONTEXT' } },
+    { type: 'assistant', timestamp: at(1), message: { role: 'assistant', content: [{ type: 'text', text: 'The project is fine.' }] } },
+    { type: 'user', timestamp: at(2), message: { role: 'user', content: [{ type: 'text', text: 'Fix the menu and commit.' }] } },
+    tool('t1', 'Edit', { file_path: path.join(dir, 'src', 'menu.js'), old_string: 'a', new_string: 'b' }),
+    tool('t2', 'Bash', { command: 'git commit -am "Fix the menu"' }),
+    result('t2', '[main 1a2b3c4] Fix the menu\n 1 file changed, 1 insertion(+)'),
+    tool('t3', 'Bash', { command: 'git -C sub commit -m "Second"' }),
+    result('t3', [{ type: 'text', text: '[fix/footer 5e6f7a8b] Second' }]),
+    result('t1', '[main 9999999] not a commit: the result of an edit'),
+    { type: 'user', isMeta: true, message: { content: 'Caveat: the messages below were generated by the user while running local commands.' } },
+    { type: 'user', message: { content: '<command-name>/exit</command-name>' } },
+    { type: 'assistant', isSidechain: true, message: { content: [{ type: 'text', text: 'A subagent at work.' }] } },
+    { type: 'assistant', timestamp: at(5), message: { content: [{ type: 'text', text: 'Committed both.' }] } },
+  ].map(e => JSON.stringify(e)).join('\n') + '\nnot json\n');
+  const talk = readConversation(file, dir);
+  assert.deepEqual(talk.items.map(e => [e.kind, !!e.first]), [['owner', true], ['say', false], ['owner', false], ['action', false], ['action', false], ['action', false], ['say', false]]);
+  assert.equal(talk.items[0].at, at(0));
+  assert.deepEqual(talk.files, ['src/menu.js']);
+  assert.deepEqual(talk.commits, [{ branch: 'main', sha: '1a2b3c4', subject: 'Fix the menu' }, { branch: 'fix/footer', sha: '5e6f7a8b', subject: 'Second' }]);
+  assert.deepEqual(readConversation(path.join(temp, 'no-such-conversation.jsonl')), { items: [], files: [], commits: [] });
+});
+
+test("the free terminal's summary: what was done, decided and left open, from the quick model, else the agent's last words", async () => {
+  assert.deepEqual(parseTerminalSummary('**Done:** Fixed the menu (1a2b3c4).\nDecided: keep the old colors.\nOpen: none'), { done: 'Fixed the menu (1a2b3c4).', decided: 'keep the old colors.', open: '' });
+  assert.deepEqual(parseTerminalSummary('Here it is:\nFeito: corrigiu o menu.\nDecidido: nada\nEm aberto: revisar o rodapé\ncom calma.'), { done: 'corrigiu o menu.', decided: '', open: 'revisar o rodapé com calma.' });
+  assert.deepEqual(parseTerminalSummary('Just words.'), { done: 'Just words.', decided: '', open: '' });
+  assert.equal(parseTerminalSummary('  '), null);
+  const talk = {
+    items: [{ kind: 'owner', first: true, text: 'THE-OPENING-CONTEXT' }, { kind: 'owner', text: 'Fix the menu.' }, { kind: 'say', text: 'Fixed and committed.' }],
+    files: ['src/menu.js'], commits: [{ branch: 'main', sha: '1a2b3c4', subject: 'Fix the menu' }],
+  };
+  let asked = '';
+  const summary = await terminalSummary(terminalConfig, { project: 'site' }, talk, async prompt => ((asked = prompt), 'Done: fixed the menu.\nDecided: none\nOpen: the footer.'));
+  assert.deepEqual(summary, { done: 'fixed the menu.', decided: '', open: 'the footer.' });
+  for (const piece of ['1a2b3c4 "Fix the menu" (main)', 'Files the agent changed: src/menu.js', 'Owner: Fix the menu.', 'Agent: Fixed and committed.', 'Decided: <what Sam decided']) assert.ok(asked.includes(piece), piece);
+  assert.ok(!asked.includes('THE-OPENING-CONTEXT')); // Chiefmate's opening is no work of the session
+  assert.deepEqual(await terminalSummary(terminalConfig, { project: 'site' }, talk, async () => null), { done: 'Fixed and committed.', decided: '', open: '' });
+  assert.equal(await terminalSummary(terminalConfig, { project: 'site' }, { items: [talk.items[0]], files: [], commits: [] }, async () => 'Done: x'), null);
+});
+
+test("the crew waits for the free terminal of its project until it closes or the owner lets it go on; the manager hears of each", () => {
+  const open = { id: 's1', project: 'site', terminal: { held: ['r1'] } };
+  assert.equal(terminalHold('site', [open]), true);
+  assert.equal(terminalHold('other', [open]), false);
+  assert.equal(terminalHold('site', [{ ...open, terminal: { released: '2026-11-29T10:30:00.000Z' } }]), false);
+  assert.equal(terminalHold(null, [{ ...open, project: null }]), false);
+  const session = { id: 's1', project: 'site', cwd: 'C:\\code\\site', started: '2026-11-29T10:00:00.000Z', ended: '2026-11-29T11:00:00.000Z' };
+  const opened = openedNews(terminalConfig, session, [{ run: 'r1', title: 'Fix the menu' }]);
+  for (const piece of ['Sam opened a free terminal on Site', 'no guard of Chiefmate', '"Fix the menu" [r1] pauses at a safe point', 'no run of the crew starts in Site', 'Nothing waits for your answer', 'you get its summary']) assert.ok(opened.includes(piece), piece);
+  const talk = { items: [], files: ['src/menu.js'], commits: [{ branch: 'main', sha: '1a2b3c4', subject: 'Fix the menu' }] };
+  const closed = closedNews(terminalConfig, session, { done: 'Fixed the menu.', decided: 'Keep the colors.', open: 'The footer.' }, talk, ['r1']);
+  for (const piece of ["Sam's free terminal on Site", 'Done: Fixed the menu.', 'Decided: Keep the colors.', 'Left open: The footer.', '1a2b3c4 "Fix the menu" (main)', 'Files changed: src/menu.js', "The crew's run r1 went back to the queue", 'node src/cli.mjs session log s1']) assert.ok(closed.includes(piece), piece);
+  assert.ok(closedNews(terminalConfig, session, null, null).includes('saved no conversation'));
+  assert.ok(terminalLine(terminalConfig, { ...session, held: ['r1'] }).includes("the crew's runs of this project wait while it is open (paused: r1)"));
+  assert.ok(terminalLine(terminalConfig, { ...session, released: true }).includes('Sam let the crew go on'));
+  // Its commands of Chiefmate come as its own: the owner's free terminal, never the owner.
+  assert.equal(senderLabel({ kind: 'session', id: 's1', name: 'Free terminal: Site', terminal: true, tool: 'Claude Code' }), 'the owner\'s free terminal "Free terminal: Site" [s1], Claude Code');
 });

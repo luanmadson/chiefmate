@@ -31,6 +31,7 @@ import { isLocked, ownerKeyFile, refuseWhileLocked, secretsFolder } from './lock
 import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
+import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
 import { closeWork, findWorkProfile, IDLE_MINUTES, isCommit, milestone, workContext, workSystem } from './worknow.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -66,6 +67,12 @@ export function sessionIdOf(command) {
   const m = String(command ?? '').match(/cli\.mjs["']?\s+session-run\s+"?([\w.-]+)/i);
   return m ? m[1] : null;
 }
+
+// Windows Terminal's own processes: wt hands a window's command line on to the one it starts, which outlives that window,
+// serving the others.
+const TERMINAL_HOST = /^(windowsterminal|wt|openconsole)\.exe$/i;
+/** The session whose window a process ({ name, cmd }) runs, never Windows Terminal's own process; else null. */
+export const windowSessionOf = p => (TERMINAL_HOST.test(String(p?.name ?? '')) ? null : sessionIdOf(p?.cmd));
 
 /**
  * The profiles: "sessions": { "<id>": { "name", "tool": "claude" | "codex", "project" or "library_folder"
@@ -214,21 +221,30 @@ export function managerAddress(config, id) {
 export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()}\n\n${managerAddress(config, id)}`;
 
 /**
+ * The free terminal's own (src/terminal.mjs): Claude Code's default permission mode, whatever the folder's settings
+ * say, so the owner approves each action in its prompts, and only the rules that keep the claude.ai reading's browser
+ * profile, the owner's key and the secrets folder away from its file tools. No guard hook, no card.
+ */
+export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', '--disallowedTools',
+  ...denyRules(path.join(data, 'browser-profile')), ...denyRules(ownerKeyFile(path.join(data, 'security')), false), ...denyRules(secretsFolder(data))];
+
+/**
  * The tool's arguments, the first message last. Claude Code starts without the user's own configuration, as the
  * crew's steps do (no user settings, hooks, plugins, skills, ~/.claude/CLAUDE.md or MCP servers of their own), with
  * the external tools released to the session (see sessionMcp).
  * Codex has no option to skip its own configuration (~/.codex): it gets the folder (-C) and the model.
  * A Claude Code window with its own conversation id (session.toolSession) starts it (--session-id), or, with resume,
- * carries it on (--resume) after the computer restarted.
+ * carries it on (--resume) after the computer restarted. The owner's free terminal (session.terminal) adds its own
+ * (terminalLimits).
  */
 export function sessionArgs(session, config, prompt, servers = sessionMcp(config, session).servers, { resume = false } = {}) {
   const first = prompt ? [prompt] : [];
   if (session.tool === 'codex') return [...(session.model ? ['-m', session.model] : []), '-C', session.cwd, ...first];
   const settings = { claudeMdExcludes: userClaudeExcludes() };
   if (config.attribution === false) Object.assign(settings, { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
-  // --mcp-config takes a list: the options after it end it, so the message is not read as one more file.
+  // --mcp-config and --disallowedTools take a list: the options after them end it, so the message is not read as one more.
   return [
-    '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: servers }),
+    '--setting-sources', 'project,local', '--strict-mcp-config', ...(session.terminal ? terminalLimits() : []), '--mcp-config', JSON.stringify({ mcpServers: servers }),
     ...(session.model ? ['--model', session.model] : []), '--settings', JSON.stringify(settings),
     ...(session.toolSession ? [resume ? '--resume' : '--session-id', session.toolSession] : []), ...first,
   ];
@@ -240,6 +256,8 @@ function findProfile(config, profileId) {
   if (project && config.projects?.[project]) return chargeProfile(config, project);
   const work = findWorkProfile(config, profileId);
   if (work) return { ...work, prompt_blocks: projectBlocks(config, config.projects[work.project]) };
+  const terminal = findTerminalProfile(config, profileId);
+  if (terminal) return { ...terminal, prompt_blocks: projectBlocks(config, config.projects?.[terminal.project]) };
   return sessionProfiles(config).find(p => p.id === profileId);
 }
 
@@ -262,6 +280,7 @@ export function planSession(config, profileId, { prompt: written = null } = {}) 
   if (!profile) throw new Error(t('Unknown session profile: {id}', { id: profileId }));
   if (!TOOLS.includes(profile.tool)) throw new Error(t('Session "{name}": "tool" must be "claude" or "codex".', { name: profile.name }));
   if (profile.work) throw new Error(t('"Work now" opens only from the button on the project\'s page.'));
+  if (profile.terminal) throw new Error(t('The free terminal opens only from its button, its desktop shortcut or its command, run by the owner.'));
   const folder = sessionFolder(config, profile);
   const text = String(written ?? '').trim();
   // The conversation with the agent in charge starts with the owner's first message: its role comes every turn.
@@ -280,6 +299,20 @@ export function planWork(config, profileId, where) {
   const folder = { dir: where.dir, copy: false };
   const base = sessionPrompt(config, profile, folder);
   const context = workContext(config, profile.project, profile, where, { cloneOf: projectClone, sessions: listSessions() });
+  return { profile, folder, prompt: { ...base, text: `${base.text}\n\n${context}`, blocksGiven: true } };
+}
+
+/**
+ * What the owner's free terminal would open (src/terminal.mjs): its profile, the folder (the owner's clone, or
+ * Chiefmate's installation for Chiefmate itself) and the first message, the project's blocks followed by its context.
+ * where: { dir, chiefmate, crew }.
+ */
+export function planTerminal(config, profileId, where) {
+  const profile = findProfile(config, profileId);
+  if (!profile?.terminal) throw new Error(t('Unknown session profile: {id}', { id: profileId }));
+  const folder = { dir: where.dir, copy: false };
+  const base = sessionPrompt(config, profile, folder);
+  const context = terminalContext(config, profile.project, where, { cloneOf: projectClone, sessions: listSessions(), cli: cliCommand() });
   return { profile, folder, prompt: { ...base, text: `${base.text}\n\n${context}`, blocksGiven: true } };
 }
 
@@ -342,13 +375,16 @@ function launch(session) {
  * that one ("existing"). When Codex is not signed in, asks the owner to sign in (as a step's "needs-you" does) and
  * starts the session once that is done.
  */
-export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, account: chosen = null, config = loadConfig() } = {}) {
+export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, config = loadConfig() } = {}) {
   refuseWhileLocked(t('live session'));
-  // "Work now" opens only from the owner's click on the project's page (openWork in src/worknow.mjs), in the app.
-  if (findProfile(config, profileId)?.work && (!work || window || written)) throw new Error(t('"Work now" opens only from the button on the project\'s page.'));
-  const { profile, folder, prompt } = work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
+  const found = findProfile(config, profileId);
+  // "Work now" opens only from the owner's click on the project's page (openWork in src/worknow.mjs), in the app; the
+  // owner's free terminal only through openTerminal (src/terminal.mjs), in a window.
+  if (found?.work && (!work || window || written)) throw new Error(t('"Work now" opens only from the button on the project\'s page.'));
+  if (found?.terminal && (!terminal || written)) throw new Error(t('The free terminal opens only from its button, its desktop shortcut or its command, run by the owner.'));
+  const { profile, folder, prompt } = terminal ? planTerminal(config, profileId, terminal) : work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
   if (profile.charge && (window || written)) throw new Error(t('The conversation with the agent in charge happens only here in the app.'));
-  const mode = window ? 'window' : 'app';
+  const mode = window || terminal ? 'window' : 'app';
   const open = mode === 'app' ? listSessions().find(s => s.profile === profile.id && s.mode === 'app' && OPEN.includes(s.status)) : null;
   if (open && written) throw new Error(t('"{name}" already has a session open in the app. Write to it, or end it before opening another one with this prompt.', { name: profile.name }));
   if (open) return { ...open, existing: true };
@@ -370,6 +406,8 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     firstMessage: prompt.blocksGiven || (mode === 'window' && !profile.charge),
     origin, created: now(), status: 'starting', requests: [], mode, ...(account ? { account: account.id } : {}), ...(profile.charge ? { charge: true, member: profile.member } : {}),
     ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run) } } : {}),
+    // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
+    ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
     ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: [], allowed: [] } : {}),
     // In a window, Claude Code's own id too: after a restart of the computer, the window opens again in that conversation.
@@ -419,6 +457,7 @@ export async function runSession(id) {
   });
   const latest = readSession(id) ?? session;
   if (latest.status !== 'ended') saveSession({ ...latest, status: 'ended', ended: now(), exitCode: code });
+  if (session.terminal) console.log(`\n${t("Chiefmate reads this conversation and gives the manager its summary; the crew's tasks held for it go back to the queue.")}`);
   if (code !== 0) {
     // Leave the window open long enough to read what went wrong.
     console.log(`\n${session.tool} ended with code ${code}. Press Enter to close.`);
@@ -481,7 +520,8 @@ export async function endSession(id) {
   }
   if (OPEN.includes(session.status) && process.platform === 'win32') {
     const { list } = await processes(0);
-    for (const p of list.filter(x => sessionIdOf(x.cmd) === id)) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true });
+    // Its window's own processes only: stopping Windows Terminal's would close every window it serves.
+    for (const p of list.filter(x => windowSessionOf(x) === id)) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true });
     refreshProcesses();
   }
   for (const r of session.requests ?? []) if (r.status === 'open') Object.assign(r, { status: 'canceled', done: now() });
@@ -519,6 +559,11 @@ const note = (id, text, extra = {}) => remember(id, { kind: 'note', text, ...ext
 export function updateWork(id, fields) {
   const session = readSession(id);
   if (session?.work) saveSession({ ...session, work: { ...session.work, ...fields } });
+}
+/** Merges facts into a free terminal's record (src/terminal.mjs), and the session's own (status) when given. */
+export function updateTerminal(id, fields = {}, status = {}) {
+  const session = readSession(id);
+  return session?.terminal ? saveSession({ ...session, ...status, terminal: { ...session.terminal, ...fields } }) : null;
 }
 
 /** A note in a session's history from elsewhere in Chiefmate (the manager's answer to a request of the agent in charge). */
@@ -1245,7 +1290,8 @@ async function checkLogins() {
 // window itself, or by sessionsState once its process is gone). Not when the owner ended it from Chiefmate.
 let seenOpen = null;
 export function watchEnded(records = listSessions()) {
-  const ended = seenOpen ? records.filter(s => seenOpen.has(s.id) && s.status === 'ended' && s.endedBy !== 'owner') : [];
+  // The owner's free terminal tells its own end, with its summary (src/terminal.mjs).
+  const ended = seenOpen ? records.filter(s => seenOpen.has(s.id) && s.status === 'ended' && s.endedBy !== 'owner' && !s.terminal) : [];
   for (const s of ended) {
     const exit = s.exitCode != null && s.exitCode !== 0 ? `, the tool exited with code ${s.exitCode}` : '';
     reportEvent('session_ended', `The live session "${s.name}" (${s.tool}${s.project ? `, project ${s.project}` : ''}, session ${s.id}) ended at ${formatDateTime(s.ended ?? now())}${exit}.`);
@@ -1265,6 +1311,8 @@ export function startSessions() {
   resumeSessions();
   setInterval(() => {
     checkLogins().catch(error => console.error('Sessions:', error.message));
+    // The owner's free terminals whose window closed: their summary, the crew given back, the manager told.
+    checkTerminals().catch(error => console.error('Free terminal:', error.message));
     try {
       watchEnded();
       checkIdleWork();
@@ -1334,6 +1382,7 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
     return {
       id: s.id, profile: s.profile, name: s.name, tool: s.tool, project: s.project, folder: s.library_folder, cwd: s.cwd, model: s.model, charge: !!s.charge,
       ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run) } : {}),
+      ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,
       blocks: s.blocks ?? [], missing: s.missing ?? [], request: (s.requests ?? []).find(r => r.status === 'open') ?? null,
@@ -1369,10 +1418,11 @@ export function sessionView(id, from = null, config = loadConfig()) {
 }
 
 /** One session, in one line, for the manager. */
-function sessionLine(s) {
+function sessionLine(s, config) {
   const where = s.project ? `project ${s.project}` : s.folder ? `library folder ${s.folder}` : s.cwd;
   const head = `- ${s.name} [${s.id}] (${s.tool === 'codex' ? 'Codex' : 'Claude Code'}, ${s.mode === 'app' ? 'in the app' : 'in a window'}, ${where})`;
   if (s.status === 'login') return `${head}: waiting for the owner to sign in to Codex.`;
+  if (s.terminal) return `${head}: ${terminalLine(config, s)}`;
   if (s.mode !== 'app') return `${head}: ${s.alive ? 'open' : 'starting'} since ${formatDateTime(s.started)}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.`;
   const phase = {
     working: `the agent is working (turn since ${formatDateTime(s.turn?.since)}${s.turn?.last ? `, last action: ${clip(s.turn.last.text, 100)}` : ''})`,
@@ -1392,7 +1442,7 @@ export function sessionsLine(config, machine = computer(config)) {
   const owner = config.owner || 'the owner';
   return [
     `Live sessions (${owner} working with an agent, in the app or in a window; not the crew, and not yours to end or write to unless ${owner} asks): ${open.length ? '' : 'none open.'}`,
-    ...open.map(sessionLine),
+    ...open.map(s => sessionLine(s, config)),
     `Read a session's history with node src/cli.mjs session log <id>; when ${owner} asks you to write to a session in the app, node src/cli.mjs session say <id> "<message>" --owner-asked.${available ? ` Profiles: ${available} (node src/cli.mjs session <profile> opens one).` : ''} Each project also has project-<id>-claude and project-<id>-codex, opened in ${owner}'s own clone of the project.`,
   ].join('\n');
 }

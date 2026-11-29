@@ -20,6 +20,7 @@ import { activeDoNow, heldByDoNow, releaseWindowWaits } from './queue.mjs';
 import { accountEntry } from './spending.mjs';
 import { holdReason, readSteer } from './steer.mjs';
 import { listRuns, noteWindowReset, readUsage } from './store.mjs';
+import { terminalHold } from './terminal.mjs';
 import { readerAccount, readerAccounts, readerSettings, readerStatus, readUsagePage, RESET_WORDS, resetLabel, signedIn } from './usagepage.mjs';
 import { clip, now, readJson, writeJson } from './util.mjs';
 
@@ -89,11 +90,11 @@ const live = (w, at) => typeof w?.used === 'number' && (!w.resets || Date.parse(
 
 /**
  * The account's work in the queue: its projects' runs queued or waiting (for its limit), but those that can't start
- * anyway (held by the owner, a "Do now", the owner's focus or a quarantined file).
+ * anyway (held by the owner, a "Do now", the owner's focus, a quarantined file or the owner's free terminal).
  */
 export function queuedWork(config, account, runs = listRuns(), { steer = readSteer(), doing = activeDoNow(runs) } = {}) {
   return runs.filter(r => ['queued', 'waiting'].includes(r.status) && !r.onHold && !heldByDoNow(r, doing)
-    && projectAccount(config, r.project).id === account.id && !holdReason(r.project, steer) && !quarantineHold(r.project));
+    && projectAccount(config, r.project).id === account.id && !holdReason(r.project, steer) && !quarantineHold(r.project) && !terminalHold(r.project));
 }
 
 /**

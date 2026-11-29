@@ -464,6 +464,17 @@ try {
       const engineering = await post('/api/work-now', { project: 'no-such-project', incident: 'engineering', dryRun: true });
       expect(engineering.status === 400 && /no-such-project/.test((await engineering.json()).error ?? ''), '"Call engineering" failed before "Work now" (its picture of the emergency)');
     }
+    // The owner's free terminal (src/terminal.mjs): only with the owner's key; its dry run says where it opens (Chiefmate's
+    // installation, with no project), in Claude Code's default permission mode, and opens nothing; it is no session to open.
+    const terminalKeyless = await keyless('/api/terminal', { dryRun: true });
+    expect(terminalKeyless.status === 403 && (await terminalKeyless.json()).owner === true, "the free terminal answered without the owner's key");
+    const terminalDry = await (await post('/api/terminal', { dryRun: true })).json();
+    const terminalMode = terminalDry.args?.indexOf('--permission-mode') ?? -1;
+    expect(terminalDry.dryRun === true && terminalDry.cwd === root && terminalMode >= 0 && terminalDry.args[terminalMode + 1] === 'default'
+      && /running installation/.test(terminalDry.prompt ?? '') && /chat say --from <session id>/.test(terminalDry.prompt ?? ''), `the free terminal's dry run is wrong: ${JSON.stringify(terminalDry).slice(0, 400)}`);
+    expect(!(await (await fetch(`${base}/api/state`)).json()).sessions.open.some(s => s.terminal), "the free terminal's dry run opened a session");
+    expect((await post('/api/terminal', { project: 'no-such-project', dryRun: true })).status === 400, 'the free terminal on an unknown project was not refused');
+    expect((await post('/api/session', { profile: 'chiefmate-terminal', window: true })).status === 400, 'the free terminal opened as an ordinary live session');
     // Live sessions: an unknown profile or session is refused, and nothing opens.
     expect((await post('/api/session', { profile: 'no-such-profile' })).status === 400, 'opening a session of an unknown profile was not refused');
     expect((await post('/api/work-now', { project: 'no-such-project' })).status === 400, '"Work now" on an unknown project was not refused');
@@ -640,6 +651,8 @@ try {
     expect(opens.status === 403 && JSON.parse(opens.text).error?.includes('computer'), `opening a window on the computer from another device was not refused: ${opens.status}`);
     expect((await ask(remote.port, '/api/project/open', command, { project: 'none', app: 'folder', dryRun: true })).status !== 403, 'a dry run of opening a folder was refused through the remote access');
     expect((await ask(remote.port, '/api/browser', command, { action: 'focus', pid: 0 })).status === 403, 'bringing a browser to the front from another device was not refused');
+    const terminalAfar = await ask(remote.port, '/api/terminal', command, {});
+    expect(terminalAfar.status === 403 && JSON.parse(terminalAfar.text).error?.includes('computer'), `the free terminal was opened from another device: ${terminalAfar.status}`);
     // A session asked in a window, or the development environment, is not refused there: it has a version from afar.
     expect((await ask(remote.port, '/api/session', command, { profile: 'no-such-profile', window: true })).status === 400, 'a session in a window was refused from another device instead of opening in the app');
     expect((await ask(remote.port, '/api/project/dev', command, { project: 'no-such-project', action: 'start' })).status === 400, 'the development environment was refused from another device instead of running in the background');
@@ -794,6 +807,20 @@ try {
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }
+    // The free terminal is the owner's only: refused to a step, the manager, a live session and the rescuer; the owner's
+    // own terminal gets its dry run through the running Chiefmate.
+    const noAgent = { CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '' };
+    for (const agent of [{ CHIEFMATE_RUN: 'smoke-feed' }, { CHIEFMATE_MANAGER: '1' }, { CHIEFMATE_SESSION: 'smoke-session' }, { CHIEFMATE_RESCUER: '1' }]) {
+      let refusal = '';
+      try {
+        cli(['terminal', '--dry-run'], { ...noAgent, ...agent });
+      } catch (error) {
+        refusal = String(error.stderr ?? error.message);
+      }
+      expect(/owner's only/.test(refusal), `the free terminal was not refused to ${Object.keys(agent)[0]}: ${refusal}`);
+    }
+    const ownTerminal = cli(['terminal', '--dry-run'], noAgent);
+    expect(/--permission-mode default/.test(ownTerminal) && /running installation/.test(ownTerminal), `the owner's dry run of the free terminal is wrong: ${ownTerminal.slice(0, 400)}`);
     let askRefused = false;
     try {
       cli(['ask-owner', 'From a step?'], { CHIEFMATE_RUN: 'x' });
@@ -4573,6 +4600,102 @@ try {
   }
 } catch (error) {
   failures.push(`live session checks: ${error.message}`);
+}
+
+// The owner's free terminal (src/terminal.mjs), in this process, with no window and no real Claude Code: a window gone is
+// recorded as ended once a reading taken over a minute after it opened lacks its process, never while its process runs
+// nor in Chiefmate's first minute; its conversation comes from the file Claude Code saved, its summary is written once,
+// kept in its record and in the project's work notes, and "session log" shows both; letting the crew go on ends its wait.
+{
+  const smokeFlag = process.env.CHIEFMATE_SMOKE;
+  process.env.CHIEFMATE_SMOKE = '1'; // the manager is never told here
+  const home = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-home-'));
+  const ids = ['smoke-terminal', 'smoke-terminal-alive', 'smoke-terminal-new'];
+  let sessionsDir = null;
+  try {
+    const sessions = await import(pathToFileURL(path.join(root, 'src', 'sessions.mjs')).href);
+    const terminal = await import(pathToFileURL(path.join(root, 'src', 'terminal.mjs')).href);
+    const { readWorkNotes } = await import(pathToFileURL(path.join(root, 'src', 'worknow.mjs')).href);
+    const { sessionAccount } = await import(pathToFileURL(path.join(root, 'src', 'accounts.mjs')).href);
+    const { loadConfig } = await import(pathToFileURL(path.join(root, 'src', 'config.mjs')).href);
+    // The records where the modules keep them (their data folder, fixed at their first import).
+    const { DATA } = await import(pathToFileURL(path.join(root, 'src', 'util.mjs')).href);
+    sessionsDir = path.join(DATA, 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    const projects = loadConfig().projects ?? {};
+    const project = Object.keys(projects)[0] ?? null;
+    const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+    const record = (id, fields = {}) => writeFileSync(path.join(sessionsDir, `${id}.json`), JSON.stringify({
+      id, profile: 'chiefmate-terminal', name: 'Free terminal', tool: 'claude', project, cwd: home, mode: 'window', status: 'open',
+      created: ago(10), started: ago(10), toolSession: `${id}-conversation`, terminal: { held: [], titles: {} }, ...fields,
+    }));
+    record('smoke-terminal');
+    record('smoke-terminal-alive');
+    record('smoke-terminal-new', { project: null, created: ago(0.5), started: ago(0.5) });
+    // What Claude Code saved of the first one: the opening, a request, an edit, a commit and the agent's last words.
+    const saved = path.join(home, '.claude', 'projects', 'C--smoke-clone');
+    mkdirSync(saved, { recursive: true });
+    writeFileSync(path.join(saved, 'smoke-terminal-conversation.jsonl'), [
+      { type: 'user', timestamp: ago(9), message: { role: 'user', content: '# Free terminal\nTHE-OPENING' } },
+      { type: 'user', timestamp: ago(8), message: { role: 'user', content: 'Fix the footer and commit it.' } },
+      { type: 'assistant', timestamp: ago(7), message: { content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: path.join(home, 'footer.html') } }, { type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'git commit -am "Fix the footer"' } }] } },
+      { type: 'user', timestamp: ago(7), message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: '[main abc1234] Fix the footer' }] } },
+      { type: 'assistant', timestamp: ago(6), message: { content: [{ type: 'text', text: 'The footer is fixed and committed.' }] } },
+    ].map(e => JSON.stringify(e)).join('\n'));
+    // On Claude Code's own configuration (~/.claude), a session's conversation is under the user folder given here.
+    const ownFolder = !sessionAccount(undefined, sessions.readSession('smoke-terminal'))?.configDir;
+    const asked = [];
+    const config = { owner: 'Owner', language: 'en', projects };
+    const close = id => terminal.closeTerminal(id, { home, config, ask: async prompt => (asked.push(prompt), 'Done: fixed the footer (abc1234).\nDecided: none\nOpen: the header.') });
+    // The runner of one window still at work; Windows Terminal's own process, started with the words of the closed one,
+    // outlives its window (it serves other windows) and keeps nothing open.
+    const reading = { at: Date.now(), list: [
+      { pid: 1, name: path.basename(process.execPath), cmd: 'node C:/chiefmate/src/cli.mjs session-run smoke-terminal-alive' },
+      { pid: 2, name: 'WindowsTerminal.exe', cmd: 'WindowsTerminal.exe -w new new-tab --title "Chiefmate: Free terminal" -d C:\\x node C:/chiefmate/src/cli.mjs session-run smoke-terminal' },
+    ] };
+    const check = uptime => terminal.checkTerminals({ read: async () => reading, close, uptime, platform: 'win32' });
+    expect((await check(30)).length === 0 && sessions.readSession('smoke-terminal').status === 'open', "a free terminal was taken for closed in Chiefmate's first minute");
+    const closed = await check(120);
+    const ended = sessions.readSession('smoke-terminal');
+    expect(closed.join() === 'smoke-terminal' && ended.status === 'ended' && !!ended.terminal.summarized, `the free terminal whose window closed was not recorded as ended: ${JSON.stringify({ closed, ended })}`);
+    expect(sessions.readSession('smoke-terminal-alive').status === 'open' && sessions.readSession('smoke-terminal-new').status === 'open', 'a free terminal still open (its process running, or opened under a minute ago) was taken for closed');
+    expect((await check(120)).length === 0 && asked.length <= 1, 'a free terminal was summarized twice');
+    if (ownFolder) {
+      expect(ended.terminal.summary?.done === 'fixed the footer (abc1234).' && ended.terminal.summary.open === 'the header.' && ended.terminal.summary.commits?.[0]?.sha === 'abc1234',
+        `the free terminal's summary was not kept in its record: ${JSON.stringify(ended.terminal)}`);
+      expect(asked.length === 1 && asked[0].includes('abc1234 "Fix the footer" (main)') && asked[0].includes('footer.html') && asked[0].includes('Owner: Fix the footer and commit it.') && !asked[0].includes('THE-OPENING'),
+        `the summary was not asked with the conversation, its commits and its files: ${asked[0]}`);
+      if (project) expect(readWorkNotes(project, 1)[0]?.kind === 'terminal' && readWorkNotes(project, 1)[0].done === 'fixed the footer (abc1234).', "the free terminal's summary was not kept for the project's next conversation");
+      // "session log": the conversation Claude Code saved, with its summary.
+      const log = execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'session', 'log', 'smoke-terminal'], {
+        env: { ...process.env, CHIEFMATE_DATA: DATA, USERPROFILE: home, HOME: home }, encoding: 'utf8', windowsHide: true,
+      });
+      expect(log.includes('Fix the footer and commit it.') && log.includes('The footer is fixed and committed.') && log.includes('Summary for the manager') && log.includes('the header.'),
+        `"session log" does not show the free terminal's conversation and its summary: ${log}`);
+    }
+    // While it is open, the crew's runs of its project wait; letting the crew go on ends that wait, the window still open.
+    if (project) {
+      expect(terminal.terminalHold(project), "the crew's runs did not wait for the free terminal of their project");
+      // Nor is that work counted as able to start: no window reset spent on it, no room planned for it.
+      const { queuedWork } = await import(pathToFileURL(path.join(root, 'src', 'windowreset.mjs')).href);
+      const { projectsWithWork } = await import(pathToFileURL(path.join(root, 'src', 'spending.mjs')).href);
+      const { projectAccount } = await import(pathToFileURL(path.join(root, 'src', 'accounts.mjs')).href);
+      const waiting = [{ id: 'smoke-terminal-run', project, status: 'queued' }];
+      const free = { mode: 'free', only: [], paused: [] };
+      const counted = () => [queuedWork(config, projectAccount(config, project), waiting, { steer: free, doing: null }).length, projectsWithWork(config, waiting, [], free, null)].join();
+      expect(counted() === '0,0', `work waiting for the free terminal was counted as able to start: ${counted()}`);
+      await terminal.releaseTerminal('smoke-terminal-alive');
+      expect(sessions.readSession('smoke-terminal-alive').terminal.released && !terminal.terminalHold(project), 'letting the crew go on did not end its wait for the free terminal');
+      expect(counted() === '1,1', `work the owner let go on was not counted as able to start: ${counted()}`);
+    }
+  } catch (error) {
+    failures.push(`the free terminal: ${error.message}`);
+  } finally {
+    if (sessionsDir) for (const id of ids) rmSync(path.join(sessionsDir, `${id}.json`), { force: true });
+    rmSync(home, { recursive: true, force: true });
+    if (smokeFlag === undefined) delete process.env.CHIEFMATE_SMOKE;
+    else process.env.CHIEFMATE_SMOKE = smokeFlag;
+  }
 }
 
 // The remote access's settings: off by default, and off when incomplete (no tailnet name, no login, the app's own port).

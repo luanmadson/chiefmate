@@ -10,6 +10,8 @@ export const ONLY_ON_PC = {
   'account-login': { route: '/api/accounts', body: { login: 'main' } },
   // A file of your user folder: from afar, only found ("dryRun"), its path shown to copy.
   'file-open': { route: '/api/files/open', body: { path: 'Documents\\notes.md' } },
+  // The owner's free terminal: a window on the computer, where the owner approves each of its actions.
+  'terminal-open': { route: '/api/terminal', body: {} },
 };
 
 /** Offered from afar in a version of their own: the request as sent, and what the server makes of it. */

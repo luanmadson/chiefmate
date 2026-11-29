@@ -300,7 +300,8 @@ export function agentSender(from = {}) {
     const s = readSession(id);
     if (!s) return { kind: 'session', id, name: null, agent: null, project: null, tool: null };
     const agent = s.memberName ?? memberName(s.member) ?? (s.tool === 'codex' ? 'Codex' : 'Claude Code');
-    return { kind: 'session', id, name: s.name ?? null, agent, project: s.project ?? null, tool: s.tool === 'codex' ? 'Codex' : 'Claude Code' };
+    // The owner's free terminal (src/terminal.mjs) is named as such: an agent the owner works with, not the owner.
+    return { kind: 'session', id, name: s.name ?? null, agent, project: s.project ?? null, tool: s.tool === 'codex' ? 'Codex' : 'Claude Code', ...(s.terminal ? { terminal: true } : {}) };
   }
   if (from.run) {
     const id = plainId(from.run);
