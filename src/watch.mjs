@@ -160,6 +160,19 @@ export function accountHold(account, { going = 0, waits = 0, at = Date.now() } =
 }
 
 /**
+ * Why the queue holds a run on purpose (tick in src/queue.mjs), or null: "hold" (held by the owner or the manager, or
+ * behind the owner's "Do now": its "hold" in the state), "focus" (its project paused, or out of the owner's focus: the
+ * state's "steer", src/steer.mjs) or "terminal" (the owner's free terminal open on its project and the crew not let go
+ * on, src/terminal.mjs). run: one of the state's queue; state: the /api/state.
+ */
+export function queueHold(run, state) {
+  if (run.hold || run.onHold) return 'hold';
+  if ((state.steer?.projects ?? []).find(p => p.id === run.project)?.hold) return 'focus';
+  if ((state.sessions?.open ?? []).some(s => s.terminal && s.project === run.project && !s.released)) return 'terminal';
+  return null;
+}
+
+/**
  * The checks, with no AI. health: whether Chiefmate answered; state: its /api/state (null when it didn't);
  * memory: { free, total }; orphans: from orphansIn; seen: when each problem was first seen (by id), from the last
  * checks; lastCheck: when the last check ran; down: its server gone (wentDown). Returns [{ id, level: "stuck" (the
@@ -189,8 +202,10 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
       waits: (state.queue ?? []).filter(r => r.status === 'waiting' && r.notBefore && Date.parse(r.notBefore) > at && accountOf(r.project) === a).length,
       at,
     })]));
-    // A run ready to start, with room for it on its account and in all, its project free and no update going on, that doesn't start.
-    const ready = (state.queue ?? []).filter(r => r.status === 'queued' && (!r.notBefore || Date.parse(r.notBefore) <= at) && !running.some(x => x.project === r.project) && !holds.get(accountOf(r.project)?.id));
+    // A run ready to start, held by nothing on purpose (queueHold), with room for it on its account and in all, its
+    // project free and no update going on, that doesn't start.
+    const ready = (state.queue ?? []).filter(r => r.status === 'queued' && (!r.notBefore || Date.parse(r.notBefore) <= at) && !running.some(x => x.project === r.project)
+      && !queueHold(r, state) && !holds.get(accountOf(r.project)?.id));
     // On standby (or stopping), nothing starts on purpose.
     const held = !!state.power && state.power.mode !== 'on';
     if (ready.length && !installing && !held && running.length < (state.parallel?.max ?? 3)) {

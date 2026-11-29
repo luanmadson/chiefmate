@@ -24,7 +24,7 @@ import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRea
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import {
-  accountHold, calledBy, crewLeft, engineeringBrief, findProblems, limitingRescue, listener, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
+  accountHold, calledBy, crewLeft, engineeringBrief, findProblems, limitingRescue, listener, processRuns, queueHold, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
 } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -4500,6 +4500,32 @@ test("the watchdog's queue against each Claude account: its runs at once, its pa
   assert.ok(found?.level === 'stuck' && found.text.includes('[q2]') && found.text.includes('account Max') && !found.text.includes('[q1]'), JSON.stringify(found));
   // With no accounts in the state (an older Chiefmate), the total alone, as before.
   assert.equal(stuck({ running: [], queue: [queued('q1', 'work-a')] })[0]?.level, 'stuck');
+});
+
+test("the watchdog's queue: a run the queue holds on purpose is never stuck (held, behind a Do now, its project paused or out of the focus, the free terminal open)", () => {
+  const at = Date.parse('2026-11-29T16:44:00Z');
+  const memory = { free: 8, total: 16 };
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString() };
+  const base = { running: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  const queued = (id, project, marks = {}) => ({ id, title: id, project, status: 'queued', hold: null, onHold: false, ...marks });
+  const steer = holds => ({ mode: 'focus', projects: Object.entries(holds).map(([id, hold]) => ({ id, control: hold ? 'active' : 'focus', hold })) });
+  const terminal = (project, released = false) => ({ open: [{ id: 's1', project, status: 'open', terminal: true, released }] });
+  // Each reason, in plain cases.
+  assert.equal(queueHold(queued('q1', 'p', { onHold: true, hold: { by: 'owner', reason: 'later' } }), base), 'hold');
+  assert.equal(queueHold(queued('q1', 'p', { hold: { by: 'owner', doNow: { run: 'r9', scope: 'all' } } }), base), 'hold');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, steer: steer({ p: 'paused' }) }), 'focus');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, steer: steer({ p: 'focus', other: null }) }), 'focus');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('p') }), 'terminal');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('p', true) }), null, 'a free terminal that let the crew go on held its runs');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('other'), steer: steer({ p: null }) }), null);
+
+  // In the checks: only what is held on purpose is left out; a run held by nothing next to them is still stuck.
+  const stuck = state => findProblems({ health: true, state: { ...base, ...state }, memory, seen, at }).filter(p => p.id === 'queue_stuck');
+  const held = [queued('q1', 'a', { onHold: true, hold: { by: 'manager', reason: 'waits for #12' } }), queued('q2', 'b', { hold: { by: 'owner', doNow: { run: 'r9', scope: 'all' } } }), queued('q3', 'c'), queued('q4', 'd')];
+  const state = { queue: held, steer: steer({ a: null, b: null, c: 'paused', d: null }), sessions: terminal('d') };
+  assert.deepEqual(stuck(state), []);
+  const [found] = stuck({ ...state, queue: [...held, queued('q5', 'e')] });
+  assert.ok(found?.level === 'stuck' && found.text.includes('[q5]') && !/\[q[1-4]\]/.test(found.text), JSON.stringify(found));
 });
 
 test("Call engineering: one picture, from the SOS and from the notice alike: the checks, the state, the manager, the end of the log and the rescuer's last report", () => {
