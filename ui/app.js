@@ -1764,6 +1764,8 @@ function attnNotice(i, brief = false) {
     : decide ? `<a class="button small" href="#decisions">${esc(t('Decide'))}</a>`
     // the session renewing with usage to spare (src/spending.mjs): spend all until then, or not now
     : i.kind === 'spare' ? `<button type="button" class="button small" data-session-boost="on"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Spend all until {time}', { time: clockTime(i.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Not now'))}</button>`
+    // the manager's answers failing (src/manager.mjs): "Work now" on Chiefmate's own project, with the error in its context
+    : i.kind === 'manager-failing' && i.project ? `<button type="button" class="button small" data-call-engineering="${esc(i.project)}">${esc(t('Call engineering'))}</button>${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}`
     // an account's work waiting for its 5-hour window while a window reset would give it back (src/windowreset.mjs): use one now
     : i.kind === 'window-reset' && i.account ? `<button type="button" class="button small" data-window-reset-use="${esc(i.account)}">${esc(t('Use one window reset now'))}</button>`
     // an account no one signed in to yet (src/claude.mjs): its sign-in window
@@ -2390,7 +2392,9 @@ function drawChatQueue() {
     : t('They go on {time}, when the usage renews, after the answer that was cut off.', { time: `${new Date(cutUntil).toLocaleDateString(locale(), { weekday: 'short' }).replace(/\.$/, '')} ${clockTime(cutUntil)}` }));
   // Yours reach the answer going on at its next safe point; the news and the agents' messages wait for its end.
   const yours = list.filter(m => !m.from).length;
-  const when = !g.responding ? t('Being delivered…')
+  // After an answer that broke before Claude Code got anything, the queue goes again at a set time, or with your message.
+  const retrying = !g.responding && g.retry && t('The manager failed before it could answer: they go again at {time}, or at once with your next message.', { time: clockTime(g.retry) });
+  const when = retrying ? retrying : !g.responding ? t('Being delivered…')
     : g.midAnswer && yours ? (yours === list.length ? t('They reach the manager at its next safe point, in this answer.') : t('Yours reach the manager at its next safe point; the rest go when it finishes this answer.'))
       : interruptSendsNow() ? t('They go together, in order, when the manager finishes this answer, or at once if you click Interrupt.')
         : t('They go together, in order, when the manager finishes this answer.');
@@ -5386,16 +5390,17 @@ function placeBuilder(inProject) {
 /**
  * "Work now": opens (or brings back) the project's session with its agent in charge at once, in your clone. When the
  * crew is working on the project, "work_now_mode" decides: its task pauses (the default) or you work in a separate
- * copy; only with "ask" do you choose first.
+ * copy; only with "ask" do you choose first. extra: more for the session's context ({ incident: 'manager' }, from
+ * "Call engineering": the manager's error).
  */
-async function workNow(id, tool, button) {
+async function workNow(id, tool, button, extra = {}) {
   button.disabled = true;
   try {
-    let r = await api('/api/work-now', { project: id, tool });
+    let r = await api('/api/work-now', { project: id, tool, ...extra });
     if (r.conflict) {
       const choice = await workChoice(r.conflict);
       if (!choice) return;
-      r = await api('/api/work-now', { project: id, tool, choice });
+      r = await api('/api/work-now', { project: id, tool, choice, ...extra });
     }
     const held = r.work?.held?.length ? ` ${t("The crew's task is paused and resumes when you end.")}` : '';
     toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${t('Session open: the agent reads the project and answers in a moment.')}${held}`);
@@ -6952,7 +6957,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -6969,6 +6974,9 @@ document.addEventListener('click', async event => {
       return;
     } else if (target.dataset.workNow) {
       await workNow(pageProject(), target.dataset.workNow, target);
+      return;
+    } else if (target.dataset.callEngineering) {
+      await workNow(target.dataset.callEngineering, 'claude', target, { incident: 'manager' });
       return;
     } else if (target.dataset.workRelease) {
       target.disabled = true;

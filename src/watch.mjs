@@ -127,11 +127,12 @@ export function orphansIn(list, at = Date.now(), minAge = ORPHAN_MS) {
  * The checks, with no AI. health: whether Chiefmate answered; state: its /api/state (null when it didn't);
  * memory: { free, total }; orphans: from orphansIn; seen: when each problem was first seen (by id), from the last
  * checks; lastCheck: when the last check ran. Returns [{ id, level: "stuck" (the rescuer may act) or "warn" (the owner
- * and the manager hear of it), text (in English, for the rescuer and the manager), say (for the owner) }].
+ * and the manager hear of it), text (in English, for the rescuer and the manager), say (for the owner), call (the
+ * subject, for a problem that also calls the owner on the emergency channel) }].
  */
 export function findProblems({ health, state, memory, orphans = [], seen = {}, lastCheck = null, at = Date.now(), off = false }) {
   const problems = [];
-  const add = (id, level, text, say) => problems.push({ id, level, text, say });
+  const add = (id, level, text, say, call = null) => problems.push({ id, level, text, say, ...(call ? { call } : {}) });
   const lasting = id => age(seen[id], at) >= PERSIST_MS;
   // Stopped by the owner (the power modes, src/power.mjs): off on purpose, and left off. A restart from Chiefmate is not,
   // once the computer is back: Chiefmate is meant to start again.
@@ -174,6 +175,13 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
         add(`session_error:${s.id}:${s.lastTurn.at}`, 'warn', `The last turn of the live session "${s.name}" [${s.id}] ended with an error.`, t('The live session "{name}" ended its last turn with an error.', { name: s.name }));
       }
     }
+    // The manager's answers keep failing (src/manager.mjs): a hang, though Chiefmate answers. It calls the owner on the
+    // emergency channel too, when one is set up (src/escalation.mjs).
+    const failing = state.manager?.failing;
+    if (failing) {
+      const where = failing.where ? ` (${failing.where})` : '';
+      add(`manager_failing:${failing.since}`, 'stuck', `The manager's answers keep failing since ${failing.since}: ${failing.count >= 2 ? `${failing.count} in a row` : 'the same error again'}, the last at ${failing.at}: ${failing.error}${where}${failing.before ? ", in Chiefmate's own code before Claude Code got anything" : ''}. A fix in the code is for the owner ("Call engineering" on the app's notice).`, t('The manager is failing: {what}', { what: failing.text ?? failing.error }), t('Chiefmate: the manager is failing'));
+    }
     const ram = state.computer?.chiefmate?.ram ?? 0;
     if (ram >= CHIEFMATE_RAM) add('chiefmate_ram', 'warn', `Chiefmate itself uses ${Math.round(ram / 1024 ** 2)} MB of memory.`, t('Chiefmate itself uses {mb} MB of memory.', { mb: Math.round(ram / 1024 ** 2) }));
   }
@@ -201,6 +209,23 @@ export async function look(config = loadConfig(), watch = readWatch(), { quick =
   const off = !health && offOnPurpose(readState().power);
   const problems = findProblems({ health, state, memory, orphans, seen: watch.seen ?? {}, lastCheck: watch.last?.at ?? null, off });
   return { health, state, orphans, problems };
+}
+
+/**
+ * Calls the owner outside the app about problems that need it (their "call"): the emergency channel (src/escalation.mjs:
+ * Telegram, else the e-mail), when one is set up. send: a stand-in for the tests. Never throws; returns what it sent.
+ */
+export async function callOwner(problems, { send = null } = {}) {
+  try {
+    const warn = send ?? (await import('./escalation.mjs')).warnOwner;
+    const sent = await warn({ subject: problems[0].call, text: problems.map(p => p.say).join('\n') });
+    if (sent?.channels?.length) log(`called the owner (${sent.channels.join(', ')}): ${problems.map(p => p.id).join(',')}`);
+    else if (sent?.errors?.length) log(`could not call the owner: ${clip(sent.errors.map(e => `${e.channel}: ${e.error}`).join('; '), 300)}`);
+    return sent;
+  } catch (error) {
+    log(`could not call the owner: ${clip(error.message, 200)}`);
+    return null;
+  }
 }
 
 /** Tells the manager, through the running Chiefmate; when it doesn't answer, the news waits for its next start. */
@@ -235,6 +260,9 @@ export async function watchOnce({ dryRun = false, config = loadConfig() } = {}) 
   const rescueNow = stuck.length > 0 && settings.rescuer && !busy && (!lastRescue || age(lastRescue.at, at) >= settings.everyMinutes * MINUTE);
   const checked = new Date(at).toISOString();
   saveWatch({ ...watch, seen, notified, last: { at: checked, problems: result.problems.map(p => p.id) } });
+  // What is new calls the owner on the emergency channel first, when it should (a rescue takes minutes).
+  const fresh = reportable.filter(p => !notified[p.id] || age(notified[p.id], at) >= RENOTIFY_MS);
+  if (fresh.some(p => p.call)) await callOwner(fresh.filter(p => p.call));
 
   if (rescueNow) {
     saveWatch({ ...readWatch(), rescuing: { pid: process.pid, since: now() } });
@@ -254,7 +282,7 @@ export async function watchOnce({ dryRun = false, config = loadConfig() } = {}) 
   }
 
   // No rescue now (it is off, ran within the hour or is going on): the owner and the manager hear of what is new.
-  const told = reportable.filter(p => !notified[p.id] || age(notified[p.id], at) >= RENOTIFY_MS);
+  const told = fresh;
   if (told.length) {
     const after = readWatch();
     after.notified = { ...after.notified, ...Object.fromEntries(told.map(p => [p.id, checked])) };

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
 import { accountLabel, listAccounts, managerAccount, manyAccounts, projectAccount } from './accounts.mjs';
@@ -13,6 +14,7 @@ import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
 import { autopilotLine, weekLine } from './autopilot.mjs';
 import { awayInfo, awayLine } from './news.mjs';
+import { notify } from './notify.mjs';
 import { backupLine, computerLine, planLine } from './plan.mjs';
 import { openQuestions, pushesFile, pushesLine, pushRequestsFrom, questionsLine, reposLine } from './decisions.mjs';
 import { gapsLine } from './gaps.mjs';
@@ -27,7 +29,7 @@ import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
 import { talkSituation } from './talk.mjs';
-import { addMessage, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, stepsOf } from './store.mjs';
+import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, stepsOf } from './store.mjs';
 import { isLocked, ownerKeyFile, secretsFolder } from './lockdown.mjs';
 import { denyRules } from './access.mjs';
 import { updateInfo, updating } from './update.mjs';
@@ -35,7 +37,7 @@ import { stopping } from './power.mjs';
 import { sessionLine } from './spending.mjs';
 import { projectCosts } from './costs.mjs';
 import { steerManagerLine } from './steer.mjs';
-import { DATA, ensureDir, languageName, now, ROOT, VERSION } from './util.mjs';
+import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, VERSION, writeJson } from './util.mjs';
 import { windowResetLines } from './windowreset.mjs';
 import { noTrace } from './workspace.mjs';
 
@@ -279,6 +281,7 @@ export function situation(libraries = []) {
 // ---------- Messages: sent at any time, queued while the manager is busy ----------
 
 const MAX_PENDING = 50;
+const MAX_NEWS = 30; // the events of the news waiting in the queue, the latest kept
 
 // An id as Chiefmate makes them (letters, digits, "_", "." and "-"): it can't point outside data/ nor put words in the
 // sender's label.
@@ -343,7 +346,7 @@ export function sendToManager(text, { sender = null } = {}) {
   const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(sender ? { from: 'agent', sender } : {}) };
   list.push(item);
   savePending(list);
-  deliverPending();
+  deliverPending(sender ? {} : { owner: true });
   const midAnswer = !sender && reachesNow() && pauseAnswer();
   return { ...item, position: queued ? list.length : 0, ...(midAnswer ? { midAnswer: true } : {}) };
 }
@@ -379,7 +382,7 @@ export function deliverNews(events) {
   if (!events?.length) return null;
   const list = readPending();
   let item = list.find(m => m.from === 'chiefmate');
-  if (item) item.events = [...item.events, ...events].slice(-30);
+  if (item) item.events = [...item.events, ...events].slice(-MAX_NEWS);
   else {
     item = { id: randomUUID().slice(0, 8), from: 'chiefmate', events: [...events], at: now(), queued: chat.responding || list.length > 0 || held() || isLocked() || !!limitWait() };
     list.push(item);
@@ -415,18 +418,23 @@ export function removePending(id) {
 
 /**
  * Whether the manager is answering, or has messages waiting (the self-update waits for both). Not while they wait for
- * the plan's usage to renew: they are kept on disk and go after a restart too.
+ * the plan's usage to renew, nor for another try after an answer that broke (retryWait): they are kept on disk and go
+ * after a restart too, and an update may be what fixes it.
  */
-export const managerBusy = () => chat.responding || (readPending().length > 0 && !limitWait());
+export const managerBusy = () => chat.responding || (readPending().length > 0 && !limitWait() && !retryWait());
 
 /**
  * When the manager is free, hands it the whole queue as one message. Returns whether an answer started. While an update
  * of Chiefmate is being installed, the queue waits: it goes after the update (or the restart). In an emergency
  * lockdown, it waits for the owner's release. After an answer cut off by the plan's usage limit, everything waits for
- * the renewal, then goes with what that answer was about (see limitCut).
+ * the renewal, then goes with what that answer was about (see limitCut). After an answer that broke before Claude got
+ * anything, the queue waits for its next try (holdRetry); owner: the owner's own message just came, so it goes now.
+ * gather: what puts the situation together (a stand-in in the tests).
  */
-export function deliverPending() {
+export function deliverPending({ owner = false, gather } = {}) {
   if (chat.responding || held() || isLocked()) return false;
+  if (owner) endRetry();
+  else if (retryWait()) return false;
   const state = readState();
   const cut = state.manager?.cut ?? null;
   if (cut && !cutDue(cut)) {
@@ -440,8 +448,196 @@ export function deliverPending() {
   }
   if (!items.length) return false;
   savePending([]);
-  answer(items, cut).catch(error => addMessage('manager', t("I couldn't answer: {error}", { error: error.message }), { error: error.message }));
+  answer(items, cut, { gather }).catch(error => {
+    // answer() handles its own failures: this is the last resort, and it never throws
+    try {
+      console.error('Manager:', error.stack ?? error.message);
+      noteFailure(error);
+      addMessage('manager', t("I couldn't answer: {error}", { error: error.message }), { error: error.message });
+    } catch (e) {
+      console.error('Manager:', e.message);
+    }
+  });
   return true;
+}
+
+// ---------- Answers that fail ----------
+
+// A failed answer: Chiefmate's own code broke (its error, with the file and line from the stack), or Claude Code's call
+// failed. Kept in data/manager/failures.json: the failures in a row ("streak"), the latest within REPEAT_MS ("list"),
+// the alert while it lasts ("alert", then "last") and when each error was told ("told"). The second failure in a row,
+// or the same error again within REPEAT_MS, opens the alert: the owner's urgent notification at once (the same error
+// told again only after TELL_AGAIN_MS), the urgent notice with "Call engineering" in the app (src/attention.mjs) and a
+// hang for the watchdog (src/watch.mjs). An answer that goes through closes it.
+const FAILURES_FILE = path.join(MANAGER_DIR, 'failures.json');
+const REPEAT_MS = 24 * 3600_000;
+const TELL_AGAIN_MS = 6 * 3600_000;
+const KEEP_FAILURES = 20;
+// After an answer that broke before Claude got anything, what it was given waits in the queue this long, doubled with
+// each failure in a row up to RETRY_MAX_MS, or until the owner writes again: never one broken answer after another.
+const RETRY_MS = 2 * 60_000;
+const RETRY_MAX_MS = 30 * 60_000;
+const retry = { at: 0, timer: null };
+const ROOT_URL = `${pathToFileURL(ROOT).href}/`;
+
+/** When the queue goes again after an answer that broke before Claude got anything (ISO), or null. */
+export const retryWait = () => (retry.at > Date.now() ? new Date(retry.at).toISOString() : null);
+
+function holdRetry(streak = 1) {
+  const wait = Math.min(RETRY_MAX_MS, RETRY_MS * 2 ** Math.max(0, streak - 1));
+  clearTimeout(retry.timer);
+  retry.at = Date.now() + wait;
+  retry.timer = setTimeout(() => {
+    endRetry();
+    deliverPending();
+  }, wait);
+  retry.timer.unref?.();
+}
+
+function endRetry() {
+  clearTimeout(retry.timer);
+  Object.assign(retry, { at: 0, timer: null });
+}
+
+/** Where Chiefmate's own code broke, from an error's stack: its first frame in this folder ("src/manager.mjs:269"), else null. */
+export function failurePlace(stack, root = ROOT) {
+  for (const line of String(stack ?? '').split('\n').slice(1)) {
+    const m = line.match(/[\s(]((?:file:\/\/|\/|[A-Za-z]:[\\/])[^()]*?):(\d+):\d+\)?\s*$/);
+    if (!m) continue;
+    let file = m[1];
+    try {
+      if (file.startsWith('file:')) file = fileURLToPath(file);
+    } catch {
+      continue;
+    }
+    const inside = path.relative(root, file);
+    if (inside && !inside.startsWith('..') && !path.isAbsolute(inside)) return `${inside.split(path.sep).join('/')}:${m[2]}`;
+  }
+  return null;
+}
+
+const oneLine = s => clip(String(s ?? '').replace(/\s+/g, ' ').trim(), 300);
+// The same error: its words (numbers aside) and its place.
+const errorKey = f => `${f.where ?? ''}|${f.error.replace(/\d+/g, '#')}`;
+
+/** What is kept of a failure: { at, error (one line), where (the file and line of Chiefmate's own error), stack, before }. */
+function failureEntry(error, before, at) {
+  const thrown = error instanceof Error;
+  const name = thrown && error.name && error.name !== 'Error' ? `${error.name}: ` : '';
+  const entry = { at: new Date(at).toISOString(), error: oneLine(`${name}${thrown ? error.message : error ?? ''}`) || 'no answer', where: thrown ? failurePlace(error.stack) : null, before: !!before };
+  // The stack's first lines, with this folder's paths made relative.
+  if (thrown && error.stack) entry.stack = String(error.stack).split('\n').slice(0, 12).map(l => l.replaceAll(ROOT_URL, '').replaceAll(`${ROOT}${path.sep}`, '')).join('\n');
+  return entry;
+}
+
+/** The alert in one line, for the owner: how the answers fail, and the error with its file and line. */
+export function failureText(alert) {
+  const error = alert.where ? `${alert.error} (${alert.where})` : alert.error;
+  return alert.count >= 2 ? t('{count} answers in a row failed: {error}', { count: alert.count, error }) : t('The same error came back: {error}', { error });
+}
+
+// The owner's urgent notification: it stays on screen, shows in away mode too and opens the conversation.
+const tellOwner = alert => notify(t('Chiefmate: the manager is failing'), `${failureText(alert)} ${t('Open the app to call engineering.')}`, 'chiefmate:manager', { urgent: true });
+
+/**
+ * Notes a failed answer (error: what was thrown, or Claude Code's error; before: Chiefmate's code broke before Claude
+ * got anything) and opens the alert at the second failure in a row or at the same error again, telling the owner once.
+ * Never throws. Returns the record, or null. file, tell and at: stand-ins for the tests.
+ */
+export function noteFailure(error, { before = false, file = FAILURES_FILE, tell = tellOwner, at = Date.now() } = {}) {
+  try {
+    const record = readJson(file, {}) ?? {};
+    const entry = failureEntry(error, before, at);
+    const recent = (record.list ?? []).filter(f => at - Date.parse(f.at) < REPEAT_MS);
+    const again = recent.some(f => errorKey(f) === errorKey(entry));
+    const streak = (record.streak ?? 0) + 1;
+    const next = { ...record, streak, list: [...recent, entry].slice(-KEEP_FAILURES) };
+    if (streak >= 2 || again) {
+      next.alert = { since: record.alert?.since ?? entry.at, ...entry, count: streak, again };
+      const told = record.told?.[errorKey(entry)];
+      if (!record.alert && !(told && at - Date.parse(told) < TELL_AGAIN_MS)) {
+        next.told = { ...Object.fromEntries(Object.entries(record.told ?? {}).filter(([, when]) => at - Date.parse(when) < REPEAT_MS)), [errorKey(entry)]: entry.at };
+        try {
+          tell(next.alert);
+        } catch (e) {
+          console.error('Manager failures:', e.message);
+        }
+      }
+    }
+    writeJson(file, next);
+    return next;
+  } catch (e) {
+    console.error('Manager failures:', e.message);
+    return null;
+  }
+}
+
+/** An answer went through: the failures in a row end, and the alert with them (kept as "last"). */
+export function noteAnswered({ file = FAILURES_FILE, at = Date.now() } = {}) {
+  try {
+    const record = readJson(file, null);
+    if (!record?.streak && !record?.alert) return;
+    const { alert, ...rest } = record;
+    writeJson(file, { ...rest, streak: 0, ...(alert ? { last: { ...alert, ended: new Date(at).toISOString() } } : {}) });
+  } catch (e) {
+    console.error('Manager failures:', e.message);
+  }
+}
+
+/** The alert while the manager keeps failing, for the app and the watchdog: { since, at, count, error, where, before, text }, else null. */
+export function managerFailing({ file = FAILURES_FILE } = {}) {
+  const alert = readJson(file, {})?.alert;
+  if (!alert) return null;
+  const { stack, ...rest } = alert;
+  return { ...rest, text: failureText(alert) };
+}
+
+/**
+ * What "Call engineering" gives the agent of Chiefmate's own project in "Work now" (src/worknow.mjs): the error, its
+ * file and line, the stack, the latest failures and the end of the server's log. null with nothing to tell.
+ */
+export function managerIncident(owner = 'the owner', { file = FAILURES_FILE, log = path.join(DATA, 'server.log') } = {}) {
+  const record = readJson(file, {}) ?? {};
+  const alert = record.alert ?? record.last;
+  if (!alert) return null;
+  const parts = [
+    `The manager's conversation is failing: ${alert.count >= 2 ? `${alert.count} answers in a row failed` : 'the same error came back'}${alert.ended ? ` (it answered again at ${formatDateTime(alert.ended)})` : ''}. ${owner} clicked "Call engineering" on the app's notice.`,
+    [`The error: ${alert.error}`, alert.where ? `Where: ${alert.where}, in Chiefmate's own code (this clone).` : '', alert.before ? "It broke before Claude Code got anything: what the answer was given went back to the manager's queue." : ''].filter(Boolean).join('\n'),
+  ];
+  if (alert.stack) parts.push(`The stack:\n${alert.stack}`);
+  const list = (record.list ?? []).slice(-10);
+  if (list.length) parts.push(`The latest failures (data/manager/failures.json):\n${list.map(f => `- ${formatDateTime(f.at)}: ${f.error}${f.where ? ` (${f.where})` : ''}${f.before ? ', before Claude Code' : ''}`).join('\n')}`);
+  const tail = readText(log).split('\n').slice(-40).join('\n').slice(-4000);
+  if (tail) parts.push(`The end of the server's log (data/server.log):\n${tail}`);
+  parts.push(`Start with this: find the cause in the code, tell ${owner} in plain words what broke and how you would fix it, and fix it once they agree, under the project's rules (its checks before anything goes in).`);
+  return parts.join('\n\n');
+}
+
+/**
+ * Puts what an answer was given back in the queue, ahead of what came since, when it broke before Claude got any of it:
+ * the owner's and the agents' messages leave the conversation (they show in the queue again), the news join the news
+ * waiting, and an answer cut off by the usage limit waits again as it was. Returns how many items went back.
+ */
+function giveBack(items, cut) {
+  const back = items.filter(m => !m.cut).map(m => ({ ...m, returned: m.returned ?? now() }));
+  const shown = back.filter(m => !isNews(m));
+  if (shown.length) dropMessages(e => ['you', 'agent'].includes(e.who) && shown.some(m => m.at === e.at && m.text === e.text));
+  if (cut) {
+    const state = readState();
+    state.manager = { ...state.manager, cut };
+    saveState(state);
+  }
+  if (back.length) {
+    const list = [...back, ...readPending().filter(m => !back.some(b => b.id === m.id))];
+    // One notice of news, as deliverNews keeps it.
+    const news = list.filter(isNews);
+    if (news.length > 1) {
+      news[0].events = news.flatMap(m => m.events ?? []).slice(-MAX_NEWS);
+      news[0].text = news[0].events.map(e => `${e.kind}: ${e.text}`).join('\n');
+    }
+    savePending(list.filter(m => !isNews(m) || m === news[0]));
+  }
+  return back.length + (cut?.items?.length ?? 0);
 }
 
 // ---------- The plan's usage running out in the middle of an answer ----------
@@ -618,6 +814,11 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
   if (interrupted) {
     parts.push(`${owner} interrupted your previous answer at ${formatDateTime(interrupted)}. What you were doing then may be half done: check it before you carry on.`);
   }
+  // Given back to the queue by an answer that broke before it began (giveBack).
+  const returned = items.filter(m => m.returned).map(m => m.returned).sort()[0];
+  if (returned) {
+    parts.push(`[System message from Chiefmate, not from ${owner}] Some of what follows waited in the queue since ${formatDateTime(returned)}: Chiefmate's own code broke before your answer to it could begin (Chiefmate's error, not yours). It reaches you now: check what changed since before you act on it.`);
+  }
   if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${mine[0].text}`);
   else if (mine.length) {
     // Those sent while the situation was gathered join the message that started the answer (see answer).
@@ -661,14 +862,15 @@ const delivered = m => ({ at: m.at, queued: true, delivered: now(), ...(m.edited
  * next safe point (once the actions under way finish, as a step does for the owner's direct talk, src/talk.mjs) and
  * carries on with their messages as its next turn, so they reach it in the middle of the answer and it decides whether
  * to finish what it was doing or change course. resuming: the answer cut off by the usage limit this one finishes;
- * its messages are in the conversation already.
+ * its messages are in the conversation already. gather: what puts the situation together (a stand-in in the tests).
  */
-async function answer(items, resuming = null) {
+async function answer(items, resuming = null, { gather = situation } = {}) {
   // Set before anything else, so a message sent meanwhile goes to the queue.
   Object.assign(chat, { responding: true, interrupting: false, partial: '', partialAt: null, actions: [], cancel: null, pause: null, pausing: false, since: now() });
   let state = null;
   // What the answer is about: the items it was given and the owner's messages it gets on the way.
   const answered = [...items];
+  let asked = false; // whether Claude Code got its first turn
   try {
     for (const m of items.filter(x => !isNews(x) && !x.cut)) addMessage(isAgent(m) ? 'agent' : 'you', m.text, { ...(isAgent(m) ? { sender: m.sender } : {}), at: m.at, ...(m.queued ? { queued: true, delivered: now() } : {}), ...(m.edited ? { edited: m.edited } : {}) });
     const config = loadConfig();
@@ -684,7 +886,7 @@ async function answer(items, resuming = null) {
     if (state.manager.session && state.manager.account && state.manager.account !== account.id) delete state.manager.session;
     const libraries = await chatLibraries(config);
     await processes(60_000).catch(() => {}); // the projects running on this computer, for the situation
-    const snapshot = situation(libraries);
+    const snapshot = gather(libraries);
     // The first turn: the situation and the message. The owner's messages sent while the situation was gathered join it
     // (unless it was interrupted meanwhile: then they wait in the queue for the next message).
     const opening = () => {
@@ -707,6 +909,7 @@ async function answer(items, resuming = null) {
     const attempt = (session, turn, spentMs = 0) => {
       // Interrupted while the situation was being gathered, or between two turns: nothing to stop.
       if (chat.interrupting) return Promise.resolve({ ok: false, canceled: true, text: '', error: t('interrupted by you') });
+      asked = true;
       sessionId = session.id;
       acted = 0;
       chat.pausing = false;
@@ -803,6 +1006,9 @@ async function answer(items, resuming = null) {
     } else {
       addMessage('manager', r.text || t("I couldn't answer: {error}", { error: r.error }), { model, ...news, ...(r.ok ? {} : { error: r.error }) });
       delete state.manager.interrupted; // this message told it
+      // Claude Code's failure counts toward the alert; one stopped on purpose doesn't.
+      if (r.ok) noteAnswered();
+      else if (!r.canceled) noteFailure(r.error || r.text);
     }
     let compacted = 0;
     if (r.session) {
@@ -825,6 +1031,21 @@ async function answer(items, resuming = null) {
     if (compacted) {
       addMessage('system', t('Claude Code compacted this conversation on its own to make room ({count} time(s) so far).', { count: state.manager.context?.compactions ?? compacted }));
     }
+  } catch (error) {
+    // Chiefmate's own code broke. Before Claude Code got anything (gathering the situation, say), what the answer was
+    // given goes back to the queue instead of being lost, and goes again after a pause or with the owner's next message.
+    console.error('Manager:', error.stack ?? error.message);
+    let back = 0;
+    try {
+      if (!asked) back = giveBack(answered, resuming);
+    } catch (e) {
+      console.error('Manager:', e.message);
+    }
+    const record = noteFailure(error, { before: !asked });
+    const last = record?.list?.at(-1);
+    const said = last ? `${last.error}${last.where ? ` (${last.where})` : ''}` : error.message;
+    addMessage('manager', back ? t("I couldn't answer: {error}. What I was given went back to the queue: it goes with the next answer.", { error: said }) : t("I couldn't answer: {error}", { error: said }), { error: said });
+    if (back) holdRetry(record?.streak ?? 1);
   } finally {
     // A push the guard refused that the owner could allow: a card in Decisions.
     try {

@@ -2872,5 +2872,14 @@
   "Chiefmate will use one of this account's window resets by itself when its projects' work waits for the 5-hour window (or the window passes {window}), the week is below {week} and more than {minutes} min are left before the window renews. It never uses the full reset, nor anything that costs money.": "O Chiefmate vai usar sozinho uma redefinição da janela desta conta quando o trabalho dos projetos dela estiver esperando a janela de 5 horas (ou a janela passar de {window}), a semana estiver abaixo de {week} e faltarem mais de {minutes} min para a janela renovar. Ele nunca usa a redefinição completa, nem nada que custe dinheiro.",
   "Chiefmate opens this account's usage page on claude.ai, clicks only the window reset and confirms only a confirmation that says it resets the 5-hour limit.": "O Chiefmate abre a página de uso desta conta no claude.ai, clica só na redefinição da janela e confirma só uma confirmação que diga que ela redefine o limite de 5 horas.",
   "A window reset used can't be given back.": "Uma redefinição da janela usada não pode ser devolvida.",
-  "Not using one now: {why}.": "Sem usar uma agora: {why}."
+  "Not using one now: {why}.": "Sem usar uma agora: {why}.",
+  "The manager is failing": "O gerente está falhando",
+  "{count} answers in a row failed: {error}": "{count} respostas seguidas falharam: {error}",
+  "The same error came back: {error}": "O mesmo erro voltou: {error}",
+  "Chiefmate: the manager is failing": "Chiefmate: o gerente está falhando",
+  "Open the app to call engineering.": "Abra o app para chamar a engenharia.",
+  "I couldn't answer: {error}. What I was given went back to the queue: it goes with the next answer.": "Não consegui responder: {error}. O que eu recebi voltou para a fila e vai junto com a próxima resposta.",
+  "The manager is failing: {what}": "O gerente está falhando: {what}",
+  "Call engineering": "Chamar a engenharia",
+  "The manager failed before it could answer: they go again at {time}, or at once with your next message.": "O gerente falhou antes de responder: elas vão de novo às {time}, ou na hora com a sua próxima mensagem."
 }

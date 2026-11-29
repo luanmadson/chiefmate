@@ -116,7 +116,8 @@ export function docsIndex(dir) {
  * hold, the personal documentation (its index first), the notes, the memory, the project's open matters (openMatters
  * in src/charge.mjs: the board, the deliveries waiting, the week's runs, the live sessions) and the subjects left open
  * (the requests to the manager, the crew's questions, the summaries of the earlier sessions).
- * where: { dir, copy (a separate copy), crew (runs going on: { title, paused }) }. sessions: the live sessions.
+ * where: { dir, copy (a separate copy), crew (runs going on: { title, paused }), about (why the owner called the agent
+ * now, as "Call engineering" does: read first) }. sessions: the live sessions.
  */
 export function workContext(config, projectId, profile, where, { cloneOf = () => null, sessions = [] } = {}) {
   const project = config.projects[projectId];
@@ -125,6 +126,7 @@ export function workContext(config, projectId, profile, where, { cloneOf = () =>
   const parts = [];
   parts.push(`## You: ${profile.memberName}${profile.memberRole ? ` (${profile.memberRole})` : ''}, working now with ${owner}
 ${owner} opened this session with "Work now" on the project's page: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'the agent in charge'} of ${name} in Chiefmate's crew; here you work directly with ${owner}, not as a step of a run: no queue, no review, no manager's authorization. You read, edit, run commands and use the project's tools. Talk in ${languageName(config.language || 'en')}, short and plain.`);
+  if (where.about) parts.push(`## Why ${owner} called you now\n${where.about}`);
   const crew = where.crew ?? [];
   parts.push(`## Where you work
 ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
@@ -162,7 +164,9 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   if (open.length || earlier.length) {
     parts.push(`## Subjects left open\n${[...open, ...earlier.map(n => `- From the "Work now" session of ${formatDateTime(n.at)}: ${clip(n.done, 400)}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)].join('\n')}`);
   }
-  parts.push(`## Now
+  parts.push(where.about
+    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and answer ${owner} in at most five short lines.`
+    : `## Now
 Read the documentation's index (when there is one) and what you need of the above, then answer ${owner} in at most five short lines: where the project stands and what is open. Then wait for what ${owner} wants to do.`);
   return parts.join('\n\n');
 }
@@ -298,9 +302,10 @@ export const workMode = (config = loadConfig()) => (['copy', 'ask'].includes(con
  * of the crew is going on in the project, "choice" or else "work_now_mode" decides: "pause" (the run pauses at a safe
  * point and resumes when the session ends) or "copy" (a separate copy); with "ask" and no choice, nothing opens:
  * { conflict: [runs] } asks the owner to choose. Never opened by an agent: only the app's button calls it. Returns
- * the session (with "existing" when it was open).
+ * the session (with "existing" when it was open). about: why the owner calls the agent now ("Call engineering", with
+ * the manager's error): the first thing in its context, or its next message when the session was open.
  */
-export async function openWork(projectId, { tool = 'claude', choice = null, dryRun = false, config = loadConfig() } = {}) {
+export async function openWork(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, config = loadConfig() } = {}) {
   const { refuseWhileLocked } = await import('./lockdown.mjs');
   refuseWhileLocked(t('live session'));
   const sessions = await import('./sessions.mjs');
@@ -308,7 +313,10 @@ export async function openWork(projectId, { tool = 'claude', choice = null, dryR
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
   const profileId = workProfileId(projectId, tool);
   const open = sessions.listSessions().find(s => s.work && s.project === projectId && s.mode === 'app' && ['open', 'login', 'starting'].includes(s.status));
-  if (open) return { ...open, existing: true };
+  if (open) {
+    if (about && !dryRun) sessions.sayToSession(open.id, `## Why ${config.owner || 'the owner'} called you now\n${about}`);
+    return { ...open, existing: true };
+  }
   const clone = sessions.projectClone(project);
   if (!clone) throw new Error(t('No clone of yours on this computer: set "local_clone" in its settings.'));
   const crew = await crewOn(projectId);
@@ -316,7 +324,7 @@ export async function openWork(projectId, { tool = 'claude', choice = null, dryR
   if (crew.length && !choice) return { conflict: crew };
   const copy = crew.length > 0 && choice === 'copy';
   const dir = copy ? await separateCopy(clone, projectId, { dryRun }) : clone;
-  const where = { dir, copy, crew: crew.map(c => ({ ...c, paused: choice === 'pause' })) };
+  const where = { dir, copy, crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
   if (dryRun) {
     const { profile, prompt } = sessions.planWork(config, profileId, where);
     return { dryRun: true, profile: profile.id, tool, cwd: dir, copy, crew: where.crew, prompt: prompt.text };
