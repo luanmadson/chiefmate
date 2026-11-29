@@ -4,7 +4,8 @@
 #  3. creates the "Chiefmate" app shortcuts on the desktop and in the Start menu;
 #  4. registers the chiefmate: address, which the notifications use to open the app;
 #  5. checks Chiefmate from outside it every 10 minutes (the watchdog: node src\cli.mjs watch);
-#  6. creates the "Chiefmate SOS" shortcut on the desktop (named in your language), which calls the watchdog's rescuer now.
+#  6. creates the "Chiefmate SOS" shortcut on the desktop (named in your language), which calls the watchdog's rescuer now;
+#  7. creates the "Chiefmate terminal" shortcut beside it, which opens your free Claude Code on Chiefmate itself.
 # Run it again after changing the missions' schedules.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -92,3 +93,16 @@ $sos.Description = 'Chiefmate: calls the watchdog''s rescuer now, even with Chie
 $sos.IconLocation = "$icon,0"
 $sos.Save()
 Write-Host "Shortcut created on the desktop: $sosName"
+
+# 7. The free terminal's shortcut, beside the SOS: your Claude Code on Chiefmate itself, in a window of its own, even
+#    with Chiefmate's app or server stopped or stuck (scripts\terminal.vbs). Named in your language too.
+$terminalName = 'Chiefmate terminal'
+if ($config.language -and (Test-Path $locale) -and ((Get-Content $locale -Raw -Encoding UTF8) -match '"Chiefmate terminal":\s*"([^"\\]+)"')) { $terminalName = $Matches[1] -replace '[\\/:*?"<>|]', '' }
+$terminal = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) "$terminalName.lnk"))
+$terminal.TargetPath = $wscript
+$terminal.Arguments = "`"$(Join-Path $root 'scripts\terminal.vbs')`""
+$terminal.WorkingDirectory = $root
+$terminal.Description = 'Chiefmate: your free Claude Code on Chiefmate itself, even with Chiefmate stopped'
+$terminal.IconLocation = "$icon,0"
+$terminal.Save()
+Write-Host "Shortcut created on the desktop: $terminalName"

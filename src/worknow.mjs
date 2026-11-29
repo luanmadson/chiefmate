@@ -139,13 +139,32 @@ ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detach
     'Chiefmate\'s guard and its emergency lockdown stay on: when an action is refused, say what you wanted to run and why, and stop.',
   ];
   parts.push(`## The rules that still hold\n${rules.map(r => `- ${r}`).join('\n')}`);
+  parts.push(...projectSections(config, projectId, { member: profile.member, cloneOf, sessions }));
+  parts.push(where.about
+    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and answer ${owner} in at most five short lines.`
+    : `## Now
+Read the documentation's index (when there is one) and what you need of the above, then answer ${owner} in at most five short lines: where the project stands and what is open. Then wait for what ${owner} wants to do.`);
+  return parts.join('\n\n');
+}
+
+/**
+ * What a session's first message tells of the project, after who the agent is and the rules ("Work now" and the free
+ * terminal of src/terminal.mjs alike): the personal documentation (its index first), the notes (with the member's own,
+ * member), the memory, the open matters (openMatters in src/charge.mjs: the board, the deliveries waiting, the week's
+ * runs, the live sessions) and the subjects left open (the requests to the manager, the crew's questions, the earlier
+ * sessions' summaries). Returns the sections.
+ */
+export function projectSections(config, projectId, { member = null, cloneOf = () => null, sessions = [] } = {}) {
+  const project = config.projects[projectId];
+  const owner = config.owner || 'the owner';
+  const parts = [];
   const docs = docsFolder(config, project, cloneOf);
   if (docs) {
     const { index, files } = docsIndex(docs.dir);
     parts.push(`## The personal documentation of the project
 Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: anything changed there is lost)" : ''}.${index ? `\nStart with its index: ${index}. It takes precedence over the repository's own instructions where they differ.` : ''}${files.length ? `\nIts other files: ${files.join(', ')}.` : ''}`);
   }
-  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes ? clip(project.notes, 4000) : '', project.agent_notes?.[profile.member] ? clip(project.agent_notes[profile.member], 2000) : ''].filter(Boolean);
+  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes ? clip(project.notes, 4000) : '', member && project.agent_notes?.[member] ? clip(project.agent_notes[member], 2000) : ''].filter(Boolean);
   if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}`);
   const memory = readMemory(projectId);
   if (memory) parts.push(`## The project's memory (kept by its team lead)\n${clip(memory, 6000)}`);
@@ -162,13 +181,9 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   }
   const earlier = readWorkNotes(projectId, 3);
   if (open.length || earlier.length) {
-    parts.push(`## Subjects left open\n${[...open, ...earlier.map(n => `- From the "Work now" session of ${formatDateTime(n.at)}: ${clip(n.done, 400)}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)].join('\n')}`);
+    parts.push(`## Subjects left open\n${[...open, ...earlier.map(n => `- From the ${n.kind === 'terminal' ? 'free terminal' : '"Work now"'} session of ${formatDateTime(n.at)}: ${clip(n.done, 400)}${n.decided ? ` Decided: ${clip(n.decided, 300)}` : ''}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)].join('\n')}`);
   }
-  parts.push(where.about
-    ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and answer ${owner} in at most five short lines.`
-    : `## Now
-Read the documentation's index (when there is one) and what you need of the above, then answer ${owner} in at most five short lines: where the project stands and what is open. Then wait for what ${owner} wants to do.`);
-  return parts.join('\n\n');
+  return parts;
 }
 
 /** Claude Code's added instructions in a "Work now" session (with those of every session in the app). */

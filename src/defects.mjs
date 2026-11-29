@@ -38,7 +38,7 @@ export function likeness(a, b) {
 /** Who sent it, in a few words: the session or the step, the agent and the project. */
 export function senderLabel(s) {
   if (!s) return 'an agent';
-  const where = s.kind === 'session' ? `live session "${s.name ?? s.id}" [${s.id}]` : s.kind === 'step' ? `step ${s.step ?? '?'} of run ${s.id}${s.name ? ` "${s.name}"` : ''}` : 'an agent';
+  const where = s.kind === 'session' ? `${s.terminal ? "the owner's free terminal" : 'live session'} "${s.name ?? s.id}" [${s.id}]` : s.kind === 'step' ? `step ${s.step ?? '?'} of run ${s.id}${s.name ? ` "${s.name}"` : ''}` : 'an agent';
   return [where, s.agent ? `agent ${s.agent}` : '', s.project ? `project ${s.project}` : '', s.tool ? s.tool : ''].filter(Boolean).join(', ');
 }
 
