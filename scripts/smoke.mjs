@@ -1626,6 +1626,94 @@ try {
   failures.push(`the SOS: ${error.message}`);
 }
 
+// The watchdog with Chiefmate's server down (src/watch.mjs), in this process: the real look, port and listener on a
+// free port with nothing on it (Windows), never the real start. Its note of being alive stopped with no stop from
+// Chiefmate: the watchdog starts it again at once (a made-up start that opens a made-up Chiefmate there), with no
+// rescuer, and tells it; a start that brings nothing back leaves it to the rescuer (made up), whose record says it
+// still doesn't answer; a recent note, as in an update's restart, starts nothing by itself.
+if (process.platform === 'win32') {
+  try {
+    const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
+    const power = await import(pathToFileURL(path.join(root, 'src', 'power.mjs')).href);
+    const { DATA } = await import(pathToFileURL(path.join(root, 'src', 'util.mjs')).href);
+    const { readState } = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
+    const http = await import('node:http');
+    const net = await import('node:net');
+    const watchFile = path.join(DATA, 'watch', 'state.json');
+    const aliveFile = path.join(DATA, 'alive.json');
+    const kept = [watchFile, aliveFile].map(file => [file, existsSync(file) ? readFileSync(file, 'utf8') : null]);
+    // The port given to this process (CHIEFMATE_PORT wins over the settings) is never the one looked at here.
+    const given = process.env.CHIEFMATE_PORT;
+    let fake = null;
+    try {
+      const free = await new Promise((resolve, reject) => {
+        const probe = net.createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+          const { port: p } = probe.address();
+          probe.close(() => resolve(p));
+        });
+      });
+      process.env.CHIEFMATE_PORT = String(free);
+      const config = { owner: 'Owner', language: 'en', watchdog: {}, port: free };
+      // What this computer has now (orphans, its free memory) is no part of it.
+      const see = async () => {
+        const r = await watch.look(config, watch.readWatch(), { quick: true });
+        return { ...r, orphans: [], problems: r.problems.filter(p => !['orphans', 'memory_low'].includes(p.id)) };
+      };
+      const healthy = { running: [], queue: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+      const round = async ({ beatAgo, starts }) => {
+        rmSync(watchFile, { force: true });
+        power.beat(new Date(Date.now() - beatAgo * 60_000).toISOString());
+        const calls = [];
+        const seenBy = [];
+        const told = [];
+        const noticed = [];
+        const start = async () => {
+          calls.push('start');
+          if (!starts) return false;
+          fake = http.createServer((req, res) => {
+            res.setHeader('content-type', 'application/json');
+            res.end(JSON.stringify(req.url === '/api/state' ? healthy : { ok: true }));
+          });
+          await new Promise(resolve => fake.listen(free, '127.0.0.1', resolve));
+          return true;
+        };
+        const call = async found => {
+          calls.push('rescuer');
+          seenBy.push(...found.problems.map(p => p.text));
+          return { ok: true, error: null, summary: 'Started it.', needs: '', report: '', actions: [], log: null };
+        };
+        const result = await watch.watchOnce({ config, see, start, call, answers: async () => !!fake, notice: (...args) => noticed.push(args), tell: async text => told.push(text) });
+        fake?.close();
+        fake = null;
+        return { result, calls, seenBy, told, noticed, after: watch.readWatch() };
+      };
+      const off = power.offOnPurpose(readState().power);
+      const back = await round({ beatAgo: 12, starts: true });
+      const down = back.after.downs ?? [];
+      expect(!off && back.calls.join() === 'start' && !back.result.rescue && !back.result.problems.some(p => p.id === 'server_down') && down.length === 1 && down[0].answers === true && down[0].pid === process.pid
+        && back.told.length === 1 && back.told[0].includes('went down') && back.told[0].includes('started it again') && back.noticed.length === 1 && !back.after.seen?.server_down,
+        `a Chiefmate whose server went down was not started again at once, or the rescuer was called, or it was not told: ${JSON.stringify({ off, ...back })}`);
+      const failed = await round({ beatAgo: 12, starts: false });
+      expect(failed.calls.join() === 'start,rescuer' && failed.seenBy.some(text => text.includes('nothing listens on its port') && text.includes('started it again at once')) && failed.result.rescue?.answers === false
+        && !!failed.result.rescue?.needs && failed.after.downs?.at(-1)?.answers === false && failed.after.rescues?.at(-1)?.answers === false,
+        `a start that brought nothing back was not left to the rescuer, or its record does not say Chiefmate still doesn't answer: ${JSON.stringify(failed)}`);
+      const restarting = await round({ beatAgo: 1, starts: true });
+      expect(restarting.calls.join() === 'rescuer' && !restarting.after.downs?.length && !restarting.seenBy.some(text => text.includes('nothing listens')),
+        `a recent note of being alive (an update's restart) was taken for a server gone: ${JSON.stringify(restarting)}`);
+    } finally {
+      fake?.close();
+      if (given === undefined) delete process.env.CHIEFMATE_PORT;
+      else process.env.CHIEFMATE_PORT = given;
+      for (const [file, text] of kept) {
+        if (text === null) rmSync(file, { force: true });
+        else writeFileSync(file, text);
+      }
+    }
+  } catch (error) {
+    failures.push(`the watchdog with the server down: ${error.message}`);
+  }
+}
+
 // The queue of messages, in this process: a busy manager (made up, nothing runs) keeps them in order and is stopped.
 try {
   const { chat, composeMessage, deliverPending, interruptManager, managerBusy, removePending, sendToManager } = await import(pathToFileURL(path.join(root, 'src', 'manager.mjs')).href);

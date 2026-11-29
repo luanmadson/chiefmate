@@ -271,8 +271,11 @@ export const bootTime = () => Date.now() - os.uptime() * 1000;
 /** Notes that Chiefmate is alive now (data/alive.json): the next start compares it with when the computer started. */
 export const beat = (at = now()) => writeJson(aliveFile(), { at, pid: process.pid });
 
+/** Chiefmate's last note of being alive ({ at, pid }: when, and its server's process), or null. */
+export const aliveNote = () => readJson(aliveFile(), null);
+
 /** When Chiefmate last noted it was alive, or null. */
-export const lastBeat = () => readJson(aliveFile(), null)?.at ?? null;
+export const lastBeat = () => aliveNote()?.at ?? null;
 
 /**
  * Whether Chiefmate is off on purpose (the watchdog leaves it off): stopped or shut down by the owner. A restart is

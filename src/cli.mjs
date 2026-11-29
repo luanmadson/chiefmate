@@ -2265,7 +2265,7 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
       const { watchOnce } = await import('./watch.mjs');
       const r = await watchOnce({ dryRun: has('--dry-run') });
       if (has('--json')) {
-        console.log(JSON.stringify({ health: r.health, problems: r.problems, orphans: r.orphans, rescue: r.rescue, told: r.told }, null, 2));
+        console.log(JSON.stringify({ health: r.health, down: r.down ?? null, problems: r.problems, orphans: r.orphans, rescue: r.rescue, told: r.told }, null, 2));
         return;
       }
       console.log(r.health ? 'Chiefmate answers.' : "Chiefmate doesn't answer.");
