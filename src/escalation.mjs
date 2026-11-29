@@ -14,7 +14,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from 'node:crypt
 import { chmodSync } from 'node:fs';
 import path from 'node:path';
 import { formatDateTime, t } from './i18n.mjs';
-import { readLockdown, release, saveEscalation, secretsFolder, SECURITY_DIR } from './lockdown.mjs';
+import { NARROW_MINUTES, narrow, readLockdown, release, saveEscalation, scopeName, secretsFolder, SECURITY_DIR } from './lockdown.mjs';
 import { reasonText } from './sentinel.mjs';
 import { isLocalHost, SECURITY, sendMail, validAddress } from './smtp.mjs';
 import { clip, readJson, writeJson } from './util.mjs';
@@ -151,6 +151,8 @@ export function alarmText(lock, { expires = null, email = false, pin = true } = 
   const people = involvedOf(lock);
   const x = people[0];
   const lines = [t('Chiefmate: emergency lockdown, it needs you'), t('Since {time}: {reason}', { time: formatDateTime(lock.since), reason: lock.reason ?? '' })];
+  // A containment: only what is behind it is stopped, and the rest goes on.
+  if (lock.scope) lines.push(t('Only {what} is stopped; the rest goes on.', { what: scopeName(lock.scope) }));
   if (x) {
     lines.push([t('Agent: {name}', { name: who(x) }), x.projectName && t('project: {name}', { name: x.projectName })].filter(Boolean).join(' · '));
     if (x.task) lines.push(t('Task: {title}', { title: `${x.task}${x.step ? ` (${t('step {n} of {total}', { n: x.step, total: x.steps ?? '?' })})` : ''}` }));
@@ -209,6 +211,28 @@ export function wantsOwner(lock) {
 
 const telegramReady = s => !!(s.telegram?.token && s.telegram.chats?.length);
 const emailReady = s => !!(s.email?.host && s.email.to && s.email.from);
+
+/** Whether a call can reach the owner outside the app: Telegram with a chat linked, or the e-mail, set up. */
+export const reachable = (options = {}) => {
+  const s = readSecrets(io(options));
+  return telegramReady(s) || emailReady(s);
+};
+
+/**
+ * A total stop the detection engaged, waiting for the owner, narrows to its containment when the call can't reach them
+ * (src/lockdown.mjs, narrow): at once when nothing reached them (no channel set up, or none answering), and after
+ * NARROW_MINUTES with no answer on Telegram. Not once they answered there (Keep stopped is theirs), nor a lockdown a
+ * person engaged. Returns the state narrowed, or null.
+ */
+export function narrowWhenUnreachable(options = {}, at = Date.now()) {
+  const o = io(options);
+  const lock = readLockdown(o.dir);
+  if (lock.active !== true || lock.scope || !wantsOwner(lock) || lock.by !== 'auto') return null;
+  const call = readState(o).incidents?.[lock.since];
+  if (!call || call.decisions?.length) return null;
+  const why = !call.channels?.length ? 'unreachable' : at - Date.parse(call.at) >= NARROW_MINUTES * 60_000 ? 'no_answer' : null;
+  return why ? narrow(lock.since, why, { dir: o.dir, ...(o.lockHooks ? { h: o.lockHooks } : {}) }) : null;
+}
 
 /**
  * Calls the owner about the alarm going on, once per alarm: Telegram first, to every linked chat, with its buttons and a
@@ -361,7 +385,9 @@ async function pinGiven(text, m, o) {
     // Recorded before the release, so the alarm's record keeps it.
     recordDecision(since, 'release', o);
     release({ by: 'owner', from: 'telegram' }, { dir: o.dir, ...(o.lockHooks ? { h: o.lockHooks } : {}) });
-    await say(m.chat.id, t('Released. The queue goes on; the runs the lockdown stopped stay canceled until you resume them.'), o);
+    await say(m.chat.id, lock.by === 'auto'
+      ? t('Released. The work goes on; the task behind the alarm stays canceled until you resume it in the app.')
+      : t('Released. The queue goes on; the runs the lockdown stopped stay canceled until you resume them.'), o);
     return tidy(o);
   }
   const tries = (state.pin?.tries ?? 0) + 1;
@@ -465,7 +491,11 @@ export function startEscalation(options = {}) {
   (async () => {
     while (on) {
       try {
-        if (wantsOwner(readLockdown(o.dir))) await escalate(null, o);
+        if (wantsOwner(readLockdown(o.dir))) {
+          await escalate(null, o);
+          // Nothing reached the owner, or no answer for a while: a total stop narrows to what is behind it.
+          narrowWhenUnreachable(o);
+        }
         await tidy(o);
         const why = listening(o);
         if (why) await pollOnce(o, { until: why === 'sos' ? () => readLockdown(o.dir).active === true : null });

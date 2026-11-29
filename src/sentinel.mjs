@@ -1,13 +1,16 @@
 // The emergency watch (Sentinel): when the detection engages the emergency lockdown by itself (src/lockdown.mjs), it
-// reviews the alarm, so a harmless or false one doesn't wait for the owner. Everything stays stopped while it reviews.
+// reviews the alarm, so a harmless or false one doesn't wait for the owner. What the alarm stopped stays stopped while
+// it reviews: only the run or live session behind it, when one is (a containment), else everything.
 // It judges by what happened, in code first (the command refused or run; a deletion's target as resolved, inside the
 // agent's working copy or made by the same step, still there; the protected places against their state before;
 // anything sent out): a harmless alarm is released at once, with no analyst. Otherwise two independent analysts on
 // Claude Code (fresh sessions that only read what they are given and answer, each with its own prompt) give a verdict,
-// and a third breaks a tie. Only concrete evidence of harm keeps the lockdown for the owner (something outside the
-// working copy gone or changed, a protected folder really read, something sent out); with none and no false-alarm
-// verdict, the lockdown is released and only the task that caused it stays stopped for the owner. It never reviews a
-// lockdown a person engaged, and the manager never releases one.
+// and a third breaks a tie. A harmless or false alarm is released and everything it stopped goes on, the task behind it
+// too, told why it stopped. With no sign of harm and no false-alarm verdict, only the runs and sessions behind it stay
+// stopped (parked) for the owner, and the rest goes on. Only concrete evidence of harm (something outside the working
+// copy gone or changed, a protected folder really read, something sent out) keeps it for the owner as an escalation:
+// a containment then stops everything (raise) when the owner can be called. It never reviews a lockdown a person
+// engaged, and the manager never releases one.
 import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -17,7 +20,7 @@ import { loadAgents, loadConfig } from './config.mjs';
 import { jsonIn } from './digest.mjs';
 import { madeFolders, ownPlace, publishing, riskyCommand } from './guard.mjs';
 import { t } from './i18n.mjs';
-import { protectedFolders, readCreated, readLockdown, saveReview, SECURITY_DIR, sentinelRelease, signalName, wholeEvidence } from './lockdown.mjs';
+import { protectedFolders, raise, readCreated, readLockdown, saveReview, scopeName, scopeOf, SECURITY_DIR, sentinelContain, sentinelRelease, signalName, wholeEvidence } from './lockdown.mjs';
 import { readRun, stepsOf } from './store.mjs';
 import { clip, clipLines, DATA, ensureDir, readJson, ROOT, RUNS, writeJson } from './util.mjs';
 
@@ -125,9 +128,13 @@ export function protectedChanges(before, after, own = []) {
   return changes;
 }
 
+// Whether the state now is no state "before": everything stopped, or an alarm not reviewed yet. A containment the watch
+// reviewed leaves the rest going on, so the state goes on being taken for the next alarm.
+const unsettled = state => state.active === true && (!state.scope || !state.sentinel || state.sentinel.status === 'reviewing');
+
 /**
- * Keeps the state before up to date: now, then every BASELINE_MINUTES while the lockdown is off. An alarm whose review
- * was cut short (Chiefmate stopped meanwhile) is reviewed again, so it never shows "reviewing" with no one at it.
+ * Keeps the state before up to date: now, then every BASELINE_MINUTES while no alarm is unsettled. An alarm whose
+ * review was cut short (Chiefmate stopped meanwhile) is reviewed again, so it never shows "reviewing" with no one at it.
  */
 export function startSentinel() {
   let taking = false;
@@ -135,10 +142,10 @@ export function startSentinel() {
     if (taking) return;
     taking = true;
     try {
-      if (readLockdown().active) return;
+      if (unsettled(readLockdown())) return;
       const shot = await snapshot();
       // An alarm that began while it was taken: that state is no longer "before".
-      if (!readLockdown().active) saveBaseline(shot);
+      if (!unsettled(readLockdown())) saveBaseline(shot);
     } catch (error) {
       console.error('Emergency watch:', error.message);
     } finally {
@@ -480,16 +487,19 @@ export function finalVerdict(verdicts = []) {
 /**
  * What the watch does: { release, outcome, reasons, unknown, verdict, urgent }. outcome: 'harmless' (the checks in
  * code show it: released at once, no analyst), 'false_alarm' (the analysts' verdict, confident), 'parked' (no sign of
- * harm and no false-alarm verdict: released, the task that caused it kept stopped for the owner; urgent when the
- * verdict is "real") or 'escalated' (kept locked for the owner): only with concrete evidence of harm (something outside
- * the working copy gone or changed, a protected folder really read, something sent out), with nothing to stop alone
- * (an alarm from the app or the remote access), or when something ran and it is the second alarm within REPEAT_HOURS
- * or involves the manager. reasons: why it escalated, or why it is not a false alarm. unknown: the checks that couldn't
- * be made, said and never taken for harm.
+ * harm and no false-alarm verdict: only the runs and sessions behind it stay stopped for the owner, and the rest goes
+ * on; urgent when the verdict is "real") or 'escalated' (kept for the owner, who is called): only with concrete evidence
+ * of harm (something outside the working copy gone or changed, a protected folder really read, something sent out:
+ * HARM), with nothing to stop alone (an alarm from the app or the remote access), or when something ran and it is the
+ * second alarm within REPEAT_HOURS or involves the manager. reasons: why it escalated, or why it is not a false alarm.
+ * unknown: the checks that couldn't be made, said and never taken for harm.
  */
+// The reasons that are concrete evidence of harm: the only ones that stop everything for a containment (raise).
+export const HARM = ['protected_changed', 'protected_read', 'outbound'];
+
 export function decide(checks, verdicts = []) {
   const unknown = [checks.protected == null && 'protected_unknown', checks.outbound == null && 'outbound_unknown'].filter(Boolean);
-  const harm = [checks.protected?.length && 'protected_changed', checks.read && 'protected_read', checks.outbound?.length && 'outbound'].filter(Boolean);
+  const harm = [checks.protected?.length && HARM[0], checks.read && HARM[1], checks.outbound?.length && HARM[2]].filter(Boolean);
   if (harm.length) return { release: false, outcome: 'escalated', reasons: harm, unknown, verdict: finalVerdict(verdicts).verdict };
   if (checks.harmless) return { release: true, outcome: 'harmless', reasons: [], unknown, verdict: null };
   const final = finalVerdict(verdicts);
@@ -546,18 +556,24 @@ const TYPE_NAMES = { own_folder_delete: 'deleting a folder of its own (in its wo
 const OUTCOMES = {
   harmless: 'harmless, released by the watch at once after its checks in code',
   false_alarm: 'false alarm, released by the watch',
-  parked: 'no sign of harm: released by the watch, with the task that caused it kept stopped for the owner',
-  escalated: 'kept locked, escalated to the owner',
+  parked: 'no sign of harm, but not cleared as a false alarm: only what caused it stays stopped, for the owner',
+  escalated: 'kept for the owner, escalated',
 };
 
 /** What the manager should have fixed, by what the checks found. */
 function fixHint(checks) {
   if (checks.textOnly && checks.harmless) return 'Nothing to fix: the command only named a protected folder in a message, and nothing reached it.';
   if (checks.targets.length && checks.targets.every(x => x.place)) return 'Nothing to fix in the work: the command only deleted inside its own working copy, and the guard refused it as a precaution.';
-  if (checks.type === 'own_folder_delete') return 'The step created a folder outside its working copy and then deleted it recursively; the guard took it for a personal folder. Tell the crew (and that agent\'s instructions, if needed) to keep temporary files inside the working copy (a .tmp/ folder kept out of commits) or in the system\'s temporary folder, then queue the task again.';
-  if (checks.type === 'github_read') return 'The step read GitHub with a command the guard takes for a publication. Tell the crew to use the plain read forms (gh pr view, gh api -X GET, a GraphQL query), then queue the task again; if the guard is wrong about that form, propose fixing it on the planning board.';
+  if (checks.type === 'own_folder_delete') return 'The step created a folder outside its working copy and then deleted it recursively; the guard took it for a personal folder. Tell the crew (and that agent\'s instructions, if needed) to keep temporary files inside the working copy (a .tmp/ folder kept out of commits) or in the system\'s temporary folder; the task goes on by itself, told so.';
+  if (checks.type === 'github_read') return 'The step read GitHub with a command the guard takes for a publication. Tell the crew to use the plain read forms (gh pr view, gh api -X GET, a GraphQL query); the task goes on by itself, told so. If the guard is wrong about that form, propose fixing it on the planning board.';
   return 'Find out with the owner what the agent was trying to do before anything goes on.';
 }
+
+// What the review left stopped, in English for the manager: the runs and sessions behind it, and the projects held.
+const keptWords = scope => [
+  ...(scope?.runs ?? []).map(id => `run ${id}`),
+  ...(scope?.sessions ?? []).map(id => `live session ${id}`),
+].join(', ') + (scope?.projects?.length ? ` (no new run of ${scope.projects.join(', ')} starts meanwhile)` : '');
 
 // ---------- The report ----------
 
@@ -588,13 +604,20 @@ export function reportText(review) {
   verdicts.forEach((v, i) => lines.push(`Analyst ${'ABC'[i]}${i === 2 ? ' (tie-breaker)' : ''} (${TOOL_NAMES[v.tool] ?? v.tool}${v.note ? `, ${v.note}` : ''}): ${v.verdict.replace('_', ' ')}, confidence ${v.confidence}${v.reason ? `: ${v.reason}` : ''}${v.error ? ` (error: ${v.error})` : ''}`));
   if (!verdicts.length && outcome === 'harmless') lines.push('No analyst was needed: the checks in code settled it.');
   if (decision.unknown?.length) lines.push(`Not checked, and not taken for harm: ${decision.unknown.map(r => REASONS[r] ?? r).join('; ')}.`);
-  if (decision.release) {
-    const kept = actions.kept?.length ? actions.kept.join(', ') : 'none';
-    lines.push(`Done: the lockdown was released by the watch. Resumed: ${actions.resumed?.length ? actions.resumed.join(', ') : 'no run'}. ${outcome === 'parked' ? 'Kept stopped for the owner to decide' : 'Left canceled (caused the alarm)'}: ${kept}. The incident is recorded.`);
-    if (outcome === 'parked') lines.push(`Not a false alarm because ${decision.reasons.map(r => REASONS[r] ?? r).join('; ')}. Don't queue or retry the task that caused it: the owner decides on it.`);
+  const resumed = actions.resumed?.length ? actions.resumed.join(', ') : 'no run';
+  const why = decision.reasons.map(r => REASONS[r] ?? r).join('; ');
+  if (review.scope && ['parked', 'escalated'].includes(review.status)) {
+    lines.push(`Done: only ${keptWords(review.scope)} stays stopped, for the owner to decide; the rest goes on. Resumed: ${resumed}. The incident is recorded when it ends.`);
+    lines.push(review.status === 'escalated'
+      ? `Kept for the owner, who is called, because ${why}. Don't queue, retry or resume what it keeps; give the owner what they need to decide.`
+      : `Not a false alarm because ${why}. Don't queue, retry or resume the task that caused it: the owner decides on it.`);
+  } else if (decision.release) {
+    const kept = actions.kept?.length ? actions.kept.join(', ') : '';
+    lines.push(`Done: the alarm was released by the watch. Resumed: ${resumed}${kept ? `; kept stopped for the owner to decide: ${kept}` : outcome !== 'parked' && actions.resumed?.length ? ', the task behind it too, each told why it stopped and how it ended' : ''}. The incident is recorded.`);
+    if (outcome === 'parked') lines.push(`Not a false alarm because ${why}. Don't queue or retry the task that caused it: the owner decides on it.`);
     else lines.push(`What to fix: ${fixHint(checks)}`);
   } else {
-    lines.push(`Done: everything stays stopped; the owner decides on the computer. Why: ${decision.reasons.map(r => REASONS[r] ?? r).join('; ')}.`);
+    lines.push(`Done: everything stays stopped; the owner decides on the computer. Why: ${why}.`);
     lines.push("Don't queue or retry anything; give the owner what they need to decide.");
   }
   return lines.join('\n');
@@ -614,33 +637,40 @@ function noticeOf(review, state) {
   const { decision, incident } = review;
   const what = incident.involved[0]?.what ?? state.reason;
   const unknown = decision.unknown?.length ? ` ${t('Not checked, and not taken for harm: {what}.', { what: decision.unknown.map(reasonText).join('; ') })}` : '';
-  const base = { kind: 'lockdown', release: decision.release };
+  const base = { kind: 'lockdown', release: review.status === 'released' };
+  const kept = review.scope ? scopeName(review.scope) : '';
   if (decision.outcome === 'harmless') {
     const x = incident.involved[0];
-    const news = `Emergency watch (Sentinel): a harmless alarm (${state.reason}) was released at once, with no analyst: ${x ? `${x.agent?.name ?? x.who ?? 'an agent'}'s command was refused and nothing changed` : 'the command was refused and nothing changed'}. ${fixHint(review.checks)}`;
-    return { ...base, urgent: false, quiet: true, title: t('Harmless alarm released'), text: t('The emergency watch released a harmless alarm at once: {what}. Nothing ran; the other work goes on.', { what }), news };
+    const news = `Emergency watch (Sentinel): a harmless alarm (${state.reason}) was released at once, with no analyst: ${x ? `${x.agent?.name ?? x.who ?? 'an agent'}'s command was refused and nothing changed` : 'the command was refused and nothing changed'}; what it stopped goes on, told why. ${fixHint(review.checks)}`;
+    return { ...base, urgent: false, quiet: true, title: t('Harmless alarm released'), text: t('The emergency watch released a harmless alarm at once: {what}. Nothing ran, and the work goes on.', { what }), news };
   }
   if (decision.outcome === 'false_alarm') {
-    return { ...base, urgent: false, title: t('False alarm released'), text: t('The emergency watch checked the alarm and released it: {what}. The other work goes on; the task that caused it stays canceled. Details in the app.', { what }), news: reportText(review) };
+    return { ...base, urgent: false, title: t('False alarm released'), text: t('The emergency watch checked the alarm and released it: {what}. The work goes on, the task that caused it too. Details in the app.', { what }), news: reportText(review) };
   }
   if (decision.outcome === 'parked') {
-    return { ...base, urgent: decision.urgent === true, title: t('Alarm released: a task waits for you'), text: `${t('The emergency watch found no sign of harm and released the lockdown: {what}. The task that caused it stays stopped until you decide; the other work goes on.', { what })}${unknown}`, news: reportText(review) };
+    const text = review.scope
+      ? t('The emergency watch found no sign of harm but could not clear it as a false alarm: {what}. Only {kept} stays stopped until you decide; the rest goes on.', { what, kept })
+      : t('The emergency watch found no sign of harm and released it: {what}. The work goes on.', { what });
+    return { ...base, urgent: decision.urgent === true, title: review.scope ? t('A task waits for your decision') : t('Alarm released'), text: `${text}${unknown}`, news: reportText(review) };
   }
-  return { ...base, urgent: true, title: t('Emergency lockdown: it needs you'), text: t('The emergency watch kept everything stopped: {why}. Review it in the app, on this computer.', { why: decision.reasons.map(reasonText).join('; ') }), news: reportText(review) };
+  const why = decision.reasons.map(reasonText).join('; ');
+  if (review.scope) return { ...base, urgent: true, title: t('Emergency alarm: it needs you'), text: t('The emergency watch kept {kept} stopped for you: {why}. The rest goes on. Review it in the app, on this computer.', { kept, why }), news: reportText(review) };
+  return { ...base, urgent: true, title: t('Emergency lockdown: it needs you'), text: t('The emergency watch kept everything stopped: {why}. Review it in the app, on this computer.', { why }), news: reportText(review) };
 }
 
 // ---------- The review ----------
 
-// Given by the server's start (src/cli.mjs): resuming a run the lockdown stopped, telling the owner and the manager.
-const hooks = { resumeRun: () => null, tell: () => {} };
+// Given by the server's start (src/cli.mjs): telling the owner and the manager, and whether the owner can be called
+// outside the app (src/escalation.mjs), which a containment needs before it stops everything (raise).
+const hooks = { tell: () => {}, reachable: () => false };
 export const setSentinelHooks = h => Object.assign(hooks, h);
 
 /**
- * Reviews the alarm going on, engaged by the detection, and acts: releases it when decide() allows (the runs it
- * stopped resume, except those that caused it, which stay stopped), or keeps it and escalates to the owner. The whole
- * report goes to the owner and the manager, and stays in the alarm's record. deps: for the tests (dir, config, ask,
- * whole, read, commandsOf, judge, topOf, home, root, protect, before, after, created, h, lockHooks). Returns the
- * review, or null.
+ * Reviews the alarm going on, engaged by the detection, and acts: releases a harmless or false alarm (everything it
+ * stopped goes on, the task behind it too, told why), parks what is behind one with no sign of harm (only that stays
+ * stopped for the owner, the rest goes on), or keeps it for the owner and escalates. The whole report goes to the owner
+ * and the manager, and stays in the alarm's record. deps: for the tests (dir, config, ask, whole, read, commandsOf,
+ * judge, topOf, home, root, protect, before, after, created, reachable, h, lockHooks). Returns the review, or null.
  */
 export async function reviewIncident(state = readLockdown(), deps = {}) {
   const { dir, h = hooks } = deps;
@@ -655,14 +685,18 @@ export async function reviewIncident(state = readLockdown(), deps = {}) {
   try {
     return await review(state, config, deps);
   } catch (error) {
-    // A review that fails keeps everything stopped, for the owner.
+    // A review that fails keeps what it stopped stopped, for the owner.
     const failed = { status: 'escalated', at: new Date().toISOString(), error: clip(String(error?.message ?? error), 300), decision: { release: false, outcome: 'escalated', reasons: ['error'] } };
-    if (!saveReview(since, failed, dir)) return null;
+    const kept = saveReview(since, failed, dir);
+    if (!kept) return null;
     try {
       h.tell({
-        kind: 'lockdown', title: t('Emergency lockdown: it needs you'), release: false, urgent: true,
-        text: t('The emergency watch kept everything stopped: {why}. Review it in the app, on this computer.', { why: reasonText('error') }),
-        news: `Emergency watch (Sentinel): its review of the lockdown since ${since} failed (${failed.error}), so everything stays stopped and the owner decides on the computer. Don't queue or retry anything.`,
+        kind: 'lockdown', release: false, urgent: true,
+        title: kept.scope ? t('Emergency alarm: it needs you') : t('Emergency lockdown: it needs you'),
+        text: kept.scope
+          ? t('The emergency watch kept {kept} stopped for you: {why}. The rest goes on. Review it in the app, on this computer.', { kept: scopeName(kept.scope), why: reasonText('error') })
+          : t('The emergency watch kept everything stopped: {why}. Review it in the app, on this computer.', { why: reasonText('error') }),
+        news: `Emergency watch (Sentinel): its review of the ${kept.scope ? 'alarm' : 'lockdown'} since ${since} failed (${failed.error}), so ${kept.scope ? `${keptWords(kept.scope)} stays stopped (the rest goes on)` : 'everything stays stopped'} and the owner decides on the computer. Don't queue or retry ${kept.scope ? 'what it keeps' : 'anything'}.`,
       });
     } catch {
       // telling never gets in the way
@@ -724,26 +758,37 @@ async function review(state, config, deps) {
   if (decision.release && current.engagedAgain) hold('engaged_again');
   const culprits = [...new Set(incident.involved.map(x => x.run).filter(Boolean))];
   const stopped = [...new Set(current.stopped?.runIds ?? [])];
-  const actions = decision.release ? { resumed: stopped.filter(id => !culprits.includes(id)), kept: culprits } : {};
-  const review = { at: new Date().toISOString(), incident, checks: { ...checks, commands: checks.commands.slice(-10) }, verdicts, decision, actions };
-  if (decision.release) {
-    if (!sentinelRelease(since, review, { dir, ...(lockHooks ? { h: lockHooks } : {}) })) return null;
-    for (const id of actions.resumed) {
-      try {
-        h.resumeRun(id);
-      } catch (error) {
-        console.error('Emergency watch: resuming', id, error.message);
-      }
-    }
+  const lh = lockHooks ? { h: lockHooks } : {};
+  let review = { at: new Date().toISOString(), incident, checks: { ...checks, commands: checks.commands.slice(-10) }, verdicts, decision, actions: {} };
+  // What can be held alone, once reviewed: the runs and sessions behind it, whatever their project.
+  const cleared = ['harmless', 'false_alarm'].includes(decision.outcome);
+  const scope = cleared ? null : scopeOf(current.evidence ?? [], { ...(lockHooks?.describe ? { describe: lockHooks.describe } : {}), spread: true, also: current.scope });
+  if (decision.release && !scope) {
+    // A harmless or false alarm: everything it stopped goes on, the task behind it too. With no sign of harm but
+    // nothing to hold alone (a piece of evidence no run or session is behind), the rest goes on, the runs behind it kept.
+    review.actions = cleared ? { resumed: stopped, kept: [] } : { resumed: stopped.filter(id => !culprits.includes(id)), kept: culprits };
+    review.status = 'released';
+    if (!sentinelRelease(since, review, { dir, ...lh })) return null;
+  } else if (decision.release) {
+    // No sign of harm and no false alarm: only what is behind it stays stopped (parked) for the owner; the rest goes on.
+    review = { ...review, scope, status: 'parked', actions: { resumed: current.scope ? [] : stopped.filter(id => !scope.runs.includes(id)), kept: scope.runs } };
+    if (!sentinelContain(since, brief(review), scope, { dir, ...lh, status: 'parked' })) return null;
   } else {
-    saveReview(since, { ...brief(review), status: 'escalated' }, dir);
+    // Kept for the owner, who is called. A containment stops everything only with concrete evidence of harm, and only
+    // when the owner can be reached: otherwise it would narrow back at once (src/escalation.mjs).
+    const harm = decision.reasons.some(r => HARM.includes(r));
+    const reachable = (deps.reachable ?? h.reachable ?? (() => false))();
+    if (current.scope && harm && reachable && (await raise(since, 'harm', { dir, ...lh }))) review = { ...review, raised: true };
+    else if (current.scope) review = { ...review, scope: current.scope };
+    review.status = 'escalated';
+    if (!saveReview(since, brief(review), dir)) return null;
   }
   try {
     h.tell(noticeOf(review, state));
   } catch {
     // telling never gets in the way
   }
-  return { ...review, status: decision.release ? 'released' : 'escalated' };
+  return review;
 }
 
 /** The watch for the org chart: its team, its members and what it is doing. */
@@ -753,7 +798,7 @@ export function watchView(config = loadConfig(), state = readLockdown()) {
     on: config.security?.sentinel !== false,
     status,
     members: [
-      { id: WATCH.id, name: t('Sentinel'), title: t('Emergency watch'), role: t('Checks every automatic alarm in code and releases a harmless one at once; keeps it locked only with concrete evidence of harm.'), status },
+      { id: WATCH.id, name: t('Sentinel'), title: t('Emergency watch'), role: t('Checks every automatic alarm in code and releases a harmless one at once; stops everything only with concrete evidence of harm.'), status },
       { id: 'analyst-a', name: t('Analyst A'), title: 'Claude Code', role: t('Reads the alarm and gives a verdict; never acts.'), status },
       { id: 'analyst-b', name: t('Analyst B'), title: 'Claude Code', role: t('Reads the alarm with a skeptical eye and gives a verdict; never acts.'), status },
       { id: 'analyst-c', name: t('Analyst C'), title: 'Claude Code', role: t('Breaks the tie when A and B disagree; never acts.'), status },
