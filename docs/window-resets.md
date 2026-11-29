@@ -5,7 +5,7 @@ On claude.ai, under Settings > Usage, a plan may list free resets. Two kinds mat
 - **A model's reset** ("Redefinição do Fable · 3", "Fable reset · 3"): it resets the 5-hour limit at once. Its confirmation says so, and that the weekly limit changes only if that model was used during the week. Chiefmate calls it a **window reset**.
 - **The full reset** ("Redefinição completa · Expira em 10 de dez. · Redefinir grátis", "Full reset · Expires Dec 10"): it zeroes the plan's week. Chiefmate never uses it; at most you get a notice, as with any free reset recorded in `plan_resets`.
 
-When the crew stops on a full 5-hour window, every hour until it renews is work lost. With the optional claude.ai reading on (see the README, "Reading claude.ai"), Chiefmate can use a window reset for you, on request or by itself. The code is in `src/windowreset.mjs`; the page is read and driven by the reader, `src/usagepage.mjs`.
+When the crew stops for the 5-hour window (at its pause, or with the account run out), every hour until it renews is work lost. With the optional claude.ai reading on (see the README, "Reading claude.ai"), Chiefmate can use a window reset for you, on request or by itself. The code is in `src/windowreset.mjs`; the page is read and driven by the reader, `src/usagepage.mjs`.
 
 ## What is read
 
@@ -15,7 +15,7 @@ Each reading of an account's usage page also reads its resets list, by the label
 
 - **On request.** **Use one now** on the account's card (you), or `node src/cli.mjs reset-window --account <id> --yes` (the manager, or you in a terminal). Without `--yes`, the command only shows what it would find: the 5-hour window, the week, the resets left, the account's work in the queue and whether the automatic mode would use one now.
 - **By itself**, with the account's automatic mode on. It is off by default, and only you turn it on: **Turn the automatic mode on** on the account's card (the owner's key), or `reset-window --account <id> --auto on` in your terminal. Then Chiefmate checks every minute and uses one when all of these hold:
-  - the 5-hour window is past `at_window` (98%), or the account was refused;
+  - the account's work waits for the 5-hour window (a run at the crew's pause, 85% in the normal mode, or one whose account ran out in a step; a wait for the week doesn't count), or the window is past `at_window` (98%), or the account was refused;
   - the week is below `below_week` (90%);
   - more than `min_minutes` (60) are left before the window renews;
   - the account's projects have work in the queue that can start (queued or waiting, not held by you, a "Do now", the focus or a quarantined file);
@@ -67,4 +67,4 @@ A try that stopped on a new wording keeps what the page showed, so the next chan
 
 ## Tests
 
-`npm test` drives the click on made-up pages only (`fakePage` and `sampleUsagePage` in `scripts/fixtures.mjs`), never on claude.ai: the right button and confirmation, a confirmation with another text, a price in it, a purchase button next to the reset, none left, no window reset listed, no confirmation after the click, and buttons with no row of their own. `npm run smoke` checks that what it would do answers without the owner's key, that using one and the automatic mode need it, and that the smoke test's Chiefmate never opens claude.ai.
+`npm test` drives the click on made-up pages only (`fakePage` and `sampleUsagePage` in `scripts/fixtures.mjs`), never on claude.ai: the right button and confirmation, a confirmation with another text, a price in it, a purchase button next to the reset, none left, no window reset listed, no confirmation after the click, and buttons with no row of their own. `npm run smoke` checks that what it would do answers without the owner's key, that the owner's use and the automatic mode need it, and that the manager's use, which goes without it, never opens claude.ai in the smoke test.

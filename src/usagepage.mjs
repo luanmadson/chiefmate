@@ -401,8 +401,9 @@ async function browse(config, account = null, act = null) {
       await page.send('Page.navigate', { url: USAGE_PAGE });
       seen = await settle(page);
       if (act && !signInPage(seen.url)) {
-        // its trouble is its own outcome, never a failed reading
-        const outcome = await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
+        // its trouble is its own outcome, never a failed reading; a lockdown engaged while the page loaded stops it unclicked
+        const outcome = isLocked() ? { clicked: false, confirmed: false, reason: 'lockdown', detail: null }
+          : await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
         seen = { ...(outcome?.page ?? seen), outcome };
       }
     } finally {

@@ -2799,17 +2799,24 @@ test("a window reset: only its own button is clicked, and only a confirmation th
   assert.deepEqual([d.ok, d.reason, d.cancel], [false, 'money', null]);
 });
 
-test('a window reset is worth it only past the window share, below the week share, far from the renewal and with work queued', () => {
+test('a window reset is worth it only with work waiting for the window (or past its share), below the week share and far from the renewal', () => {
   const at = Date.parse('2026-11-28T21:00:00Z');
   const later = minutes => new Date(at + minutes * 60_000).toISOString();
   const config = { usage_reader: { enabled: true }, projects: { app: {} } };
   const account = { id: 'main', name: 'Main' };
-  const runs = [{ id: 'r1', project: 'app', status: 'waiting', title: 'Fix' }];
+  const runs = [{ id: 'r1', project: 'app', status: 'queued', title: 'Fix' }];
   const reader = { read_at: later(-60), window_resets: { count: 3, expires: null, models: ['Fable'] } };
   const full = { five_hour: { used: 0.99, resets: later(120) }, seven_day: { used: 0.5, resets: later(3000) } };
   const facts = (usage, more = {}) => resetFacts(config, account, { runs, usage, reader, on: true, signed: true, at, steer: { mode: 'free', only: [], paused: [] }, doing: null, record: {}, ...more });
   assert.deepEqual([facts(full).worth, facts(full).why, facts(full).work.map(r => r.id)], [true, [], ['r1']]);
   assert.deepEqual(facts({ ...full, five_hour: { used: 0.98, resets: later(120) } }).why, ['window'], '98% is not past 98%');
+  // the crew stopped at its pause (85% in the normal mode): its run waiting for the window is enough; one waiting for the week is not
+  const paused = { ...full, five_hour: { used: 0.86, resets: later(120) } };
+  const waits = window => [{ id: 'r2', project: 'app', status: 'waiting', title: 'Fix', limitWait: { window, account: 'main' } }];
+  assert.deepEqual(facts(paused, { runs: waits('five_hour') }).why, [], "a run waiting for the crew's pause below 98%");
+  assert.deepEqual(facts(paused, { runs: [{ ...waits()[0], limitWait: { account: 'main' } }] }).why, [], 'a run whose account ran out in a step');
+  assert.deepEqual(facts(paused, { runs: waits('seven_day') }).why, ['window'], 'a wait for the week is no window to give back');
+  assert.deepEqual(facts({ ...paused, five_hour: { used: 0.86, resets: later(-1) } }, { runs: waits('five_hour') }).why, ['window', 'renews_soon'], 'a window renewed already');
   assert.deepEqual(facts({ ...full, seven_day: { used: 0.9, resets: later(3000) } }).why, ['week']);
   assert.deepEqual(facts({ ...full, five_hour: { used: 1, resets: later(60) } }).why, ['renews_soon']);
   assert.deepEqual(facts(full, { runs: [{ ...runs[0], onHold: { by: 'owner' } }] }).why, ['no_work'], 'a run the owner holds is no work to free');

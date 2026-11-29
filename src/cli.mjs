@@ -2116,7 +2116,7 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
       const account = option('--account');
       if (!account) throw new Error('Which account? node src/cli.mjs reset-window --account <id> [--yes] (the ids: node src/cli.mjs accounts)');
       const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
-      const mode = s => `${s.auto ? 'on' : 'off'} (it uses one past ${pct(s.atWindow)} of the 5-hour window, below ${pct(s.belowWeek)} of the week, more than ${s.minMinutes} min before the window renews, with work queued)`;
+      const mode = s => `${s.auto ? 'on' : 'off'} (it uses one when the account's work waits for the 5-hour window or the window passes ${pct(s.atWindow)}, with the week below ${pct(s.belowWeek)} and more than ${s.minMinutes} min before the window renews)`;
       const auto = option('--auto');
       const values = Object.fromEntries([['at_window', '--at-window'], ['below_week', '--below-week'], ['min_minutes', '--min-minutes']].map(([k, o]) => [k, option(o)]).filter(([, v]) => v !== undefined));
       if (auto !== undefined || Object.keys(values).length) {

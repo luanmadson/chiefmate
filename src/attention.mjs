@@ -133,7 +133,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       view: 'usage', at: offer.at ?? null, until: offer.until, seenable: false, ...(offer.account ? { account: offer.account } : {}),
     });
   }
-  // Urgent: an account's 5-hour window is full while a window reset of claude.ai would give it back and work waits
+  // Urgent: an account's work waits for its 5-hour window while a window reset of claude.ai would give it back
   // (src/windowreset.mjs, resetNotices): its automatic mode is off, or its try this window stopped. Its button uses one.
   for (const notice of windowResets) add(notice);
   // Urgent: this computer is low on memory.

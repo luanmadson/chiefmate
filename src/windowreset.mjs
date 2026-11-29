@@ -33,9 +33,9 @@ const minutes = v => Number.isInteger(v) && v >= 0 && v <= 300;
 
 /**
  * "window_reset": { "auto": false, "at_window": 0.98, "below_week": 0.9, "min_minutes": 60 }, general and in an
- * account's own entry in "accounts" (its own values first). The automatic mode uses a reset when the 5-hour window is
- * past "at_window", the week below "below_week", more than "min_minutes" are left before the window renews and the
- * account's projects have work queued.
+ * account's own entry in "accounts" (its own values first). The automatic mode uses a reset when the account's work
+ * waits for the 5-hour window (or it is past "at_window" with work queued), the week is below "below_week" and more
+ * than "min_minutes" are left before the window renews.
  */
 export function windowResetSettings(config, account) {
   const general = config?.window_reset ?? {};
@@ -100,6 +100,8 @@ export function queuedWork(config, account, runs = listRuns(), { steer = readSte
  * What a window reset of an account would find now: its 5-hour window and week (as Claude Code last reported them),
  * the window resets the claude.ai reading last saw, its work in the queue, the settings, and whether the automatic
  * mode would use one now ("worth"; else "why": reader_off, not_signed_in, no_resets, window, week, renews_soon, no_work).
+ * The window counts as full once a run of that work waits for it: the crew pauses at its own limit (85% in the normal
+ * mode, src/spending.mjs), so its work stops before the window itself fills.
  */
 export function resetFacts(config, account, { runs = listRuns(), usage = readUsage(account), reader = readerStatus(account), on = readerSettings(config).enabled, signed = signedIn(account), at = Date.now(), steer, doing, record = readRecord(account) } = {}) {
   const settings = windowResetSettings(config, account);
@@ -110,7 +112,9 @@ export function resetFacts(config, account, { runs = listRuns(), usage = readUsa
   const valid = !!seen && (!seen.expires || Date.parse(seen.expires) > at);
   const count = valid ? seen.count : 0;
   const work = queuedWork(config, account, runs, { steer, doing });
-  const full = live(w, at) && (w.used > settings.atWindow || w.status === 'rejected');
+  // its runs waiting for the 5-hour window (the crew's pause, or the account running out in a step), as releaseWindowWaits frees them
+  const stopped = work.some(r => r.status === 'waiting' && r.limitWait?.window !== 'seven_day');
+  const full = live(w, at) && (stopped || w.used > settings.atWindow || w.status === 'rejected');
   const why = [
     !on && 'reader_off',
     on && !signed && 'not_signed_in',
@@ -145,7 +149,7 @@ export function whyText(f, lang) {
     reader_off: () => t('the claude.ai reading is off', {}, lang),
     not_signed_in: () => t("the account's reading profile is not signed in to claude.ai", {}, lang),
     no_resets: () => t('the last reading saw no window reset left', {}, lang),
-    window: () => t('the 5-hour window is at {used}, not past {at}', { used: formatPercent(f.window.used), at: formatPercent(s.atWindow) }, lang),
+    window: () => t('no run waits for the 5-hour window, at {used}, not past {at}', { used: formatPercent(f.window.used), at: formatPercent(s.atWindow) }, lang),
     week: () => t("the plan's week is at {used}, not below {below}", { used: formatPercent(f.week.used), below: formatPercent(s.belowWeek) }, lang),
     renews_soon: () => (f.window.minutes === null ? t('it is not known when the 5-hour window renews', {}, lang) : t('the 5-hour window renews in {minutes} min, not more than {min}', { minutes: f.window.minutes, min: s.minMinutes }, lang)),
     no_work: () => t("the account's projects have no work in the queue", {}, lang),
@@ -340,6 +344,7 @@ export function reasonText(code, lang) {
     no_confirm: () => t("The confirmation's button was not found: it was not confirmed.", {}, lang),
     still_open: () => t('The confirmation stayed open after the click.', {}, lang),
     signed_out: () => t('The reading profile is signed out of claude.ai.', {}, lang),
+    lockdown: () => t('The emergency lockdown engaged while the page opened: nothing was clicked.', {}, lang),
     error: () => t('The page could not be used.', {}, lang),
   };
   return (reasons[code] ?? (() => t('The usage page could not be read.', {}, lang)))();
@@ -437,7 +442,7 @@ export async function checkWindowResets({ config = loadConfig(), at = Date.now()
       record.told = Object.fromEntries([...Object.entries(record.told ?? {}).slice(-KEEP), [window, now()]]);
       writeRecord(account, record, file);
       const named = manyAccounts(config) ? ` (${account.name})` : '';
-      tell(`${t('The 5-hour window is full')}${named}`, noticeText(f), 'chiefmate:usage', { urgent: true });
+      tell(`${t('Work waits for the 5-hour window')}${named}`, noticeText(f), 'chiefmate:usage', { urgent: true });
       report('window_reset', `The 5-hour window${named ? ` of the account ${account.name} (${account.id})` : ''} is at ${formatPercent(f.window.used)} with ${f.work.length} run(s) waiting and ${f.resets.count} window reset(s) left; ${f.settings.auto ? 'the automatic mode tried this window already and stopped' : 'its automatic mode is off'}, so ${config.owner || 'the owner'} got an urgent notification and a card. Use one (reset-window --account ${account.id} --yes) only on their word.`, { config });
       done.push({ told: account.id, window });
     }
@@ -469,7 +474,7 @@ export function resetNotices(config = loadConfig(), { runs = listRuns(), at = Da
     if (!f.worth || f.using || (f.settings.auto && !f.tried)) return [];
     return [{
       id: `window-reset:${account.id}:${f.window.resets}`, level: 'urgent', kind: 'window-reset', account: account.id, view: 'usage', seenable: false,
-      title: many ? t('The 5-hour window of {account} is full', { account: account.name }) : t('The 5-hour window is full'),
+      title: many ? t('The work of {account} waits for the 5-hour window', { account: account.name }) : t('Work waits for the 5-hour window'),
       text: noticeText(f),
     }];
   });
@@ -497,7 +502,7 @@ export function windowResetLines(config = loadConfig(), { runs = listRuns(), at 
     const f = resetFacts(config, account, { runs, at });
     const s = f.settings;
     const seen = f.resets.seen === null ? 'none seen on claude.ai yet' : `${f.resets.count} left${f.resets.models.length ? ` (${f.resets.models.join(', ')})` : ''}${f.resets.expires ? `, valid until ${formatDateTime(f.resets.expires)}` : ''}, read ${formatDateTime(f.resets.read_at)}`;
-    const mode = `automatic mode ${s.auto ? 'on' : 'off'} (it uses one past ${formatPercent(s.atWindow)} of the window, below ${formatPercent(s.belowWeek)} of the week, more than ${s.minMinutes} min before the window renews, with work queued)`;
+    const mode = `automatic mode ${s.auto ? 'on' : 'off'} (it uses one when the account's work waits for the 5-hour window or the window passes ${formatPercent(s.atWindow)}, with the week below ${formatPercent(s.belowWeek)} and more than ${s.minMinutes} min before the window renews)`;
     const now = f.worth ? `worth it now (${f.work.length} run(s) waiting)` : `not now: ${whyText(f, 'en')}`;
     const last = f.last ? ` Last try ${formatDateTime(f.last.at)} by ${who(f.last.by, owner)}: ${f.last.used ? `used, ${f.last.left ?? '?'} left` : `not used, ${reasonText(f.last.reason, 'en')}`}.` : '';
     return `- ${many ? `${account.name} (${account.id})` : 'The account'}: ${seen}; ${mode}; ${now}.${last}`;

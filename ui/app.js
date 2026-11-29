@@ -1764,7 +1764,7 @@ function attnNotice(i, brief = false) {
     : decide ? `<a class="button small" href="#decisions">${esc(t('Decide'))}</a>`
     // the session renewing with usage to spare (src/spending.mjs): spend all until then, or not now
     : i.kind === 'spare' ? `<button type="button" class="button small" data-session-boost="on"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Spend all until {time}', { time: clockTime(i.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Not now'))}</button>`
-    // an account's 5-hour window full while a window reset would give it back (src/windowreset.mjs): use one now
+    // an account's work waiting for its 5-hour window while a window reset would give it back (src/windowreset.mjs): use one now
     : i.kind === 'window-reset' && i.account ? `<button type="button" class="button small" data-window-reset-use="${esc(i.account)}">${esc(t('Use one window reset now'))}</button>`
     // an account no one signed in to yet (src/claude.mjs): its sign-in window
     : i.kind === 'login' && i.account && offered('account-login') ? `<button type="button" class="button small" data-account-login="${esc(i.account)}">${esc(t('Sign in'))}</button>${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
@@ -3969,8 +3969,8 @@ function windowResetHtml(a) {
     : t('Window resets: {count} left, read {when}.', { count: r.count, when: shortDate(r.read_at) });
   const until = r.seen != null && r.expires ? ` ${t('Valid until {when}.', { when: shortDate(r.expires) })}` : '';
   const auto = s.auto
-    ? t('Automatic: on. It uses one past {window} of the 5-hour window, below {week} of the week, more than {minutes} min before it renews, with work queued.', { window: percent(s.atWindow), week: percent(s.belowWeek), minutes: s.minMinutes })
-    : t('Automatic: off. With the window full and work waiting, you get an urgent notice to use one.');
+    ? t('Automatic: on. It uses one when work waits for the 5-hour window (or it passes {window}), with the week below {week} and more than {minutes} min before it renews.', { window: percent(s.atWindow), week: percent(s.belowWeek), minutes: s.minMinutes })
+    : t('Automatic: off. When work waits for the 5-hour window, you get an urgent notice to use one.');
   const last = !w.last ? '' : w.last.used
     ? (w.last.left == null ? t('Last used {when}.', { when: shortDate(w.last.at) }) : t('Last used {when}: {count} left.', { when: shortDate(w.last.at), count: w.last.left }))
     : t('Last try {when}, not used: {reason}', { when: shortDate(w.last.at), reason: w.last.reason ?? '' });
@@ -7203,7 +7203,7 @@ document.addEventListener('click', async event => {
       // an account's automatic window resets of claude.ai (src/windowreset.mjs): the owner's switch
       const on = target.dataset.windowAuto === 'on';
       const s = (state.accounts ?? []).find(a => a.id === target.dataset.account)?.windowReset?.settings ?? {};
-      const about = t("Chiefmate will use one of this account's window resets by itself when the 5-hour window passes {window}, the week is below {week}, more than {minutes} min are left before the window renews and its projects have work queued. It never uses the full reset, nor anything that costs money.", { window: percent(s.atWindow), week: percent(s.belowWeek), minutes: s.minMinutes });
+      const about = t("Chiefmate will use one of this account's window resets by itself when its projects' work waits for the 5-hour window (or the window passes {window}), the week is below {week} and more than {minutes} min are left before the window renews. It never uses the full reset, nor anything that costs money.", { window: percent(s.atWindow), week: percent(s.belowWeek), minutes: s.minMinutes });
       if (on && !(await confirmDialog(t('Automatic window resets'), about, t('Turn on')))) return;
       await api('/api/window-reset', { account: target.dataset.account, auto: on });
       toast(on ? t('Automatic window resets turned on.') : t('Automatic window resets turned off.'));
