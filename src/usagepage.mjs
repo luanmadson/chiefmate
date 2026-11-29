@@ -1,8 +1,9 @@
 // Optional, and off by default: reads your account's usage page on claude.ai, in the browser's reading profile, Chiefmate's own
 // (never in git and never read by the crew). You sign in once with "node src/cli.mjs claude-login";
-// from then on the server, never an agent, opens that one page at most once every few hours, with no window, and only reads
-// it: it never clicks anything on the account and never applies a reset. It drives Microsoft Edge or Google Chrome
-// through their DevTools protocol (what Playwright does underneath), so Chiefmate keeps having no dependencies.
+// from then on the server, never an agent, opens that one page at most once every few hours, with no window, and reads
+// it. The reading itself clicks nothing: only a window reset asked for (src/windowreset.mjs, through readUsagePage's
+// "act") clicks, and only that reset. It drives Microsoft Edge or Google Chrome through their DevTools protocol (what
+// Playwright does underneath), so Chiefmate keeps having no dependencies.
 // The sign-in window never stays open for good: past LOGIN_MINUTES the server closes it (data/usage-login.json keeps
 // which one it is), reads once more, and the app keeps a single "Sign in to claude.ai" card with a button to reopen it.
 // A page a step asks the owner to see (needs-you, src/needs.mjs) opens in a window on the same profile, with the same
@@ -305,8 +306,70 @@ async function waitFor(check, ms) {
   return null;
 }
 
-/** Opens the usage page with no window, on an account's profile, and returns its address and text. */
-async function browse(config, account = null) {
+const signInPage = url => /\/(login|signin|logout)\b/.test(new URL(url || USAGE_PAGE).pathname);
+
+/** Reads the page's text until it stops changing (it fills in after it loads), for up to 45 seconds: { url, text }. */
+async function settle(page) {
+  let seen = { url: '', text: '' };
+  for (let i = 0, stable = 0; i < 45 && stable < 2; i++) {
+    await sleep(1000);
+    const r = await page.send('Runtime.evaluate', { expression: 'JSON.stringify([location.href, document.body ? document.body.innerText : ""])', returnByValue: true });
+    const [url, text] = JSON.parse(r.result.value);
+    stable = /\d\s*%/.test(text) && text === seen.text ? stable + 1 : 0;
+    seen = { url, text };
+    if (signInPage(url)) break;
+  }
+  return seen;
+}
+
+/**
+ * What a window reset (src/windowreset.mjs) does on the open page: run(fn, arg, ...helpers) runs a function on the
+ * page's document (each one stands alone: it goes as its text), press(mark) clicks with the mouse the middle of the
+ * element marked so (false when something else is there), key("Escape"), wait(ms), and reload() reads it anew.
+ */
+const pageDriver = page => {
+  const run = async (fn, arg = null, ...helpers) => {
+    const expression = `(${fn})(document, ${JSON.stringify(arg)}${helpers.map(h => `, ${h}`).join('')})`;
+    const r = await page.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
+  return {
+    run,
+    async press(mark) {
+      const at = await run((doc, m) => {
+        const el = doc.querySelector(`[data-chiefmate-mark="${m}"]`);
+        if (!el) return null;
+        el.scrollIntoView({ block: 'center', inline: 'center' });
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const top = doc.elementFromPoint(x, y);
+        return { x, y, clear: !!top && (top === el || el.contains(top)) };
+      }, mark);
+      if (!at?.clear) return false;
+      for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+        await page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+      }
+      return true;
+    },
+    async key(key) {
+      for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: key === 'Escape' ? 27 : 0 });
+    },
+    wait: sleep,
+    async reload() {
+      await page.send('Page.reload', {});
+      return settle(page);
+    },
+  };
+};
+
+/**
+ * Opens the usage page with no window, on an account's profile, and returns its address and text. Only "act" (a window
+ * reset asked for, src/windowreset.mjs) acts on the page, once it is read and signed in: its outcome comes back as
+ * "outcome", with the page as it shows after it ("page") in place of the first reading. The reading itself clicks nothing.
+ */
+async function browse(config, account = null, act = null) {
   if (typeof WebSocket !== 'function') throw new Error(t('This version of Node.js has no WebSocket. Update to Node.js 22 or newer.'));
   const browser = needBrowser(config);
   const profile = profileOf(account);
@@ -336,14 +399,11 @@ async function browse(config, account = null) {
       const agent = (await page.send('Runtime.evaluate', { expression: 'navigator.userAgent', returnByValue: true })).result.value;
       if (/HeadlessChrome/.test(agent)) await page.send('Network.setUserAgentOverride', { userAgent: agent.replace('HeadlessChrome', 'Chrome') });
       await page.send('Page.navigate', { url: USAGE_PAGE });
-      // Reads the text until it stops changing (the page fills in after it loads). Nothing on the page is ever clicked.
-      for (let i = 0, stable = 0; i < 45 && stable < 2; i++) {
-        await sleep(1000);
-        const r = await page.send('Runtime.evaluate', { expression: 'JSON.stringify([location.href, document.body ? document.body.innerText : ""])', returnByValue: true });
-        const [url, text] = JSON.parse(r.result.value);
-        stable = /\d\s*%/.test(text) && text === seen.text ? stable + 1 : 0;
-        seen = { url, text };
-        if (/\/(login|signin|logout)\b/.test(new URL(url).pathname)) break;
+      seen = await settle(page);
+      if (act && !signInPage(seen.url)) {
+        // its trouble is its own outcome, never a failed reading
+        const outcome = await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
+        seen = { ...(outcome?.page ?? seen), outcome };
       }
     } finally {
       page.close();
@@ -376,11 +436,98 @@ function countsLeft(line, at, length) {
   return nearest(LEFT_WORDS) < nearest(USED_WORDS);
 }
 
+// The free resets the page lists, each by its label: the full one zeroes the plan's week ("Redefinição completa",
+// "Full reset"); one of a model ("Redefinição do Fable", "Fable reset") resets the 5-hour window. What follows a label,
+// up to the next one, says how many are left ("3", "3 left"), until when ("Expira em 10 de dez.", "Expires Dec 10")
+// and, by its button ("Redefinir grátis", "Reset for free"), that one is there.
+// Kept as [source, flags], so the same words also go into the page (src/windowreset.mjs) as plain data.
+const pair = r => [r.source, r.flags];
+export const RESET_WORDS = {
+  full: pair(/^(?:redefini[çc][ãa]o (?:completa|total|do plano)|(?:full|complete|plan)(?: plan)? reset)\b/i),
+  models: [/^redefini[çc][ãa]o d[oae]s? (.{2,30})$/i, /^reset (?:for|of) (.{2,30})$/i, /^(.{2,30}?) reset$/i].map(pair),
+  counted: [/^(\d{1,2}) redefini[çc][õo]es d[oae]s? (.{2,30})$/i, /^(\d{1,2}) (.{2,30}?) resets$/i].map(pair),
+  notModel: pair(/^(?:free|full|complete|plan|weekly|week|bonus|next|last|the|your|gr[áa]tis|semanal|completa|total)$/i),
+  window: pair(/^(?:5[- ]?h(?:ou)?rs?|5 horas|cinco horas|sess[ãa]o|session|janela|window)$/i),
+  action: pair(/^(?:redefinir|reset|usar|use)(?:\s+(?:gr[áa]tis|for free|free|now|agora))?$/i),
+  count: pair(/^[x×]?\s*(\d{1,2})(?:\s*(?:restantes?|dispon[íi]ve(?:l|is)|left|remaining|available))?$/i),
+  none: pair(/^(?:nenhuma|none|sem redefini)/i),
+  expiry: pair(/^(?:expira(?:m)?|expires?|v[áa]lid[ao]s? at[ée]|valid until|at[ée]|until)\s+(?:em\s+|on\s+)?(.{3,40})$/i),
+};
+const word = key => new RegExp(...RESET_WORDS[key]);
+
+/**
+ * What a part of the page's text is, when it is a reset's label: { kind: "full" | "window", model, count } ("count"
+ * when the label carries it, "3 Fable resets"), else null. It stands alone (words: RESET_WORDS), as it also runs in the page.
+ */
+export function resetLabel(part, words) {
+  const re = w => new RegExp(w[0], w[1]);
+  const model = name => (re(words.window).test(name) ? null : name);
+  if (re(words.full).test(part)) return { kind: 'full', model: null, count: null };
+  for (const w of words.counted) {
+    const m = part.match(re(w));
+    if (m && !re(words.notModel).test(m[2])) return { kind: 'window', model: model(m[2]), count: Number(m[1]) };
+  }
+  if (re(words.action).test(part)) return null;
+  for (const w of words.models) {
+    const name = part.match(re(w))?.[1]?.trim();
+    if (name && !re(words.notModel).test(name)) return { kind: 'window', model: model(name), count: null };
+  }
+  return null;
+}
+
+const MONTHS = { jan: 0, fev: 1, feb: 1, mar: 2, abr: 3, apr: 3, mai: 4, may: 4, jun: 5, jul: 6, ago: 7, aug: 7, set: 8, sep: 8, out: 9, oct: 9, nov: 10, dez: 11, dec: 11 };
+
+/**
+ * A date as the page writes it ("10 de dez.", "Dec 10", "December 10, 2026", "2026-12-10"): the end of that day, in
+ * local time; without a year, the next such day from "at" (one that passed more than a day ago is next year's).
+ */
+export function pageDate(text, at = Date.now()) {
+  const s = String(text ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  let m;
+  let parts = null;
+  if ((m = s.match(/\b(\d{4})-(\d{2})-(\d{2})\b/))) parts = [Number(m[3]), Number(m[2]) - 1, Number(m[1])];
+  else if ((m = s.match(/\b(\d{1,2})(?:\s+de)?\s+([a-z]{3})[a-z]*\.?(?:,?\s+(?:de\s+)?(\d{4}))?/)) && m[2] in MONTHS) parts = [Number(m[1]), MONTHS[m[2]], m[3] && Number(m[3])];
+  else if ((m = s.match(/\b([a-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(\d{4}))?/)) && m[1] in MONTHS) parts = [Number(m[2]), MONTHS[m[1]], m[3] && Number(m[3])];
+  if (!parts || parts[0] < 1 || parts[0] > 31) return null;
+  const [day, month, year] = parts;
+  const end = y => new Date(y, month, day, 23, 59);
+  let when = end(year || new Date(at).getFullYear());
+  if (!year && when.getTime() < at - 86400_000) when = end(when.getFullYear() + 1);
+  return when.getMonth() === month ? when.toISOString() : null;
+}
+
+/**
+ * The resets the page lists: [{ kind: "full" | "window", model, count, expires }], or [] when it shows none. Each line
+ * is read in parts, as the page joins them with "·" or puts them on lines of their own.
+ */
+export function parseResets(lines, at = Date.now()) {
+  const parts = lines.flatMap(l => (/%/.test(l) ? [] : l.split(/\s+[·•|]\s+/))).map(p => p.trim()).filter(Boolean);
+  const found = [];
+  let current = null;
+  for (const part of parts) {
+    const begins = resetLabel(part, RESET_WORDS);
+    if (begins) {
+      current = { ...begins, expires: null, seen: 0 };
+      found.push(current);
+      continue;
+    }
+    if (!current || ++current.seen > 4) continue;
+    const count = part.match(word('count'));
+    const expiry = part.match(word('expiry'));
+    if (count && current.count === null) current.count = Number(count[1]);
+    else if (word('none').test(part) && current.count === null) current.count = 0;
+    else if (expiry && !current.expires) current.expires = pageDate(expiry[1], at);
+  }
+  // a label with no number of its own is one reset (its button, or its expiry, says it is there)
+  return found.map(({ kind, model, count, expires }) => ({ kind, model, count: count ?? 1, expires }));
+}
+
 /**
  * Finds the account's limits and free resets in the page's text. The page has no fixed format to rely on, so this looks
- * for the usual words, in English and Portuguese, and keeps the lines it relied on so you can check them.
+ * for the usual words, in English and Portuguese, and keeps the lines it relied on so you can check them. "grants" are
+ * the full resets (the plan's week), "window_resets" those of the 5-hour window (null when the page lists none).
  */
-export function parseUsagePage(text) {
+export function parseUsagePage(text, at = Date.now()) {
   const lines = String(text ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const percentAfter = pattern => {
     const i = lines.findIndex(l => pattern.test(l));
@@ -394,6 +541,21 @@ export function parseUsagePage(text) {
   };
   const five_hour = percentAfter(/current session|sess[ãa]o atual|5[- ]hour|5 horas/i);
   const seven_day = percentAfter(/weekly|this week|all models|semanal|esta semana|todos os modelos/i);
+  const resets = parseResets(lines, at);
+  const kind = k => resets.filter(r => r.kind === k);
+  const total = list => ({
+    count: list.reduce((sum, r) => sum + r.count, 0),
+    expires: list.map(r => r.expires).filter(Boolean).sort()[0] ?? null,
+  });
+  // The page lists its resets: the full ones are what it shows (none when it lists only a model's).
+  if (resets.length) {
+    const windows = kind('window');
+    return {
+      five_hour, seven_day, grants: total(kind('full')), resets,
+      window_resets: windows.length ? { ...total(windows), models: [...new Set(windows.map(r => r.model).filter(Boolean))] } : null,
+      excerpt: lines.filter(l => /%|reset|redefini|expir|venc/i.test(l)).slice(0, 12),
+    };
+  }
   // A line with a percentage is about a limit ("Resets in 3 hr · 40% remaining"), never about free resets.
   const grantAt = lines.findIndex(l =>
     !/%/.test(l) &&
@@ -407,7 +569,7 @@ export function parseUsagePage(text) {
     const expires = when && !Number.isNaN(Date.parse(when)) ? new Date(Date.parse(when)).toISOString() : null;
     grants = { count, expires };
   }
-  return { five_hour, seven_day, grants, excerpt: lines.filter(l => /%|reset|redefini|expir|venc/i.test(l)).slice(0, 12) };
+  return { five_hour, seven_day, grants, resets: [], window_resets: null, excerpt: lines.filter(l => /%|reset|redefini|expir|venc/i.test(l)).slice(0, 12) };
 }
 
 /**
@@ -432,16 +594,25 @@ let reading = null;
 
 /**
  * Reads the page now (one reading at a time). Keeps the latest values when it fails, and a page with no limit to read
- * is a failure too ("no_data"). "open" stands in for the browser in the tests.
+ * is a failure too ("no_data"). "open" stands in for the browser in the tests. With "act" (a window reset, src/
+ * windowreset.mjs), it waits for a reading going on, acts on the page once read, and keeps what the page shows after
+ * it: the act's outcome comes back as "outcome", never kept in the status.
  */
-export function readUsagePage(config = loadConfig(), { open = browse, account = readerAccount(config) } = {}) {
-  if (isLocked()) return Promise.reject(new Error(t('Refused: Chiefmate is in emergency lockdown ({what}). Only the owner can release it, in the app or the command line on this computer.', { what: t('reading claude.ai') })));
+export async function readUsagePage(config = loadConfig(), { open = browse, account = readerAccount(config), act = null } = {}) {
+  if (isLocked()) throw new Error(t('Refused: Chiefmate is in emergency lockdown ({what}). Only the owner can release it, in the app or the command line on this computer.', { what: t('reading claude.ai') }));
+  while (act && reading) await reading.catch(() => {});
+  let outcome = null;
+  const mine = !reading;
   reading ??= (async () => {
     const before = readerStatus(account);
     const status = { ...before, attempted: now() };
     try {
-      const page = await open(config, account);
-      if (/\/(login|signin|logout)\b/.test(new URL(page.url || USAGE_PAGE).pathname)) {
+      const page = await open(config, account, act);
+      if (page.outcome) {
+        const { page: _after, ...rest } = page.outcome;
+        outcome = rest;
+      }
+      if (signInPage(page.url)) {
         throw failure('signed_out', t('The reading profile is signed out of claude.ai. Run: node src/cli.mjs claude-login'));
       }
       const found = parseUsagePage(page.text);
@@ -458,7 +629,8 @@ export function readUsagePage(config = loadConfig(), { open = browse, account = 
     writeJson(filesOf(account).status, status);
     return status;
   })().finally(() => (reading = null));
-  return reading;
+  const status = await reading;
+  return mine && act ? { ...status, outcome } : status;
 }
 
 /** A failed reading: its message, its cause and since when that cause lasts (kept while the cause stays the same). */
