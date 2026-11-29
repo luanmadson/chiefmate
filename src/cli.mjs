@@ -82,7 +82,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 --log writes what it prints to data/server.log
   node src/cli.mjs status                       what is running, the queue, the account's usage and the crew
   node src/cli.mjs mission <id> [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
-                                                queues a mission (the ids are in config/chiefmate.json); --tool: the
+                                                queues a mission (the ids are in config/chiefmate.json); --level:
+                                                instead of the mission's own ("level" in its settings); --tool: the
                                                 tool of its crew's steps that name none ("tool" in a mission's step)
   node src/cli.mjs task <project> <agent> "<what to do>" [--review] [--modules A,B] [--plan <n>] [--level 1|2|3]
                             [--tool claude|codex|grok]

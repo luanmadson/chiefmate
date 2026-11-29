@@ -1188,6 +1188,28 @@ try {
     const seen = situation();
     expect(seen.includes('Team lead of project demo: Demo lead') && seen.includes(`next in the queue: "Demo: waiting" [${waiting.id}]`),
       `the manager's situation has no line for a project's team lead: ${seen.split('\n').find(l => l.includes('Team lead')) ?? 'none'}`);
+    // A mission's runs get its own approval level when none is given (the schedule, the app); the mission command's
+    // --level comes first; its line in the manager's situation shows it, and a level not valid is refused.
+    const mission = (name, level) => ({ name, project: 'demo', steps: [{ agent: 'generalist', part: 'Smoke test.' }], schedule: { days: [], time: '09:00' }, ...(level === undefined ? {} : { level }) });
+    saveConfig({
+      quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
+      projects: { demo: { name: 'Demo', repository: repo, main_branch: 'main' } },
+      missions: { weekly: mission('Weekly', 1), open: mission('Open'), wrong: mission('Wrong', 5) },
+    });
+    const scheduled = createRun({ kind: 'mission', missionId: 'weekly', origin: 'schedule' });
+    const given = createRun({ kind: 'mission', missionId: 'weekly', origin: 'manager', level: '2' });
+    const open = createRun({ kind: 'mission', missionId: 'open' });
+    let refused = '';
+    try {
+      createRun({ kind: 'mission', missionId: 'wrong' });
+    } catch (error) {
+      refused = error.message;
+    }
+    expect(scheduled.level === 1 && given.level === 2 && open.level === null && /Unknown level "5"/.test(refused),
+      `a mission's run did not get the mission's level, or --level did not come first: ${scheduled.level} ${given.level} ${open.level} ${refused}`);
+    const missions = situation().split('\n').filter(l => l.startsWith('Mission '));
+    expect(missions.some(l => l.startsWith('Mission weekly ("Weekly", project demo, level 1)')) && missions.some(l => l.includes('Mission open ("Open", project demo, no level set'))
+      && missions.some(l => l.includes('level "5" not valid')), `the manager's situation does not show each mission's level: ${missions.join(' | ')}`);
   } catch (error) {
     failures.push(`agents at work: ${error.message}`);
   } finally {

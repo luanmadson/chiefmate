@@ -137,6 +137,9 @@ function workOf(run, config = loadConfig()) {
   return run.instruction === BUILDER_TASK && run.builderPrompt ? run.builderPrompt : run.instruction || run.title;
 }
 
+/** A mission's own approval level ("level" in its settings: 1, 2 or 3), or null; any other value is an error. */
+export const missionLevel = mission => parseLevel(mission?.level);
+
 /**
  * Queues a run. title and summary: given by whoever queues it (the manager's --title and --summary); what is missing
  * comes from the instruction's first sentence at once and from the quick model a moment later (describeLater).
@@ -152,6 +155,8 @@ export function createRun({
   if (kind === 'mission') {
     const mission = config.missions?.[missionId];
     if (!mission) throw new Error(t('Unknown mission: {id}', { id: missionId }));
+    // With no level given (the schedule, the app, the mission command without --level), the run gets the mission's own.
+    if (level == null || level === '') level = missionLevel(mission);
     project = mission.project;
     title = mission.name;
     const agents = projectCrew(config, project);
@@ -210,7 +215,7 @@ export function createRun({
     ...(plan != null && plan !== '' ? { plan: Number(String(plan).replace(/^#/, '')) } : {}),
     // The prompt written in the app's prompt builder: the steps get it instead of the one put together from the document.
     ...(prompt?.trim() ? { builderPrompt: prompt.trim() } : {}),
-    // The approval level the manager gave it (1, 2 or 3; src/decisions.mjs shows it on the owner's card).
+    // The approval level the manager gave it, or its mission's (1, 2 or 3; src/decisions.mjs shows it on the owner's card).
     level: parseLevel(level),
     // The request of the project's agent in charge that the manager (or the owner) authorized (src/charge.mjs).
     ...(request != null ? { ownerRequest: Number(request) } : {}),
