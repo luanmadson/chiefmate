@@ -15,13 +15,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
-import { composeMessage, cutDue, cutNotice, limitCut, limitWait, outOfUsage } from '../src/manager.mjs';
+import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
@@ -37,7 +38,7 @@ import {
   secretsFolder, weigh, WINDOW_MINUTES,
 } from '../src/lockdown.mjs';
 import {
-  escalate, escalationView, handleUpdate, hashPin, pinMatches, pinProblem, pollOnce, readSecrets, removeChannel, sendTest, setEmail, setPin, setToken, startLinking, wantsOwner,
+  escalate, escalationView, handleUpdate, hashPin, pinMatches, pinProblem, pollOnce, readSecrets, removeChannel, sendTest, setEmail, setPin, setToken, startLinking, wantsOwner, warnOwner,
 } from '../src/escalation.mjs';
 import { sendMail } from '../src/smtp.mjs';
 import { analystPrompt, commandsInLog, decide, githubRead, parseVerdict, protectedChanges, reviewIncident, sendsOut } from '../src/sentinel.mjs';
@@ -60,7 +61,7 @@ import {
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
-import { parseLevel } from '../src/util.mjs';
+import { parseLevel, ROOT } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, commitsSince, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, pendingChanges, projectLibraries,
   restoreShelf, sameRepository, shelfRef, shelveWork,
@@ -4116,6 +4117,97 @@ const cutAt = Date.parse('2026-11-27T14:15:00Z');
 const cutIso = minutes => new Date(cutAt + minutes * 60_000).toISOString();
 const usageOut = { updated: cutIso(-1), status: 'rejected', five_hour: { used: 1, resets: cutIso(5), status: 'rejected' }, seven_day: { used: 0.4, resets: cutIso(3000), status: 'allowed' } };
 const usageLeft = { updated: cutIso(-1), status: 'allowed', five_hour: { used: 0.5, resets: cutIso(5), status: 'allowed' }, seven_day: { used: 0.4, resets: cutIso(3000), status: 'allowed' } };
+
+test("the manager failing: where Chiefmate's own code broke, from the error's stack", () => {
+  const url = file => pathToFileURL(path.join(ROOT, ...file.split('/'))).href;
+  assert.equal(failurePlace(`ReferenceError: queue is not defined\n    at Array.map (<anonymous>)\n    at node:internal/process/task_queues:95:5\n    at situation (${url('src/manager.mjs')}:269:139)`), 'src/manager.mjs:269');
+  assert.equal(failurePlace(`Error: x\n    at ${url('src/queue.mjs')}:12:3`), 'src/queue.mjs:12');
+  assert.equal(failurePlace(`Error: x\n    at f (${pathToFileURL(path.join(os.tmpdir(), 'elsewhere.mjs')).href}:5:1)`), null);
+  assert.equal(failurePlace(undefined), null);
+});
+
+test('the manager failing: two failed answers in a row open the alert, told once; one that goes through closes it; the same error again opens it', () => {
+  const dir = mkdtempSync(path.join(temp, 'failures-'));
+  const file = path.join(dir, 'failures.json');
+  const told = [];
+  const io = at => ({ file, tell: alert => told.push(alert), at: Date.parse('2026-11-28T21:53:00Z') + at * 60_000 });
+  const broke = () => {
+    const error = new ReferenceError('queue is not defined');
+    error.stack = `ReferenceError: queue is not defined\n    at situation (${pathToFileURL(path.join(ROOT, 'src', 'manager.mjs')).href}:269:139)`;
+    return error;
+  };
+  // The first failure is only kept.
+  noteFailure(broke(), { before: true, ...io(0) });
+  assert.equal(managerFailing({ file }), null);
+  assert.equal(told.length, 0);
+  // The second in a row: the alert, told once, with the error in one line and its file and line (never the stack).
+  noteFailure(broke(), { before: true, ...io(3) });
+  const alert = managerFailing({ file });
+  assert.equal(alert.count, 2);
+  assert.equal(alert.where, 'src/manager.mjs:269');
+  assert.equal(alert.since, '2026-11-28T21:56:00.000Z');
+  assert.ok(alert.before && alert.text.includes('ReferenceError: queue is not defined (src/manager.mjs:269)'), alert.text);
+  assert.ok(!('stack' in alert));
+  assert.equal(told.length, 1);
+  // What "Call engineering" gives the agent: the error, its place, the stack, the record and the end of the log.
+  const log = path.join(dir, 'server.log');
+  writeFileSync(log, 'Chiefmate started\nManager: ReferenceError: queue is not defined\n');
+  const incident = managerIncident('Owner', { file, log });
+  for (const part of ['2 answers in a row failed', 'Owner clicked "Call engineering"', 'The error: ReferenceError: queue is not defined\nWhere: src/manager.mjs:269', 'before Claude Code got anything', 'The stack:\nReferenceError', 'The latest failures', 'Manager: ReferenceError: queue is not defined', 'fix it once they agree']) {
+    assert.ok(incident.includes(part), `missing "${part}": ${incident}`);
+  }
+  // Claude Code failing too: the alert goes on, not told again.
+  noteFailure('API Error: 529 overloaded', io(5));
+  assert.equal(managerFailing({ file }).count, 3);
+  assert.equal(managerFailing({ file }).since, '2026-11-28T21:56:00.000Z');
+  assert.equal(told.length, 1);
+  // An answer that goes through closes it.
+  noteAnswered({ file, at: Date.parse('2026-11-28T22:00:00Z') });
+  assert.equal(managerFailing({ file }), null);
+  assert.ok(managerIncident('Owner', { file, log }).includes('it answered again'));
+  // The same error again, not in a row: the alert opens again, told again only past TELL_AGAIN_MS (6 hours).
+  noteFailure(broke(), { before: true, ...io(60) });
+  assert.equal(managerFailing({ file }).count, 1);
+  assert.ok(managerFailing({ file }).again && managerFailing({ file }).text.includes('queue is not defined'));
+  assert.equal(told.length, 1);
+  noteAnswered({ file });
+  noteFailure(broke(), { before: true, ...io(7 * 60) });
+  assert.equal(told.length, 2);
+  // Another error, once: no alert.
+  noteAnswered({ file });
+  noteFailure(new TypeError('x is not a function'), io(7 * 60 + 2));
+  assert.equal(managerFailing({ file }), null);
+  assert.equal(told.length, 2);
+});
+
+test('Escalation: a warning that needs no answer (the watchdog\'s) goes to the linked chats, else by e-mail; nothing in a lockdown or with nothing set up', async () => {
+  const tg = fakeTelegram();
+  const mails = [];
+  const o = { dir: mkdtempSync(path.join(temp, 'warn-')), secretsDir: mkdtempSync(path.join(temp, 'warn-secrets-')), fetch: tg.fetch, mail: async m => mails.push(m) };
+  assert.equal(await warnOwner({ subject: 'S', text: 'T' }, o), null);
+  await setToken(BOT_TOKEN, { ...o, fetch: fakeTelegram().fetch });
+  const { command } = startLinking(o);
+  await handleUpdate(chatMessage(command), { ...o, fetch: fakeTelegram().fetch });
+  const sent = await warnOwner({ subject: 'Chiefmate: the manager is failing', text: '2 answers in a row failed: queue is not defined (src/manager.mjs:269)' }, o);
+  assert.deepEqual(sent, { channels: ['telegram'], errors: [] });
+  assert.equal(tg.sent().length, 1);
+  const message = tg.sent()[0].body;
+  assert.equal(message.chat_id, OWNER_CHAT);
+  assert.equal(message.text, 'Chiefmate: the manager is failing\n\n2 answers in a row failed: queue is not defined (src/manager.mjs:269)');
+  assert.equal(message.reply_markup, undefined);
+  // Telegram down: the e-mail.
+  setEmail({ host: 'smtp.example.com', port: 587, security: 'starttls', user: 'me', pass: 'app-pass', from: 'alarm@example.com', to: 'owner@example.com' }, o);
+  const down = await warnOwner({ subject: 'S', text: 'T' }, { ...o, fetch: fakeTelegram({ down: true }).fetch });
+  assert.deepEqual(down.channels, ['email']);
+  assert.equal(down.errors[0].channel, 'telegram');
+  assert.ok(!down.errors[0].error.includes(BOT_TOKEN));
+  assert.deepEqual([mails.at(-1).subject, mails.at(-1).text, mails.at(-1).to], ['S', 'T', 'owner@example.com']);
+  // In an emergency lockdown its own call goes: nothing more.
+  const locked = await escalatedAlarm();
+  const before = locked.tg.sent().length;
+  assert.equal(await warnOwner({ subject: 'S', text: 'T' }, locked.o), null);
+  assert.equal(locked.tg.sent().length, before);
+});
 
 test("the manager's answer cut off: Claude Code's warning, or no final text after actions with the usage out", () => {
   // Claude Code's own words, never an answer that only talks about a limit.
