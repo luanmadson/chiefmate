@@ -175,12 +175,12 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
         add(`session_error:${s.id}:${s.lastTurn.at}`, 'warn', `The last turn of the live session "${s.name}" [${s.id}] ended with an error.`, t('The live session "{name}" ended its last turn with an error.', { name: s.name }));
       }
     }
-    // The manager's answers keep failing (src/manager.mjs): a hang, though Chiefmate answers. It calls the owner on the
-    // emergency channel too, when one is set up (src/escalation.mjs).
+    // The manager's answers keep failing (src/manager.mjs): a warning, never for the rescuer (nothing in its list fixes
+    // code or Claude Code). It calls the owner on the emergency channel too, when one is set up (src/escalation.mjs).
     const failing = state.manager?.failing;
     if (failing) {
       const where = failing.where ? ` (${failing.where})` : '';
-      add(`manager_failing:${failing.since}`, 'stuck', `The manager's answers keep failing since ${failing.since}: ${failing.count >= 2 ? `${failing.count} in a row` : 'the same error again'}, the last at ${failing.at}: ${failing.error}${where}${failing.before ? ", in Chiefmate's own code before Claude Code got anything" : ''}. A fix in the code is for the owner ("Call engineering" on the app's notice).`, t('The manager is failing: {what}', { what: failing.text ?? failing.error }), t('Chiefmate: the manager is failing'));
+      add(`manager_failing:${failing.since}`, 'warn', `The manager's answers keep failing since ${failing.since}: ${failing.count >= 2 ? `${failing.count} in a row` : 'the same error again'}, the last at ${failing.at}: ${failing.error}${where}${failing.before ? ", in Chiefmate's own code before Claude Code got anything" : ''}. A fix in the code is for the owner ("Call engineering" on the app's notice).`, t('The manager is failing: {what}', { what: failing.text ?? failing.error }), t('Chiefmate: the manager is failing'));
     }
     const ram = state.computer?.chiefmate?.ram ?? 0;
     if (ram >= CHIEFMATE_RAM) add('chiefmate_ram', 'warn', `Chiefmate itself uses ${Math.round(ram / 1024 ** 2)} MB of memory.`, t('Chiefmate itself uses {mb} MB of memory.', { mb: Math.round(ram / 1024 ** 2) }));

@@ -1782,9 +1782,10 @@ try {
 // The manager's answers failing, in this process with a stand-in for Claude Code (nothing real starts). An answer that
 // breaks before Claude Code gets anything (gathering the situation, as "queue is not defined" did on 2026-11-28) gives
 // what it had back to the queue: the owner's message, an agent's and the news, none lost. The second failure in a row
-// opens the alert: the owner's urgent notification, once, the notice with "Call engineering" and the watchdog's hang,
-// which calls the owner on the emergency channel; meanwhile the queue waits for its next try without holding an update.
-// The next answer gets everything, told it waited, and closes the alert; the same error again opens it, told only once.
+// opens the alert: the owner's urgent notification, once, the notice with "Call engineering" and the watchdog's warning
+// (never for the rescuer), which calls the owner on the emergency channel; meanwhile the queue waits for its next try
+// without holding an update. The next answer gets everything, told it waited, and closes the alert; the same error of
+// Chiefmate's own code again opens it, told only once.
 try {
   const manager = await import(pathToFileURL(path.join(root, 'src', 'manager.mjs')).href);
   const store = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
@@ -1849,8 +1850,8 @@ try {
     const found = watch.findProblems({ health: true, state: { running: [], queue: [], update: {}, manager: { failing: alert } }, memory: { free: 8, total: 16 } });
     let sent = null;
     await watch.callOwner(found, { send: async message => ((sent = message), { channels: ['telegram'], errors: [] }) });
-    expect(found.length === 1 && found[0].id === `manager_failing:${alert.since}` && found[0].level === 'stuck' && !!found[0].call && sent?.subject === found[0].call && sent.text.includes('queue is not defined'),
-      `the watchdog did not take the manager failing as a hang that calls the owner: ${JSON.stringify({ found, sent })}`);
+    expect(found.length === 1 && found[0].id === `manager_failing:${alert.since}` && found[0].level === 'warn' && !!found[0].call && sent?.subject === found[0].call && sent.text.includes('queue is not defined'),
+      `the watchdog did not take the manager failing as a warning (never for the rescuer) that calls the owner: ${JSON.stringify({ found, sent })}`);
     const incident = manager.managerIncident('Owner');
     expect(/The error: ReferenceError: queue is not defined\nWhere: scripts\/smoke\.mjs:\d+/.test(incident) && incident.includes('The stack:') && incident.includes('The latest failures') && incident.includes('Owner clicked "Call engineering"'),
       `"Call engineering" lacks the error, its place, the stack or the record: ${incident}`);
@@ -1865,7 +1866,7 @@ try {
       && !manager.managerFailing() && !store.readPending().length && !manager.retryWait(),
     `the answer after the failures missed what waited, showed a message twice or left the alert open: ${JSON.stringify({ prompt: prompt.slice(-1500), after: after.slice(-6) })}`);
 
-    // The same error again (not in a row): the alert opens again, without a second notification within hours.
+    // The same error of Chiefmate's own code again (not in a row): the alert opens again, without a second notification within hours.
     store.savePending([{ id: 'fail-again', text: 'Again?', at: ago(0), queued: false }]);
     manager.deliverPending({ owner: true, gather: broken });
     await settled();

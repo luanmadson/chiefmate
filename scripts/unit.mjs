@@ -4126,7 +4126,7 @@ test("the manager failing: where Chiefmate's own code broke, from the error's st
   assert.equal(failurePlace(undefined), null);
 });
 
-test('the manager failing: two failed answers in a row open the alert, told once; one that goes through closes it; the same error again opens it', () => {
+test('the manager failing: two failed answers in a row open the alert, told once; one that goes through closes it; the same error of Chiefmate\'s own code again opens it, Claude Code\'s doesn\'t', () => {
   const dir = mkdtempSync(path.join(temp, 'failures-'));
   const file = path.join(dir, 'failures.json');
   const told = [];
@@ -4176,6 +4176,15 @@ test('the manager failing: two failed answers in a row open the alert, told once
   // Another error, once: no alert.
   noteAnswered({ file });
   noteFailure(new TypeError('x is not a function'), io(7 * 60 + 2));
+  assert.equal(managerFailing({ file }), null);
+  assert.equal(told.length, 2);
+  // Claude Code's same error again, with an answer between (its errors repeat word for word, over by then): no alert, no one told.
+  const ended = 'Claude Code ended without a result (exit code 1). ';
+  noteAnswered({ file });
+  noteFailure(ended, io(7 * 60 + 4));
+  noteAnswered({ file });
+  const record = noteFailure(ended, io(7 * 60 + 6));
+  assert.equal(record.list.filter(f => f.error === ended.trim()).length, 2);
   assert.equal(managerFailing({ file }), null);
   assert.equal(told.length, 2);
 });

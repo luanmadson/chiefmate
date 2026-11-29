@@ -466,9 +466,10 @@ export function deliverPending({ owner = false, gather } = {}) {
 // A failed answer: Chiefmate's own code broke (its error, with the file and line from the stack), or Claude Code's call
 // failed. Kept in data/manager/failures.json: the failures in a row ("streak"), the latest within REPEAT_MS ("list"),
 // the alert while it lasts ("alert", then "last") and when each error was told ("told"). The second failure in a row,
-// or the same error again within REPEAT_MS, opens the alert: the owner's urgent notification at once (the same error
-// told again only after TELL_AGAIN_MS), the urgent notice with "Call engineering" in the app (src/attention.mjs) and a
-// hang for the watchdog (src/watch.mjs). An answer that goes through closes it.
+// or the same error of Chiefmate's own code again within REPEAT_MS (some of Claude Code's errors repeat word for word,
+// over by then), opens the alert: the owner's urgent notification at once (the same error told again only after
+// TELL_AGAIN_MS), the urgent notice with "Call engineering" in the app (src/attention.mjs) and a warning for the
+// watchdog (src/watch.mjs). An answer that goes through closes it.
 const FAILURES_FILE = path.join(MANAGER_DIR, 'failures.json');
 const REPEAT_MS = 24 * 3600_000;
 const TELL_AGAIN_MS = 6 * 3600_000;
@@ -541,7 +542,8 @@ const tellOwner = alert => notify(t('Chiefmate: the manager is failing'), `${fai
 
 /**
  * Notes a failed answer (error: what was thrown, or Claude Code's error; before: Chiefmate's code broke before Claude
- * got anything) and opens the alert at the second failure in a row or at the same error again, telling the owner once.
+ * got anything) and opens the alert at the second failure in a row or at the same error of Chiefmate's own code again,
+ * telling the owner once.
  * Never throws. Returns the record, or null. file, tell and at: stand-ins for the tests.
  */
 export function noteFailure(error, { before = false, file = FAILURES_FILE, tell = tellOwner, at = Date.now() } = {}) {
@@ -549,7 +551,7 @@ export function noteFailure(error, { before = false, file = FAILURES_FILE, tell 
     const record = readJson(file, {}) ?? {};
     const entry = failureEntry(error, before, at);
     const recent = (record.list ?? []).filter(f => at - Date.parse(f.at) < REPEAT_MS);
-    const again = recent.some(f => errorKey(f) === errorKey(entry));
+    const again = !!entry.where && recent.some(f => errorKey(f) === errorKey(entry));
     const streak = (record.streak ?? 0) + 1;
     const next = { ...record, streak, list: [...recent, entry].slice(-KEEP_FAILURES) };
     if (streak >= 2 || again) {
