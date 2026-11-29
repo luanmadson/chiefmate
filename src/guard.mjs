@@ -11,7 +11,7 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, rena
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isLocked, protectedFolders, recordCreated, recordSignal } from './lockdown.mjs';
+import { containsAgent, protectedFolders, readLockdown, recordCreated, recordSignal } from './lockdown.mjs';
 import { DATA, ensureDir, ROOT } from './util.mjs';
 
 // The rules a finding is filed under: the same as Claude Code's, so allowing one releases both.
@@ -1487,9 +1487,10 @@ export function guardHooks({ log, allowed = [], grants = null, who = grants ? 'm
 const deny = reason => process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
 
 /**
- * The hook: refuses every command while Chiefmate is in emergency lockdown; refuses a command that reaches into the
- * protected folders or deletes a whole drive, a personal folder or Chiefmate, and one that publishes without the
- * owner's permission, noting it in the log. What it finds goes to the lockdown's detection as signals.
+ * The hook: refuses every command while Chiefmate is in emergency lockdown, and those of the run or live session an
+ * alarm contains (src/lockdown.mjs, containsAgent); refuses a command that reaches into the protected folders or
+ * deletes a whole drive, a personal folder or Chiefmate, and one that publishes without the owner's permission, noting
+ * it in the log. What it finds goes to the lockdown's detection as signals.
  */
 async function hook(argv) {
   const opt = name => argv.flatMap((a, i) => (a === name ? [argv[i + 1]] : []));
@@ -1505,7 +1506,10 @@ async function hook(argv) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   const call = JSON.parse(input || '{}');
-  if (isLocked()) return deny('Refused by Chiefmate: it is in emergency lockdown, and nothing runs until the owner releases it. Stop now.');
+  const lock = readLockdown();
+  if (lock.active === true && !lock.scope) return deny('Refused by Chiefmate: it is in emergency lockdown, and nothing runs until the owner releases it. Stop now.');
+  // A containment stops only the run or live session behind the alarm; the others go on.
+  if (containsAgent(process.env, lock)) return deny("Refused by Chiefmate: the emergency watch stopped this task over a command the guard refused, and nothing of it runs until the alarm is cleared. Stop now: when it goes on, you are told why it stopped and how it ended.");
   if (call.tool_name !== 'Bash') return;
   const command = String(call.tool_input?.command ?? '');
   const cwd = call.cwd || process.cwd();

@@ -23,7 +23,7 @@ import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile }
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
 import { changeEscalation, escalationView } from './escalation.mjs';
-import { addNote, engage, isLocked, lockdownView, recordSignal, release } from './lockdown.mjs';
+import { addNote, behindAlarm, engage, heldByAlarm, isLocked, lockdownView, recordSignal, release } from './lockdown.mjs';
 import { watchView } from './sentinel.mjs';
 import { callRescuerNow, engineeringBrief, findProblems, readWatch, rescueGoingOn, sosRefusal, watchSettings } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
@@ -991,7 +991,9 @@ export function startServer() {
           // A run still in the queue: more instructions, its title, summary, agent, tool or level (src/runs.mjs, editRun).
           return reply(res, 200, summary(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
         case '/api/retry': {
-          // Redoes a step of a run that stopped, with another agent or tool if given (src/runs.mjs, retryRun).
+          // Redoes a step of a run that stopped, with another agent or tool if given (src/runs.mjs, retryRun); never
+          // the run behind an emergency alarm, which the owner decides on (src/lockdown.mjs).
+          if (behindAlarm(String(body.id ?? ''))) return reply(res, 409, { error: heldByAlarm() });
           const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool }, { by: body.by === 'owner' ? 'owner' : 'manager' });
           nudgeQueue();
           return reply(res, 200, summary(run));
@@ -1136,6 +1138,8 @@ export function startServer() {
           return reply(res, 200, { run: run.id, title: run.title, level: run.level });
         }
         case '/api/resume':
+          // The run behind an emergency alarm goes on only by the owner's choice in the alarm's panel, on this computer.
+          if (behindAlarm(String(body.id ?? ''))) return reply(res, 409, { error: heldByAlarm() });
           return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits) });
         case '/api/merge': {
           // Merges a finished run's work with the owner's authorization (src/merge.mjs): "preview" only shows it.
@@ -1225,7 +1229,9 @@ export function startServer() {
           if (body.action === 'release') {
             if (remote) return reply(res, 403, { error: t('The lockdown is released only on the computer where Chiefmate runs, not through the remote access.') });
             if (body.confirm !== true) return reply(res, 400, { error: t('Confirm that you reviewed what triggered the lockdown.') });
-            return reply(res, 200, { lockdown: lockdownView(release({ by: 'owner', from: body.origin === 'cli' ? 'cli' : 'app', note: String(body.note ?? '') })) });
+            // The owner's choice on the task behind an automatic alarm: it goes on ("resume"), or stays canceled.
+            const parked = body.parked === 'resume' ? 'resume' : 'keep';
+            return reply(res, 200, { lockdown: lockdownView(release({ by: 'owner', from: body.origin === 'cli' ? 'cli' : 'app', note: String(body.note ?? ''), parked })) });
           }
           if (body.action === 'note') {
             // The owner's note on the alarm going on, from this computer or the phone: in its record and to the manager.

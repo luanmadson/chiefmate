@@ -1204,16 +1204,19 @@ function updateLine(u) {
 
 /** The emergency lockdown in a few lines, for the terminal. */
 function lockdownText(v) {
-  if (!v.active) {
+  if (!v.active && !v.contained) {
     const last = v.last ? `\nLast: ${formatDateTime(v.last.since)} to ${formatDateTime(v.last.until)}, ${v.last.reason}` : '';
     const warnings = v.warnings.map(w => `\nWarning ${formatDateTime(w.at)}: ${w.text}`).join('');
     return `Chiefmate is not locked down.${last}${warnings}`;
   }
   const stopped = Object.entries(v.stopped).filter(([, n]) => !Array.isArray(n)).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing';
   const watch = v.sentinel?.status === 'reviewing' ? 'Emergency watch: reviewing it now.'
-    : v.sentinel?.status === 'escalated' ? `Emergency watch: kept it locked for you (${v.sentinel.decision?.reasons?.join(', ') ?? ''}).` : null;
+    : v.sentinel?.status === 'parked' ? 'Emergency watch: no sign of harm, but not cleared as a false alarm; what it stopped waits for you.'
+      : v.sentinel?.status === 'escalated' ? `Emergency watch: kept it for you (${v.sentinel.decision?.reasons?.join(', ') ?? ''}).` : null;
+  // A containment: only the runs and sessions behind it are stopped, the rest goes on.
+  const held = v.contained ? v.contained.culprits.map(c => (c.run ? `run ${c.run}${c.title ? ` "${c.title}"` : ''}${c.project ? ` (${c.project})` : ''}` : `live session ${c.session}${c.title ? ` "${c.title}"` : ''}`)).join(', ') : '';
   return [
-    `EMERGENCY LOCKDOWN since ${formatDateTime(v.since)} (by ${v.by}, from ${v.from})`,
+    v.contained ? `EMERGENCY ALARM since ${formatDateTime(v.since)}: only ${held} stopped; the rest goes on` : `EMERGENCY LOCKDOWN since ${formatDateTime(v.since)} (by ${v.by}, from ${v.from})`,
     `Reason: ${v.reason}`,
     `Stopped: ${stopped}`,
     ...(watch ? [watch] : []),
@@ -1444,45 +1447,59 @@ async function main() {
           pauseRuns: () => pauseAll('update'),
           beforeRestart: close,
         });
-        // The emergency lockdown (src/lockdown.mjs): what it stops, what a release resumes, and who is told.
+        // The emergency lockdown (src/lockdown.mjs): what it stops (all of it, or only the run or live session behind
+        // an alarm), what a release resumes, and who is told.
         const lockdown = await import('./lockdown.mjs');
-        const { cancelLive } = await import('./runs.mjs');
-        const { stopSessionTurns } = await import('./sessions.mjs');
+        const { cancelLive, whenStopped } = await import('./runs.mjs');
+        const { interruptSession, noteSession, readSession, stopSessionTurns } = await import('./sessions.mjs');
+        const { noteAlarm } = await import('./queue.mjs');
+        const { alarmLines } = await import('./resume.mjs');
+        const { readRun } = await import('./store.mjs');
         const { closeBrowser, findBrowsers } = await import('./browsers.mjs');
         const { processes } = await import('./machine.mjs');
         const { reportEvent } = await import('./news.mjs');
         const { t } = await import('./i18n.mjs');
         const sentinel = await import('./sentinel.mjs');
         const { sendToManager } = await import('./manager.mjs');
+        const escalation = await import('./escalation.mjs');
+        // A run the alarm stopped is resumed (or noted) once it really ended: its own last save comes first.
+        const afterStop = (id, then) => whenStopped(id).then(then).catch(error => console.error('Lockdown: run', id, error.message));
         lockdown.setLockdownHooks({
-          stopAll: async () => {
-            const runIds = [...live.keys()].filter(id => {
+          stopAll: scope => lockdown.stopWork(scope, {
+            live: () => [...live.keys()],
+            cancel: (id, why) => {
               live.get(id)?.preparing?.abort();
-              return cancelLive(id, t('stopped by the emergency lockdown'));
-            });
-            const runs = runIds.length;
-            const manager = interruptManager() ? 1 : 0;
-            const sessions = stopSessionTurns();
-            let browsers = 0;
-            try {
-              const { list } = await processes(0);
-              for (const b of findBrowsers(loadConfig(), list ?? [])) {
-                await closeBrowser(b.pid).catch(() => null);
-                browsers++;
-              }
-            } catch {
-              // listed on Windows only
-            }
-            return { runs, runIds, manager, sessions, browsers };
-          },
+              return cancelLive(id, why);
+            },
+            interruptManager,
+            stopSessions: stopSessionTurns,
+            stopSession: id => {
+              noteSession(id, 'Chiefmate stopped this session\'s turn: the emergency watch is checking a command of it that the guard refused. Nothing of this session runs until it is cleared; you will be told how it ended.');
+              return interruptSession(id);
+            },
+            browsers: async () => findBrowsers(loadConfig(), (await processes(0)).list ?? []),
+            closeBrowser: pid => closeBrowser(pid).catch(() => null),
+          }),
           resume: () => {
             nudgeQueue();
             deliverPending();
             resumeSessions();
           },
-          tell: ({ kind, title, text, news }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: true });
-            reportEvent(kind, news ?? text, { urgent: true });
+          resumeRun: (id, alarm) => afterStop(id, () => resume(id, false, { alarm })),
+          noteRun: (id, alarm) => afterStop(id, () => noteAlarm(id, alarm)),
+          noteSession: (id, alarm) => noteSession(id, alarmLines(alarm, { session: true }).join('\n')),
+          // The run's or the session's project and title, for what the app and the notices show.
+          describe: ({ run, session }) => {
+            const config = loadConfig();
+            const r = run ? readRun(run) : null;
+            const s = session ? readSession(session) : null;
+            const project = r?.project ?? s?.project ?? null;
+            return { project, projectName: project ? config.projects?.[project]?.name ?? project : null, title: r?.title ?? s?.name ?? null };
+          },
+          // urgent: false for a containment, which the owner sees in the app; owner: false, the manager's news alone.
+          tell: ({ kind, title, text, news, urgent, owner }) => {
+            if (owner !== false) notify(title, text, 'chiefmate:operations', { urgent: urgent !== false });
+            reportEvent(kind, news ?? text, { urgent: urgent !== false });
           },
           // The emergency watch (src/sentinel.mjs) reviews an alarm the detection engaged.
           review: state => sentinel.reviewIncident(state),
@@ -1493,18 +1510,18 @@ async function main() {
           },
         });
         sentinel.setSentinelHooks({
-          resumeRun: id => resume(id),
-          // urgent: the owner's notice (an alarm kept locked, or a task kept stopped after a "real" verdict); quiet: a
+          // urgent: the owner's notice (an alarm kept for them, or a task kept stopped after a "real" verdict); quiet: a
           // harmless alarm released at once, a short line for the manager.
           tell: ({ kind, title, text, news, release, urgent, quiet }) => {
             notify(title, text, 'chiefmate:operations', { urgent: urgent ?? !release });
             reportEvent(kind, news ?? text, { urgent: !quiet });
           },
+          // A containment stops everything over evidence of harm only when the owner can be called.
+          reachable: () => escalation.reachable(),
         });
         sentinel.startSentinel();
         lockdown.startLockdownWatch();
         // Calling the owner outside the app when the lockdown needs them (src/escalation.mjs): Telegram, then e-mail.
-        const escalation = await import('./escalation.mjs');
         escalation.setEscalationHooks({
           tell: ({ kind, title, text, news }) => {
             notify(title, text, 'chiefmate:operations', { urgent: true });
@@ -1958,7 +1975,7 @@ async function main() {
       if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run "node src/cli.mjs unlock" yourself, in a terminal on this computer: it asks you to confirm.');
       const lockdown = await import('./lockdown.mjs');
       const view = lockdown.lockdownView();
-      if (!view.active) return console.log('Chiefmate is not locked down.');
+      if (!view.active && !view.contained) return console.log('Chiefmate is not locked down.');
       console.log(lockdownText(view));
       const { createInterface } = await import('node:readline/promises');
       const prompt = createInterface({ input: process.stdin, output: process.stdout });
@@ -1966,7 +1983,9 @@ async function main() {
       prompt.close();
       if (typed !== 'UNLOCK') return console.log('Kept locked down.');
       await apiOr('/api/lockdown', { action: 'release', confirm: true, origin: 'cli' }, () => lockdown.release({ by: 'owner', from: 'cli' }));
-      console.log('Released. The queue goes on; the runs the lockdown stopped stay canceled until you resume them.');
+      console.log(view.by === 'auto'
+        ? 'Released. The work goes on; the task behind the alarm stays canceled until you resume it in the app.'
+        : 'Released. The queue goes on; the runs the lockdown stopped stay canceled until you resume them.');
       return;
     }
     case 'escalation': {

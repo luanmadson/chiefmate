@@ -12,7 +12,7 @@ import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitWait
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
-import { isLocked } from './lockdown.mjs';
+import { holdsRun, isLocked, readLockdown } from './lockdown.mjs';
 import { listAccounts, projectAccount } from './accounts.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
 import { checkQuarantine, quarantineHold } from './quarantine.mjs';
@@ -429,12 +429,14 @@ export function focus(config = loadConfig()) {
   if (running.length) return { ...running[0], others: running.slice(1) };
   // a run of a project the owner's focus holds (src/steer.mjs) is never next: it waits for the focus to end; nor one
   // that waits for a paused run of its project (copyHolders), nor one held in the queue or by the owner's "Do now", nor
-  // one of a project waiting for a quarantined file or for the owner's free terminal (src/terminal.mjs)
+  // one of a project waiting for a quarantined file or for the owner's free terminal (src/terminal.mjs), nor one an
+  // emergency alarm holds (its project's runs, src/lockdown.mjs)
   const steer = readSteer();
   const runs = listRuns();
   const holders = copyHolders(runs);
   const d = activeDoNow(runs);
-  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project));
+  const alarm = readLockdown();
+  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project) && !holdsRun(r, alarm));
   const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs))[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
   if (!next) return null;
   const agent = stepsOf(next).find(s => s.status === 'pending')?.agent ?? null;
@@ -447,7 +449,7 @@ let queueStarted = false;
 function tick() {
   if (!queueStarted) return;
   // While an update of Chiefmate is being installed, on standby or while Chiefmate stops, nothing starts: the queue
-  // goes on after it. Nor in an emergency lockdown (src/lockdown.mjs), until the owner releases it.
+  // goes on after it. Nor in a total emergency lockdown (src/lockdown.mjs), until the owner releases it.
   if (updating() || held() || isLocked()) return;
   // In away mode, a run left waiting for the owner too long is parked: its project's next run takes the turn.
   parkWaitingWhileAway();
@@ -478,10 +480,12 @@ function tick() {
   // The owner's focus (src/steer.mjs): a paused project, or one out of the focus, starts nothing; its runs wait in order.
   // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
   // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
-  // (src/terminal.mjs), until it closes or the owner lets the crew go on.
+  // (src/terminal.mjs), until it closes or the owner lets the crew go on. Nor a run an emergency alarm holds: the one
+  // behind it and its project's (src/lockdown.mjs), until the alarm is cleared or the owner decides.
   const steer = readSteer();
+  const alarm = readLockdown();
   // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !holdsRun(r, alarm)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
   for (const next of withinAccounts(picked, going, config).slice(0, free)) {
     starting.add(next.id);
     // Each run goes on by itself; the queue looks again as soon as one ends.
@@ -548,15 +552,27 @@ export function cancel(id) {
   return run.status;
 }
 
-/** Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time. */
-export function resume(id, ignoreLimits = false) {
+/**
+ * Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time. alarm: why an
+ * emergency alarm stopped it and how it ended (alarmNote in src/lockdown.mjs), for its next step to hear.
+ */
+export function resume(id, ignoreLimits = false, { alarm = null } = {}) {
   const run = readRun(id);
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(id) || !['paused', 'waiting', 'failed', 'canceled'].includes(run.status)) return run.status;
   // Steps skipped after a team lead's failed planning come back too: the plan is made again.
   for (const step of stepsOf(run)) if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
-  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null, ignoreLimits: ignoreLimits || run.ignoreLimits || false });
+  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null, ignoreLimits: ignoreLimits || run.ignoreLimits || false, ...(alarm ? { alarm } : {}) });
   saveRun(run);
   nudgeQueue();
   return 'queued';
+}
+
+/** Notes on a run an emergency alarm stopped why, and how the alarm ended, for when it is resumed by hand (resume). */
+export function noteAlarm(id, alarm) {
+  const run = readRun(id);
+  if (!run || live.has(id) || !alarm) return false;
+  run.alarm = alarm;
+  saveRun(run);
+  return true;
 }

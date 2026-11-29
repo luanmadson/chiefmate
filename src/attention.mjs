@@ -8,6 +8,7 @@
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
 import { listAccounts, manyAccounts } from './accounts.mjs';
 import { backupProblems } from './config.mjs';
+import { scopeName } from './lockdown.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
@@ -54,6 +55,21 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   if (lockdown?.active) {
     add({ id: `lockdown:${lockdown.since}`, level: 'urgent', kind: 'lockdown', title: t('Emergency lockdown'), text: lockdown.reason ?? '', view: 'operations', at: lockdown.since, seenable: false });
   }
+  // An alarm that stopped only the task (or live session) behind it, with the rest going on: important while the
+  // emergency watch checks it; once it waits for the owner (parked, or kept for them), they decide on it, on this computer.
+  const contained = lockdown?.contained;
+  if (contained) {
+    const status = lockdown.sentinel?.status;
+    const waits = status === 'parked' || status === 'escalated';
+    const facts = { what: scopeName(contained), reason: lockdown.reason ?? '' };
+    add({
+      id: `containment:${lockdown.since}`, kind: 'containment', view: 'operations', at: lockdown.since, run: contained.runs?.[0] ?? null, seenable: false,
+      level: status === 'escalated' || (status === 'parked' && lockdown.sentinel?.decision?.urgent) ? 'urgent' : 'important',
+      title: waits ? t('A task waits for your decision') : t('Emergency alarm: only the suspect task stopped'),
+      text: waits ? t('{what}: {reason}. The emergency watch did not clear it: resume it or leave it canceled, on this computer. The rest goes on.', facts)
+        : t('{what}: {reason}. The emergency watch is checking it; the rest goes on.', facts),
+    });
+  }
   for (const w of lockdown?.warnings ?? []) {
     add({ id: `security:${w.id}`, level: 'urgent', kind: 'security', title: t('Security warning'), text: w.text, view: 'operations', at: w.at });
   }
@@ -63,18 +79,19 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     add({ id: `manager-failing:${managerFailing.since}`, level: 'urgent', kind: 'manager-failing', title: t('The manager is failing'), text: managerFailing.text, view: 'manager', project: managerFailing.project ?? null, at: managerFailing.at, seenable: false });
   }
   // For a day: an alarm the emergency watch (src/sentinel.mjs) released by itself. Harmless by its checks in code, only
-  // for information; a false alarm by its analysts, important; with the task that caused it kept stopped for the owner,
-  // important (urgent after a "real" verdict).
+  // for information; a false alarm by its analysts, important; both with everything it stopped going on, the task
+  // behind it too. With the task that caused it kept stopped for the owner (nothing else to hold), important (urgent
+  // after a "real" verdict).
   const last = lockdown?.last;
-  if (!lockdown?.active && last?.releasedBy === 'sentinel' && Date.now() - Date.parse(last.until) < 24 * 3600_000) {
+  if (!lockdown?.active && !contained && last?.releasedBy === 'sentinel' && Date.now() - Date.parse(last.until) < 24 * 3600_000) {
     const kept = last.sentinel?.actions?.kept ?? [];
     const decision = last.sentinel?.decision ?? {};
     const facts = { reason: last.reason ?? '', runs: kept.join(', ') || '—' };
     const shown = decision.outcome === 'harmless'
-      ? { level: 'info', title: t('Harmless alarm released by the emergency watch'), text: t('{reason}. Its checks in code showed it harmless: the command was refused and nothing changed. The other work went on; the task that caused it stays canceled ({runs}).', facts) }
+      ? { level: 'info', title: t('Harmless alarm released by the emergency watch'), text: t('{reason}. Its checks in code showed it harmless: the command was refused and nothing changed. Everything it stopped went on, the task behind it too.', facts) }
       : decision.outcome === 'parked'
         ? { level: decision.verdict === 'real' ? 'urgent' : 'important', title: t('Alarm released: a task waits for you'), text: t('{reason}. The emergency watch found no sign of harm and released the lockdown; the task that caused it stays stopped until you decide ({runs}).', facts) }
-        : { level: 'important', title: t('False alarm released by the emergency watch'), text: t('{reason}. The analysts said false alarm and no check showed harm. The other work went on; the task that caused it stays canceled ({runs}).', facts) };
+        : { level: 'important', title: t('False alarm released by the emergency watch'), text: t('{reason}. The analysts said false alarm and no check showed harm. Everything it stopped went on, the task behind it too.', facts) };
     add({ id: `sentinel:${last.since}`, kind: 'sentinel', ...shown, view: 'operations', at: last.until, run: kept[0] ?? null });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.

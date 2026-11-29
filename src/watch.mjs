@@ -162,11 +162,14 @@ export function accountHold(account, { going = 0, waits = 0, at = Date.now() } =
 /**
  * Why the queue holds a run on purpose (tick in src/queue.mjs), or null: "hold" (held by the owner or the manager, or
  * behind the owner's "Do now": its "hold" in the state), "focus" (its project paused, or out of the owner's focus: the
- * state's "steer", src/steer.mjs) or "terminal" (the owner's free terminal open on its project and the crew not let go
- * on, src/terminal.mjs). run: one of the state's queue; state: the /api/state.
+ * state's "steer", src/steer.mjs), "terminal" (the owner's free terminal open on its project and the crew not let go
+ * on, src/terminal.mjs) or "alarm" (an emergency alarm holds it: everything in a total lockdown, else the run behind it
+ * and its project's, src/lockdown.mjs). run: one of the state's queue; state: the /api/state.
  */
 export function queueHold(run, state) {
   if (run.hold || run.onHold) return 'hold';
+  const alarm = state.lockdown;
+  if (alarm?.active || alarm?.contained?.runs?.includes(run.id) || alarm?.contained?.projects?.includes(run.project)) return 'alarm';
   if ((state.steer?.projects ?? []).find(p => p.id === run.project)?.hold) return 'focus';
   if ((state.sessions?.open ?? []).some(s => s.terminal && s.project === run.project && !s.released)) return 'terminal';
   return null;

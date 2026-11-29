@@ -27,7 +27,7 @@ import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
-import { isLocked, ownerKeyFile, refuseWhileLocked, secretsFolder } from './lockdown.mjs';
+import { holdsSession, isLocked, ownerKeyFile, refuseWhileLocked, secretsFolder } from './lockdown.mjs';
 import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
@@ -622,7 +622,7 @@ export function sayToSession(id, text, { by = 'owner' } = {}) {
 
 function enqueue(session, item) {
   const { id } = session;
-  const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || isLocked() || (session.queue ?? []).length > 0;
+  const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || holdsSession(id) || (session.queue ?? []).length > 0;
   saveSession({ ...session, queue: [...(session.queue ?? []), item] });
   deliverSession(id);
   return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0 };
@@ -719,10 +719,10 @@ const appSystem = owner => [
 /**
  * Starts the next turn of a session in the app, with its whole queue, when it is open and free; a turn paused for an
  * update carries on by itself. None starts while an update of Chiefmate is being installed, nor in an emergency
- * lockdown. Returns whether one started.
+ * lockdown, nor in the session an emergency alarm contains (src/lockdown.mjs). Returns whether one started.
  */
 export function deliverSession(id) {
-  if (live.has(id) || held() || isLocked()) return false;
+  if (live.has(id) || held() || holdsSession(id)) return false;
   const session = readSession(id);
   if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused)) return false;
   const items = session.queue ?? [];
