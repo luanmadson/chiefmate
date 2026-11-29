@@ -5,7 +5,9 @@ import { language, locale, setLanguage, t, translatePage } from './i18n.js';
 import { resetLabel, spare } from './countdown.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
-import { announce, blinkTitle, callsLayout, callsOf, chime, keepChoice, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine } from './calls.js';
+import {
+  announce, blinkTitle, callKey, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
+} from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 
 const $ = selector => document.querySelector(selector);
@@ -459,17 +461,25 @@ function originLabel(origin) {
 
 const projectName = id => state?.projects.find(p => p.id === id)?.name ?? id;
 
-function draw(selector, signature, html) {
+/**
+ * Draws a place again when its content changed. An answer being written ([data-reply], its text kept in replyDrafts)
+ * is never replaced while it has the focus (keepsAnswer in ui/calls.js): the drawing waits for a reading after the field
+ * is left, unless the field's call or card is gone or "force" (the owner's own click) redraws it, giving back the focus
+ * and the cursor within the tap.
+ */
+function draw(selector, signature, html, { force = false } = {}) {
   if (signatures[selector] === signature) return false;
+  const box = $(selector);
+  const field = document.activeElement;
+  const typing = field?.dataset?.reply && box.contains(field) ? { key: field.dataset.reply, start: field.selectionStart, end: field.selectionEnd } : null;
+  if (typing && !force && keepsAnswer(html, typing.key)) return false;
   signatures[selector] = signature;
   // What the owner opened ([data-keep-open] details) stays open when the content is drawn again.
-  const opened = [...$(selector).querySelectorAll('details[data-keep-open][open]')].map(d => d.dataset.keepOpen);
-  // And the answer being written ([data-reply], its text kept in replyDrafts) keeps the focus and the cursor.
-  const field = document.activeElement;
-  const typing = field?.dataset?.reply && $(selector).contains(field) ? { key: field.dataset.reply, start: field.selectionStart, end: field.selectionEnd } : null;
-  $(selector).innerHTML = html;
-  for (const d of $(selector).querySelectorAll('details[data-keep-open]')) if (opened.includes(d.dataset.keepOpen)) d.open = true;
-  const again = typing && [...$(selector).querySelectorAll('[data-reply]')].find(x => x.dataset.reply === typing.key);
+  const opened = [...box.querySelectorAll('details[data-keep-open][open]')].map(d => d.dataset.keepOpen);
+  box.innerHTML = html;
+  for (const d of box.querySelectorAll('details[data-keep-open]')) if (opened.includes(d.dataset.keepOpen)) d.open = true;
+  for (const area of box.querySelectorAll('[data-reply]')) fitField(area);
+  const again = typing && [...box.querySelectorAll('[data-reply]')].find(x => x.dataset.reply === typing.key);
   if (again) {
     again.focus({ preventScroll: true });
     again.setSelectionRange(typing.start, typing.end);
@@ -1742,7 +1752,9 @@ const replyDrafts = new Map();
 const replyText = key => (replyDrafts.get(key) ?? '').trim();
 document.addEventListener('input', event => {
   const key = event.target.dataset?.reply;
-  if (key) replyDrafts.set(key, event.target.value);
+  if (!key) return;
+  replyDrafts.set(key, event.target.value);
+  fitField(event.target); // phones: it grows with the text, up to five lines
 });
 
 /** The field to write an answer, with its "Send" button ("send": the button's attributes; "label": what it asks for). */
@@ -1909,9 +1921,9 @@ function archiveHtml(items) {
 // notification there and, when turned on, plays a short sound.
 
 let callsOpen = false; // every call shown, not only the first
-let callAnswer = null; // "<run>:<id>": the call whose answer is open in the bar
+let callAnswer = null; // "<run>:<id>": the call whose answer is open in the bar (shown in full, even if not the first)
+const callsWhole = new Set(); // the calls whose text is shown whole ("See more")
 const callsNow = () => (online ? callsOf(state?.needs) : []);
-const callKey = c => `${c.run}:${c.id}`;
 const callerName = c => (c.agent ? agentName(c.agent, c.project) : t('A step'));
 
 /** A call in the bar: its mark, the agent, the project and task, what it needs, its step's wait and the buttons. */
@@ -1932,12 +1944,15 @@ function callHtml(c, count) {
     `<button type="button" class="button${question && !answering ? '' : ' secondary'} small" data-call-answer="${esc(key)}" aria-expanded="${answering}">${esc(t('Answer here'))}</button>`,
     `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Operations for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
   ].join('');
+  // A long text shows its first lines; "See more" (shown by markLongCalls when the text is cut) opens it whole.
+  const whole = callsWhole.has(key);
   return `<div class="call">
       <span class="call-level"><span class="attn-mark" data-level="urgent" aria-hidden="true">${count > 1 ? count : ''}</span>${esc(t('Calling you'))}</span>
       <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'queued', 30)}</span>
       <div class="call-body">
         <div class="call-head"><span class="call-who">${esc(c.agent ? memberLabel(c.agent, c.project) : t('A step'))}</span>${where ? `<span class="call-where">${esc(where)}</span>` : ''}</div>
-        <div class="call-what">${esc(c.what)}</div>
+        <div class="call-what${whole ? ' whole' : ''}">${esc(c.what)}</div>
+        <button type="button" class="call-more" data-call-more="${esc(key)}" aria-expanded="${whole}" hidden>${esc(whole ? t('See less') : t('See more'))}</button>
         <div class="call-meta">${meta}${address}</div>
         ${answer}
       </div>
@@ -1949,8 +1964,8 @@ function callHtml(c, count) {
 function callsBar() {
   const calls = callsNow();
   if (!calls.length) return '';
-  const { shown, more, count } = callsLayout(calls, callsOpen);
-  const others = calls.slice(1).map(c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ')).join(' · ');
+  const { shown, more, count } = callsLayout(calls, callsOpen, callAnswer);
+  const others = calls.filter(c => c !== shown[0]).map(c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ')).join(' · ');
   const stack = count > 1
     ? `<button type="button" class="call-stack" data-calls-more aria-expanded="${callsOpen}">${callsOpen ? '' : `<span class="call-others">${esc(t('+{count} calling you: {who}', { count: more, who: others }))}</span>`}<span class="call-toggle">${esc(callsOpen ? t('Show less') : t('See all {count}', { count }))}</span></button>`
     : '';
@@ -1993,8 +2008,22 @@ function announceCalls() {
   if (notifyState({ Notification: window.Notification, here: onThisComputer(), storage: localStorage }) !== 'on') return;
   const text = c => ({ title: t('{who} is calling you', { who: c.agent ? memberLabel(c.agent, c.project) : t('A step') }), body: [c.project ? projectName(c.project) : '', c.what].filter(Boolean).join(': ') });
   const more = n => ({ title: t('Calling you'), body: t('{count} more calls are waiting in the app.', { count: n }) });
-  swReady().then(registration => notifyCalls(fresh, { Notification: window.Notification, registration, text, more }));
+  swReady().then(registration => notifyCalls(fresh, { Notification: window.Notification, registration, text, more, answer: t('Answer') }));
 }
+
+// A tap on a call's notification, or its Answer button (ui/sw.js): the app opens on that call, its answer ready in the
+// bar (a question's options, a request's field), with no keyboard until the owner taps the field. Opened by it, the
+// app reads the call from its address ("?call=") once Chiefmate is read; already open, it gets it from the worker.
+let linkedCall = callOfLink(location.search);
+if (linkedCall) history.replaceState(null, '', location.pathname + location.hash);
+function openCall(key) {
+  if (!key) return;
+  if (key === 'all') callsOpen = true;
+  else [callsOpen, callAnswer] = [false, key];
+  if (agentPanel.run) closeAgentPanel(); // the bar would stay under it
+  if (state) drawAlerts(true);
+}
+navigator.serviceWorker?.addEventListener('message', event => event.data?.type === 'chiefmate-call' && openCall(event.data.call));
 
 /** The service worker that shows the notifications (ui/sw.js; phones need one), or null where there is none. */
 function swReady() {
@@ -2005,27 +2034,48 @@ function swReady() {
 }
 
 let attnOpen = false; // the band shows every notice, not only the most urgent
-/** The band at the top: the most urgent notice and how many others, opening into all of them. Nothing is paused. */
-function drawAlerts() {
+/**
+ * The band at the top: the most urgent notice and how many others, opening into all of them. Nothing is paused.
+ * "force": drawn for the owner's own click, even over an answer being written (see draw).
+ */
+function drawAlerts(force = false) {
+  const html = alertsHtml();
+  if (draw('#alerts', html, html, { force })) markLongCalls();
+}
+
+/**
+ * "See more" under each call whose text is cut to its first lines in the bar, "See less" under one shown whole. While a
+ * call is answered its text shows whole (scrolling on a computer), except as the keyboard is open on a phone.
+ */
+function markLongCalls() {
+  for (const what of document.querySelectorAll('#alerts .call-what')) {
+    const more = what.nextElementSibling;
+    if (more?.dataset.callMore === undefined) continue;
+    const cuts = !what.closest('.call').querySelector('.call-answer') || document.documentElement.classList.contains('typing-call');
+    more.hidden = !cuts || (!what.classList.contains('whole') && what.scrollHeight <= what.clientHeight + 1);
+  }
+}
+window.addEventListener('resize', markLongCalls);
+
+function alertsHtml() {
   // A permission asked shows there without its facts, as a way to them. The lockdown has its own red band, and the
   // crew's calls their bar, on every page, in focus mode and under the folded header too; the other notices are then
   // in their line's marks.
   const band = `${lockdownBand()}${callsBar()}`;
-  if (focusMode() || topFolded()) return draw('#alerts', band, band);
+  if (focusMode() || topFolded()) return band;
   const list = bandItems();
   const fresh = unseen(list);
-  if (!fresh.length && !attnOpen) return draw('#alerts', band, band);
+  if (!fresh.length && !attnOpen) return band;
   const others = fresh.length - 1;
   const toggle = list.length > 1 || attnOpen
     ? `<button type="button" class="button secondary small" data-attn-more aria-expanded="${attnOpen}">${esc(attnOpen ? t('Show less') : others > 0 ? t('+{count} more', { count: others }) : t('See all'))}</button>`
     : '';
   const all = fresh.some(i => i.seenable) ? `<button type="button" class="button secondary small" data-attn-seen="${esc(fresh.filter(i => i.seenable).map(i => i.id).join(' '))}">${esc(t('Mark all as seen'))}</button>` : '';
   const shown = attnOpen ? list : fresh.slice(0, 1);
-  const html = `${band}<div class="attn-band" data-level="${topLevel(list) ?? 'info'}"${topLevel(list) === 'urgent' ? ' role="alert"' : ''}>
+  return `${band}<div class="attn-band" data-level="${topLevel(list) ?? 'info'}"${topLevel(list) === 'urgent' ? ' role="alert"' : ''}>
       ${shown.map(i => attnNotice(i, true)).join('') || `<div class="attn" data-level="info"><div class="attn-text">${esc(t('Nothing needs you now.'))}</div></div>`}
       ${toggle || (attnOpen && all) ? `<div class="attn-more">${attnOpen ? attnArchivedLink() : ''}${toggle}${attnOpen ? all : ''}</div>` : ''}
     </div>`;
-  draw('#alerts', html, html);
 }
 
 /**
@@ -6355,7 +6405,8 @@ function openAgentPanel(id) {
   clearInterval(agentPanel.timer);
   agentPanel.timer = setInterval(pollAgent, 1500);
   pollAgent();
-  setTimeout(() => $('#agent-form').text.focus(), 0);
+  // Not on a touch screen: the keyboard would cover the panel before anything in it is read.
+  if (!touchScreen()) setTimeout(() => $('#agent-form').text.focus(), 0);
 }
 
 function closeAgentPanel() {
@@ -6461,6 +6512,7 @@ async function sendToAgent() {
   try {
     const sent = await api('/api/run/talk', { run: agentPanel.run, text });
     area.value = '';
+    fitField(area);
     toast(sent.via === 'request' ? t("Sent as the answer to the agent's request.") : t('Sent. The agent reads it at the next safe point.'));
     pollAgent();
   } catch (error) {
@@ -6749,6 +6801,10 @@ async function refresh() {
   drawAway();
   drawFocus();
   drawMics();
+  if (linkedCall) {
+    openCall(linkedCall);
+    linkedCall = null;
+  }
   drawAlerts();
   announceCalls();
   drawNavAttention();
@@ -7023,7 +7079,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7208,10 +7264,15 @@ document.addEventListener('click', async event => {
       return;
     } else if (target.dataset.callAnswer) {
       callAnswer = callAnswer === target.dataset.callAnswer ? null : target.dataset.callAnswer;
-      drawAlerts();
+      drawAlerts(true);
       // A request to act is answered in words: its field, ready to write (a question's options come first).
       const call = callsNow().find(c => callKey(c) === callAnswer);
       if (call && !call.options?.length) $('#alerts .call-answer textarea')?.focus();
+      return;
+    } else if (target.dataset.callMore) {
+      const key = target.dataset.callMore;
+      if (!callsWhole.delete(key)) callsWhole.add(key);
+      drawAlerts(true);
       return;
     } else if (target.dataset.callLater) {
       const r = await api('/api/needs-you/later', { run: target.dataset.callLater, id: target.dataset.request });
@@ -7220,11 +7281,11 @@ document.addEventListener('click', async event => {
       else toast(t('Left for later: it stays in Operations, and the agent goes on with what it can.'));
     } else if (target.hasAttribute('data-calls-more')) {
       callsOpen = !callsOpen;
-      drawAlerts();
+      drawAlerts(true);
       return;
     } else if (target.hasAttribute('data-attn-more')) {
       attnOpen = !attnOpen;
-      drawAlerts();
+      drawAlerts(true);
     } else if (target.dataset.sessionOpen) {
       target.disabled = true;
       const window = !!target.dataset.window;
@@ -7611,10 +7672,12 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && $('.nav').classList.contains('open')) setNavMore(false);
 });
 
-// Phones: the app fits the visible area (above the on-screen keyboard too), and the conversations take the height
-// of their screen (--view-h). With the keyboard open over a field, the app is in typing mode: the bottom bar and the
-// notices step aside (html.typing); in a conversation, so do the headers and the decisions, leaving its last messages
-// and the field (html.typing-chat). The keyboard is open when the visible area is well shorter than the screen.
+// Phones: the app fits the visible area (above the on-screen keyboard too: its top and height, --vv-top and --app-h, as
+// Android shrinks the page for the keyboard while Safari pans the visible area over it), and the conversations take the
+// height of their screen (--view-h). With the keyboard open over a field, the app is in typing mode: the bottom bar and
+// the notices step aside (html.typing); in a conversation, so do the headers and the decisions, leaving its last
+// messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
+// keyboard is open when the visible area is well shorter than the screen.
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');
 const screenSize = { width: 0, height: 0 }; // the tallest visible area seen at this width: the screen without the keyboard
@@ -7625,32 +7688,49 @@ function keyboardOpen() {
   screenSize.height = Math.max(screenSize.height, innerHeight, visible);
   return screenSize.height - visible > 120;
 }
-let typingFrom = null; // the screen and its scroll before typing in a conversation, given back after
+// Where the field being typed in is, beyond html.typing: a conversation, the call bar (it takes the visible area, its
+// field and Send in view) or an agent's panel (it takes it too: its live feed folded, its talk's last messages, the
+// field and Send).
+const TYPING_PLACES = { 'typing-chat': '.chat-column', 'typing-call': '.call-bar', 'typing-panel': '#agent-panel' };
+let typingFrom = null; // the screen and its scroll before typing in a conversation or the call bar, given back after
 function fitTyping() {
   const field = document.activeElement;
   const typing = touchScreen() && typingField(field) && keyboardOpen();
-  const chat = typing && !!field.closest('.chat-column');
-  if (root.classList.contains('typing') === typing && root.classList.contains('typing-chat') === chat) return;
+  const places = Object.entries(TYPING_PLACES).map(([name, where]) => [name, typing && !!field.closest(where)]);
+  if (root.classList.contains('typing') === typing && places.every(([name, on]) => root.classList.contains(name) === on)) return;
   const view = $('.view.active');
-  if (chat && !typingFrom) typingFrom = { view, top: view.scrollTop };
+  const [[, chat], [, call]] = places;
+  const aside = chat || call; // the page's screen steps aside, or shrinks under the bar
+  if (aside && !typingFrom) typingFrom = { view, top: view.scrollTop };
   root.classList.toggle('typing', typing);
-  root.classList.toggle('typing-chat', chat);
-  for (const area of [$('#message'), $('#live-text')]) fitField(area);
+  for (const [name, on] of places) root.classList.toggle(name, on);
+  for (const area of [$('#message'), $('#live-text'), $('#agent-form').text]) fitField(area);
+  markLongCalls(); // the call's text is cut again while its answer is written
   root.style.setProperty('--view-h', `${Math.round($('.content').clientHeight)}px`); // now, not a frame later
   if (chat) view.scrollTop = 0;
-  else if (typingFrom) {
+  else if (!aside && typingFrom) {
     if (typingFrom.view === view) view.scrollTop = typingFrom.top;
     typingFrom = null;
   }
 }
 if (window.visualViewport) {
+  let fitted = 0; // the visible area's height at the last fit
   const fit = () => {
     if (visualViewport.scale > 1.01) return; // zoomed in by the owner: leave the layout as it is
-    root.style.setProperty('--app-h', `${Math.round(visualViewport.height)}px`);
-    if (scrollY) scrollTo(0, 0);
+    const height = Math.round(visualViewport.height);
+    const shrank = height < fitted;
+    fitted = height;
+    root.style.setProperty('--app-h', `${height}px`);
+    // Safari pans the visible area over the page instead of shrinking it: the app, fixed on phones, follows its top.
+    root.style.setProperty('--vv-top', `${Math.round(Math.max(0, visualViewport.offsetTop))}px`);
+    // A page left scrolled once the keyboard is gone goes back to the top; never while typing, against Safari's own pan.
+    if (scrollY && !keyboardOpen()) scrollTo(0, 0);
     fitTyping();
+    // The field being typed in stays in sight once the app fits above the keyboard (in its screen's own scrolling).
+    if (shrank && typingField(document.activeElement)) requestAnimationFrame(() => document.activeElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
   };
   visualViewport.addEventListener('resize', fit);
+  visualViewport.addEventListener('scroll', fit);
   fit();
 }
 new ResizeObserver(([entry]) => root.style.setProperty('--view-h', `${Math.round(entry.contentRect.height)}px`)).observe($('.content'));
@@ -7666,21 +7746,29 @@ const keepBottom = new ResizeObserver(entries => {
     if (was?.height !== feed.clientHeight) feed.scrollTop = feed.scrollHeight - feed.clientHeight - (was?.below ?? 0);
   }
 });
-for (const feed of [$('#chat'), $('#live-feed')]) {
+for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk')]) {
   // How far the last line seen is from the end, and the box's height then
   const remember = () => feed.clientHeight && feedBottoms.set(feed, { below: feed.scrollHeight - feed.scrollTop - feed.clientHeight, height: feed.clientHeight });
   feed.addEventListener('scroll', remember, { passive: true });
   keepBottom.observe(feed);
 }
 
-/** Phones: a conversation's field grows with its text up to five lines (its max-height), then scrolls inside. */
+/**
+ * Phones: a field to write (a conversation's, an agent's panel's, an answer's) grows with its text up to five lines (its
+ * max-height), then scrolls inside.
+ */
 function fitField(area) {
+  if (!area) return;
   area.style.height = '';
   if (phoneQuery.matches && area.scrollHeight > area.clientHeight) area.style.height = `${area.scrollHeight + area.offsetHeight - area.clientHeight}px`;
 }
-for (const area of [$('#message'), $('#live-text')]) area.addEventListener('input', () => fitField(area));
-// While typing, Send doesn't take the focus: the keyboard stays open for the next message.
-for (const button of [$('#send'), $('#live-send')]) button.addEventListener('mousedown', event => root.classList.contains('typing') && event.preventDefault());
+for (const area of [$('#message'), $('#live-text'), $('#agent-form').text]) area.addEventListener('input', () => fitField(area));
+// While typing, Send doesn't take the focus: the keyboard stays open for the next message (in the call bar, until the
+// call closes with the answer).
+for (const button of [$('#send'), $('#live-send'), $('#agent-form').querySelector('button[type=submit]')]) {
+  button.addEventListener('mousedown', event => root.classList.contains('typing') && event.preventDefault());
+}
+document.addEventListener('mousedown', event => root.classList.contains('typing') && event.target.closest?.('[data-reply-send]') && event.preventDefault());
 
 // ---------- Dictation ----------
 // A microphone by each message field (ui/voice.js): one tap listens, another stops, a silence stops it too.

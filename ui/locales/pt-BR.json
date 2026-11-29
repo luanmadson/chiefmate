@@ -2933,5 +2933,7 @@
   "Opens Work now on Chiefmate with its team lead, who gets the state, the recent errors of the manager and of the server, and the rescuer's last report.": "Abre o Trabalhar agora no Chiefmate com o chefe de engenharia, que recebe o estado do sistema, os erros recentes do gerente e do servidor e o último relatório do socorrista.",
   "Chiefmate doesn't answer. On this computer, the desktop shortcut \"Chiefmate SOS\" calls the rescuer even so; the watchdog also checks every 10 minutes and calls it by itself when Chiefmate is stopped.": "O Chiefmate não responde. Neste computador, o atalho \"Socorro do Chiefmate\" da área de trabalho chama o socorrista mesmo assim; o vigia também confere a cada 10 minutos e o chama sozinho quando o Chiefmate está parado.",
   "The rescuer's report": "Relatório do socorrista",
-  "Call the emergency crew now, without waiting for the watchdog.": "Chame a equipe de emergência agora, sem esperar o vigia."
+  "Call the emergency crew now, without waiting for the watchdog.": "Chame a equipe de emergência agora, sem esperar o vigia.",
+  "See more": "Ver mais",
+  "See less": "Ver menos"
 }

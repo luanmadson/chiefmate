@@ -3,14 +3,18 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', event => event.waitUntil(self.clients.claim()));
 
-// A click on a call's notification brings the app to the front (or opens it), where the call bar is.
+// A tap on a call's notification, or its Answer button, opens the app on that call, its answer ready in the bar: an app
+// already open is told which call and brought to the front, else the app opens at the call's address (callLink in
+// ui/calls.js). Nothing is answered from the notification itself, and the keyboard opens only when the owner taps the field.
 self.addEventListener('notificationclick', event => {
   event.notification.close();
-  const url = new URL(event.notification.data?.url ?? '/', self.location.origin).href;
+  const data = event.notification.data ?? {};
+  const url = new URL(data.url ?? '/', self.location.origin).href;
   event.waitUntil((async () => {
     const open = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const app = open.find(c => new URL(c.url).origin === self.location.origin);
-    if (app) return app.focus();
-    return self.clients.openWindow(url);
+    if (!app) return self.clients.openWindow(url);
+    if (data.call) app.postMessage({ type: 'chiefmate-call', call: data.call });
+    return app.focus();
   })());
 });
