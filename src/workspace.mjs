@@ -272,10 +272,58 @@ export async function checkoutBranch(dir, branch, onRecovery = () => {}) {
   return git(dir, 'checkout', branch);
 }
 
-/** If the agent left changes without committing, Chiefmate commits them on its behalf. */
+// ---------- What never goes to git from a copy Chiefmate works in ----------
+
+/**
+ * Kept out of git by the local exclude (.git/info/exclude: never committed, no trace in the project) of every copy
+ * Chiefmate works in: the crew's scratch folder and the files Playwright's MCP server writes there (the pages the crew
+ * opened, personal data included).
+ */
+export const LOCAL_EXCLUDES = ['.tmp/', '.playwright-mcp/'];
+
+// Playwright's folder, at any depth: never in an automatic commit, even when the local exclude lacks it.
+const NEVER_COMMITTED = '**/.playwright-mcp/**';
+
+/**
+ * An exclude file's text with each of lines added at the end when it is missing (as it is or without its slash), and
+ * every repeated pattern dropped but its last copy: git's last matching pattern wins, so what is ignored stays the same.
+ */
+export function excludeText(text, lines = LOCAL_EXCLUDES) {
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n';
+  const rows = String(text).split(/\r?\n/);
+  if (rows.at(-1) === '') rows.pop();
+  // git ignores a pattern's trailing spaces, unless escaped.
+  const key = row => row.replace(/(?<!\\) +$/, '');
+  const isPattern = row => !!key(row) && !key(row).startsWith('#');
+  const last = new Map(rows.map((row, i) => [key(row), i]));
+  const kept = rows.filter((row, i) => !isPattern(row) || last.get(key(row)) === i);
+  const present = new Set(kept.filter(isPattern).map(key));
+  const added = lines.filter(line => !present.has(line) && !present.has(line.replace(/\/$/, '')));
+  if (kept.length === rows.length && !added.length) return text;
+  return [...kept, ...added].map(row => row + eol).join('');
+}
+
+/** Puts LOCAL_EXCLUDES in the local exclude of the clone that holds dir (see excludeText). Whether the file changed. */
+export async function keepOutOfGit(dir, lines = LOCAL_EXCLUDES) {
+  // A linked worktree (a "Work now" session) shares its clone's exclude: git says where it is.
+  const file = path.resolve(dir, await git(dir, 'rev-parse', '--git-path', 'info/exclude'));
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : '';
+  const next = excludeText(text, lines);
+  if (next === text) return false;
+  ensureDir(path.dirname(file));
+  writeFileSync(file, next);
+  return true;
+}
+
+/**
+ * If the agent left changes without committing, Chiefmate commits them on its behalf, never Playwright's folder (not
+ * even what the agent staged there). Whether it committed.
+ */
 export async function commitPending(dir, message) {
   if (!(await git(dir, 'status', '--porcelain'))) return false;
-  await git(dir, 'add', '-A');
+  await git(dir, 'add', '-A', '--', '.', `:(exclude,glob)${NEVER_COMMITTED}`);
+  await git(dir, 'reset', '-q', '--', `:(glob)${NEVER_COMMITTED}`);
+  if ((await run('git', ['diff', '--cached', '--quiet'], dir)).code === 0) return false;
   await git(dir, 'commit', '-m', message);
   return true;
 }

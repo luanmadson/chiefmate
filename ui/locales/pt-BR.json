@@ -2120,6 +2120,7 @@
   "The work not committed yet was put aside until the run resumes.": "O trabalho ainda sem commit foi guardado até a tarefa ser retomada.",
   "Couldn't put aside the work not committed yet: {error}": "Não foi possível guardar o trabalho ainda sem commit: {error}",
   "Couldn't bring the run's branch up to date: {error}": "Não foi possível atualizar o branch da tarefa: {error}",
+  "Couldn't update the working copy's local exclude: {error}": "Não foi possível atualizar o exclude local do git na cópia de trabalho: {error}",
   "The work put aside at the pause could not be put back. It is kept in the stash \"chiefmate: paused run {id}\" ({ref}) of {path}. {error}": "O trabalho guardado na pausa não pôde ser devolvido. Ele continua no stash \"chiefmate: paused run {id}\" ({ref}) de {path}. {error}",
   "The work not committed yet was put back.": "O trabalho ainda sem commit foi devolvido.",
   "The branch had no commits of its own: it now starts from the current {base}.": "O branch não tinha commits próprios: agora parte do {base} atual.",

@@ -32,6 +32,7 @@ import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { closeWork, findWorkProfile, IDLE_MINUTES, isCommit, milestone, workContext, workSystem } from './worknow.mjs';
+import { keepOutOfGit } from './workspace.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
 const held = () => updating() || stopping();
@@ -374,6 +375,8 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // In a window, Claude Code's own id too: after a restart of the computer, the window opens again in that conversation.
     ...(mode === 'window' && profile.tool === 'claude' ? { toolSession: randomUUID() } : {}),
   };
+  // The scratch folder and Playwright's files stay out of git in the session's clone too (a folder outside one: nothing).
+  if (folder.dir) await keepOutOfGit(folder.dir).catch(() => {});
   if (profile.tool === 'codex' && !(await codexSignedIn())) {
     const what = t('Sign in to Codex for the session "{name}": run "codex login" in a terminal (it opens your browser). The session opens by itself once you are signed in.', { name: profile.name });
     session.status = 'login';
