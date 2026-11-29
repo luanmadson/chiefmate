@@ -1,0 +1,304 @@
+// The phone check with the on-screen keyboard open: a temporary Chiefmate with made-up data, the remote access's
+// stand-in, headless Edge as an Android phone (412x915) and an iPhone (390x844), and each screen walked as the owner
+// would, typing with the keyboard open. It prints what it measured and saves the captures, the keyboard drawn as a gray
+// block. Everything it starts ends with it; its folders are in .tmp/phone-keyboard/. See README.md here.
+//   node scripts/phone-keyboard/run.mjs [--phones android,iphone,desktop] [--screens a,b] [--prefix after] [--out <dir>]
+//     [--app-from <folder>] [--keep]
+import { execFileSync, spawn } from 'node:child_process';
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import net from 'node:net';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launch, newPage, sleep } from './cdp.mjs';
+import { startProxy } from './proxy.mjs';
+import { config, LONG_CALL, seedBase, seedRuns } from './seed.mjs';
+import { FLOWS } from './flows.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..', '..');
+const arg = (name, fallback) => {
+  const i = process.argv.indexOf(`--${name}`);
+  return i > 0 ? process.argv[i + 1] : fallback;
+};
+const PHONES = {
+  android: { width: 412, height: 915, keyboard: 330, ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' },
+  desktop: { width: 1440, height: 900, keyboard: 0, desktop: true },
+  iphone: { width: 390, height: 844, keyboard: 340, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1' },
+};
+const phones = arg('phones', 'android,iphone').split(',');
+const screens = arg('screens', 'call-answer,call-question,agent-panel,manager,live-session').split(',');
+const prefix = arg('prefix', 'shot');
+const WORK = path.join(ROOT, '.tmp', 'phone-keyboard'); // its working folders, in the copy's scratch folder
+const out = path.resolve(arg('out', path.join(WORK, 'out')));
+const keep = process.argv.includes('--keep');
+const FROM = path.resolve(arg('app-from', ROOT)); // where the app's files come from: the working copy, or an older version // keeps the temporary app and data after the run, to look at them
+for (const s of screens) if (!FLOWS[s]) throw new Error(`Unknown screen ${s}: ${Object.keys(FLOWS).join(', ')}`);
+
+const APP = path.join(WORK, 'app');
+const DATA = path.join(WORK, 'data');
+const PROFILE = path.join(WORK, 'profile');
+const freePort = () => new Promise(resolve => {
+  const s = net.createServer().listen(0, '127.0.0.1', () => {
+    const { port } = s.address();
+    s.close(() => resolve(port));
+  });
+});
+
+// The app as it is in the working copy, copied fresh: the server, the crew and the interface.
+function copyApp(port) {
+  rmSync(APP, { recursive: true, force: true });
+  for (const part of ['src', 'agents', 'ui']) cpSync(path.join(FROM, part), path.join(APP, part), { recursive: true });
+  cpSync(path.join(FROM, 'package.json'), path.join(APP, 'package.json'));
+  mkdirSync(path.join(APP, 'config'), { recursive: true });
+  writeFileSync(path.join(APP, 'config', 'chiefmate.json'), JSON.stringify(config(port), null, 2));
+}
+
+let server = null;
+async function startServer(scene) {
+  await stopServer();
+  const port = await freePort();
+  copyApp(port);
+  rmSync(DATA, { recursive: true, force: true });
+  seedBase(DATA);
+  const env = {
+    ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: path.join(DATA, 'no-claude.exe'),
+    CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '',
+  };
+  const child = spawn(process.execPath, [path.join(APP, 'src', 'cli.mjs'), 'server'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+  let said = '';
+  child.stdout.on('data', c => (said += c));
+  child.stderr.on('data', c => (said += c));
+  for (let i = 0; ; i++) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/api/health`);
+      if (r.ok) break;
+    } catch {
+      // not yet
+    }
+    if (i > 100 || child.exitCode !== null) throw new Error(`The temporary Chiefmate did not start:\n${said}`);
+    await sleep(100);
+  }
+  // The runs only now: one marked as running at the start would go back to the queue.
+  const runs = scene === 'none' ? null : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces'));
+  // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
+  if (scene === 'long') {
+    const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
+    if (!r.ok) throw new Error(`The long call was refused: ${await r.text()}`);
+    runs.long = await r.json();
+  }
+  server = { child, port, runs };
+  return server;
+}
+async function stopServer() {
+  if (!server) return;
+  const { child } = server;
+  server = null;
+  if (child.exitCode === null) {
+    try {
+      execFileSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+    } catch {
+      // ended meanwhile
+    }
+  }
+  for (let i = 0; i < 30 && child.exitCode === null; i++) await sleep(100);
+}
+
+// ---------- The phone's page ----------
+const keyboardJs = readFileSync(path.join(HERE, 'keyboard.js'), 'utf8');
+
+async function phonePage(cdp, model, base) {
+  const phone = PHONES[model];
+  const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank', newWindow: true });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  const send = (method, params) => cdp.send(method, params, sessionId);
+  const evaluate = async expression => {
+    const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
+    return r.result.value;
+  };
+  const metrics = height => send('Emulation.setDeviceMetricsOverride', { width: phone.width, height, deviceScaleFactor: 1, mobile: !phone.desktop, screenWidth: phone.width, screenHeight: phone.height });
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await metrics(phone.height);
+  if (!phone.desktop) await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+  if (phone.ua) await send('Emulation.setUserAgentOverride', { userAgent: phone.ua });
+  await send('Runtime.addBinding', { name: '__kbd' });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__phone = ${JSON.stringify({ model, keyboard: phone.keyboard })};\n${keyboardJs}` });
+  await cdp.send('Browser.grantPermissions', { origin: base, permissions: ['notifications'] });
+  const page = { model, phone, targetId, sessionId, send, eval: evaluate, keyboard: false, base, n: 0, readings: 0 };
+  // Each reading of Chiefmate the app makes (every 2.5 s in view): a flow can type just after one.
+  cdp.on(msg => msg.sessionId === sessionId && msg.method === 'Network.responseReceived' && msg.params.response.url.includes('/api/state') && (page.readings += 1));
+  // Android: the keyboard cuts the viewport's height (resizes-content), and Chrome brings the focused field into view.
+  cdp.on(async msg => {
+    if (msg.sessionId !== sessionId || msg.method !== 'Runtime.bindingCalled' || msg.params.name !== '__kbd') return;
+    page.keyboard = msg.params.payload === 'open';
+    if (model !== 'android') return;
+    await metrics(page.keyboard ? phone.height - phone.keyboard : phone.height);
+    if (page.keyboard) {
+      await sleep(60);
+      await evaluate("document.activeElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })").catch(() => {});
+    }
+  });
+  return page;
+}
+
+/** Opens the app at a hash, fresh (a new load), and waits until it has read Chiefmate. */
+async function open(page, hash) {
+  page.keyboard = false;
+  if (page.model === 'android') await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height, deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
+  await page.send('Page.navigate', { url: 'about:blank' });
+  await sleep(100);
+  await page.send('Page.navigate', { url: hash.startsWith('/') ? `${page.base}${hash}` : `${page.base}/?v=${++page.n}${hash}` });
+  for (let i = 0; i < 100; i++) {
+    await sleep(100);
+    const ready = await page.eval("/Chiefmate \\d/.test(document.querySelector('#version')?.textContent ?? '') && document.visibilityState").catch(() => false);
+    if (ready === 'visible') break;
+    if (ready === 'hidden') await page.send('Page.bringToFront');
+  }
+  await sleep(600);
+}
+
+// ---------- Acting as the owner ----------
+const center = (page, selector) => page.eval(`(() => {
+  const el = ${JSON.stringify(selector)} ? document.querySelector(${JSON.stringify(selector)}) : null;
+  if (!el) return null;
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // the owner scrolls to it first
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 20)) };
+})()`);
+async function tap(page, selector) {
+  const at = await center(page, selector);
+  if (!at) throw new Error(`Nothing to tap: ${selector}`);
+  if (page.phone.desktop) {
+    for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', clickCount: 1 });
+  } else {
+    // A finger's touch: with touch emulated, the browser makes the tap (focus, click) of it.
+    await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: at.x, y: at.y }] });
+    await sleep(60);
+    await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  }
+  await sleep(700);
+}
+async function type(page, lines, { fast = false } = {}) {
+  for (const [i, line] of lines.entries()) {
+    if (i) {
+      await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, text: '\r', unmodifiedText: '\r' });
+      await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    }
+    for (const word of line.split(/(?<= )/)) {
+      await page.send('Input.insertText', { text: word });
+      if (!fast) await sleep(40);
+    }
+  }
+  await sleep(300);
+}
+
+/** Waits for the app's next reading of Chiefmate, and for it to be drawn. */
+async function afterReading(page) {
+  const n = page.readings;
+  for (let i = 0; i < 60 && page.readings === n; i++) await sleep(100);
+  await sleep(250);
+}
+
+/** What the owner sees: the visible area, the field and Send in it or not, covered or not, its text in sight. */
+function measure(page, { field, send }) {
+  return page.eval(`(() => {
+    const vv = window.visualViewport;
+    const top = vv.offsetTop, height = vv.height;
+    const el = ${JSON.stringify(field)} ? document.querySelector(${JSON.stringify(field)}) : document.activeElement;
+    const button = ${JSON.stringify(send)} ? document.querySelector(${JSON.stringify(send)}) : null;
+    const name = x => !x ? null : x.id ? '#' + x.id : (x.className && typeof x.className === 'string' ? x.tagName.toLowerCase() + '.' + x.className.trim().split(/\\s+/).join('.') : x.tagName.toLowerCase());
+    const box = x => { if (!x) return null; const r = x.getBoundingClientRect(); return { top: Math.round(r.top - top), bottom: Math.round(r.bottom - top), height: Math.round(r.height) }; };
+    const seen = x => { if (!x) return false; const r = x.getBoundingClientRect(); return r.height > 0 && r.top >= top - 1 && r.bottom <= top + height + 1; };
+    const over = x => {
+      if (!x) return null;
+      const r = x.getBoundingClientRect();
+      const y = Math.min(Math.max(r.top + 6, top + 1), top + height - 1);
+      const hit = document.elementFromPoint(r.left + Math.min(r.width / 2, 40), y);
+      return hit && hit !== x && !x.contains(hit) ? name(hit) : null;
+    };
+    const kb = window.__keyboard?.() ?? {};
+    return {
+      keyboard: !!kb.open, visible: { top: Math.round(top), height: Math.round(height) }, innerHeight,
+      focused: name(document.activeElement), field: el ? { box: box(el), inView: seen(el), coveredBy: over(el), hiddenText: Math.max(0, el.scrollHeight - el.clientHeight), rows: el.value?.split('\\n').length ?? 0, focused: el === document.activeElement } : null,
+      send: button ? { box: box(button), inView: seen(button), coveredBy: over(button), disabled: !!button.disabled } : null,
+      classes: document.documentElement.className, scrollY,
+      log: (window.__phoneLog ?? []).map(e => e.what + (e.why ? ' (' + e.why + ')' : '') + (e.from ? ' ' + e.from : '')),
+    };
+  })()`);
+}
+
+// The capture as the owner sees it: the visible area on top and the keyboard, a gray block, under it.
+let painter = null;
+async function capture(page, file) {
+  const kb = await page.eval('window.__keyboard?.() ?? { open: false }');
+  const { width, height, keyboard } = page.phone;
+  const shot = await page.send('Page.captureScreenshot', { format: 'png' });
+  const open = kb.open && keyboard > 0;
+  const cropTop = page.model === 'iphone' && open ? kb.offsetTop : 0;
+  const cropHeight = open ? height - keyboard : height;
+  const png = await painter.eval(`(async () => {
+    const img = new Image();
+    img.src = 'data:image/png;base64,${shot.data}';
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = ${width}; c.height = ${height};
+    const g = c.getContext('2d');
+    g.fillStyle = '#000'; g.fillRect(0, 0, ${width}, ${height});
+    g.drawImage(img, 0, ${cropTop}, ${width}, ${cropHeight}, 0, 0, ${width}, ${cropHeight});
+    if (${open}) {
+      g.fillStyle = '#4a4f57'; g.fillRect(0, ${height - keyboard}, ${width}, ${keyboard});
+      g.fillStyle = '#b9bdc4'; g.font = '15px Segoe UI, sans-serif'; g.textAlign = 'center';
+      g.fillText('keyboard (simulated)', ${width / 2}, ${height - keyboard / 2});
+    }
+    return c.toDataURL('image/png').split(',')[1];
+  })()`);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, Buffer.from(png, 'base64'));
+}
+
+// ---------- The run ----------
+let proxy = null;
+let browser = null;
+const results = [];
+const stop = async () => {
+  await browser?.close().catch(() => {});
+  browser = null;
+  await stopServer();
+  proxy?.close();
+  proxy = null;
+  if (!keep) for (const dir of [APP, DATA]) rmSync(dir, { recursive: true, force: true });
+};
+process.on('SIGINT', () => stop().then(() => process.exit(130)));
+try {
+  const proxyPort = await freePort();
+  const base = `http://phone.test:${proxyPort}`;
+  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA });
+  browser = await launch({ profile: PROFILE, args: [`--host-resolver-rules=MAP phone.test 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${base}`] });
+  painter = await newPage(browser.cdp);
+  for (const screen of screens) {
+    const flow = FLOWS[screen];
+    for (const model of phones) {
+      if (model === 'desktop' && !flow.desktop) continue; // the computer only where a flow says so
+      await startServer(flow.scene);
+      const page = await phonePage(browser.cdp, model, base);
+      const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: hash => open(page, hash), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), measure: o => measure(page, o), sleep };
+      ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${model}.png`));
+      let result;
+      try {
+        result = await flow.run(ctx);
+      } catch (error) {
+        result = { error: error.message };
+      }
+      results.push({ screen, model, ...result });
+      console.log(`\n=== ${screen} · ${model} ===\n${JSON.stringify(result, null, 1)}`);
+      await browser.cdp.send('Target.closeTarget', { targetId: page.targetId }).catch(() => {});
+    }
+  }
+  mkdirSync(out, { recursive: true });
+  writeFileSync(path.join(out, `${prefix}-results.json`), JSON.stringify(results, null, 2));
+} finally {
+  await stop();
+}
