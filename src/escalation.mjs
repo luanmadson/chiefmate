@@ -521,6 +521,38 @@ export function setEmail(e, options = {}) {
   return escalationView(o);
 }
 
+/**
+ * A warning outside the app that needs no answer, such as the watchdog's when the manager keeps failing (src/watch.mjs):
+ * to every linked Telegram chat, else by e-mail, with no buttons and no code. Nothing goes in an emergency lockdown
+ * (its own call does then) nor when neither channel is set up: null. Returns { channels, errors }.
+ */
+export async function warnOwner({ subject, text }, options = {}) {
+  const o = io(options);
+  if (readLockdown(o.dir).active) return null;
+  const s = readSecrets(o);
+  if (!telegramReady(s) && !emailReady(s)) return null;
+  const sent = { channels: [], errors: [] };
+  if (telegramReady(s)) {
+    for (const chat of s.telegram.chats) {
+      try {
+        await say(chat, `${subject}\n\n${text}`, o);
+        if (!sent.channels.includes('telegram')) sent.channels.push('telegram');
+      } catch (error) {
+        sent.errors.push({ channel: 'telegram', error: clip(error.message, 300) });
+      }
+    }
+  }
+  if (!sent.channels.length && emailReady(s)) {
+    try {
+      await o.mail({ ...s.email, subject, text });
+      sent.channels.push('email');
+    } catch (error) {
+      sent.errors.push({ channel: 'email', error: clip(error.message, 300) });
+    }
+  }
+  return sent;
+}
+
 /** A test, so the owner sees it arrive: to every linked chat, or by e-mail. Returns where it went. */
 export async function sendTest(channel, options = {}) {
   const o = io(options);

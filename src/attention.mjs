@@ -47,7 +47,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems() }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
@@ -56,6 +56,11 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   for (const w of lockdown?.warnings ?? []) {
     add({ id: `security:${w.id}`, level: 'urgent', kind: 'security', title: t('Security warning'), text: w.text, view: 'operations', at: w.at });
+  }
+  // Urgent, until an answer goes through: the manager's answers keep failing (src/manager.mjs), with the error in one
+  // line. "project": Chiefmate's own, whose "Work now" the notice's "Call engineering" opens with the error.
+  if (managerFailing) {
+    add({ id: `manager-failing:${managerFailing.since}`, level: 'urgent', kind: 'manager-failing', title: t('The manager is failing'), text: managerFailing.text, view: 'manager', project: managerFailing.project ?? null, at: managerFailing.at, seenable: false });
   }
   // Important, for a day: a false alarm the emergency watch (src/sentinel.mjs) released by itself.
   const last = lockdown?.last;

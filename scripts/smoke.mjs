@@ -421,6 +421,19 @@ try {
     const removed = await post('/api/manager/remove', { id: 'smoke1' });
     expect(removed.ok && (await removed.json()).pending?.length === 0, 'a message was not taken out of the queue');
     expect((await post('/api/manager/remove', { id: 'smoke1' })).status === 404, 'removing a message twice did not answer 404');
+    // The manager's answers failing (src/manager.mjs; a record made up here): the urgent notice with the error in one
+    // line, for Chiefmate's own project's "Call engineering", and the alert the watchdog reads, without the stack.
+    const failuresFile = path.join(data, 'manager', 'failures.json');
+    writeFileSync(failuresFile, JSON.stringify({ streak: 2, list: [], alert: { since: '2026-11-28T21:53:00.000Z', at: '2026-11-28T21:58:00.000Z', error: 'ReferenceError: queue is not defined', where: 'src/manager.mjs:269', stack: 'ReferenceError: queue is not defined\n    at situation (src/manager.mjs:269:139)', before: true, count: 2, again: true } }));
+    try {
+      const failing = await (await fetch(`${base}/api/state`)).json();
+      const notice = failing.attention?.items?.find(i => i.kind === 'manager-failing');
+      expect(notice?.level === 'urgent' && notice.text.includes('queue is not defined (src/manager.mjs:269)') && !notice.seenable && notice.view === 'manager'
+        && failing.manager?.failing?.count === 2 && failing.manager.failing.since === '2026-11-28T21:53:00.000Z' && !('stack' in failing.manager.failing),
+      `the manager failing has no urgent notice with its error, or no alert for the watchdog: ${JSON.stringify({ notice, failing: failing.manager?.failing })}`);
+    } finally {
+      rmSync(failuresFile, { force: true });
+    }
     // Live sessions: an unknown profile or session is refused, and nothing opens.
     expect((await post('/api/session', { profile: 'no-such-profile' })).status === 400, 'opening a session of an unknown profile was not refused');
     expect((await post('/api/work-now', { project: 'no-such-project' })).status === 400, '"Work now" on an unknown project was not refused');
@@ -1764,6 +1777,115 @@ try {
   }
 } catch (error) {
   failures.push(`usage limit cut checks: ${error.message}`);
+}
+
+// The manager's answers failing, in this process with a stand-in for Claude Code (nothing real starts). An answer that
+// breaks before Claude Code gets anything (gathering the situation, as "queue is not defined" did on 2026-11-28) gives
+// what it had back to the queue: the owner's message, an agent's and the news, none lost. The second failure in a row
+// opens the alert: the owner's urgent notification, once, the notice with "Call engineering" and the watchdog's warning
+// (never for the rescuer), which calls the owner on the emergency channel; meanwhile the queue waits for its next try
+// without holding an update. The next answer gets everything, told it waited, and closes the alert; the same error of
+// Chiefmate's own code again opens it, told only once.
+try {
+  const manager = await import(pathToFileURL(path.join(root, 'src', 'manager.mjs')).href);
+  const store = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
+  const { attentionItems } = await import(pathToFileURL(path.join(root, 'src', 'attention.mjs')).href);
+  const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
+  const failDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-fail-'));
+  const calls = path.join(failDir, 'calls.jsonl');
+  const fake = path.join(failDir, 'fake-claude.mjs');
+  writeFileSync(fake, [
+    "import { appendFileSync } from 'node:fs';",
+    'const args = process.argv.slice(2);',
+    "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
+    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt }) + '\\n');`,
+    "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+    "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+    "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'All caught up.' }] } });",
+    "  say({ type: 'result', subtype: 'success', is_error: false, result: 'All caught up.', session_id: id, num_turns: 1 });",
+    '});',
+  ].join('\n'));
+  // The records this changes, put back afterwards.
+  const files = ['failures.json', 'conversation.json'].map(f => path.join(data, 'manager', f)).concat(path.join(data, 'notifications.json'));
+  const kept = { claude: process.env.CHIEFMATE_CLAUDE, smoke: process.env.CHIEFMATE_SMOKE, manager: store.readState().manager, pending: store.readPending(), files: files.map(f => (existsSync(f) ? readFileSync(f, 'utf8') : null)) };
+  // CHIEFMATE_SMOKE: the owner's urgent notification is only recorded, never shown on this computer.
+  Object.assign(process.env, { CHIEFMATE_CLAUDE: fake, CHIEFMATE_SMOKE: '1' });
+  store.saveState({ ...store.readState(), manager: {} });
+  rmSync(files[0], { force: true });
+  const called = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+  const settled = async () => {
+    for (let i = 0; i < 300 && manager.chat.responding; i++) await delay(100);
+  };
+  const urgent = () => store.readNotifications().filter(n => n.level === 'urgent' && n.text.includes('queue is not defined')).length;
+  const broken = () => {
+    throw new ReferenceError('queue is not defined');
+  };
+  const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+  try {
+    const owner = { id: 'fail-own', text: 'Is the board up to date?', at: ago(5), queued: false };
+    const agent = { id: 'fail-agt', text: 'The smoke step finished its part.', at: ago(4), queued: true, from: 'agent', sender: { kind: 'step', id: 'smoke-run', step: 1, name: 'Smoke', agent: 'Fixer', project: 'sample', tool: null } };
+    const news = { id: 'fail-nws', from: 'chiefmate', events: [{ kind: 'run_finished', text: 'Run smoke-fail finished', at: ago(3) }], text: 'run_finished: Run smoke-fail finished', at: ago(3), queued: true };
+    store.savePending([owner, agent, news]);
+    expect(manager.deliverPending({ owner: true, gather: broken }), 'the queue did not go to the manager');
+    await settled();
+    const back = store.readPending();
+    const said = store.readConversation();
+    const where = /queue is not defined \(scripts\/smoke\.mjs:\d+\)/;
+    expect(back.map(m => m.id).join() === 'fail-own,fail-agt,fail-nws' && back.every(m => m.returned) && !said.some(m => [owner.text, agent.text].includes(m.text))
+      && said.at(-1).who === 'manager' && !!said.at(-1).error && where.test(said.at(-1).text),
+    `an answer that broke before Claude Code got anything lost what it had, kept it in the conversation, or did not say where it broke: ${JSON.stringify({ back, said: said.slice(-2) })}`);
+    expect(!called().length && !manager.managerFailing() && !!manager.retryWait() && !manager.deliverPending() && !manager.managerBusy() && !urgent(),
+      'after one failure: Claude Code was called, the alert opened, the queue went again at once or held an update');
+
+    // The second in a row (the owner's message sends the queue at once): the alert, told once, with the error in one line.
+    store.savePending([...store.readPending(), { id: 'fail-later', text: 'And the queue?', at: ago(1), queued: true }]);
+    expect(manager.deliverPending({ owner: true, gather: broken }), 'the owner\'s message did not send the queue again');
+    await settled();
+    const alert = manager.managerFailing();
+    expect(alert?.count === 2 && alert.before && where.test(alert.text) && urgent() === 1 && store.readPending().map(m => m.id).join() === 'fail-own,fail-agt,fail-nws,fail-later' && !called().length,
+      `two failures in a row did not open the alert, tell the owner once and keep the queue: ${JSON.stringify({ alert, urgent: urgent(), pending: store.readPending().map(m => m.id) })}`);
+    const notice = attentionItems({ config: { projects: {} }, managerFailing: { ...alert, project: 'chiefmate' } }).find(i => i.kind === 'manager-failing');
+    expect(notice?.level === 'urgent' && notice.project === 'chiefmate' && notice.text === alert.text, `the notice of the manager failing is not urgent, or not for Chiefmate's own project: ${JSON.stringify(notice)}`);
+    const found = watch.findProblems({ health: true, state: { running: [], queue: [], update: {}, manager: { failing: alert } }, memory: { free: 8, total: 16 } });
+    let sent = null;
+    await watch.callOwner(found, { send: async message => ((sent = message), { channels: ['telegram'], errors: [] }) });
+    expect(found.length === 1 && found[0].id === `manager_failing:${alert.since}` && found[0].level === 'warn' && !!found[0].call && sent?.subject === found[0].call && sent.text.includes('queue is not defined'),
+      `the watchdog did not take the manager failing as a warning (never for the rescuer) that calls the owner: ${JSON.stringify({ found, sent })}`);
+    const incident = manager.managerIncident('Owner');
+    expect(/The error: ReferenceError: queue is not defined\nWhere: scripts\/smoke\.mjs:\d+/.test(incident) && incident.includes('The stack:') && incident.includes('The latest failures') && incident.includes('Owner clicked "Call engineering"'),
+      `"Call engineering" lacks the error, its place, the stack or the record: ${incident}`);
+
+    // The next answer gets everything, told it waited; the alert closes.
+    expect(manager.deliverPending({ owner: true }), 'the queue did not go again');
+    await settled();
+    const prompt = called()[0]?.prompt ?? '';
+    const after = store.readConversation();
+    expect(called().length === 1 && [owner.text, agent.text, 'And the queue?', 'run_finished: Run smoke-fail finished', 'waited in the queue since'].every(x => prompt.includes(x))
+      && [owner.text, agent.text, 'And the queue?'].every(x => after.filter(m => m.text === x).length === 1) && after.at(-1).text === 'All caught up.'
+      && !manager.managerFailing() && !store.readPending().length && !manager.retryWait(),
+    `the answer after the failures missed what waited, showed a message twice or left the alert open: ${JSON.stringify({ prompt: prompt.slice(-1500), after: after.slice(-6) })}`);
+
+    // The same error of Chiefmate's own code again (not in a row): the alert opens again, without a second notification within hours.
+    store.savePending([{ id: 'fail-again', text: 'Again?', at: ago(0), queued: false }]);
+    manager.deliverPending({ owner: true, gather: broken });
+    await settled();
+    const again = manager.managerFailing();
+    expect(again?.count === 1 && again.again && urgent() === 1, `the same error again did not open the alert, or told the owner twice: ${JSON.stringify(again)}`);
+    manager.deliverPending({ owner: true });
+    await settled();
+    expect(!manager.managerFailing() && !manager.retryWait() && !store.readPending().length, 'the answer after the same error again left the alert or the queue');
+  } finally {
+    process.env.CHIEFMATE_CLAUDE = kept.claude;
+    if (kept.smoke === undefined) delete process.env.CHIEFMATE_SMOKE;
+    else process.env.CHIEFMATE_SMOKE = kept.smoke;
+    store.saveState({ ...store.readState(), manager: kept.manager ?? {} });
+    store.savePending(kept.pending);
+    files.forEach((f, i) => (kept.files[i] === null ? rmSync(f, { force: true }) : writeFileSync(f, kept.files[i])));
+    rmSync(failDir, { recursive: true, force: true });
+  }
+} catch (error) {
+  failures.push(`manager failure checks: ${error.message}`);
 }
 
 // The planning board follows the runs linked to it (in this process, with the same records; no run starts).
@@ -4949,6 +5071,10 @@ try {
   expect(text.includes(path.join(library, 'Docs Delta', 'INSTRUCOES_IA.md')) && text.includes('details.md') && text.includes('Delta notes.') && text.includes('Delta memory line.')
     && text.includes('Fixed the login.') && text.includes('The footer.') && text.includes('main branch') && text.includes('no trace of Chiefmate'),
   `the first message of "Work now" misses the project's context or its rules: ${text}`);
+  // "Call engineering" (the manager failing, src/manager.mjs): why the owner called comes first, and the session starts there.
+  const called = planWork(made, 'project-delta-work', { dir: temp, copy: false, crew: [], about: 'The error: ReferenceError: queue is not defined\nWhere: src/manager.mjs:269' }).prompt.text;
+  expect(/## Why .+ called you now\nThe error: ReferenceError: queue is not defined\nWhere: src\/manager\.mjs:269/.test(called) && called.indexOf('called you now') < called.indexOf('## Where you work') && /## Now\nStart with why/.test(called) && !text.includes('called you now'),
+    `"Call engineering" did not open "Work now" with the error first: ${called.slice(0, 1500)}`);
   // The board, deliveries and runs come from the agent in charge's open matters (src/charge.mjs), not a list of its own.
   expect(text.includes("## The project's open matters, as this session opens") && text.includes('### Deliveries waiting for Owner') && !text.includes("## Open items on"),
     `"Work now" does not reuse the project's open matters: ${text.slice(0, 400)}`);

@@ -26,7 +26,7 @@ import { addNote, engage, isLocked, lockdownView, recordSignal, release } from '
 import { watchView } from './sentinel.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
-import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, newConversation, reachesNow, removePending, sendToManager } from './manager.mjs';
+import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
@@ -45,7 +45,7 @@ import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
-import { closeGap, recordGap } from './gaps.mjs';
+import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
@@ -426,7 +426,9 @@ function buildState() {
   const logins = loginStates(config);
   // with each one's window resets of claude.ai (src/windowreset.mjs): what was read, its automatic mode, the last try
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }) });
+  // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
+  const failing = managerFailing();
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   return {
     now: now(),
@@ -516,6 +518,9 @@ function buildState() {
       // Whether what the owner sends now reaches the answer going on at its next safe point, and whether it is stopping
       // at one for what they sent (src/manager.mjs).
       midAnswer: reachesNow(), pausing: chat.pausing,
+      // While its answers keep failing, the alert ({ since, at, count, error, where, before, text }; the watchdog reads it
+      // too), and when the queue goes again after an answer that broke before Claude Code got anything.
+      failing, retry: retryWait(),
     },
     // The emergency lockdown (src/lockdown.mjs): whether it is on, why, its evidence and the security warnings of the day.
     lockdown: security,
@@ -980,7 +985,9 @@ export function startServer() {
           // with "work_now_mode": "ask" while a run of the crew goes on ("choice": "pause" or "copy" then). "dryRun" opens nothing.
           const tool = body.tool === 'codex' ? 'codex' : 'claude';
           const choice = ['pause', 'copy'].includes(body.choice) ? body.choice : null;
-          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun }));
+          // "Call engineering", on the notice of the manager failing: the error, its place and the log come with it.
+          const about = body.incident === 'manager' ? managerIncident(loadConfig().owner || 'the owner') : null;
+          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about }));
         }
         case '/api/work-now/release':
           // "Let it go on": the crew's runs paused by a "Work now" session go on now, in their own working copy.

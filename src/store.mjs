@@ -158,6 +158,14 @@ export function addMessage(who, text, extra = {}) {
   writeJson(CONVERSATION_FILE, conversation.slice(-400));
 }
 
+/** Takes the messages "match" picks out of the conversation. Returns how many went. */
+export function dropMessages(match) {
+  const conversation = readConversation();
+  const kept = conversation.filter(m => !match(m));
+  if (kept.length !== conversation.length) writeJson(CONVERSATION_FILE, kept);
+  return conversation.length - kept.length;
+}
+
 /** The messages waiting for the manager to finish its answer: [{ id, text, at, queued, edited }], oldest first. */
 export const readPending = () => readJson(PENDING_FILE, []);
 export const savePending = list => writeJson(PENDING_FILE, list);
