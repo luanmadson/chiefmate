@@ -4180,7 +4180,7 @@ function alarmNoteHtml(r, held) {
     owner: t('you released it'),
     narrowed: t('the alarm was narrowed to the task behind it'),
   }[a.outcome] ?? a.outcome;
-  const why = a.culprit ? t('its own command was refused') : t("another task's command");
+  const why = a.culprit ? t('its own command was refused') : t("another agent's command");
   return `<p class="hint alarm-note">${esc(t('Stopped by an emergency alarm on {time} ({why}): {ended}.', { time: shortDate(a.since), why, ended }))}${a.told ? ` ${esc(t('Its next step was told why.'))}` : ''}</p>`;
 }
 

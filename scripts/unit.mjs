@@ -2596,7 +2596,7 @@ test('The resume notice: why an emergency alarm stopped the run, its command as 
   // A run stopped by another task's alarm: nothing of its own to change.
   const other = alarmNote(state, 'run-2', 'narrowed', { dir });
   assert.deepEqual([other.culprit, other.command], [false, null]);
-  assert.match(alarmLines(other).join('\n'), /another task's command \(an agent deleting a whole drive\); nothing in your work caused it\.\nHow it ended: the alarm was narrowed/);
+  assert.match(alarmLines(other).join('\n'), /another agent's command \(an agent deleting a whole drive\); nothing in your work caused it\.\nHow it ended: the alarm was narrowed/);
   assert.ok(!alarmLines(other).join('\n').includes('What stays barred'));
   // Told once, after the step's own turn; a live session hears it as itself.
   const run = { alarm: mine };

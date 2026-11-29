@@ -3023,7 +3023,7 @@
   "you released it": "você liberou",
   "the alarm was narrowed to the task behind it": "o alarme foi reduzido à tarefa que o causou",
   "its own command was refused": "um comando dela foi barrado",
-  "another task's command": "comando de outra tarefa",
+  "another agent's command": "comando de outro agente",
   "Stopped by an emergency alarm on {time} ({why}): {ended}.": "Parada por um alarme de emergência em {time} ({why}): {ended}.",
   "Its next step was told why.": "A etapa seguinte foi avisada do motivo.",
   "Decide on what the alarm stopped": "Decida sobre o que o alarme parou",

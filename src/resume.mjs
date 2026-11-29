@@ -269,7 +269,7 @@ export function alarmLines(alarm, { session = false } = {}) {
     lines.push(`Chiefmate's emergency alarm${when} stopped ${what} over your own command, which the guard took for ${ALARM_KINDS[alarm.kind] ?? alarm.kind}${alarm.reason ? ` (${alarm.reason})` : ''}. The command as you wrote it (${alarm.refused === false ? 'it ran' : 'refused: it did not run'}):`, '```', alarm.command || '(not recorded)', '```');
     if (alarm.written && alarm.target) lines.push(`The guard read its target ${alarm.written} as ${alarm.target}.`);
   } else {
-    lines.push(`Chiefmate's emergency alarm${when} stopped ${what} because of another task's command${alarm.reason ? ` (${alarm.reason})` : ''}; nothing in your work caused it.`);
+    lines.push(`Chiefmate's emergency alarm${when} stopped ${what} because of another agent's command${alarm.reason ? ` (${alarm.reason})` : ''}; nothing in your work caused it.`);
   }
   lines.push(`How it ended: ${ALARM_OUTCOMES[alarm.outcome] ?? alarm.outcome}.`);
   if (alarm.culprit) {
