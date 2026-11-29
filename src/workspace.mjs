@@ -306,6 +306,28 @@ export async function commitSubjects(dir, from) {
   return list ? list.split('\n') : [];
 }
 
+/**
+ * The commits made since a commit, oldest first, with the files each one changed: [{ sha, subject, files }]. base: the
+ * run's base branch, whose commits on origin are left out (a branch moved to its base as it resumed).
+ */
+export async function commitsSince(dir, from, base = null) {
+  const range = ['-c', 'core.quotepath=false', 'log', '--reverse', '--format=%x1e%h%x09%s', '--name-only', `${from}..HEAD`];
+  const list = await git(dir, ...range, ...(base ? ['--not', `origin/${base}`] : [])).catch(error => (base ? git(dir, ...range) : Promise.reject(error)));
+  return list.split('\x1e').filter(c => c.trim()).map(c => {
+    const [head, ...files] = c.trim().split('\n');
+    const [sha, ...subject] = head.split('\t');
+    return { sha, subject: subject.join('\t'), files: files.map(f => f.trim()).filter(Boolean) };
+  });
+}
+
+/** The files changed and not committed yet in a working copy (git status), new ones included. */
+export async function pendingChanges(dir) {
+  const status = await git(dir, '-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all');
+  // Each line: its two status letters, a space and the path ("old -> new" for a rename); the output comes trimmed, so
+  // the first line may have lost its leading space.
+  return status ? status.split('\n').filter(Boolean).map(line => line.replace(/^[ MTADRCU?!]{1,2} /, '').split(' -> ').at(-1).replace(/^"(.*)"$/, '$1')) : [];
+}
+
 export const changedFiles = (dir, base) => git(dir, 'diff', '--stat', `origin/${base}...HEAD`);
 
 export async function runChecks(dir, commands = []) {

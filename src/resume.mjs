@@ -144,20 +144,22 @@ const fileList = (files, max = 20) => files.slice(0, max).join(', ') + (files.le
 
 /**
  * A step's work in the working copy, for its resumption: { commits: [{ sha, subject, files }] (src/workspace.mjs,
- * commitsSince), pending: what it left uncommitted (pendingChanges) }, one item per line. auto: the commit Chiefmate
- * made of what the step left uncommitted when it stopped.
+ * commitsSince), pending: what it left uncommitted (pendingChanges), run: the commits are the whole run's (a step from
+ * before Chiefmate kept where each step started) }, one item per line. auto: the commits Chiefmate made of what the step
+ * left uncommitted when it stopped.
  */
-export function workLines(work, { auto = null } = {}) {
+export function workLines(work, { auto = [] } = {}) {
   const commits = work?.commits ?? [];
   const pending = work?.pending ?? [];
+  const whose = work?.run ? "on this run's branch (the steps before yours included)" : 'of this step';
   const lines = [];
   if (commits.length) {
-    lines.push(`Commits of this step so far, oldest first${commits.length > 12 ? ` (the last 12 of ${commits.length})` : ''}:`);
+    lines.push(`Commits ${whose} so far, oldest first${commits.length > 12 ? ` (the last 12 of ${commits.length})` : ''}:`);
     for (const c of commits.slice(-12)) {
-      const mine = auto && auto.startsWith(c.sha) ? " (Chiefmate's own commit of what you had left uncommitted)" : '';
+      const mine = (auto ?? []).some(sha => sha && sha.startsWith(c.sha)) ? " (Chiefmate's own commit of what you had left uncommitted)" : '';
       lines.push(`- ${c.sha} ${clip(c.subject, 120)}${mine}${c.files.length ? `: ${fileList(c.files, 15)}` : ''}`);
     }
-  } else lines.push('No commits of this step yet.');
+  } else lines.push(`No commits ${whose} yet.`);
   lines.push(pending.length ? `Changed and not committed yet (git status): ${fileList(pending, 30)}.` : 'Nothing is left uncommitted in the working copy.');
   return lines;
 }
@@ -207,7 +209,7 @@ export function conversationLines(run, step, { owner = 'the owner', cli = 'node 
   const talk = (run.talk ?? []).filter(m => m.step === step && !skip.includes(m.id) && !m.request && (m.who !== 'agent' || m.kind !== 'request'));
   const lines = [...decisionLines(answered, owner)];
   if (open.length) {
-    lines.push(`Calls still open, not answered yet: don't make them again; to wait for an answer, run \`${cli} needs-you --wait --id <id>\`, else go on with what you can.`);
+    lines.push(`Calls still open, not answered yet: don't make them again; to wait for an answer, run \`${cli} needs-you --id <id>\`, else go on with what you can.`);
     for (const r of open) lines.push(`- (${formatDateTime(r.at)}, id ${r.id}) "${clip(oneLine(r.what), 300)}"${r.deferred ? ` (${owner} said "not now")` : ''}`);
   }
   if (talk.length) {
@@ -267,16 +269,21 @@ export function recapLines(seen) {
  * conversation could not be brought to the new account; "retry", the step is redone), then its work in the working
  * copy (workLines), the checks and what it did (readAttempt), and its conversation (conversationLines).
  */
-export function resumeSection({ started, stopped, lost, work, seen, conversation = [], owner = 'the owner', auto = null }) {
+export function resumeSection({ started, stopped, lost, work, seen, conversation = [], owner = 'the owner', auto = [] }) {
   const why = {
     resume: 'its session could not be resumed',
-    carry: "its conversation could not be brought to the Claude account the step now runs on",
+    carry: 'its conversation could not be brought to the Claude account the step now runs on',
     retry: 'the step is being redone',
   }[lost] ?? null;
+  const goOn = lost === 'retry'
+    ? 'Keep what still holds, and follow your instruction where it asks for something else.'
+    : "Don't redo what is done: check it (git log, git status, the files) and go on from where it stopped.";
+  const when = started ? ` (${formatDateTime(started)})` : '';
+  const before = stopped?.why === 'done' ? `This step already ran before${when} and finished.` : `This step already started before${when} and stopped before it finished: ${stoppedText(stopped)}.`;
   return [
     '',
     '## Resuming this step',
-    `This step already started before${started ? ` (${formatDateTime(started)})` : ''} and stopped before it finished: ${stoppedText(stopped)}. You are in a new session${why ? ` (${why})` : ''}, so you don't remember that attempt: below is what Chiefmate knows of it. Don't redo what is done: check it (git log, git status, the files) and go on from where it stopped.`,
+    `${before} You are in a new session${why ? ` (${why})` : ''}, so you don't remember that attempt: below is what Chiefmate knows of it. ${goOn}`,
     '',
     '### Its work in the working copy',
     ...workLines(work, { auto }),
