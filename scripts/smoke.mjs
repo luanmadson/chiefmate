@@ -1097,6 +1097,16 @@ try {
     const listed = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
     expect(/^ana +Ana · based on generalist · junior · active · demo, other/m.test(listed) && /record: 3 task\(s\)/.test(listed) && /memory in demo: 1 line\(s\)/.test(listed),
       `"agents show" does not show the agent's record and memory: ${listed}`);
+    // The manager's situation with a project that has a team lead: its line, with the project's next queued run.
+    saveConfig({
+      quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
+      projects: { demo: { name: 'Demo', repository: repo, main_branch: 'main', lead: { name: 'Demo lead' } } },
+    });
+    const waiting = createRun({ kind: 'task', projectId: 'demo', agent: 'generalist', instruction: 'Smoke test.', title: 'Demo: waiting' });
+    const { situation } = await load('manager');
+    const seen = situation();
+    expect(seen.includes('Team lead of project demo: Demo lead') && seen.includes(`next in the queue: "Demo: waiting" [${waiting.id}]`),
+      `the manager's situation has no line for a project's team lead: ${seen.split('\n').find(l => l.includes('Team lead')) ?? 'none'}`);
   } catch (error) {
     failures.push(`agents at work: ${error.message}`);
   } finally {

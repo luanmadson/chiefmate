@@ -21,7 +21,7 @@ import { requestsLine } from './charge.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
-import { focus, maxParallel, queueManagerLines } from './queue.mjs';
+import { focus, maxParallel, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
@@ -256,6 +256,7 @@ export function situation(libraries = []) {
   // The team leads (src/leads.mjs): one line each, with what it is on now, its review and what its crew sent that is
   // still open with it (the crew's messages and defects reach the lead first). They only run when their project has work.
   const projectRun = id => going.map(l => activeRun(l.run)).find(r => r?.project === id) ?? null;
+  const queue = queued(runs);
   for (const id of Object.keys(config.projects ?? {})) {
     const lead = projectLead(config, id, agents);
     if (lead) lines.push(leadSituation(id, lead, projectRun(id), queue.find(r => r.project === id) ?? null, undefined, { delegated: leadReviews(config, id), open: openInbox(id) }));
