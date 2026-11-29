@@ -369,11 +369,12 @@ export async function closeTerminal(id, { ask = null, config = loadConfig(), hom
 
 let checking = false;
 /**
- * Every 15 seconds in the server (startSessions in src/sessions.mjs): a free terminal whose window is gone (no process
- * of its own in a reading taken over a minute after it opened) is recorded as ended, then each one ended and not
- * summarized yet is closed (closeTerminal). Not in Chiefmate's first minute, while the windows a restart of the
- * computer closed open again (reopenWindows). read: the processes' reading (src/machine.mjs); close: closeTerminal.
- * Returns the ids closed.
+ * Every 15 seconds in the server (startSessions in src/sessions.mjs): a free terminal whose window is gone (no runner of
+ * its own, "node ... cli.mjs session-run <id>", in a reading taken over a minute after it opened) is recorded as ended,
+ * then each one ended and not summarized yet is closed (closeTerminal). Only the runner counts: Windows Terminal's own
+ * process, started with the same words, may outlive the window, serving other windows. Not in Chiefmate's first
+ * minute, while the windows a restart of the computer closed open again (reopenWindows). read: the processes' reading
+ * (src/machine.mjs); close: closeTerminal. Returns the ids closed.
  */
 export async function checkTerminals({ read = null, close = closeTerminal, uptime = process.uptime(), platform = process.platform } = {}) {
   if (checking) return [];
@@ -384,7 +385,8 @@ export async function checkTerminals({ read = null, close = closeTerminal, uptim
     if (open.length && uptime >= 60 && platform === 'win32') {
       const reading = await (read ?? (await import('./machine.mjs')).processes)(15_000);
       if (reading && !reading.error) {
-        const alive = new Set(reading.list.map(p => sessions.sessionIdOf(p.cmd)).filter(Boolean));
+        const runner = path.basename(process.execPath).toLowerCase();
+        const alive = new Set(reading.list.filter(p => String(p.name ?? '').toLowerCase() === runner).map(p => sessions.sessionIdOf(p.cmd)).filter(Boolean));
         for (const s of open) {
           if (alive.has(s.id) || reading.at - Date.parse(s.started ?? s.created) <= 60_000) continue;
           sessions.updateTerminal(s.id, {}, { status: 'ended', ended: now() });

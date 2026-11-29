@@ -4638,7 +4638,12 @@ try {
     const asked = [];
     const config = { owner: 'Owner', language: 'en', projects };
     const close = id => terminal.closeTerminal(id, { home, config, ask: async prompt => (asked.push(prompt), 'Done: fixed the footer (abc1234).\nDecided: none\nOpen: the header.') });
-    const reading = { at: Date.now(), list: [{ pid: 1, cmd: 'node C:/chiefmate/src/cli.mjs session-run smoke-terminal-alive' }] };
+    // The runner of one window still at work; Windows Terminal's own process, started with the words of the closed one,
+    // outlives its window (it serves other windows) and keeps nothing open.
+    const reading = { at: Date.now(), list: [
+      { pid: 1, name: path.basename(process.execPath), cmd: 'node C:/chiefmate/src/cli.mjs session-run smoke-terminal-alive' },
+      { pid: 2, name: 'WindowsTerminal.exe', cmd: 'WindowsTerminal.exe -w new new-tab --title "Chiefmate: Free terminal" -d C:\\x node C:/chiefmate/src/cli.mjs session-run smoke-terminal' },
+    ] };
     const check = uptime => terminal.checkTerminals({ read: async () => reading, close, uptime, platform: 'win32' });
     expect((await check(30)).length === 0 && sessions.readSession('smoke-terminal').status === 'open', "a free terminal was taken for closed in Chiefmate's first minute");
     const closed = await check(120);

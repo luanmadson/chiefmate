@@ -1026,7 +1026,7 @@ export function startServer() {
         case '/api/terminal':
           // "Open in terminal" (src/terminal.mjs): the owner's free Claude Code in a window of its own, on a project or, with
           // no "project", on Chiefmate itself. Only with the owner's key, never from another device; "dryRun" opens nothing.
-          return reply(res, 200, await openTerminal(body.project ? String(body.project) : null, { by: body.origin === 'cli' ? 'terminal' : 'app', dryRun: !!body.dryRun }));
+          return reply(res, 200, await openTerminal(body.project ? String(body.project) : null, { by: body.origin === 'cli' ? 'terminal' : body.origin === 'shortcut' ? 'shortcut' : 'app', dryRun: !!body.dryRun }));
         case '/api/terminal/release':
           // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
           return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });

@@ -7082,7 +7082,7 @@ document.addEventListener('click', async event => {
       try {
         const r = await api('/api/terminal', { project: pageProject() });
         const held = r.terminal?.held?.length ? ` ${t("The crew's task is paused and resumes when you close the window.")}` : '';
-        toast(r.existing ? t('Your terminal is already open: look for its window.') : `${t('Terminal open in a window of its own: Claude Code reads the project and answers you there.')}${held}`);
+        toast(r.existing ? t('Your terminal is already open: look for its window.') : `${t('Terminal open in a window of its own: Claude Code reads the project and answers you there.')} ${t('The first time in a folder, it asks whether you trust it: choose "Yes, I trust this folder".')}${held}`);
         await refresh();
       } finally {
         target.disabled = false;

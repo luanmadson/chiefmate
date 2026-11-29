@@ -379,12 +379,12 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 runs it in a window; --pause waits for Enter at the end). Yours only
   node src/cli.mjs notify "<title>" "<text>"    tests a Windows notification`;
 
-/** The API when Chiefmate is running, else the same work done here; with a timeout, also when it doesn't answer in time. */
-async function apiOr(route, body, local, { timeout = 0 } = {}) {
+/** The API when Chiefmate is running, else the same work done here. */
+async function apiOr(route, body, local) {
   try {
-    return await api(route, body, { timeout });
+    return await api(route, body);
   } catch (error) {
-    if (error.cause?.code !== 'ECONNREFUSED' && !/fetch failed/.test(error.message) && error.name !== 'TimeoutError') throw error;
+    if (error.cause?.code !== 'ECONNREFUSED' && !/fetch failed/.test(error.message)) throw error;
     return local();
   }
 }
@@ -920,7 +920,16 @@ async function terminalCommand() {
   const dryRun = has('--dry-run');
   let r;
   try {
-    r = await apiOr('/api/terminal', { project, dryRun, origin: 'cli' }, () => openTerminal(project, { by: shortcut ? 'shortcut' : 'terminal', dryRun }), { timeout: 8000 });
+    try {
+      r = await api('/api/terminal', { project, dryRun, origin: shortcut ? 'shortcut' : 'cli' }, { timeout: 8000 });
+    } catch (error) {
+      const down = error.cause?.code === 'ECONNREFUSED' || /fetch failed/.test(error.message);
+      const stuck = error.name === 'TimeoutError';
+      if (!down && !stuck) throw error;
+      // A Chiefmate slow to answer may still open it: a moment later, the one it opened is given, never a second window.
+      if (stuck) await sleep(3000);
+      r = await openTerminal(project, { by: shortcut ? 'shortcut' : 'terminal', dryRun });
+    }
   } catch (error) {
     // The shortcut runs with no window: the owner hears of a failure through Windows.
     if (shortcut) notify(t('Chiefmate terminal'), t('The free terminal did not open: {error}', { error: error.message }), 'chiefmate:operations', { urgent: true });
@@ -933,7 +942,7 @@ async function terminalCommand() {
     return;
   }
   if (r.existing) console.log(`Your free terminal is already open: ${r.name} [${r.id}], since ${formatDateTime(r.started ?? r.created)}. Look for its window.`);
-  else console.log(`Free terminal opened (${r.window === 'terminal' ? 'Windows Terminal' : 'PowerShell'}): ${r.name} [${r.id}], in ${r.cwd}. First message: data/sessions/${r.id}.md`);
+  else console.log(`Free terminal opened (${r.window === 'terminal' ? 'Windows Terminal' : 'PowerShell'}): ${r.name} [${r.id}], in ${r.cwd}. First message: data/sessions/${r.id}.md\nThe first time in a folder, Claude Code asks whether you trust it: choose "Yes, I trust this folder".`);
   if (r.terminal?.held?.length) console.log(`The crew's runs paused while it is open: ${r.terminal.held.join(', ')}.`);
 }
 
