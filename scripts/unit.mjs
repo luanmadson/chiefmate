@@ -3792,6 +3792,11 @@ test("delegated review: in a level 1 run the lead's approval is final once the c
   assert.equal(awaitsDelegation(run), true);
   const prompt = leadLines({ run, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site, owner: 'Someone', lang: 'en' }).join('\n');
   for (const part of ['~~~chiefmate-review', "Team lead's verdict", '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
+  assert.doesNotMatch(prompt, /The mission's final review/, "a task has no mission's review");
+  // A mission's run (scheduled ones get the mission's level 1): the lead's final review carries the mission's own review.
+  const missionRun = levelOne({ kind: 'mission', mission: 'weekly', instruction: null, review: { agent: 'manager', part: 'Open five sources per article.', status: 'pending' } });
+  const missionPrompt = leadLines({ run: missionRun, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site }).join('\n');
+  assert.ok(missionPrompt.includes("## The mission's final review") && missionPrompt.includes('Open five sources per article.'), "the lead's final review of a mission lacks the mission's review");
 
   // The checks pass: the manager's review is skipped, and the lead's report is the text of the pull request.
   assert.equal(settleDelegation(run, { delegated: true, checks: [{ command: 'npm test', ok: true }] }), true);
