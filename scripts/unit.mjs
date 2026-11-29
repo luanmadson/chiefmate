@@ -23,7 +23,9 @@ import {
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
-import { calledBy, engineeringBrief, limitingRescue, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply } from '../src/watch.mjs';
+import {
+  accountHold, calledBy, crewLeft, engineeringBrief, findProblems, limitingRescue, listener, processRuns, queueHold, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
+} from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
@@ -4407,6 +4409,123 @@ test("the watchdog's hourly limit: its own rescues count, and an SOS only when i
   assert.equal(limitingRescue([{ by: 'watchdog', at: ago(30), problems: [] }, { by: 'app', at: ago(5), problems: [] }], down, at, settings)?.by, 'watchdog');
   assert.equal(limitingRescue([{ by: 'watchdog', at: ago(61), problems: ['server_down'] }, { by: 'app', at: ago(5), problems: [] }], down, at, settings), null);
   assert.equal(limitingRescue(undefined, down, at, settings), null);
+});
+
+test("the watchdog's server gone: nothing on its port and its note of being alive stopped, never a server on its port, a recent note or none", () => {
+  const at = Date.parse('2026-11-28T22:34:00Z');
+  const ago = minutes => new Date(at - minutes * 60_000).toISOString();
+  const note = { at: ago(13), pid: 4242 };
+  // 28/11, 22:24: killed from outside, no stop from Chiefmate; the check at 22:34 finds its port free.
+  assert.deepEqual(wentDown({ note, listening: null, at }), { beat: note.at, pid: 4242 });
+  // A server still on its port is hung (the rescuer's restart); a note under 3 minutes old may be an update's restart.
+  assert.equal(wentDown({ note, listening: { pid: 4242, cmd: 'node src/cli.mjs server --log' }, at }), null);
+  assert.equal(wentDown({ note: { at: ago(2), pid: 4242 }, listening: null, at }), null);
+  assert.ok(wentDown({ note: { at: ago(3) }, listening: null, at }));
+  // No note (a first start) and a port that couldn't be read are left to the rescuer, as before.
+  assert.equal(wentDown({ note: null, listening: null, at }), null);
+  assert.equal(wentDown({ note, listening: undefined, at }), null);
+  // What the rescuer and the manager read says it is gone, with the note's time and process.
+  const [gone] = findProblems({ health: false, state: null, memory: { free: 8, total: 16 }, at, down: wentDown({ note, listening: null, at }) });
+  assert.ok(gone.id === 'server_down' && gone.level === 'stuck' && gone.text.includes(note.at) && gone.text.includes('4242') && gone.text.includes('nothing listens on its port'), gone.text);
+  assert.ok(findProblems({ health: false, state: null, memory: { free: 8, total: 16 }, at, off: true, down: null }).length === 0);
+  // What its crew left running, stopped before the start: only the crew's kinds under its process, started before its
+  // note (an id Windows gave again since is someone else's), never a window's.
+  const list = [
+    { pid: 10, parent: 4242, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(40) },
+    { pid: 11, parent: 10, name: 'git.exe', cmd: 'git status', created: ago(14) },
+    { pid: 12, parent: 4242, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(5) },
+    { pid: 13, parent: 4242, name: 'node.exe', cmd: 'node src/cli.mjs session-run s1', created: ago(60) },
+    { pid: 14, parent: 13, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(59) },
+    { pid: 15, parent: 4242, name: 'claude.exe', cmd: 'claude', created: ago(30) },
+    { pid: 16, parent: 77, name: 'claude.exe', cmd: 'claude -p', created: ago(30) },
+  ];
+  assert.deepEqual(crewLeft({ beat: note.at, pid: 4242 }, list).map(p => p.pid), [10, 11]);
+  assert.deepEqual(crewLeft({ beat: note.at, pid: null }, list), []);
+});
+
+test('the port listener: a free port is nobody listening, not a failure; a port in use names its process', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
+  // The port in the settings, never the one this process was given (CHIEFMATE_PORT wins over the settings).
+  const given = process.env.CHIEFMATE_PORT;
+  delete process.env.CHIEFMATE_PORT;
+  const server = net.createServer();
+  try {
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const found = await listener({ port });
+    assert.equal(found?.pid, process.pid, JSON.stringify(found));
+    assert.match(found.cmd, /node/i);
+    await new Promise(resolve => server.close(resolve));
+    // The server down: Get-NetTCPConnection finds nothing, which PowerShell ends with code 1.
+    assert.equal(await listener({ port }), null);
+  } finally {
+    server.close();
+    if (given === undefined) delete process.env.CHIEFMATE_PORT;
+    else process.env.CHIEFMATE_PORT = given;
+  }
+});
+
+test("the watchdog's queue against each Claude account: its runs at once, its pauses of the 5-hour window and the week, and its waits for a limit", () => {
+  const at = Date.parse('2026-11-29T11:14:00Z');
+  const later = minutes => new Date(at + minutes * 60_000).toISOString();
+  const account = (id, projects, { parallel = 1, limit = 0.85, five = 0.2, week = false } = {}) => ({
+    id, name: id === 'main' ? 'Team' : 'Max', projects, session: { parallel, limit }, week_holds: week,
+    usage: { five_hour: { used: five, resets: later(110) }, seven_day: { used: 0.3, resets: later(5000) } },
+  });
+  // accountHold: each reason, in order; a window already renewed holds nothing.
+  assert.equal(accountHold(account('main', [], { parallel: 2 }), { going: 2, at }), 'parallel');
+  assert.equal(accountHold(account('main', [], { limit: 0.6, five: 0.6 }), { at }), 'five_hour');
+  assert.equal(accountHold({ ...account('main', [], { limit: 0.6, five: 0.9 }), usage: { five_hour: { used: 0.9, resets: later(-5) } } }, { at }), null);
+  assert.equal(accountHold(account('main', [], { week: true }), { at }), 'seven_day');
+  assert.equal(accountHold(account('max', [], { parallel: 4 }), { waits: 1, at }), 'waiting');
+  assert.equal(accountHold(account('max', [], { parallel: 4 }), { going: 3, at }), null);
+
+  const memory = { free: 8, total: 16 };
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString() };
+  const base = { parallel: { max: 5 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  const queued = (id, project) => ({ id, title: id, project, status: 'queued' });
+  const stuck = state => findProblems({ health: true, state: { ...base, ...state }, memory, seen, at }).filter(p => p.id === 'queue_stuck');
+  // 29/11, 10:04: the Team account's runs at once all going, a run of another of its projects waits: nothing stuck.
+  const team = account('main', ['work-a', 'work-b', 'work-c'], { parallel: 2 });
+  const max = account('max', ['chiefmate', 'site'], { parallel: 4 });
+  const going = [{ id: 'r1', project: 'work-a', actions: [{ at: later(-1) }] }, { id: 'r2', project: 'work-b', actions: [{ at: later(-1) }] }];
+  assert.deepEqual(stuck({ accounts: [team, max], running: going, queue: [queued('q1', 'work-c')] }), []);
+  // 29/11, 11:14: Team at its pause of 60%, Max out until 13:10 with a run waiting for it: nothing stuck either.
+  const paused = account('main', ['work-a'], { limit: 0.6, five: 0.62 });
+  const waiting = { id: 'w1', title: 'w1', project: 'chiefmate', status: 'waiting', notBefore: later(116) };
+  assert.deepEqual(stuck({ accounts: [paused, max], running: [], queue: [queued('q1', 'work-a'), waiting, queued('q2', 'site')] }), []);
+  // The week at its pause holds its runs as well.
+  assert.deepEqual(stuck({ accounts: [account('main', ['work-a'], { week: true }), max], running: [], queue: [queued('q1', 'work-a')] }), []);
+  // A run whose account has room and nothing holding it, still waiting after two checks: stuck, its account named.
+  const [found] = stuck({ accounts: [team, max], running: going, queue: [queued('q1', 'work-c'), queued('q2', 'site')] });
+  assert.ok(found?.level === 'stuck' && found.text.includes('[q2]') && found.text.includes('account Max') && !found.text.includes('[q1]'), JSON.stringify(found));
+  // With no accounts in the state (an older Chiefmate), the total alone, as before.
+  assert.equal(stuck({ running: [], queue: [queued('q1', 'work-a')] })[0]?.level, 'stuck');
+});
+
+test("the watchdog's queue: a run the queue holds on purpose is never stuck (held, behind a Do now, its project paused or out of the focus, the free terminal open)", () => {
+  const at = Date.parse('2026-11-29T16:44:00Z');
+  const memory = { free: 8, total: 16 };
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString() };
+  const base = { running: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  const queued = (id, project, marks = {}) => ({ id, title: id, project, status: 'queued', hold: null, onHold: false, ...marks });
+  const steer = holds => ({ mode: 'focus', projects: Object.entries(holds).map(([id, hold]) => ({ id, control: hold ? 'active' : 'focus', hold })) });
+  const terminal = (project, released = false) => ({ open: [{ id: 's1', project, status: 'open', terminal: true, released }] });
+  // Each reason, in plain cases.
+  assert.equal(queueHold(queued('q1', 'p', { onHold: true, hold: { by: 'owner', reason: 'later' } }), base), 'hold');
+  assert.equal(queueHold(queued('q1', 'p', { hold: { by: 'owner', doNow: { run: 'r9', scope: 'all' } } }), base), 'hold');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, steer: steer({ p: 'paused' }) }), 'focus');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, steer: steer({ p: 'focus', other: null }) }), 'focus');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('p') }), 'terminal');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('p', true) }), null, 'a free terminal that let the crew go on held its runs');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('other'), steer: steer({ p: null }) }), null);
+
+  // In the checks: only what is held on purpose is left out; a run held by nothing next to them is still stuck.
+  const stuck = state => findProblems({ health: true, state: { ...base, ...state }, memory, seen, at }).filter(p => p.id === 'queue_stuck');
+  const held = [queued('q1', 'a', { onHold: true, hold: { by: 'manager', reason: 'waits for #12' } }), queued('q2', 'b', { hold: { by: 'owner', doNow: { run: 'r9', scope: 'all' } } }), queued('q3', 'c'), queued('q4', 'd')];
+  const state = { queue: held, steer: steer({ a: null, b: null, c: 'paused', d: null }), sessions: terminal('d') };
+  assert.deepEqual(stuck(state), []);
+  const [found] = stuck({ ...state, queue: [...held, queued('q5', 'e')] });
+  assert.ok(found?.level === 'stuck' && found.text.includes('[q5]') && !/\[q[1-4]\]/.test(found.text), JSON.stringify(found));
 });
 
 test("Call engineering: one picture, from the SOS and from the notice alike: the checks, the state, the manager, the end of the log and the rescuer's last report", () => {

@@ -2912,6 +2912,8 @@
   "Calling the rescuer: it takes a few minutes.": "Chamando o socorrista: leva alguns minutos.",
   "Restarted Chiefmate: it answers again.": "Reiniciou o Chiefmate: ele voltou a responder.",
   "Restarted Chiefmate, but it did not answer within a minute.": "Reiniciou o Chiefmate, mas ele não respondeu em um minuto.",
+  "Chiefmate went down without a stop, at about {time}, and the watchdog started it again: it answers.": "O Chiefmate caiu sem ter sido parado, por volta de {time}, e o vigia o ligou de novo: ele responde.",
+  "Chiefmate went down without a stop and didn't come back when the watchdog started it again.": "O Chiefmate caiu sem ter sido parado e não voltou quando o vigia o ligou de novo.",
   "Stopped {count} process(es) the crew left behind ({names}).": "Encerrou {count} processo(s) que a equipe deixou para trás ({names}).",
   "Resumed the run \"{title}\".": "Retomou a execução \"{title}\".",
   "the app's SOS button": "o botão Socorro do app",
