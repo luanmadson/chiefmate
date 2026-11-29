@@ -68,6 +68,12 @@ export function sessionIdOf(command) {
   return m ? m[1] : null;
 }
 
+// Windows Terminal's own processes: wt hands a window's command line on to the one it starts, which outlives that window,
+// serving the others.
+const TERMINAL_HOST = /^(windowsterminal|wt|openconsole)\.exe$/i;
+/** The session whose window a process ({ name, cmd }) runs, never Windows Terminal's own process; else null. */
+export const windowSessionOf = p => (TERMINAL_HOST.test(String(p?.name ?? '')) ? null : sessionIdOf(p?.cmd));
+
 /**
  * The profiles: "sessions": { "<id>": { "name", "tool": "claude" | "codex", "project" or "library_folder"
  * ("<library>/<folder>"), "prompt_blocks": ["..."], "model", "cwd", "mcp": ["..."] } }. Then the automatic ones: for
@@ -514,7 +520,8 @@ export async function endSession(id) {
   }
   if (OPEN.includes(session.status) && process.platform === 'win32') {
     const { list } = await processes(0);
-    for (const p of list.filter(x => sessionIdOf(x.cmd) === id)) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true });
+    // Its window's own processes only: stopping Windows Terminal's would close every window it serves.
+    for (const p of list.filter(x => windowSessionOf(x) === id)) spawnSync('taskkill', ['/PID', String(p.pid), '/T', '/F'], { windowsHide: true });
     refreshProcesses();
   }
   for (const r of session.requests ?? []) if (r.status === 'open') Object.assign(r, { status: 'canceled', done: now() });

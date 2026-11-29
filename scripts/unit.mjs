@@ -85,7 +85,7 @@ import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { planSession, sessionArgs } from '../src/sessions.mjs';
+import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
 } from '../src/terminal.mjs';
@@ -4507,6 +4507,14 @@ test('the free terminal: Claude Code in its default permission mode, only the pr
   // Any other session in a window keeps its own: no permission mode given, nothing denied.
   const other = sessionArgs({ tool: 'claude', cwd: temp }, config, 'Hello', {});
   assert.ok(!other.includes('--permission-mode') && !other.includes('--disallowedTools'));
+});
+
+test("ending a session in a window stops its own processes, never Windows Terminal's, which may carry its words and serve other windows", () => {
+  const words = 'node C:/chiefmate/src/cli.mjs session-run s-1';
+  assert.equal(windowSessionOf({ name: 'node.exe', cmd: words }), 's-1');
+  assert.equal(windowSessionOf({ name: 'powershell.exe', cmd: `powershell.exe -NoLogo -Command "& 'C:\\node.exe' 'C:\\chiefmate\\src\\cli.mjs' session-run s-1"` }), 's-1');
+  for (const name of ['WindowsTerminal.exe', 'wt.exe', 'OpenConsole.exe']) assert.equal(windowSessionOf({ name, cmd: `${name} -w new new-tab -d C:\\x ${words}` }), null, name);
+  assert.equal(windowSessionOf({ name: 'node.exe', cmd: 'node C:/chiefmate/src/cli.mjs server' }), null);
 });
 
 test('the free terminal opens only its own way: its profile is no session to open with "session", and it knows its project', () => {

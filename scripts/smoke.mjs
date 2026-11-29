@@ -4667,8 +4667,17 @@ try {
     // While it is open, the crew's runs of its project wait; letting the crew go on ends that wait, the window still open.
     if (project) {
       expect(terminal.terminalHold(project), "the crew's runs did not wait for the free terminal of their project");
+      // Nor is that work counted as able to start: no window reset spent on it, no room planned for it.
+      const { queuedWork } = await import(pathToFileURL(path.join(root, 'src', 'windowreset.mjs')).href);
+      const { projectsWithWork } = await import(pathToFileURL(path.join(root, 'src', 'spending.mjs')).href);
+      const { projectAccount } = await import(pathToFileURL(path.join(root, 'src', 'accounts.mjs')).href);
+      const waiting = [{ id: 'smoke-terminal-run', project, status: 'queued' }];
+      const free = { mode: 'free', only: [], paused: [] };
+      const counted = () => [queuedWork(config, projectAccount(config, project), waiting, { steer: free, doing: null }).length, projectsWithWork(config, waiting, [], free, null)].join();
+      expect(counted() === '0,0', `work waiting for the free terminal was counted as able to start: ${counted()}`);
       await terminal.releaseTerminal('smoke-terminal-alive');
       expect(sessions.readSession('smoke-terminal-alive').terminal.released && !terminal.terminalHold(project), 'letting the crew go on did not end its wait for the free terminal');
+      expect(counted() === '1,1', `work the owner let go on was not counted as able to start: ${counted()}`);
     }
   } catch (error) {
     failures.push(`the free terminal: ${error.message}`);
