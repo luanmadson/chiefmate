@@ -434,6 +434,27 @@ try {
     } finally {
       rmSync(failuresFile, { force: true });
     }
+    // The SOS at the top of the app (src/watch.mjs): in the state, the owner's only, a dry run that starts nothing, one
+    // rescue at a time; "Call engineering" builds its picture before "Work now" opens anything.
+    {
+      const sos = (await (await fetch(`${base}/api/state`)).json()).sos;
+      expect(sos && sos.going === null && !sos.refused && 'project' in sos && 'last' in sos, `the state has no SOS: ${JSON.stringify(sos)}`);
+      expect((await keyless('/api/sos', {})).status === 403, "the SOS called the rescuer without the owner's key");
+      const dry = await (await post('/api/sos', { dryRun: true })).json();
+      expect(dry.dryRun === true && !dry.started, `the SOS's dry run did more than say what it would do: ${JSON.stringify(dry)}`);
+      const watchFile = path.join(data, 'watch', 'state.json');
+      mkdirSync(path.dirname(watchFile), { recursive: true });
+      writeFileSync(watchFile, JSON.stringify({ rescuing: { pid: null, since: new Date().toISOString(), by: 'telegram' } }));
+      try {
+        const again = await (await post('/api/sos', {})).json();
+        const shown = (await (await fetch(`${base}/api/state`)).json()).sos;
+        expect(again.going?.by === 'telegram' && shown.going?.by === 'telegram', `an SOS while a rescue is at work was not held: ${JSON.stringify({ again, shown })}`);
+      } finally {
+        rmSync(watchFile, { force: true });
+      }
+      const engineering = await post('/api/work-now', { project: 'no-such-project', incident: 'engineering', dryRun: true });
+      expect(engineering.status === 400 && /no-such-project/.test((await engineering.json()).error ?? ''), '"Call engineering" failed before "Work now" (its picture of the emergency)');
+    }
     // Live sessions: an unknown profile or session is refused, and nothing opens.
     expect((await post('/api/session', { profile: 'no-such-profile' })).status === 400, 'opening a session of an unknown profile was not refused');
     expect((await post('/api/work-now', { project: 'no-such-project' })).status === 400, '"Work now" on an unknown project was not refused');
@@ -1471,6 +1492,62 @@ try {
   failures.push(`watchdog checks: ${error.message}`);
 }
 
+// The owner's SOS (src/watch.mjs), in this process, with a made-up rescuer: one rescue at a time, never with the rescuer
+// off, a "socorro" sent meanwhile answered on Telegram, one sent before a rescue answered by its report, and the rescue's
+// report (the shortcut's window, the manager, the record) with what its actions did, in plain words.
+try {
+  const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
+  const watchFile = path.join(process.env.CHIEFMATE_DATA, 'watch', 'state.json');
+  const kept = existsSync(watchFile) ? readFileSync(watchFile, 'utf8') : null;
+  try {
+    rmSync(watchFile, { force: true });
+    const config = { owner: 'Owner', language: 'en', watchdog: {} };
+    const launched = [];
+    const launch = by => launched.push(by);
+    expect(watch.sosRefusal(config) === null, `the SOS was refused with nothing in its way: ${watch.sosRefusal(config)}`);
+    expect(watch.callRescuerNow({ config, launch, dryRun: true }).dryRun && !launched.length && !watch.readWatch().rescuing, "the SOS's dry run held the place or started the rescuer");
+    expect(watch.callRescuerNow({ config: { ...config, watchdog: { rescuer: false } }, launch }).refused && !launched.length, 'the SOS called a rescuer turned off');
+    const first = watch.callRescuerNow({ by: 'app', config, launch });
+    const second = watch.callRescuerNow({ by: 'telegram', sentAt: new Date().toISOString(), config, launch });
+    expect(first.started && second.going?.by === 'app' && launched.join() === 'app' && watch.readWatch().rescuing?.telegram === true,
+      `two rescues at once, or the "socorro" sent meanwhile not kept for the summary: ${JSON.stringify({ first, second, launched, rescuing: watch.readWatch().rescuing })}`);
+    const said = [];
+    const told = [];
+    const warned = [];
+    const noticed = [];
+    const record = await watch.sosNow({
+      by: 'app', claimed: true, config, print: line => said.push(line),
+      see: async () => ({ health: true, state: null, orphans: [], problems: [{ id: 'memory_low', level: 'warn', text: 'Low memory.', say: 'Only 5% of the memory is free.' }] }),
+      call: async (found, cfg, settings, { by, onAction }) => {
+        onAction('Ran node src/cli.mjs status');
+        // What "rescue restart" records when it acts (did, in src/watch.mjs).
+        const w = JSON.parse(readFileSync(watchFile, 'utf8'));
+        writeFileSync(watchFile, JSON.stringify({ ...w, acted: [...(w.acted ?? []), { at: new Date().toISOString(), text: 'Restarted Chiefmate: it answers again.' }] }));
+        return { ok: by === 'app' && found.problems.length === 1, error: null, summary: 'It was hung; I restarted it.', needs: '', report: 'The server did not answer.', actions: ['node src/cli.mjs rescue restart'], log: null };
+      },
+      answers: async () => true, notice: (...args) => noticed.push(args), tell: async text => told.push(text), warn: async message => warned.push(message),
+    });
+    const after = watch.readWatch();
+    expect(record.ok && record.by === 'app' && record.done.join() === 'Restarted Chiefmate: it answers again.' && !after.rescuing && after.rescues.at(-1).report === 'The server did not answer.',
+      `the SOS's rescue was not recorded with what its actions did: ${JSON.stringify({ record, after })}`);
+    expect(['Ran node src/cli.mjs status', 'Only 5% of the memory is free.', 'It was hung; I restarted it.', 'Restarted Chiefmate: it answers again.', 'The server did not answer.'].every(x => said.some(line => line.includes(x))),
+      `the shortcut's window did not show the checks, the progress, the diagnosis and what was done: ${JSON.stringify(said)}`);
+    expect(warned.length === 1 && warned[0].text.includes('It was hung') && told.length === 1 && told[0].includes("the SOS, from the app's SOS button") && told[0].includes('Low memory.') && noticed.length === 1,
+      `the "socorro" got no summary on Telegram, or the manager or the owner did not hear of the SOS: ${JSON.stringify({ warned, told, noticed })}`);
+    // A "socorro" sent before that rescue started (Chiefmate was down): its report is the answer, with no new rescue.
+    const late = watch.callRescuerNow({ by: 'telegram', sentAt: new Date(Date.now() - 3600_000).toISOString(), config, launch });
+    expect(late.answered?.summary === 'It was hung; I restarted it.' && launched.join() === 'app' && watch.sosReply(late).includes('It was hung'), `a "socorro" sent before the last rescue started another: ${JSON.stringify(late)}`);
+    // The watchdog's own rescue holds its place too: no SOS while it works.
+    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: { pid: process.pid, since: new Date().toISOString(), by: 'watchdog' } }));
+    expect(watch.callRescuerNow({ by: 'app', config, launch }).going?.by === 'watchdog' && launched.join() === 'app', 'an SOS started a rescue while the watchdog\'s was at work');
+  } finally {
+    if (kept === null) rmSync(watchFile, { force: true });
+    else writeFileSync(watchFile, kept);
+  }
+} catch (error) {
+  failures.push(`the SOS: ${error.message}`);
+}
+
 // The queue of messages, in this process: a busy manager (made up, nothing runs) keeps them in order and is stopped.
 try {
   const { chat, composeMessage, deliverPending, interruptManager, managerBusy, removePending, sendToManager } = await import(pathToFileURL(path.join(root, 'src', 'manager.mjs')).href);
@@ -1852,8 +1929,8 @@ try {
     await watch.callOwner(found, { send: async message => ((sent = message), { channels: ['telegram'], errors: [] }) });
     expect(found.length === 1 && found[0].id === `manager_failing:${alert.since}` && found[0].level === 'warn' && !!found[0].call && sent?.subject === found[0].call && sent.text.includes('queue is not defined'),
       `the watchdog did not take the manager failing as a warning (never for the rescuer) that calls the owner: ${JSON.stringify({ found, sent })}`);
-    const incident = manager.managerIncident('Owner');
-    expect(/The error: ReferenceError: queue is not defined\nWhere: scripts\/smoke\.mjs:\d+/.test(incident) && incident.includes('The stack:') && incident.includes('The latest failures') && incident.includes('Owner clicked "Call engineering"'),
+    const incident = watch.engineeringBrief({ owner: 'Owner', manager: manager.managerIncident(), watch: {} });
+    expect(/The error: ReferenceError: queue is not defined\nWhere: scripts\/smoke\.mjs:\d+/.test(incident) && incident.includes('The stack:') && incident.includes('The latest failures') && incident.includes('Owner called engineering'),
       `"Call engineering" lacks the error, its place, the stack or the record: ${incident}`);
 
     // The next answer gets everything, told it waited; the alert closes.

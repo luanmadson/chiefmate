@@ -24,6 +24,7 @@ import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeF
 import { changeEscalation, escalationView } from './escalation.mjs';
 import { addNote, engage, isLocked, lockdownView, recordSignal, release } from './lockdown.mjs';
 import { watchView } from './sentinel.mjs';
+import { callRescuerNow, engineeringBrief, findProblems, readWatch, rescueGoingOn, sosRefusal, watchSettings } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
@@ -392,6 +393,30 @@ function chargeState(config, agents) {
   }));
 }
 
+/** The SOS for the app (src/watch.mjs): { going: { since, by } | null, last (the last rescue's record), refused, project }. */
+function sosView(config) {
+  const watch = readWatch();
+  const going = rescueGoingOn(watch, Date.now(), watchSettings(config));
+  const last = watch.rescues?.at(-1) ?? null;
+  return {
+    going: going ? { since: going.since, by: going.by } : null,
+    last: last && { since: last.since ?? null, at: last.at, by: last.by ?? 'watchdog', ok: last.ok, summary: last.summary, needs: last.needs, done: last.done ?? [], report: last.report ?? '', error: last.error ?? null },
+    refused: sosRefusal(config), project: chiefmateProject(config),
+  };
+}
+
+/**
+ * What "Call engineering" gives Chiefmate's team lead (engineeringBrief in src/watch.mjs): the watchdog's checks on
+ * this state, the manager's failures, the end of the server's log and the rescuer's last report.
+ */
+function engineeringNow() {
+  const config = loadConfig();
+  const state = buildState();
+  const watch = readWatch();
+  const problems = findProblems({ health: true, state, memory: { free: os.freemem(), total: os.totalmem() }, seen: watch.seen ?? {}, lastCheck: watch.last?.at ?? null });
+  return engineeringBrief({ owner: config.owner || 'the owner', state, problems, manager: managerIncident(), watch });
+}
+
 function buildState() {
   const config = loadConfig();
   const agents = loadAgents(config);
@@ -524,6 +549,9 @@ function buildState() {
     },
     // The emergency lockdown (src/lockdown.mjs): whether it is on, why, its evidence and the security warnings of the day.
     lockdown: security,
+    // The SOS at the top of the app (src/watch.mjs): the rescue going on, the last one's report, why the rescuer can't
+    // be called now, and Chiefmate's own project, which "Call engineering" opens.
+    sos: sosView(config),
     // The emergency watch (src/sentinel.mjs), its own team in the org chart.
     watch: watchView(config),
     // Calling the owner outside the app (src/escalation.mjs): Telegram, the PIN and the e-mail, never their secrets.
@@ -985,8 +1013,8 @@ export function startServer() {
           // with "work_now_mode": "ask" while a run of the crew goes on ("choice": "pause" or "copy" then). "dryRun" opens nothing.
           const tool = body.tool === 'codex' ? 'codex' : 'claude';
           const choice = ['pause', 'copy'].includes(body.choice) ? body.choice : null;
-          // "Call engineering", on the notice of the manager failing: the error, its place and the log come with it.
-          const about = body.incident === 'manager' ? managerIncident(loadConfig().owner || 'the owner') : null;
+          // "Call engineering" (the app's SOS button and the notice of the manager failing alike): the whole picture comes with it.
+          const about = body.incident ? engineeringNow() : null;
           return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about }));
         }
         case '/api/work-now/release':
@@ -1166,6 +1194,10 @@ export function startServer() {
         case '/api/watchdog':
           // The watchdog (src/watch.mjs), a process apart from Chiefmate, tells the manager what it found and did.
           return reply(res, 200, { event: reportEvent('watchdog', clip(String(body.text ?? ''), 3000)) });
+        case '/api/sos':
+          // The owner's SOS (the app's button, on the phone too): the watchdog's rescuer now, in a process of its own
+          // (src/watch.mjs); { going } while one is at work, { refused } in an emergency lockdown or with it turned off.
+          return reply(res, 200, callRescuerNow({ by: 'app', dryRun: !!body.dryRun }));
         case '/api/update-now':
           // Installs the approved update now, pausing the work going on (src/update.mjs); "interruptManager" interrupts
           // the manager's answer instead of waiting for it.

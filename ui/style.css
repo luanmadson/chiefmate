@@ -65,6 +65,22 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .away svg { width: 13px; height: 13px; flex: none; }
 .away:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .away[hidden], .away-notice[hidden] { display: none; }
+/* The SOS (drawSos in ui/app.js): on every page and on the phone; brass, breathing, while the rescuer is at work */
+.sos { appearance: none; flex: none; background: transparent; border: 1px solid var(--line-strong); border-radius: 0; color: var(--strong); font: inherit; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; padding: 3px 9px; cursor: pointer; white-space: nowrap; }
+.sos:hover { border-color: var(--muted); background: var(--hover); }
+.sos:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.sos.going { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); animation: sos-going 2.4s ease-in-out infinite; }
+@keyframes sos-going { 50% { border-color: var(--line-strong); } }
+@media (prefers-reduced-motion: reduce) { .sos.going { animation: none; } }
+.sos-status:empty { display: none; }
+.sos-status { display: grid; gap: 10px; margin: 0 0 4px; font-size: 13px; line-height: 1.5; }
+.sos-status p { margin: 0; }
+.sos-going { color: var(--accent); }
+.sos-last { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.sos-last .label { margin: 0; }
+.sos-needs { color: var(--strong); border-left: 2px solid var(--accent); padding-left: 8px; }
+.sos-last summary { cursor: pointer; color: var(--muted); }
+.sos-last pre { margin: 6px 0 0; max-height: 40vh; overflow: auto; white-space: pre-wrap; font: 12px/1.5 var(--mono); color: var(--muted); }
 .away-notice { display: flex; align-items: center; gap: 8px; padding: 4px 16px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--strong); }
 .away-notice select { width: auto; max-width: 55%; margin: 0; padding: 4px 8px; border-radius: 0; }
 /* Emergency lockdown: the red button (in the power dialog), the red band on every page and the release dialog */
@@ -1358,6 +1374,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .titlebar-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
   .project-jump { display: none; }
   .away { min-width: 44px; justify-content: center; }
+  .sos { min-height: 32px; padding: 4px 10px; }
   .away-notice { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
   .away-notice select { font-size: 16px; }
   /* The status bar keeps only the account's usage, short (or the lost connection); the spare mark, while it lasts (under an hour), takes the whole bar */
