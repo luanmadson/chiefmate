@@ -49,7 +49,7 @@ import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, releaseW
 import {
   changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
-import { HELD_WHILE_AWAY, NEWS_EVENTS } from '../src/news.mjs';
+import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
 import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
@@ -62,7 +62,7 @@ import {
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
-import { parseLevel, ROOT } from '../src/util.mjs';
+import { clipLines, parseLevel, ROOT } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, commitsSince, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, pendingChanges, projectLibraries,
   restoreShelf, sameRepository, shelfRef, shelveWork,
@@ -79,7 +79,9 @@ import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voi
 import './away-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
-import { announce, blinkTitle, callsLayout, callsOf, chime, keepChoice, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine } from '../ui/calls.js';
+import {
+  announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
+} from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
@@ -1645,6 +1647,95 @@ test("the calls' sound and notification: each browser's own choices, the permiss
   assert.equal(suspended.started.length, 2, 'it played once the browser let it');
   assert.equal(chime(null), false);
   assert.equal(chime({ state: 'closed' }), false);
+});
+
+test("a call's notification opens the app on that call, its answer ready; an answer being written is never drawn over", async () => {
+  const calls = [{ id: 'a', run: 'r1' }, { id: 'b', run: 'r2' }, { id: 'c', run: 'r3' }];
+  assert.equal(callKey(calls[1]), 'r2:b');
+  assert.deepEqual(callsLayout(calls, false, 'r3:c'), { count: 3, shown: [calls[2]], more: 2 }, 'the call asked for shows in full, not the first');
+  assert.deepEqual(callsLayout(calls, false, 'r9:z'), { count: 3, shown: [calls[0]], more: 2 }, 'a call gone meanwhile: the first');
+  assert.deepEqual(callsLayout(calls, true, 'r3:c'), { count: 3, shown: calls, more: 0 }, 'every call when opened');
+  assert.deepEqual(callsLayout([], false, 'r1:a'), { count: 0, shown: [], more: 0 });
+  // The address the notification opens, read back by the app (and nothing else taken from it).
+  assert.equal(callLink('r2:b'), '/?call=r2%3Ab#operations');
+  assert.equal(callOfLink(new URL(callLink('2026-11-29-0905-designer:frete01'), 'https://phone.example').search), '2026-11-29-0905-designer:frete01');
+  assert.equal(callOfLink('?call=all'), 'all', 'the notification that counts the rest opens every call');
+  for (const search of ['', '?pair=123', '?call=', '?call=<b>x</b>', '?call=r1:a:b', null]) assert.equal(callOfLink(search), null, `not a call: ${search}`);
+  // A field being written in: the drawing waits while the new content still has it; its call answered, it goes.
+  const bar = '<div class="call-answer"><textarea data-reply="req:b" rows="1"></textarea></div>';
+  assert.equal(keepsAnswer(bar, 'req:b'), true);
+  assert.equal(keepsAnswer(bar.replace('req:b', 'req:c'), 'req:b'), false, 'another call answered in the bar: this field goes');
+  assert.equal(keepsAnswer('<div>Nothing needs you now.</div>', 'req:b'), false);
+  assert.equal(keepsAnswer(bar, null), false, 'nothing being written');
+  assert.equal(keepsAnswer('<textarea data-reply="card:a&amp;b"></textarea>', 'card:a&b'), true, 'its key as the page escapes it');
+
+  // The notification: its call and address; the Answer button only on the service worker's (the page's own refuses buttons).
+  const shown = [];
+  const registration = { showNotification: async (title, options) => shown.push(options) };
+  const text = c => ({ title: `${c.id} is calling you`, body: c.what });
+  const more = n => ({ title: 'Calling you', body: `${n} more` });
+  const granted = { permission: 'granted' };
+  assert.equal(await notifyCalls([{ id: 'b', run: 'r2', what: 'Do b' }], { Notification: granted, registration, text, more, answer: 'Responder' }), 1);
+  assert.deepEqual(shown[0].data, { url: '/?call=r2%3Ab#operations', call: 'r2:b' });
+  assert.deepEqual(shown[0].actions, [{ action: 'answer', title: 'Responder' }]);
+  assert.equal(shown[0].requireInteraction, true);
+  shown.length = 0;
+  await notifyCalls(['a', 'b', 'c', 'd'].map(id => ({ id, run: 'r', what: id })), { Notification: granted, registration, text, more });
+  assert.deepEqual(shown.map(o => o.data.call), ['r:a', 'r:b', 'all']);
+  assert.deepEqual(shown[0].actions, [{ action: 'answer', title: 'Answer' }], 'the button in English by default');
+  assert.equal(shown[2].actions, undefined, 'the one that counts the rest has no Answer: a tap opens every call');
+  const made = [];
+  const Page = Object.assign(function Page(title, options) { made.push(options); }, { permission: 'granted' });
+  await notifyCalls([{ id: 'b', run: 'r2', what: 'Do b' }], { Notification: Page, registration: null, text, more });
+  assert.equal(made[0].actions, undefined);
+  assert.equal(made[0].data.call, 'r2:b');
+});
+
+test("the service worker: a tap on a call's notification opens the app on it; it caches nothing and answers no request", async () => {
+  const handlers = {};
+  const posted = [];
+  let focused = 0;
+  let opened = null;
+  let windows = [];
+  const client = url => ({ url, postMessage: message => posted.push(JSON.stringify(message)), focus: async () => (focused += 1) });
+  const self = {
+    location: { origin: 'https://phone.example' }, skipWaiting() {}, addEventListener: (type, fn) => (handlers[type] = fn),
+    clients: { claim: async () => {}, matchAll: async () => windows, openWindow: async url => (opened = url) },
+  };
+  runInNewContext(readFileSync(new URL('../ui/sw.js', import.meta.url), 'utf8'), { self, URL });
+  assert.deepEqual(Object.keys(handlers).sort(), ['activate', 'install', 'notificationclick'], 'no fetch: the app always comes from Chiefmate');
+  const tap = async (data, action = '') => {
+    let waited = null;
+    let closed = false;
+    handlers.notificationclick({ action, notification: { data, close: () => (closed = true) }, waitUntil: p => (waited = p) });
+    await waited;
+    return closed;
+  };
+  const data = { url: '/?call=r2%3Ab#operations', call: 'r2:b' };
+  windows = [client('https://other.example/'), client('https://phone.example/#manager')];
+  assert.equal(await tap(data, 'answer'), true, 'the notification closes');
+  assert.deepEqual(posted, [JSON.stringify({ type: 'chiefmate-call', call: 'r2:b' })], 'the app already open is told which call (its Answer button as a tap)');
+  assert.equal(focused, 1, 'and brought to the front');
+  assert.equal(opened, null, 'no other window opens');
+  windows = [];
+  await tap(data);
+  assert.equal(opened, 'https://phone.example/?call=r2%3Ab#operations', 'no app open: it opens on the call');
+  await tap(undefined);
+  assert.equal(opened, 'https://phone.example/', 'a notification of an older app: the app, as before');
+  assert.equal(posted.length, 1);
+});
+
+test("a request's text keeps its lines, cut only past its limit", () => {
+  assert.equal(clipLines('  One   line \r\n\r\n\r\n\r\nTwo\tlines  ', 100), 'One line\n\nTwo lines', 'spaces in a line and blank lines between paragraphs, at most one');
+  assert.equal(clipLines('ab\ncd', 100), 'ab\ncd');
+  assert.equal(clipLines('abcdef', 4), 'abc…');
+  assert.equal(clipLines('ab   \ncd', 4), 'ab…', 'no space left before the mark');
+  assert.equal(clipLines(null, 10), '');
+});
+
+test("the away summary keeps a long call to 500 characters on one line", () => {
+  const call = { id: 'a', status: 'open', wait: true, what: 'A line of a long request.\n'.repeat(200).slice(0, 4000) };
+  assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. List them/)?.[1].length, 500);
 });
 
 // ---------- What a live session asks (ui/asks.js): the compact band, its group and its folds ----------

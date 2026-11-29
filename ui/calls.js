@@ -1,6 +1,7 @@
 // Calling the owner when a step of the crew needs them (src/needs.mjs). ui/app.js draws the call bar at the top of
-// every page; this module holds what decides it and what reaches the owner out of sight: the browser's notification,
-// the window's title blinking and an optional sound. Each browser keeps its own choices: the sound is off until the
+// every page; this module holds what decides it (the answer being written in it included) and what reaches the owner out
+// of sight: the browser's notification, which opens the app on its call (ui/sw.js), the window's title blinking and an
+// optional sound. Each browser keeps its own choices: the sound is off until the
 // owner turns it on, and the notification needs the browser's permission, asked on a click. Nothing here reads the
 // state or the page by itself: ui/app.js passes what it needs; scripts/unit.mjs tests it.
 
@@ -13,8 +14,34 @@ export const callsOf = needs => (needs ?? [])
   .filter(n => n.run && !n.deferred)
   .sort((a, b) => Number(!!b.waiting) - Number(!!a.waiting) || String(a.at).localeCompare(String(b.at)));
 
-/** The bar: the first call in full and how many more, or every call once opened. */
-export const callsLayout = (calls, open) => ({ count: calls.length, shown: open ? calls : calls.slice(0, 1), more: open ? 0 : Math.max(0, calls.length - 1) });
+/** A call's key in the app: "<run>:<id>". */
+export const callKey = c => `${c.run}:${c.id}`;
+
+/**
+ * The bar: the first call in full and how many more, or every call once opened. "chosen" (a call's key, from its
+ * notification) is the one shown in full while it is open.
+ */
+export function callsLayout(calls, open, chosen = null) {
+  const first = calls.find(c => callKey(c) === chosen) ?? calls[0];
+  return { count: calls.length, shown: open ? calls : calls.length ? [first] : [], more: open ? 0 : Math.max(0, calls.length - 1) };
+}
+
+/**
+ * The address a call's notification opens: the app on that call, its answer ready in the bar ("all": every call, for
+ * the notification that counts the rest). callOfLink reads it back: the key, "all" or null.
+ */
+export const callLink = key => `/?call=${encodeURIComponent(key)}#operations`;
+export function callOfLink(search) {
+  const key = new URLSearchParams(search ?? '').get('call');
+  return key === 'all' || /^[\w.-]+:[\w-]+$/.test(key ?? '') ? key : null;
+}
+
+/**
+ * Whether a drawing waits for the answer being written in it: its field (data-reply="<key>") has the focus and the new
+ * content still has it. Replacing a field in use takes a phone's keyboard down (iOS never brings it back from a script)
+ * and breaks the word being composed (Android keyboards); a field whose call or card is gone goes with it.
+ */
+export const keepsAnswer = (html, key) => !!key && String(html).includes(`data-reply="${String(key).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}"`);
 
 /** Where a call's step stands, in words: waiting for the owner until a time, parked, or gone on without them. */
 export function waitLine(c, { t, clockTime }) {
@@ -84,18 +111,20 @@ export function notifyState({ Notification, here, storage }) {
 
 /**
  * Shows the browser's notification of new calls: one per call, at most three (then one that counts the rest), through
- * the service worker when there is one (phones need it), else the page's own Notification. Returns how many it showed.
- * text(c): the call in words, { title, body }.
+ * the service worker when there is one (phones need it), else the page's own Notification. A tap opens the app on the
+ * call (ui/sw.js), as does its Answer button where the phone shows one: nothing is answered from the notification.
+ * Returns how many it showed. text(c): the call in words, { title, body }; answer: the button's label.
  */
-export async function notifyCalls(calls, { Notification, registration, text, more, icon = '/icon-192.png' }) {
+export async function notifyCalls(calls, { Notification, registration, text, more, answer = 'Answer', icon = '/icon-192.png' }) {
   if (!calls.length || Notification?.permission !== 'granted') return 0;
-  const one = c => ({ ...text(c), tag: c.id });
-  const list = calls.length > 3 ? [...calls.slice(0, 2).map(one), { ...more(calls.length - 2), tag: 'more' }] : calls.map(one);
+  const one = c => ({ ...text(c), tag: c.id, key: callKey(c) });
+  const list = calls.length > 3 ? [...calls.slice(0, 2).map(one), { ...more(calls.length - 2), tag: 'more', key: 'all' }] : calls.map(one);
   let shown = 0;
   for (const n of list) {
-    const options = { body: n.body, icon, tag: `chiefmate-call-${n.tag}`, requireInteraction: true, data: { url: '/#operations' } };
+    const options = { body: n.body, icon, tag: `chiefmate-call-${n.tag}`, requireInteraction: true, data: { url: callLink(n.key), call: n.key } };
     try {
-      if (registration?.showNotification) await registration.showNotification(n.title, options);
+      // Buttons only on a service worker's notification (the page's own refuses them).
+      if (registration?.showNotification) await registration.showNotification(n.title, n.key === 'all' ? options : { ...options, actions: [{ action: 'answer', title: answer }] });
       else new Notification(n.title, options);
       shown += 1;
     } catch {

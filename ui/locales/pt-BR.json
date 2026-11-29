@@ -2954,5 +2954,7 @@
   "Terminal open in a window of its own: Claude Code reads the project and answers you there.": "Terminal aberto numa janela própria: o Claude Code lê o projeto e responde você lá.",
   "The crew goes on in this project, while your terminal stays open.": "A equipe segue neste projeto, enquanto seu terminal continua aberto.",
   "The crew's task is paused and resumes when you close the window.": "A tarefa da equipe está pausada e volta quando você fechar a janela.",
-  "The first time in a folder, it asks whether you trust it: choose \"Yes, I trust this folder\".": "Na primeira vez numa pasta, ele pergunta se você confia nela: escolha \"Yes, I trust this folder\"."
+  "The first time in a folder, it asks whether you trust it: choose \"Yes, I trust this folder\".": "Na primeira vez numa pasta, ele pergunta se você confia nela: escolha \"Yes, I trust this folder\".",
+  "See more": "Ver mais",
+  "See less": "Ver menos"
 }

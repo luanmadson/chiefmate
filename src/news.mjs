@@ -17,7 +17,7 @@ import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, formatDuration } from './i18n.mjs';
 import { listRuns, readState, runEnded, saveState } from './store.mjs';
-import { DATA, ensureDir, now, readJson, writeJson } from './util.mjs';
+import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 
 /** The events Chiefmate tells the manager about, by name (as in "manager_updates"). */
 export const NEWS_EVENTS = [
@@ -169,7 +169,7 @@ export function waitingLine(runs = listRuns()) {
   if (!calls.length) return '';
   const how = (r, q) => (r.parked?.request === q.id && r.status === 'paused' ? 'parked: it resumes first once answered'
     : q.deferred ? 'left for later by the owner; the step went on' : !q.wait || q.waitEnded ? 'the step went on; the request stays open' : 'still waiting');
-  const list = calls.map(({ r, q }) => `run ${r.id} "${r.title}" (project ${r.project}, ${how(r, q)}): ${q.what}`);
+  const list = calls.map(({ r, q }) => `run ${r.id} "${r.title}" (project ${r.project}, ${how(r, q)}): ${clip(q.what, 500)}`);
   return ` Still waiting for the owner (${calls.length}): ${list.join('; ')}. List them in the summary.`;
 }
 

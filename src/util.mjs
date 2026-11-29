@@ -61,6 +61,13 @@ export function clip(text, size) {
   return flat.length > size ? `${flat.slice(0, size - 1)}…` : flat;
 }
 
+/** As clip, keeping the text's own lines (one blank line at most between paragraphs). */
+export function clipLines(text, size) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n').map(line => line.replace(/[^\S\n]+/g, ' ').trim());
+  const kept = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return kept.length > size ? `${kept.slice(0, size - 1).trimEnd()}…` : kept;
+}
+
 export function slug(text) {
   return String(text)
     .toLowerCase()

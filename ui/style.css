@@ -203,7 +203,14 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .call-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
 .call-who { font-weight: 600; }
 .call-where { min-width: 0; color: var(--text); font-size: 12.5px; overflow-wrap: anywhere; }
-.call-what { overflow-wrap: anywhere; }
+.call-what { overflow-wrap: anywhere; white-space: pre-line; }
+/* A long text: its first four lines, "See more" under it (shown when the text is cut) opening it whole; whole, or while
+   it is being answered, it scrolls past 40% of the window */
+.call:not(:has(.call-answer)) .call-what:not(.whole) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+.call-what.whole, .call:has(.call-answer) .call-what { max-height: 40vh; overflow-y: auto; }
+.call-more { appearance: none; justify-self: start; padding: 2px 0; background: none; border: 0; color: var(--accent); font: inherit; font-size: 12.5px; cursor: pointer; }
+.call-more:hover, .call-more:focus-visible { text-decoration: underline; }
+.call-more[hidden] { display: none; }
 .call-meta { color: var(--muted); font-size: 12px; }
 .call-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; max-width: 420px; padding-top: 2px; }
 .call-actions .button[aria-expanded="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
@@ -224,7 +231,11 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
   .call-bar { max-height: 60dvh; overflow-y: auto; }
   .call { grid-template-columns: 30px minmax(0, 1fr); gap: 6px 10px; padding: 8px max(12px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left)); border-left-width: 3px; }
   .call-level { grid-column: 1 / -1; padding-top: 0; }
-  .call:not(:has(.call-answer)) .call-what { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  .call:not(:has(.call-answer)) .call-what:not(.whole) { -webkit-line-clamp: 3; }
+  .call-what.whole, .call:has(.call-answer) .call-what { max-height: none; overflow: visible; } /* the bar scrolls instead */
+  .call-more { min-height: 44px; font-size: 13.5px; }
+  /* The field to answer and Send stay in view at the bottom of the bar while its text scrolls */
+  .call-answer .reply { position: sticky; bottom: 0; z-index: 1; padding: 6px 0 2px; background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); }
   .call-where, .call-meta { font-size: 13px; }
   .call-actions { grid-column: 1 / -1; max-width: none; justify-content: stretch; gap: 6px; }
   .call-actions .button { flex: 1 1 auto; min-height: 44px; padding: 0 8px; }
@@ -803,13 +814,16 @@ details summary { cursor: pointer; }
 .confirm p { margin: 0 0 6px; line-height: 1.6; white-space: pre-line; max-height: 50vh; overflow-y: auto; }
 .context-dialog { width: min(980px, calc(100vw - 32px)); }
 .context-text { max-height: 70vh; overflow: auto; }
-.toast { position: fixed; right: 20px; bottom: 40px; max-width: 420px; padding: 10px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+/* A short note at the bottom right, above an agent's panel (as the band "Done: … Undo") */
+.toast { position: fixed; right: 20px; bottom: 40px; z-index: 30; max-width: 420px; padding: 10px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
 .toast.visible { opacity: 1; }
 /* The band "Done: … Undo" (showUndo in ui/app.js), where the toast shows, above an agent's panel, for 10 seconds */
 .undo-bar { position: fixed; right: 20px; bottom: 40px; z-index: 30; display: flex; align-items: center; gap: 14px; max-width: min(560px, calc(100vw - 40px)); padding: 7px 8px 7px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; }
 .undo-bar[hidden] { display: none; }
 .undo-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .undo-bar .button { flex: none; }
+/* With an agent's panel open, both show beside it, off its field and Send (on a phone, at the top: see below) */
+@media (min-width: 1000px) { .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { right: calc(min(480px, 100vw) + 20px); } }
 /* What a confirmation can't undo afterwards (a merge, what a push sends), apart, in red */
 .confirm .confirm-final { margin: 8px 0 0; padding: 7px 10px; border-left: 2px solid var(--error); background: rgba(224, 112, 106, 0.08); color: var(--strong); }
 .confirm-final[hidden] { display: none; }
@@ -1354,6 +1368,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .away, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
   .button, .button.small { display: inline-flex; align-items: center; justify-content: center; }
   .suggestion { padding: 6px 12px; }
+  .button.mic { min-width: 44px; } /* the microphone alone beside Send (an agent's panel) */
+  .msg.first > summary { min-height: 44px; } /* a live session's first message, folded: its line opens it */
 }
 
 /* Narrow windows: the content column never grows wider than the screen (a phone would zoom the whole app out) */
@@ -1363,10 +1379,13 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .operations-grid, .log-grid { grid-template-columns: minmax(0, 1fr); }
 }
 
-/* Phones: the title bar, the notices, the screen and a bottom bar with the main sections; nothing wider than the screen */
+/* Phones: the title bar, the notices, the screen and a bottom bar with the main sections; nothing wider than the screen.
+   The app is fixed on the visible area, its top and height (--vv-top, --app-h in ui/app.js): above the keyboard, also
+   where Safari pans the visible area over the page instead of shrinking it (an iPhone) */
 .nav-more { display: none; }
 @media (max-width: 600px) {
   .app {
+    position: fixed; top: var(--vv-top, 0px); left: 0; right: 0;
     height: var(--app-h, 100dvh);
     grid-template: "title" auto "alerts" auto "content" minmax(0, 1fr) "status" auto "nav" auto / minmax(0, 1fr);
   }
@@ -1415,14 +1434,42 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   .attn-band .attn-actions .button, .attn-more .button { min-width: 44px; }
 
-  /* The toasts above the bottom bar; an agent's panel from the title bar down to the visible bottom (above the keyboard) */
+  /* The toasts above the bottom bar (with the keyboard open, at the top of the visible area, off the field; with an agent's
+     panel on the screen, over the title bar, off the panel's field, Send and Close); an agent's panel from the title bar
+     down to the visible bottom (above the keyboard) */
   .toast, .undo-bar { bottom: calc(68px + env(safe-area-inset-bottom)); }
-  .agent-panel { top: calc(48px + env(safe-area-inset-top)); bottom: auto; height: calc(var(--app-h, 100dvh) - 48px - env(safe-area-inset-top)); width: 100vw; }
+  html.typing .toast, html.typing .undo-bar { top: calc(var(--vv-top, 0px) + 8px + env(safe-area-inset-top)); bottom: auto; }
+  .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { top: calc(var(--vv-top, 0px) + env(safe-area-inset-top)); bottom: auto; }
+  .agent-panel { top: calc(var(--vv-top, 0px) + 48px + env(safe-area-inset-top)); bottom: auto; height: calc(var(--app-h, 100dvh) - 48px - env(safe-area-inset-top)); width: 100vw; }
+  .agent-form textarea { max-height: calc(5lh + 18px); resize: none; }
+  /* An agent waiting for your answer: its talk, with the request, takes the larger share of the panel, its live feed the
+     smaller (a request cut at the top of a small box would have to be scrolled inside it to be read) */
+  .agent-panel:has(.talk.request [data-needs-done]) .agent-feed { flex: 1 1 30%; }
+  .agent-panel:has(.talk.request [data-needs-done]) .agent-talk { flex: 1 1 60%; }
 
   /* With the keyboard open, the bottom bar, the status bar (unless the connection is lost) and the notices step aside; in a
      conversation, so do the title bar, the headers and the decisions: its last messages and the field take the whole visible
      area, Send always beside the field */
-  html.typing .nav, html.typing .alerts:not(:has(.call-bar :focus)), html.typing .suggestions, html.typing .statusbar:not(.offline) { display: none; }
+  html.typing .nav, html.typing:not(.typing-call) .alerts, html.typing .suggestions, html.typing .statusbar:not(.offline) { display: none; }
+  /* Answering in the call bar: the bar takes the visible area (the title bar and the notices under it step aside), the call's
+     text cut to its first lines ("See more" opens it), the field and Send in view; the page shrinks under it */
+  html.typing-call .app-header, html.typing-call .attn-band { display: none; }
+  html.typing-call .app { padding-top: env(safe-area-inset-top); }
+  html.typing-call .call-bar { max-height: calc(var(--app-h, 100dvh) - env(safe-area-inset-top)); }
+  html.typing-call .call:has(.call-answer) .call-what:not(.whole) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  /* Writing in an agent's panel: the panel takes the visible area, its head in one line, its live feed folded, its talk's
+     last messages, the field (growing with the text) and Send */
+  html.typing-panel .agent-panel { top: var(--vv-top, 0px); height: var(--app-h, 100dvh); padding-top: max(8px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  html.typing-panel .agent-live-label, html.typing-panel .agent-feed, html.typing-panel .agent-head .hint ~ .hint, html.typing-panel .agent-head .state,
+  html.typing-panel .agent-form-foot .hint { display: none; }
+  html.typing-panel .agent-panel-head { padding-bottom: 6px; }
+  html.typing-panel .agent-head { gap: 10px; }
+  html.typing-panel .agent-head .face { width: 28px; height: 28px; }
+  html.typing-panel .agent-section { margin: 6px 0 4px; }
+  html.typing-panel .agent-talk { flex: 1 1 auto; min-height: 0; }
+  html.typing-panel .agent-form { flex: none; margin-top: 6px; }
+  html.typing-panel .agent-form textarea { min-height: 44px; height: 44px; } /* one line, growing with the text (fitField) */
+  html.typing-panel .agent-form-foot { justify-content: flex-end; }
   html.typing-chat .app-header, html.typing-chat .view-header, html.typing-chat .focus-bar, html.typing-chat #session-page,
   html.typing-chat #view-project > :not(#project-live):not(#project-charge):not(#project-manager), html.typing-chat #project-live-list, html.typing-chat .live-head,
   html.typing-chat #project-charge-top, html.typing-chat #project-manager > .hint { display: none; }
@@ -1463,7 +1510,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decision-buttons .long { display: none; }
   .decision-buttons .short { display: inline; }
   .reply { max-width: none; }
-  .reply textarea { min-height: 44px; }
+  .reply textarea { min-height: 44px; max-height: calc(5lh + 16px); resize: none; } /* growing with the text (fitField) */
   .decisions-later > summary { padding: 13px 12px; }
   /* The field with its buttons to the right, as in a messaging app; the suggestions in one row below, scrolling sideways */
   .compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 8px; }

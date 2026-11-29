@@ -11,7 +11,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, liveOf } from './runs.mjs';
 import { addSpeech } from './speech.mjs';
 import { saveRun } from './store.mjs';
-import { clip, languageName, now } from './util.mjs';
+import { clip, clipLines, languageName, now } from './util.mjs';
 
 /**
  * Sends a message to the agent of a run going on: the owner's, from the agent's panel, or the manager's (by
@@ -47,7 +47,7 @@ export const pendingTalk = (run, step) => (run.talk ?? []).filter(m => (m.who ==
 
 /** Records something the agent said in the conversation: its answer to the owner, or a request (needs-you). */
 export function agentSays(run, { step, agent, text, kind = 'answer', request = null, replyTo = null }) {
-  const entry = { id: randomUUID().slice(0, 8), at: now(), who: 'agent', kind, step, agent, text: clip(String(text ?? '').trim(), 4000) };
+  const entry = { id: randomUUID().slice(0, 8), at: now(), who: 'agent', kind, step, agent, text: clipLines(text, 4000) }; // its lines kept: the panel shows them
   if (request) entry.request = request;
   if (replyTo) entry.replyTo = replyTo;
   (run.talk ??= []).push(entry);

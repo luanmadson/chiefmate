@@ -9,7 +9,7 @@ import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notify } from './notify.mjs';
 import { forAgent, ownerHeaders } from './owner.mjs';
 import { listRuns, readRun, stepsOf } from './store.mjs';
-import { DATA, ensureDir } from './util.mjs';
+import { DATA, clip, ensureDir } from './util.mjs';
 
 const [command, ...rest] = process.argv.slice(2);
 const option = name => {
@@ -326,7 +326,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 for a step of a run: asks the owner to act and, with --wait, waits
                                                 until they click "I did it" (or the check command succeeds), at most
                                                 needs_you.max_wait_minutes (30 by default), not at all in away mode or
-                                                once the owner clicks "Not now"
+                                                once the owner clicks "Not now". The owner reads the text whole, its
+                                                lines kept, up to 4000 characters
   node src/cli.mjs needs-you "<question>" --options "A|B" [--recommend A] [--why "<one sentence>"]
                                                 for a step of a run: asks the owner to choose, one button per option
                                                 (the recommended one marked) and a field to write, and waits for the
@@ -408,6 +409,8 @@ async function needsYou() {
     id = request.id;
     const opened = { browser_cdp: "in a new tab of the owner's browser", playwright: 'in a browser window for the owner', browser: 'in a browser window for the owner' }[request.opened];
     console.log(`${request.options ? 'Question' : 'Request'} ${id} sent to the owner${opened ? `; the address opened ${opened}` : ''}.${request.openError ? ` The address did not open: ${request.openError}` : ''}`);
+    // Cut past the limit (src/needs.mjs): the agent knows what the owner doesn't see.
+    if (request.clipped) console.log(`Your text had more than ${request.clipped} characters: the owner sees only its first ${request.clipped}. Keep a request short and put the details in a file or in your report.`);
     // A question always waits for its answer.
     if (!request.wait) return;
   }
@@ -1821,7 +1824,7 @@ async function main() {
         const { calls } = await api('/api/calls', { action: 'list' });
         if (!calls.length) console.log('No open call to the owner.');
         const mark = c => (c.parked ? ' [parked]' : c.deferred ? ' [left for later by the owner; the step goes on]' : c.waiting ? '' : ' [the step goes on]');
-        for (const c of calls) console.log(`${c.run} ${c.id}  ${c.at.slice(0, 16).replace('T', ' ')}  ${c.project}: ${c.title}${mark(c)}\n    ${c.options ? `${c.what} (options: ${c.options.join(' | ')})` : c.what}`);
+        for (const c of calls) console.log(`${c.run} ${c.id}  ${c.at.slice(0, 16).replace('T', ' ')}  ${c.project}: ${c.title}${mark(c)}\n    ${c.options ? `${clip(c.what, 500)} (options: ${c.options.join(' | ')})` : clip(c.what, 500)}`);
         return;
       }
       if (!run) throw new Error('Which run? node src/cli.mjs calls done|park <run> [<request>]');
