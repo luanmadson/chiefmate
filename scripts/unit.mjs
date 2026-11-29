@@ -42,7 +42,7 @@ import { sendMail } from '../src/smtp.mjs';
 import { analystPrompt, commandsInLog, decide, githubRead, parseVerdict, protectedChanges, reviewIncident, sendsOut } from '../src/sentinel.mjs';
 import { startedAt } from '../src/machine.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
-import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, turnOrder } from '../src/queue.mjs';
+import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
   changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
@@ -54,7 +54,8 @@ import {
   agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexGuard, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
   namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
-import { parseUsagePage } from '../src/usagepage.mjs';
+import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
+import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
 import { parseLevel } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, projectLibraries, restoreShelf, sameRepository, shelfRef,
@@ -66,7 +67,7 @@ import {
 } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
-import { SAMPLE_CSV, sampleXlsx, zip } from './fixtures.mjs';
+import { fakePage, SAMPLE_CSV, sampleUsagePage, sampleXlsx, zip } from './fixtures.mjs';
 import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft } from '../ui/countdown.js';
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
@@ -2666,6 +2667,9 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/queue', { action: 'do-now', id: 'r', scope: 'all' }], ['/api/queue', { action: 'do-now-end' }], ['/api/queue', { action: 'cancel', id: 'r' }],
     // The session's mode and "Spend all until" the renewal (src/spending.mjs).
     ['/api/spending', { mode: 'all' }], ['/api/spending', { boost: true }], ['/api/spending', { mode: 'save', by: 'manager' }],
+    // A window reset of claude.ai (src/windowreset.mjs): the owner's own use, and the automatic mode, even sent as the manager's.
+    ['/api/window-reset', { account: 'a', use: true }], ['/api/window-reset', { account: 'a', auto: true }], ['/api/window-reset', { account: 'a', auto: true, by: 'manager' }],
+    ['/api/window-reset', { account: 'a', use: true, by: 'manager', auto: true }], ['/api/window-reset', { account: 'a', at_window: 0.5, by: 'manager' }],
   ];
   for (const [route, body] of owners) assert.equal(ownerOnly(route, body), true, `${route} ${JSON.stringify(body)} goes without the key`);
   // What the command line sends for an agent (a step, a live session, the manager, the watchdog and its rescuer).
@@ -2695,6 +2699,8 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/calls', { action: 'park', run: 'r', by: 'manager' }], ['/api/quarantine', {}], ['/api/quarantine', { action: 'release', project: 'p', by: 'manager' }],
     // The manager's restart of the computer, and what it would stop.
     ['/api/power', { action: 'preview' }], ['/api/power', { action: 'reboot', by: 'manager', reason: 'x' }],
+    // What a window reset would do, and the manager's use of one (src/windowreset.mjs).
+    ['/api/window-reset', { account: 'a', preview: true }], ['/api/window-reset', { account: 'a', use: true, by: 'manager' }],
   ];
   for (const [route, body] of agents) assert.equal(ownerOnly(route, body), false, `${route} ${JSON.stringify(body)} needs the key`);
   // The app sends the key in the server's header.
@@ -2729,6 +2735,181 @@ test("the usage page: a percentage that is available or remaining is read as wha
   assert.equal(week('Você usou 100% do seu limite semanal, disponível de novo na segunda'), 1);
   const page = parseUsagePage('Sessão atual\nReinicia em 4 h\n35% usado\nLimites semanais\nTodos os modelos\nNenhum uso ainda. 100% do seu limite semanal está disponível');
   assert.deepEqual([page.five_hour, page.seven_day], [0.35, 0]);
+});
+
+// ---------- The window resets of claude.ai (src/usagepage.mjs, src/windowreset.mjs), on made-up pages only ----------
+
+test("the usage page: its free resets, the full one and a model's, with how many are left and until when", () => {
+  const at = new Date(2026, 10, 28, 21, 0).getTime();
+  const tenth = new Date(2026, 11, 10, 23, 59).toISOString();
+  const pt = parseUsagePage('Sessão atual\n35% usado\nRedefinições\nRedefinição completa · Expira em 10 de dez. · Redefinir grátis\nRedefinição do Fable · 3', at);
+  assert.deepEqual(pt.resets, [{ kind: 'full', model: null, count: 1, expires: tenth }, { kind: 'window', model: 'Fable', count: 3, expires: null }]);
+  assert.deepEqual([pt.grants, pt.window_resets], [{ count: 1, expires: tenth }, { count: 3, expires: null, models: ['Fable'] }]);
+  // the same parts on lines of their own, as the browser gives the page's blocks, and in English
+  const lines = parseUsagePage('Sessão atual\n35% usado\nRedefinição completa\nExpira em 10 de dez.\nRedefinir grátis\nRedefinição do Fable\n3\nRedefinir grátis', at);
+  assert.deepEqual(lines.resets, pt.resets);
+  assert.deepEqual(parseUsagePage('Current session\n35% used\nFull reset · Expires Dec 10 · Reset for free\nFable reset · 3 left', at).resets, pt.resets);
+  // none left of a model's, and only a model's listed: no full reset either
+  const empty = parseUsagePage('Current session\n99% used\nFable reset · 0', at);
+  assert.deepEqual([empty.window_resets.count, empty.grants.count], [0, 0]);
+  // a page without the list: the older words, and no window reset read; a sentence is no model's label
+  const old = parseUsagePage('Current session\n10% used\n1 free reset available, expires 2026-12-01', at);
+  assert.deepEqual([old.grants.count, old.window_resets], [1, null]);
+  assert.deepEqual(parseUsagePage('Current session\n10% used\nYour limit will reset\nRedefinição do limite\nFree reset', at).resets, []);
+  assert.deepEqual(parseUsagePage('Sessão atual\n10% usado\n2 redefinições do Opus 5', at).window_resets, { count: 2, expires: null, models: ['Opus 5'] });
+  // a date with no year is the next such day
+  assert.equal(pageDate('10 de jan.', at), new Date(2027, 0, 10, 23, 59).toISOString());
+  assert.equal(pageDate('December 10, 2026', at), tenth);
+  assert.equal(pageDate('Fable', at), null);
+});
+
+test("a window reset: only its own button is clicked, and only a confirmation that resets the 5-hour limit is confirmed", async () => {
+  const flow = async options => {
+    const page = fakePage(sampleUsagePage(options));
+    return { ...(await resetFlow(page.driver)), clicks: page.clicks };
+  };
+  // the right button and the expected confirmation: the model's reset, never the full one's
+  const right = await flow();
+  assert.deepEqual([right.clicked, right.confirmed, right.reason, right.model, right.count], [true, true, null, 'Fable', 3]);
+  assert.deepEqual(right.clicks, ['fable-reset', 'fable-confirm']);
+  assert.equal(parseUsagePage(right.page.text).window_resets.count, 2, 'the page read again shows one fewer');
+  // a confirmation with another text: closed by its Cancel, never confirmed, its text kept
+  const other = await flow({ dialog: 'Isso redefine o seu limite semanal agora.' });
+  assert.deepEqual([other.confirmed, other.reason, other.closed, other.clicks], [false, 'unexpected', true, ['fable-reset', 'fable-cancel']]);
+  assert.match(other.detail, /limite semanal/);
+  // the expected text with a price in it
+  const paid = await flow({ dialog: 'Isso redefine o seu limite de 5 horas por R$ 9,90.' });
+  assert.deepEqual([paid.confirmed, paid.reason, paid.clicks], [false, 'money', ['fable-reset', 'fable-cancel']]);
+  // a purchase button next to it: nothing clicked at all
+  const buy = await flow({ row: '<button id="buy">Comprar mais redefinições</button>' });
+  assert.deepEqual([buy.clicked, buy.reason, buy.clicks], [false, 'money', []]);
+  // none left (its button off), or no window reset listed: nothing clicked
+  const empty = await flow({ count: '0', button: '<button id="fable-reset" disabled>Redefinir grátis</button>' });
+  assert.deepEqual([empty.clicked, empty.reason, empty.clicks], [false, 'empty', []]);
+  const none = await flow({ windowRow: false });
+  assert.deepEqual([none.clicked, none.reason, none.clicks], [false, 'none', []]);
+  // no confirmation after the click: nothing else pressed, the page read again
+  const silent = await flow({ button: '<button id="fable-reset">Redefinir grátis</button>' });
+  assert.deepEqual([silent.clicked, silent.confirmed, silent.reason, silent.clicks], [true, false, 'no_dialog', ['fable-reset']]);
+  // the labels and buttons side by side, with no row of their own: which button is whose can't be told
+  const flat = fakePage('<html><body><div><p>Redefinição completa</p><button id="a">Redefinir grátis</button><p>Redefinição do Fable</p><span>3</span><button id="b">Redefinir grátis</button></div></body></html>');
+  assert.deepEqual([(await resetFlow(flat.driver)).reason, flat.clicks], ['unclear', []]);
+  // a Cancel that names money is never pressed (Escape closes it instead)
+  const d = checkDialog({ text: 'Assine o plano Max por R$ 100/mês', buttons: [{ name: 'Cancelar assinatura', mark: 'a' }, { name: 'Assinar', mark: 'b' }] });
+  assert.deepEqual([d.ok, d.reason, d.cancel], [false, 'money', null]);
+});
+
+test('a window reset is worth it only with work waiting for the window (or past its share), below the week share and far from the renewal', () => {
+  const at = Date.parse('2026-11-28T21:00:00Z');
+  const later = minutes => new Date(at + minutes * 60_000).toISOString();
+  const config = { usage_reader: { enabled: true }, projects: { app: {} } };
+  const account = { id: 'main', name: 'Main' };
+  const runs = [{ id: 'r1', project: 'app', status: 'queued', title: 'Fix' }];
+  const reader = { read_at: later(-60), window_resets: { count: 3, expires: null, models: ['Fable'] } };
+  const full = { five_hour: { used: 0.99, resets: later(120) }, seven_day: { used: 0.5, resets: later(3000) } };
+  const facts = (usage, more = {}) => resetFacts(config, account, { runs, usage, reader, on: true, signed: true, at, steer: { mode: 'free', only: [], paused: [] }, doing: null, record: {}, ...more });
+  assert.deepEqual([facts(full).worth, facts(full).why, facts(full).work.map(r => r.id)], [true, [], ['r1']]);
+  assert.deepEqual(facts({ ...full, five_hour: { used: 0.98, resets: later(120) } }).why, ['window'], '98% is not past 98%');
+  // the crew stopped at its pause (85% in the normal mode): its run waiting for the window is enough; one waiting for the week is not
+  const paused = { ...full, five_hour: { used: 0.86, resets: later(120) } };
+  const waits = window => [{ id: 'r2', project: 'app', status: 'waiting', title: 'Fix', limitWait: { window, account: 'main' } }];
+  assert.deepEqual(facts(paused, { runs: waits('five_hour') }).why, [], "a run waiting for the crew's pause below 98%");
+  assert.deepEqual(facts(paused, { runs: [{ ...waits()[0], limitWait: { account: 'main' } }] }).why, [], 'a run whose account ran out in a step');
+  assert.deepEqual(facts(paused, { runs: waits('seven_day') }).why, ['window'], 'a wait for the week is no window to give back');
+  assert.deepEqual(facts({ ...paused, five_hour: { used: 0.86, resets: later(-1) } }, { runs: waits('five_hour') }).why, ['window', 'renews_soon'], 'a window renewed already');
+  assert.deepEqual(facts({ ...full, seven_day: { used: 0.9, resets: later(3000) } }).why, ['week']);
+  assert.deepEqual(facts({ ...full, five_hour: { used: 1, resets: later(60) } }).why, ['renews_soon']);
+  assert.deepEqual(facts(full, { runs: [{ ...runs[0], onHold: { by: 'owner' } }] }).why, ['no_work'], 'a run the owner holds is no work to free');
+  assert.deepEqual(facts(full, { reader: { window_resets: { count: 0 } } }).why, ['no_resets']);
+  assert.deepEqual(facts(full, { reader: { window_resets: { count: 2, expires: later(-1) } } }).why, ['no_resets'], 'resets past their expiry');
+  assert.deepEqual(facts(full, { on: false }).why, ['reader_off']);
+  // the values: an account's own, else the general ones, else the defaults
+  const own = { ...config, accounts: [{ id: 'main', window_reset: { auto: true, at_window: 0.9 } }], window_reset: { min_minutes: 30 } };
+  assert.deepEqual(windowResetSettings(own, account), { auto: true, atWindow: 0.9, belowWeek: 0.9, minMinutes: 30 });
+  assert.deepEqual(windowResetSettings({}, account), { auto: false, atWindow: 0.98, belowWeek: 0.9, minMinutes: 60 });
+});
+
+test('the automatic window reset is off by default, the owner turns it on for one account, and its values are checked', () => {
+  const config = { accounts: [{ id: 'work', name: 'Work' }, { id: 'home', name: 'Home' }] };
+  const file = path.join(temp, 'window-reset-changes.json');
+  const saves = [];
+  const save = c => saves.push(JSON.stringify(c));
+  assert.deepEqual(changeWindowReset({ account: 'work', auto: true, at_window: '0.95' }, { config, save, file }), { auto: true, atWindow: 0.95, belowWeek: 0.9, minMinutes: 60 });
+  assert.deepEqual([config.accounts[0].window_reset, saves.length], [{ auto: true, at_window: 0.95 }, 1]);
+  assert.equal(windowResetSettings(config, { id: 'home' }).auto, false, 'the other account keeps its own');
+  assert.equal(readRecord({ id: 'work' }, file).changes.at(-1).by, 'owner');
+  for (const wrong of [{ at_window: 2 }, { below_week: 0 }, { min_minutes: 12.5 }, { at_window: '' }]) {
+    assert.throws(() => changeWindowReset({ account: 'work', ...wrong }, { config, save, file }), undefined, JSON.stringify(wrong));
+  }
+  assert.throws(() => changeWindowReset({ account: 'nobody', auto: true }, { config, save, file }));
+  assert.equal(saves.length, 1, 'nothing wrong was saved');
+});
+
+test('a window reset used: the usage as the page shows it, the runs waiting for the window released and the manager told', async () => {
+  const file = path.join(temp, 'window-resets.json');
+  const config = { owner: 'Ana', usage_reader: { enabled: true } };
+  const saved = [];
+  const news = [];
+  const told = [];
+  const read = html => async (c, { act }) => {
+    const page = fakePage(html);
+    const outcome = await act(page.driver);
+    return { ok: true, ...parseUsagePage(outcome.page?.text ?? page.document.body.innerText), outcome };
+  };
+  const stand = {
+    read: read(sampleUsagePage()), signed: () => true, usage: { five_hour: { used: 1, resets: '2026-11-28T23:00:00.000Z' } }, before: { count: 3 },
+    saveUsage: (account, used) => saved.push(used), release: () => ['r1'], report: (kind, text) => news.push([kind, text]), tell: title => told.push(title), file,
+  };
+  const used = await useWindowReset('main', { config, by: 'manager', ...stand });
+  assert.deepEqual([used.used, used.reason, used.left, used.released, used.window], [true, null, 2, ['r1'], '2026-11-28T23:00:00.000Z']);
+  assert.deepEqual([saved, news[0][0], told.length], [[0.99], 'window_reset', 1]);
+  assert.match(news[0][1], /by the manager: 2 left/);
+  // a confirmation with another text: not used, its reason kept, the usage as reported and nothing released
+  const refused = await useWindowReset('main', { config, ...stand, read: read(sampleUsagePage({ dialog: 'Isso redefine o seu limite semanal.' })) });
+  assert.deepEqual([refused.used, refused.reason, refused.released, saved.length, told.length], [false, 'unexpected', [], 1, 1]);
+  assert.match(news.at(-1)[1], /was not used/);
+  assert.deepEqual(readRecord({ id: 'main' }, file).attempts.map(a => [a.by, a.used]), [['manager', true], ['owner', false]]);
+  // refused before any page: the reading off, or the profile not signed in
+  await assert.rejects(useWindowReset('main', { config: { usage_reader: { enabled: false } }, ...stand }));
+  await assert.rejects(useWindowReset('main', { config, ...stand, signed: () => false }));
+  assert.equal(readRecord({ id: 'main' }, file).attempts.length, 2);
+});
+
+test('the automatic mode uses a window reset once per window, and with it off the owner is told at once, urgently', async () => {
+  const file = path.join(temp, 'window-reset-auto.json');
+  const config = { usage_reader: { enabled: true } };
+  const facts = (auto, tried = false) => () => ({
+    worth: true, using: false, tried, settings: { auto }, window: { used: 0.99, resets: '2026-11-28T23:00:00.000Z', minutes: 120 },
+    work: [{ id: 'r1' }], resets: { count: 3, expires: null }, last: null,
+  });
+  const uses = [];
+  const urgent = [];
+  const news = [];
+  const stand = {
+    config, file, stopped: () => false, use: async (id, o) => uses.push([id, o.by]), tell: (title, text, target, o) => urgent.push(!!o?.urgent), report: kind => news.push(kind),
+  };
+  await checkWindowResets({ ...stand, facts: facts(true) });
+  assert.deepEqual(uses, [['main', 'auto']]);
+  // off (or tried already this window): never used; the owner told once for the window, urgently (it shows in away mode)
+  for (let i = 0; i < 2; i++) await checkWindowResets({ ...stand, facts: facts(false) });
+  await checkWindowResets({ ...stand, facts: facts(true, true) });
+  assert.deepEqual([uses.length, urgent, news], [1, [true], ['window_reset']]);
+  // nothing at all with the reading off
+  await checkWindowResets({ ...stand, config: {}, facts: facts(true) });
+  assert.equal(uses.length, 1);
+});
+
+test("after a window reset, only the account's runs waiting for its 5-hour window go back to the queue", () => {
+  const config = { accounts: [{ id: 'work' }, { id: 'home' }], projects: { a: { account: 'work' }, b: { account: 'home' } } };
+  const waiting = (id, project, limitWait) => ({ id, project, status: 'waiting', notBefore: '2026-11-28T23:00:00.000Z', note: 'limit', limitWait });
+  const runs = [
+    waiting('w1', 'a', { window: 'five_hour', account: 'work' }), waiting('w2', 'a', { account: 'work' }), waiting('w3', 'a', { window: 'seven_day', account: 'work' }),
+    waiting('w4', 'b', { window: 'five_hour', account: 'home' }), { id: 'q1', project: 'a', status: 'queued' },
+  ];
+  const saved = [];
+  assert.deepEqual(releaseWindowWaits('work', config, runs, r => saved.push(r.id)), ['w1', 'w2']);
+  assert.deepEqual([runs[0].status, runs[0].notBefore, runs[0].note, 'limitWait' in runs[0], saved], ['queued', null, null, false, ['w1', 'w2']]);
+  assert.deepEqual(runs.slice(2, 4).map(r => r.status), ['waiting', 'waiting'], "a wait for the week, and another account's, stay");
 });
 
 // ---------- The usage resets' countdowns and the spare notice (ui/countdown.js), on a fixed clock ----------

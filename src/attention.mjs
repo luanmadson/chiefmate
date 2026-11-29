@@ -47,7 +47,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, backups = backupProblems() }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems() }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
@@ -133,6 +133,9 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       view: 'usage', at: offer.at ?? null, until: offer.until, seenable: false, ...(offer.account ? { account: offer.account } : {}),
     });
   }
+  // Urgent: an account's work waits for its 5-hour window while a window reset of claude.ai would give it back
+  // (src/windowreset.mjs, resetNotices): its automatic mode is off, or its try this window stopped. Its button uses one.
+  for (const notice of windowResets) add(notice);
   // Urgent: this computer is low on memory.
   if (machine?.memory?.total && machine.memory.free / machine.memory.total < RAM_LOW) {
     const top = (machine.projects ?? []).filter(p => p.ram > 0).slice(0, 3).map(p => p.name);

@@ -1,4 +1,4 @@
-// Made-up files for the tests (npm test, npm run smoke): a zip writer, a small XLSX workbook, a CSV and a PNG.
+// Made-up files for the tests (npm test, npm run smoke): a zip writer, a small XLSX workbook, a CSV, a PNG and a made-up usage page of claude.ai.
 import zlib from 'node:zlib';
 
 /** A zip file of { name: text or Buffer }, each part deflated. */
@@ -71,3 +71,167 @@ export const SAMPLE_CSV = 'name;city;note\r\nAna;"Porto Alegre";"said ""hi""\nan
 
 // A 1x1 PNG.
 export const SAMPLE_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+// ---------- A made-up web page, for the window reset's clicks on claude.ai (src/windowreset.mjs) ----------
+
+const VOID = new Set(['br', 'hr', 'img', 'input', 'link', 'meta']);
+const BLOCK = new Set(['article', 'aside', 'body', 'dialog', 'div', 'footer', 'form', 'h1', 'h2', 'h3', 'header', 'html', 'li', 'main', 'nav', 'ol', 'p', 'section', 'ul']);
+const decode = s => s.replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+/** An element with what the page's functions use: its tag, attributes, children, parent and visible text. */
+class FakeElement {
+  constructor(tag, attributes = {}, parent = null) {
+    Object.assign(this, { tagName: tag.toUpperCase(), attributes: { ...attributes }, parentElement: parent, childNodes: [] });
+  }
+
+  get children() {
+    return this.childNodes.filter(n => typeof n !== 'string');
+  }
+
+  getAttribute(name) {
+    return Object.hasOwn(this.attributes, name) ? this.attributes[name] : null;
+  }
+
+  hasAttribute(name) {
+    return Object.hasOwn(this.attributes, name);
+  }
+
+  setAttribute(name, value) {
+    this.attributes[name] = String(value);
+  }
+
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+
+  get textContent() {
+    return this.childNodes.map(n => (typeof n === 'string' ? n : n.textContent)).join('');
+  }
+
+  // as a browser gives it: nothing hidden, a line of its own for each block
+  get innerText() {
+    if (this.hasAttribute('hidden')) return '';
+    const text = this.childNodes.map(n => (typeof n === 'string' ? n : BLOCK.has(n.tagName.toLowerCase()) ? `\n${n.innerText}\n` : n.innerText)).join('');
+    return text.replace(/[ \t\r]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n+/g, '\n').trim();
+  }
+}
+
+/** The elements of an HTML text (made up, well formed). */
+function parseHtml(html) {
+  const root = new FakeElement('html');
+  let at = root;
+  for (const m of String(html).matchAll(/<!--[\s\S]*?-->|<(\/?)([a-zA-Z][\w-]*)((?:\s+[^\s=>/]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?)*)\s*(\/?)>|([^<]+)/g)) {
+    if (m[0].startsWith('<!--')) continue;
+    if (m[5] !== undefined) {
+      at.childNodes.push(decode(m[5]));
+      continue;
+    }
+    const tag = m[2].toLowerCase();
+    if (m[1]) {
+      for (let e = at; e; e = e.parentElement) {
+        if (e.tagName === tag.toUpperCase()) {
+          at = e.parentElement ?? root;
+          break;
+        }
+      }
+      continue;
+    }
+    const attributes = {};
+    for (const a of m[3].matchAll(/([^\s=>/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) attributes[a[1].toLowerCase()] = decode(a[2] ?? a[3] ?? a[4] ?? '');
+    const el = new FakeElement(tag, attributes, at);
+    at.childNodes.push(el);
+    if (!VOID.has(tag) && !m[4]) at = el;
+  }
+  return root;
+}
+
+/**
+ * A made-up page and the driver the window reset uses on it (as src/usagepage.mjs gives it in the browser). What a
+ * click does: "data-opens" shows the element with that id, "data-sets" ("id=text") puts a text in one, "data-closes"
+ * hides its dialog; Escape hides every dialog. "clicks" keeps each press (the element's id, else its text) and key.
+ */
+export function fakePage(html) {
+  const root = parseHtml(html);
+  const find = (el, test) => {
+    if (test(el)) return el;
+    for (const c of el.children) {
+      const found = find(c, test);
+      if (found) return found;
+    }
+    return null;
+  };
+  const body = find(root, e => e.tagName === 'BODY') ?? root;
+  const document = { body, documentElement: root };
+  const clicks = [];
+  const byId = id => find(root, e => e.getAttribute('id') === id);
+  const dialog = el => ['dialog', 'alertdialog'].includes(el.getAttribute('role'));
+  const driver = {
+    run: async (fn, arg, ...helpers) => fn(document, JSON.parse(JSON.stringify(arg)), ...helpers),
+    async press(mark) {
+      const el = find(root, e => e.getAttribute('data-chiefmate-mark') === mark);
+      if (!el) return false;
+      clicks.push(el.getAttribute('id') ?? el.innerText);
+      if (el.hasAttribute('data-opens')) byId(el.getAttribute('data-opens'))?.removeAttribute('hidden');
+      if (el.hasAttribute('data-sets')) {
+        const [id, text] = el.getAttribute('data-sets').split('=');
+        if (byId(id)) byId(id).childNodes = [text];
+      }
+      if (el.hasAttribute('data-closes')) {
+        for (let e = el; e; e = e.parentElement) {
+          if (dialog(e)) {
+            e.setAttribute('hidden', '');
+            break;
+          }
+        }
+      }
+      return true;
+    },
+    async key(key) {
+      clicks.push(`key:${key}`);
+      const walk = el => {
+        for (const c of el.children) {
+          if (dialog(c)) c.setAttribute('hidden', '');
+          walk(c);
+        }
+      };
+      if (key === 'Escape') walk(root);
+    },
+    wait: async () => {},
+    reload: async () => ({ url: 'https://claude.ai/settings/usage', text: body.innerText }),
+  };
+  return { document, driver, clicks };
+}
+
+/**
+ * Made-up usage pages, as claude.ai's shows the free resets (in Portuguese): the full one ("Redefinição completa") and a
+ * model's ("Redefinição do Fable", 3 left), each with its button and its confirmation. "row" and "dialog" change the
+ * window reset's row and its confirmation's text.
+ */
+export function sampleUsagePage({ row = '', dialog = 'Isso redefine o seu limite de 5 horas agora. O limite semanal só muda se você tiver usado o Fable nesta semana.', count = '3', button = '<button id="fable-reset" data-opens="window-dialog">Redefinir grátis</button>', windowRow = true } = {}) {
+  return `<html><body>
+  <main>
+    <h1>Configurações</h1>
+    <section>
+      <h2>Limites de uso do plano</h2>
+      <div><p>Sessão atual</p><p>Reinicia em 3 h 10 min</p><p>99% usado</p></div>
+      <div><p>Limites semanais</p><p>Todos os modelos</p><p>45% usado</p></div>
+    </section>
+    <section>
+      <h2>Redefinições</h2>
+      <div class="row"><div><p>Redefinição completa</p><p>Expira em 10 de dez.</p></div><button id="full-reset" data-opens="full-dialog">Redefinir grátis</button></div>
+      ${windowRow ? `<div class="row"><div><p>Redefinição do Fable</p><span id="fable-count">${count}</span></div>${button}${row}</div>` : ''}
+    </section>
+  </main>
+  <div role="dialog" id="window-dialog" hidden>
+    <h2>Redefinir o limite do Fable?</h2>
+    <p>${dialog}</p>
+    <button id="fable-cancel" data-closes>Cancelar</button>
+    <button id="fable-confirm" data-closes data-sets="fable-count=2">Redefinir</button>
+  </div>
+  <div role="dialog" id="full-dialog" hidden>
+    <p>Isso zera o limite semanal do seu plano.</p>
+    <button id="full-cancel" data-closes>Cancelar</button>
+    <button id="full-confirm" data-closes>Redefinir</button>
+  </div>
+</body></html>`;
+}

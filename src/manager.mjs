@@ -36,6 +36,7 @@ import { sessionLine } from './spending.mjs';
 import { projectCosts } from './costs.mjs';
 import { steerManagerLine } from './steer.mjs';
 import { DATA, ensureDir, languageName, now, ROOT, VERSION } from './util.mjs';
+import { windowResetLines } from './windowreset.mjs';
 import { noTrace } from './workspace.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
@@ -206,6 +207,13 @@ export function situation(libraries = []) {
   lines.push(sessionLine(config, { usage, runs }));
   lines.push(weekLine(config));
   lines.push(planLine(config, usage));
+  // each account's window resets of claude.ai and its automatic mode (src/windowreset.mjs); never a failed situation
+  try {
+    const resets = windowResetLines(config, { runs });
+    if (resets) lines.push(resets);
+  } catch (error) {
+    lines.push(`Window resets of claude.ai: not available (${error.message}).`);
+  }
   lines.push(computerLine(config));
   const login = loginLine(config.owner || 'the owner', undefined, undefined, { config });
   if (login) lines.push(login);

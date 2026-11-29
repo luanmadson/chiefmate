@@ -328,6 +328,17 @@ try {
     }
     expect((await post('/api/stop-project', { project: 'none' })).status === 400, 'stopping a project without a confirmed list was not refused');
     expect((await post('/api/reset-grants', { action: 'used', index: 9999 })).status === 400, 'marking a free reset that does not exist was not refused');
+    // A window reset of claude.ai (src/windowreset.mjs): what it would do goes without the key and clicks nothing; the
+    // owner's use and the automatic mode need the key; the manager's use reaches no browser here.
+    const resetPreview = await (await keyless('/api/window-reset', { preview: true })).json();
+    expect(resetPreview.worth === false && Array.isArray(resetPreview.why) && Array.isArray(resetPreview.work) && typeof resetPreview.settings?.atWindow === 'number',
+      `a window reset's preview did not say what it would find: ${JSON.stringify(resetPreview).slice(0, 300)}`);
+    for (const body of [{ use: true }, { auto: true }, { auto: true, by: 'manager' }, { min_minutes: 30, by: 'manager' }]) {
+      expect((await keyless('/api/window-reset', body)).status === 403, `a window reset went without the owner's key: ${JSON.stringify(body)}`);
+    }
+    const managerReset = await keyless('/api/window-reset', { use: true, by: 'manager' });
+    expect(managerReset.status === 400, `the manager's window reset was not refused in the smoke test (no browser, no claude.ai): ${managerReset.status}`);
+    expect(state.accounts?.[0]?.windowReset?.settings?.auto === false, "the app's state has no window resets for the account, or their automatic mode is on");
     // Updates are off in the smoke test: "update now" and "update check" answer so, and nothing is fetched or installed.
     expect(['pause', 'wait'].includes(state.update.mode) && state.update.installing === null, `/api/state has no update mode, or an update going on: ${JSON.stringify(state.update)}`);
     expect((await post('/api/update-now', {})).status === 400 && (await post('/api/update-check', {})).status === 400, 'an update was tried in the smoke test, where updates are off');

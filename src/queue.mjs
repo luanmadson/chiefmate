@@ -495,6 +495,25 @@ function tick() {
   }
 }
 
+/**
+ * After a window reset of an account (src/windowreset.mjs): its runs waiting for the 5-hour window (its pause, or the
+ * account running out in the middle of a step) go back to the queue at once; a wait for the plan's week stays. Returns
+ * the runs released. "save" stands in for the records in the tests.
+ */
+export function releaseWindowWaits(accountId, config = loadConfig(), runs = listRuns(), save = saveRun) {
+  const released = [];
+  for (const run of runs.filter(r => r.status === 'waiting')) {
+    const on = run.limitWait?.account ?? projectAccount(config, run.project).id;
+    if (on !== accountId || run.limitWait?.window === 'seven_day') continue;
+    Object.assign(run, { status: 'queued', notBefore: null, note: null });
+    delete run.limitWait;
+    save(run);
+    released.push(run.id);
+  }
+  if (released.length) setImmediate(nudgeQueue);
+  return released;
+}
+
 export const nudgeQueue = () => {
   try {
     tick();

@@ -336,7 +336,12 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs claude-login [--account <id>]
                                                 opens a browser window to sign in to claude.ai, for the optional usage
                                                 reading (of one Claude account: each has a browser profile of its own)
-  node src/cli.mjs accounts                     the Claude accounts: each one's configuration folder, usage, session
+  node src/cli.mjs reset-window --account <id> [--yes]
+                                                a window reset of claude.ai (a model's free reset gives the 5-hour
+                                                window back): what it would do (the window, the week, the resets left,
+                                                the work queued); --yes uses one. The owner's switch: --auto on|off
+                                                [--at-window 0.98] [--below-week 0.9] [--min-minutes 60]
+  node src/cli.mjs accounts                    the Claude accounts: each one's configuration folder, usage, session
                                                 and projects
   node src/cli.mjs account-login <id> [--dry-run]
                                                 signs in to a Claude account: Claude Code's own sign-in, in your
@@ -1310,6 +1315,7 @@ async function main() {
         const { startWatch } = await import('./plan.mjs');
         const { startAutopilot } = await import('./autopilot.mjs');
         const { startSpending } = await import('./spending.mjs');
+        const { startWindowResets } = await import('./windowreset.mjs');
         const { startMergeChecks } = await import('./merge.mjs');
         const { powerOffCommand, startPower } = await import('./power.mjs');
         const { updating } = await import('./update.mjs');
@@ -1364,6 +1370,7 @@ async function main() {
         startWatch();
         startAutopilot();
         startSpending();
+        startWindowResets();
         startMergeChecks();
         startSessions();
         startUpdates({
@@ -2098,6 +2105,47 @@ async function main() {
       console.log(`A browser window opened with Chiefmate's own profile for the account ${account.id} (${profileOf(account)}).
 Sign in to claude.ai there with that account, then close the window. With Chiefmate running, it closes by itself after ${LOGIN_MINUTES} minutes.
 The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
+      return;
+    }
+    case 'reset-window': {
+      // An account's window reset of claude.ai (src/windowreset.mjs), through the running Chiefmate: what it would do;
+      // --yes uses one (the manager's or the owner's); the automatic mode and its values are the owner's. Never a
+      // step's nor a live session's.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('reset-window', 'A step never uses a window reset: ask the owner with needs-you.');
+      if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never uses a window reset: ask the manager or the owner.');
+      const account = option('--account');
+      if (!account) throw new Error('Which account? node src/cli.mjs reset-window --account <id> [--yes] (the ids: node src/cli.mjs accounts)');
+      const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
+      const mode = s => `${s.auto ? 'on' : 'off'} (it uses one when the account's work waits for the 5-hour window or the window passes ${pct(s.atWindow)}, with the week below ${pct(s.belowWeek)} and more than ${s.minMinutes} min before the window renews)`;
+      const auto = option('--auto');
+      const values = Object.fromEntries([['at_window', '--at-window'], ['below_week', '--below-week'], ['min_minutes', '--min-minutes']].map(([k, o]) => [k, option(o)]).filter(([, v]) => v !== undefined));
+      if (auto !== undefined || Object.keys(values).length) {
+        if (process.env.CHIEFMATE_MANAGER) throw new Error("The automatic mode is the owner's switch, on the account's card in Usage.");
+        if (auto !== undefined && !['on', 'off'].includes(auto)) throw new Error('Use: --auto on|off');
+        const { settings } = await api('/api/window-reset', { account, ...values, ...(auto !== undefined ? { auto: auto === 'on' } : {}) });
+        console.log(`Automatic mode of the account ${account}: ${mode(settings)}.`);
+        return;
+      }
+      if (!has('--yes')) {
+        const f = await api('/api/window-reset', { account, preview: true });
+        const seen = f.resets.seen === null ? 'none seen on claude.ai yet'
+          : `${f.resets.count} left${f.resets.models.length ? ` (${f.resets.models.join(', ')})` : ''}${f.resets.expires ? `, valid until ${formatDateTime(f.resets.expires)}` : ''}, read ${formatDateTime(f.resets.read_at)}`;
+        console.log(`Account ${f.account.id} (${f.account.name}):`);
+        console.log(`  5-hour window ${pct(f.window.used)}${f.window.resets ? ` (renews ${formatDateTime(f.window.resets)}, in ${f.window.minutes} min)` : ''}; plan week ${pct(f.week.used)}${f.week.resets ? ` (renews ${formatDateTime(f.week.resets)})` : ''}`);
+        console.log(`  Window resets: ${seen}`);
+        console.log(`  The full reset (it zeroes the week): ${f.full ? `${f.full.count} on the page` : 'not read'}; never used here.`);
+        console.log(`  Work in the queue: ${f.work.length ? f.work.map(r => `[${r.id}] ${r.title} (${r.project}, ${r.status})`).join('; ') : 'none'}`);
+        console.log(`  Automatic mode: ${mode(f.settings)}`);
+        if (f.last) console.log(`  Last try: ${formatDateTime(f.last.at)} by ${f.last.by}: ${f.last.used ? `used, ${f.last.left ?? '?'} left` : `not used (${f.last.reason})`}`);
+        console.log(f.worth ? '  Now: worth it.' : `  Now: not worth it: ${f.whyText}.`);
+        console.log(!f.reader.enabled ? 'Nothing was clicked: the claude.ai reading is off (node src/cli.mjs usage-reader on).'
+          : !f.reader.signedIn ? `Nothing was clicked: the account's reading profile is not signed in (node src/cli.mjs claude-login --account ${f.account.id}).`
+          : 'Nothing was clicked. Add --yes to use one window reset now.');
+        return;
+      }
+      const { attempt: a } = await api('/api/window-reset', { account, use: true, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+      if (a.used) console.log(`Window reset used on claude.ai${a.model ? ` (${a.model})` : ''}: ${a.left ?? '?'} left. The 5-hour window shows ${pct(a.five_hour)} now.${a.released.length ? ` Back in the queue: ${a.released.join(', ')}.` : ''}`);
+      else console.log(`Not used: ${a.reasonText}${a.detail ? `\nWhat the page showed: ${a.detail}` : ''}${a.closed === false ? '\nThe confirmation could not be closed.' : ''}`);
       return;
     }
     case 'autopilot': {

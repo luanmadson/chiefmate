@@ -57,6 +57,7 @@ import { listRuns, readConversation, readNotifications, readPending, readRun, re
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
+import { changeWindowReset, resetFacts, resetNotices, resetView, useWindowReset, whyText } from './windowreset.mjs';
 import { projectDir } from './workspace.mjs';
 
 const UI = path.join(ROOT, 'ui');
@@ -423,8 +424,9 @@ function buildState() {
   const spending = spendingStatus(config, { usage, runs, items });
   // Each Claude account (src/accounts.mjs): its usage, session, estimate, offer, projects and sign-in, for the app's panel.
   const logins = loginStates(config);
-  const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null }));
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer });
+  // with each one's window resets of claude.ai (src/windowreset.mjs): what was read, its automatic mode, the last try
+  const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }) });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   return {
     now: now(),
@@ -721,6 +723,9 @@ const KEYLESS = {
   '/api/update-check': true,
   '/api/update-now': b => !b.interruptManager,
   '/api/usage-reader': b => b.read === true && b.enabled === undefined && !b.login,
+  // An account's window reset of claude.ai (src/windowreset.mjs): what it would do, and the manager's use of one; the
+  // automatic mode and its values are the owner's.
+  '/api/window-reset': b => !!b.preview || (b.use === true && b.by === 'manager' && ['auto', 'at_window', 'below_week', 'min_minutes'].every(k => b[k] === undefined)),
   // Reading an account's sign-in again (after "cli.mjs account-login" in a window); only reads.
   '/api/accounts': b => !!b.check && !b.login,
   '/api/watchdog': true,
@@ -1308,6 +1313,21 @@ export function startServer() {
             readUsagePage(undefined, { account }).catch(() => {});
           }
           return reply(res, 200, { ...readerSettings(), reading: isReading() });
+        }
+        case '/api/window-reset': {
+          // An account's window reset of claude.ai (src/windowreset.mjs): what it would find ("preview"), one used now
+          // ("use": the owner's button, the manager's "reset-window --yes"; it waits for the page), or the owner's
+          // automatic mode and its values.
+          const config = loadConfig();
+          const account = readerAccount(config, body.account ?? null);
+          if (account.missing) return reply(res, 400, { error: t('Unknown Claude account: {id}', { id: account.id }) });
+          if (body.preview) {
+            const f = resetFacts(config, account, { runs: listRuns() });
+            return reply(res, 200, { ...f, whyText: f.worth ? null : whyText(f, 'en'), reader: { enabled: readerSettings(config).enabled, signedIn: signedIn(account) } });
+          }
+          if (body.use === true) return reply(res, 200, { attempt: await useWindowReset(account.id, { config, by: body.by === 'manager' ? 'manager' : 'owner' }) });
+          const by = remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'owner';
+          return reply(res, 200, { settings: changeWindowReset({ ...body, account: account.id }, { config, by }) });
         }
         default:
           return reply(res, 404, { error: 'not found' });
