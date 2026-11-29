@@ -1497,7 +1497,9 @@ try {
 // report (the shortcut's window, the manager, the record) with what its actions did, in plain words.
 try {
   const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
-  const watchFile = path.join(process.env.CHIEFMATE_DATA, 'watch', 'state.json');
+  // The watchdog's state where the modules keep it (their data folder, fixed at their first import).
+  const { DATA } = await import(pathToFileURL(path.join(root, 'src', 'util.mjs')).href);
+  const watchFile = path.join(DATA, 'watch', 'state.json');
   const kept = existsSync(watchFile) ? readFileSync(watchFile, 'utf8') : null;
   try {
     rmSync(watchFile, { force: true });
