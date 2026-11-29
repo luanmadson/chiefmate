@@ -42,7 +42,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
@@ -429,6 +429,8 @@ function buildState() {
   const running = going.map(({ l, run }) => ({
     ...summary(run), step: l.step, agent: l.agent, stepStarted: l.started, context: l.context, actions: l.actions.slice(-80), talking: !!l.talking,
     doing: doingNow(l),
+    // its pass past the limits while it lasts: who gave it, when, and the step it lets run (src/queue.mjs)
+    pastLimits: passMark(run),
     // The agent's speech bubble and the run's latest lines (src/speech.mjs).
     speech: speechView(run, liveSpeech(l)),
   }));
@@ -1135,8 +1137,12 @@ export function startServer() {
           const run = setRunLevel(body.run, body.level);
           return reply(res, 200, { run: run.id, title: run.title, level: run.level });
         }
-        case '/api/resume':
-          return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits) });
+        case '/api/resume': {
+          // Who gives a pass past the limits (src/queue.mjs): the owner (the app, the owner's terminal, the remote
+          // access), the manager (cli.mjs resume --ignore-limits) or another agent's command line.
+          const by = remote || isOwner(req.headers) ? 'owner' : body.by === 'manager' ? 'manager' : 'agent';
+          return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits, by) });
+        }
         case '/api/merge': {
           // Merges a finished run's work with the owner's authorization (src/merge.mjs): "preview" only shows it.
           if (body.preview) return reply(res, 200, await previewMerge(body.run));

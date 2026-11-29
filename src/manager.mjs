@@ -23,7 +23,7 @@ import { requestsLine } from './charge.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
-import { focus, maxParallel, queued, queueManagerLines } from './queue.mjs';
+import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
@@ -183,9 +183,11 @@ export function situation(libraries = []) {
   lines.push(focusLine(config));
   lines.push(steerManagerLine(config));
   const going = liveRuns();
+  // a run going past the limits says so, with who allowed it (src/queue.mjs)
+  const pass = l => (passMark(activeRun(l.run)) ? `, ${passText(passMark(activeRun(l.run)), config.owner || 'the owner')}` : '');
   lines.push(
     going.length
-      ? `Running (${going.length} of at most ${maxParallel(config)} at once, one per project): ${going.map(l => `${l.title} (project ${l.project}, step ${l.step ?? '-'}: ${l.agent ?? 'preparing'}${doingNow(l) ? `, ${doingNow(l)}` : ''}), run ${l.run}`).join('; ')}.`
+      ? `Running (${going.length} of at most ${maxParallel(config)} at once, one per project): ${going.map(l => `${l.title} (project ${l.project}, step ${l.step ?? '-'}: ${l.agent ?? 'preparing'}${doingNow(l) ? `, ${doingNow(l)}` : ''}${pass(l)}), run ${l.run}`).join('; ')}.`
       : `Running: nothing (up to ${maxParallel(config)} runs of different projects go on at once).`,
   );
   const runs = listRuns();

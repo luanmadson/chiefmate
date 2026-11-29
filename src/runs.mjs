@@ -575,12 +575,42 @@ function limitNote(window, percent, lang) {
 }
 
 /**
+ * The pass past the limits a run was resumed with ("Resume past the limit" in the app, the manager's "resume
+ * --ignore-limits"): { by: "owner" | "manager" | null (a run saved with the old flag, "ignoreLimits"), at, step (the
+ * step it let run, from that step's start) }, else null. It lets the run start and the step it resumes run over the
+ * limits, once: the next step and any later start check them again. A pass not used yet stays on the record, so a
+ * restart keeps it; one used before a restart is over.
+ */
+export function limitPass(run) {
+  if (run?.limitPass) return run.limitPass;
+  return run?.ignoreLimits ? { by: null, at: null, step: null } : null;
+}
+
+/** The step a pass lets run begins: from now on the pass is in use, and it ends with the step (endPass). */
+function usePass(run, index) {
+  const pass = limitPass(run);
+  if (!pass || pass.step) return;
+  run.limitPass = { ...pass, step: index + 1 };
+  delete run.ignoreLimits;
+}
+
+/** After the step a pass let run: the pass is over. One not used yet (the step never began) stays. */
+function endPass(run) {
+  if (!limitPass(run)?.step) return;
+  delete run.limitPass;
+  delete run.ignoreLimits;
+  saveRun(run);
+}
+
+/**
  * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
  * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
- * If the settings can't be read now (a file being edited), the limits the run started with.
+ * If the settings can't be read now (a file being edited), the limits the run started with. A pass not used yet
+ * (limitPass) lets the run through.
  */
 function checkLimits(run, config) {
-  if (run.ignoreLimits) return null;
+  const pass = limitPass(run);
+  if (pass && !pass.step) return null;
   let limits;
   let latest = config;
   try {
@@ -1052,6 +1082,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   delete step.gitRecovery;
   delete step.freshBase;
   Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id } : {}) });
+  // a pass past the limits lets this step run, and only this one
+  usePass(run, index);
   Object.assign(l, {
     step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
@@ -1529,6 +1561,8 @@ export async function execute(run) {
   delete run.limitWait;
   // Parked until the owner answered (src/needs.mjs): its step knows the request (step.paused.request).
   delete run.parked;
+  // A pass past the limits used before a restart is over: this start checks the limits (limitPass).
+  if (limitPass(run)?.step) delete run.limitPass;
   saveRun(run);
 
   // Paused for an update of Chiefmate: back to the front of the queue, to resume as soon as the update is over. Always
@@ -1719,6 +1753,8 @@ export async function execute(run) {
       // What the final review commits tells whether it had to correct the crew's work (the tools' quality, src/tools.mjs).
       const reviewFrom = finalReview ? await headCommit(dir).catch(() => null) : null;
       const { waitUntil, paused } = await runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview });
+      // the step a pass past the limits let run is over, whatever its end: the next one checks the limits
+      endPass(run);
       if (reviewFrom && step.status === 'done') step.commits = await commitSubjects(dir, reviewFrom).catch(() => []);
       if (paused && !l.cancelRequest) return await pauseForUpdate();
       // the account it ran out on (src/accounts.mjs): only that account's reset, or the project moved to another account, ends the wait
@@ -1835,6 +1871,13 @@ export async function execute(run) {
     closeAfterRun();
     // A step cut off by an error leaves its browser's files: they go when the run is over.
     if (['done', 'failed', 'canceled'].includes(run.status)) dropBrowserOutput(run.id);
+    // A pass past the limits lasts that resumption only: a run that ended with one (no step left to run, or a step
+    // that failed) leaves it behind, and a resume gives its own.
+    if (['done', 'failed', 'canceled'].includes(run.status) && limitPass(run)) {
+      delete run.limitPass;
+      delete run.ignoreLimits;
+      saveRun(run);
+    }
     // Each crew step due (stepDue: in a failed run only the one that failed), once (a step redone by retry again, as a
     // new attempt): how it did, for its agent's record (src/agents.mjs) and the manager's choice of tools (cli.mjs tools).
     if (['done', 'failed'].includes(run.status)) {

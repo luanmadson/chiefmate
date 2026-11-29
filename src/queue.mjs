@@ -8,7 +8,7 @@
 // placed.
 import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitWaitCleared, live, liveRuns } from './runs.mjs';
+import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
@@ -135,12 +135,37 @@ export function holdOf(run, d) {
 }
 
 /**
+ * A run's pass past the limits while it lasts (limitPass in src/runs.mjs), for the app and the manager: { by ("owner",
+ * "manager", "agent", or null: given before who gave it was kept), at, step (the step it lets run, once that began) },
+ * else null.
+ */
+export function passMark(run) {
+  const pass = limitPass(run);
+  return pass ? { by: pass.by ?? null, at: pass.at ?? null, step: pass.step ?? null } : null;
+}
+
+/**
  * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
- * and whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy).
+ * whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy) and
+ * its pass past the limits (pastLimits: passMark).
  */
 export const queueMarks = (run, d) => ({
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
+  pastLimits: passMark(run),
 });
+
+/**
+ * A pass past the limits for the manager, in a few words (pass: passMark): who gave it and when, and how far it goes.
+ * owner: the owner's name.
+ */
+export function passText(pass, owner = t('the owner')) {
+  if (!pass) return '';
+  const who = { owner, manager: 'you', agent: 'an agent' }[pass.by] ?? 'someone (given before Chiefmate kept who)';
+  const when = pass.at ? ` (${formatDateTime(pass.at)})` : '';
+  return pass.step
+    ? `step ${pass.step} runs past the limits, as ${who} allowed${when}; the next step checks them again`
+    : `resumed past the limits by ${who}${when}: it starts even over its account's pause, and only the step it resumes runs past them`;
+}
 
 /** The queue's controls for the app: the "Do now" in force and the latest changes, newest first. */
 export function queueControl(runs = listRuns()) {
@@ -312,7 +337,8 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
     const h = holdOf(r, d);
     const hold = !h ? '' : h.doNow ? `, waits for ${owner}'s "Do now"` : `, ON HOLD by ${h.by === 'owner' ? owner : 'you'}${h.reason ? ` (why: ${h.reason})` : ''} until released`;
     const placed = r.movedBy === 'owner' ? `, placed here by ${owner}` : '';
-    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${placed}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
+    const pass = passMark(r) ? `, ${passText(passMark(r), owner)}` : '';
+    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
   };
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
@@ -539,8 +565,10 @@ export function cancel(id) {
   if (!run) throw new Error(t('Run not found.'));
   if (cancelLive(id, t('canceled by you'))) return 'canceling';
   if (['queued', 'waiting', 'paused'].includes(run.status)) {
-    // a hold ends with the run: resumed later, it waits for its turn again
+    // a hold ends with the run: resumed later, it waits for its turn again; so does a pass past the limits
     delete run.onHold;
+    delete run.limitPass;
+    delete run.ignoreLimits;
     Object.assign(run, { status: 'canceled', ended: now(), note: t('canceled before it finished') });
     saveRun(run);
     return 'canceled';
@@ -548,14 +576,22 @@ export function cancel(id) {
   return run.status;
 }
 
-/** Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time. */
-export function resume(id, ignoreLimits = false) {
+/**
+ * Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time: it starts over
+ * them and the step it resumes runs, then the next step checks them again (limitPass in src/runs.mjs). by: who gave
+ * that pass, "owner", "manager" or "agent" (another agent's command line), kept with when. A pass not used yet stays.
+ */
+export function resume(id, ignoreLimits = false, by = 'owner') {
   const run = readRun(id);
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(id) || !['paused', 'waiting', 'failed', 'canceled'].includes(run.status)) return run.status;
   // Steps skipped after a team lead's failed planning come back too: the plan is made again.
   for (const step of stepsOf(run)) if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
-  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null, ignoreLimits: ignoreLimits || run.ignoreLimits || false });
+  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null });
+  if (ignoreLimits) {
+    run.limitPass = { by: ['owner', 'manager'].includes(by) ? by : 'agent', at: now(), step: null };
+    delete run.ignoreLimits;
+  }
   saveRun(run);
   nudgeQueue();
   return 'queued';

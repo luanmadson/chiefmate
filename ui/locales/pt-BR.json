@@ -2956,5 +2956,12 @@
   "The crew's task is paused and resumes when you close the window.": "A tarefa da equipe está pausada e volta quando você fechar a janela.",
   "The first time in a folder, it asks whether you trust it: choose \"Yes, I trust this folder\".": "Na primeira vez numa pasta, ele pergunta se você confia nela: escolha \"Yes, I trust this folder\".",
   "See more": "Ver mais",
-  "See less": "Ver menos"
+  "See less": "Ver menos",
+  "Past the limits": "Acima do limite",
+  "Allowed by you": "Liberado por você",
+  "Allowed by the manager": "Liberado pelo gerente",
+  "Allowed by an agent": "Liberado por um agente",
+  "Allowed before Chiefmate kept who": "Liberado antes de o Chiefmate registrar quem",
+  "only step {n} runs past the limits": "só a etapa {n} passa do limite",
+  "only the step it resumes runs past the limits": "só a etapa que ela retoma passa do limite"
 }

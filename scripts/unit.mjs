@@ -45,13 +45,13 @@ import { sendMail } from '../src/smtp.mjs';
 import { analystPrompt, commandsInLog, decide, githubRead, parseVerdict, protectedChanges, reviewIncident, sendsOut } from '../src/sentinel.mjs';
 import { startedAt } from '../src/machine.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
-import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
+import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
   changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
@@ -975,6 +975,22 @@ test('a run waiting for a usage limit goes back to the queue once the limit is r
   assert.equal(cleared(0.7), true);
   assert.equal(cleared(undefined), true);
   assert.equal(limitWaitCleared({ status: 'waiting', note: 'Your account reached its limit in the middle of a step' }, {}, usage), false);
+});
+
+test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {
+  const at = '2026-11-29T11:26:00.000Z';
+  assert.equal(limitPass({}), null);
+  assert.equal(passMark({ status: 'queued' }), null);
+  assert.deepEqual(limitPass({ ignoreLimits: true }), { by: null, at: null, step: null });
+  assert.deepEqual(passMark({ limitPass: { by: 'owner', at, step: null } }), { by: 'owner', at, step: null });
+  // the record wins over the old flag
+  assert.deepEqual(passMark({ ignoreLimits: true, limitPass: { by: 'manager', at, step: 2 } }), { by: 'manager', at, step: 2 });
+  const waiting = passText({ by: 'owner', at, step: null }, 'Ana');
+  assert.match(waiting, /resumed past the limits by Ana/);
+  assert.ok(waiting.includes(formatDateTime(at)) && /only the step it resumes/.test(waiting));
+  assert.match(passText({ by: 'manager', at, step: 3 }), /^step 3 runs past the limits, as you allowed .*the next step checks them again$/);
+  assert.match(passText({ by: null, at: null, step: null }), /before Chiefmate kept who/);
+  assert.equal(passText(null), '');
 });
 
 // ---------- A paused run's working copy: its work put aside, the copy kept, the branch up to date ----------

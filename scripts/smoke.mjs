@@ -1023,10 +1023,10 @@ try {
     const fake = path.join(fixture, 'fake-claude.mjs');
     Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
     const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
-    const { CONFIG_FILE, saveConfig } = await load('config');
+    const { CONFIG_FILE, loadConfig, saveConfig } = await load('config');
     const { execute, live } = await load('runs');
     const { recordUsage, readRun, saveRun } = await load('store');
-    const { doNow, nudgeQueue, startQueue } = await load('queue');
+    const { doNow, nudgeQueue, passMark, queueManagerLines, resume, startQueue } = await load('queue');
     // This process runs the copy's queue when nudged (only the process that starts the queue runs it), with no timer.
     startQueue({ timer: false });
     const resetsAt = Math.floor(Date.now() / 1000) + 3600;
@@ -1090,6 +1090,38 @@ try {
     live.delete('busy');
     await execute(requeued);
     expect(requeued.status === 'done' && requeued.steps.every(step => step.status === 'done'), 'the requeued run did not finish its remaining step');
+
+    // A pass past the limits (resume --ignore-limits) is good for that resumption only: the run starts over the limits
+    // and the step it resumes runs, then the next step checks them again. A pass not used yet stays on the record (a
+    // restart keeps it), one used before a restart is over, and a run saved with the old flag gets one pass at most.
+    settings(0.05, 0.05);
+    recordUsage(usage(0.11));
+    live.set('busy', { project: 'other' });
+    saveRun({ ...makeRun('passed'), status: 'paused', note: 'paused' });
+    resume('passed', true, 'manager');
+    const kept = readRun('passed');
+    expect(kept.status === 'queued' && passMark(kept)?.by === 'manager' && passMark(kept).step === null && !!passMark(kept).at, 'a pass past the limits was not kept, with who gave it and when');
+    expect(queueManagerLines(loadConfig(), [kept]).join(' ').includes('resumed past the limits by you'), "the manager's queue lines don't show the pass past the limits");
+    live.delete('busy');
+    await execute(kept);
+    expect(kept.status === 'waiting' && kept.steps.map(step => step.status).join() === 'done,pending' && !passMark(kept) && !passMark(readRun('passed')),
+      `a pass past the limits went on past the step it resumed: ${kept.status}, ${kept.steps.map(step => step.status)}`);
+    saveRun({ ...makeRun('used-pass'), limitPass: { by: 'owner', at: new Date().toISOString(), step: 1 } });
+    const used = readRun('used-pass');
+    await execute(used);
+    expect(used.status === 'waiting' && used.steps.every(step => step.status === 'pending') && !used.limitPass, 'a pass used before a restart let the run start over the limits');
+    saveRun({ ...makeRun('old-flag'), ignoreLimits: true });
+    const old = readRun('old-flag');
+    await execute(old);
+    expect(old.status === 'waiting' && old.steps.map(step => step.status).join() === 'done,pending' && !old.ignoreLimits && !old.limitPass, 'a run saved with the old flag went past more than one step');
+    live.set('busy', { project: 'other' });
+    resume('old-flag');
+    live.delete('busy');
+    const again = readRun('old-flag');
+    await execute(again);
+    expect(again.status === 'waiting' && again.steps.map(step => step.status).join() === 'done,pending', 'a run saved with the old flag got a second pass');
+    settings(0.70, 0.70);
+    recordUsage(usage(0.03));
 
     // With a free worker, "Do now" must register its hold before the queue can take another run.
     // The other run's project is unconfigured, so a regression cannot start an agent.

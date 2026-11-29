@@ -1260,10 +1260,17 @@ function notInStep(name) {
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error(`A step of a run cannot use "${name}": only the manager steers the queue and the crew.`);
 }
 
+/** A pass past the limits (src/queue.mjs, passMark) in a few words: who allowed it and when. */
+function passLine(pass) {
+  if (!pass) return '';
+  const who = { owner: 'the owner', manager: 'the manager', agent: 'an agent' }[pass.by] ?? 'someone, before Chiefmate kept who';
+  return `PAST THE LIMITS, allowed by ${who}${pass.at ? ` at ${formatDateTime(pass.at)}` : ''}, for ${pass.step ? `step ${pass.step}` : 'the step it resumes'} only`;
+}
+
 /** A run of the queue in one line, with its position. */
 function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
-  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
+  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
 
@@ -1644,7 +1651,7 @@ async function main() {
       await gapCommand();
       return;
     case 'resume':
-      console.log((await api('/api/resume', { id: rest[0], ignoreLimits: has('--ignore-limits') })).status);
+      console.log((await api('/api/resume', { id: rest[0], ignoreLimits: has('--ignore-limits'), ...(process.env.CHIEFMATE_MANAGER ? { by: 'manager' } : {}) })).status);
       return;
     case 'costs': {
       const manager = !!process.env.CHIEFMATE_MANAGER;
