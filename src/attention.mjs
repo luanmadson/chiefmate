@@ -62,15 +62,20 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   if (managerFailing) {
     add({ id: `manager-failing:${managerFailing.since}`, level: 'urgent', kind: 'manager-failing', title: t('The manager is failing'), text: managerFailing.text, view: 'manager', project: managerFailing.project ?? null, at: managerFailing.at, seenable: false });
   }
-  // Important, for a day: a false alarm the emergency watch (src/sentinel.mjs) released by itself.
+  // For a day: an alarm the emergency watch (src/sentinel.mjs) released by itself. Harmless by its checks in code, only
+  // for information; a false alarm by its analysts, important; with the task that caused it kept stopped for the owner,
+  // important (urgent after a "real" verdict).
   const last = lockdown?.last;
   if (!lockdown?.active && last?.releasedBy === 'sentinel' && Date.now() - Date.parse(last.until) < 24 * 3600_000) {
     const kept = last.sentinel?.actions?.kept ?? [];
-    add({
-      id: `sentinel:${last.since}`, level: 'important', kind: 'sentinel', title: t('False alarm released by the emergency watch'),
-      text: t('{reason}. Both analysts said false alarm and every check passed. The other work went on; the task that caused it stays canceled ({runs}).', { reason: last.reason ?? '', runs: kept.join(', ') || '—' }),
-      view: 'operations', at: last.until, run: kept[0] ?? null,
-    });
+    const decision = last.sentinel?.decision ?? {};
+    const facts = { reason: last.reason ?? '', runs: kept.join(', ') || '—' };
+    const shown = decision.outcome === 'harmless'
+      ? { level: 'info', title: t('Harmless alarm released by the emergency watch'), text: t('{reason}. Its checks in code showed it harmless: the command was refused and nothing changed. The other work went on; the task that caused it stays canceled ({runs}).', facts) }
+      : decision.outcome === 'parked'
+        ? { level: decision.verdict === 'real' ? 'urgent' : 'important', title: t('Alarm released: a task waits for you'), text: t('{reason}. The emergency watch found no sign of harm and released the lockdown; the task that caused it stays stopped until you decide ({runs}).', facts) }
+        : { level: 'important', title: t('False alarm released by the emergency watch'), text: t('{reason}. The analysts said false alarm and no check showed harm. The other work went on; the task that caused it stays canceled ({runs}).', facts) };
+    add({ id: `sentinel:${last.since}`, kind: 'sentinel', ...shown, view: 'operations', at: last.until, run: kept[0] ?? null });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;

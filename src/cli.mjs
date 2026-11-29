@@ -1494,9 +1494,11 @@ async function main() {
         });
         sentinel.setSentinelHooks({
           resumeRun: id => resume(id),
-          tell: ({ kind, title, text, news, release }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: !release });
-            reportEvent(kind, news ?? text, { urgent: true });
+          // urgent: the owner's notice (an alarm kept locked, or a task kept stopped after a "real" verdict); quiet: a
+          // harmless alarm released at once, a short line for the manager.
+          tell: ({ kind, title, text, news, release, urgent, quiet }) => {
+            notify(title, text, 'chiefmate:operations', { urgent: urgent ?? !release });
+            reportEvent(kind, news ?? text, { urgent: !quiet });
           },
         });
         sentinel.startSentinel();

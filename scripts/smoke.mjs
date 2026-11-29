@@ -702,7 +702,8 @@ try {
     expect(phoneView.status === 200 && JSON.parse(phoneView.text).lockdown?.active === true, `the phone could not read the lockdown: ${phoneView.status}`);
     const phoneNote = await ask(remote.port, '/api/lockdown', command, { action: 'note', note: 'Seen from the phone' });
     expect(phoneNote.status === 200 && JSON.parse(phoneNote.text).lockdown?.notes?.at(-1)?.from === 'remote', `the phone's note was not kept: ${phoneNote.status} ${phoneNote.text}`);
-    expect(lockState.watch?.members?.length === 3, `the emergency watch is not in the org chart: ${JSON.stringify(lockState.watch)}`);
+    // The Sentinel and its analysts A, B and C (the tie-breaker), all on Claude Code.
+    expect(lockState.watch?.members?.length === 4 && lockState.watch.members.slice(1).every(m => m.title === 'Claude Code'), `the emergency watch is not in the org chart: ${JSON.stringify(lockState.watch)}`);
     expect((await post('/api/lockdown', { action: 'release' })).status === 400, "the lockdown was released without the owner's confirmation");
     const released = await post('/api/lockdown', { action: 'release', confirm: true, note: 'Released in the smoke test' });
     const afterRelease = await (await fetch(`${base}/api/state`)).json();

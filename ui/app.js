@@ -1096,17 +1096,18 @@ function watchReportHtml(s) {
   const c = s.checks ?? {};
   const changes = c.protected === null || c.protected === undefined ? t("couldn't check") : c.protected.length ? c.protected.map(x => `${x.path} (${x.what})`).join('; ') : t('none');
   const out = c.outbound === null || c.outbound === undefined ? t("couldn't check") : c.outbound.length ? c.outbound.map(x => x.command).join('; ') : t('none');
-  const types = { own_folder_delete: t('deleting a folder the same step created'), github_read: t('reading GitHub with a command taken for a publication') };
+  // A deletion's target: as the command wrote it, as the watch resolved it, and where it is.
+  const where = x => (x.place === 'tmp' ? t("inside the working copy's .tmp/") : x.place === 'copy' ? t('inside the working copy') : t('outside the working copy'));
   const checks = [
     [t('Refused or harmless'), yesNo(c.refused || c.harmless)],
     [t('Changes in protected places'), changes],
     [t('Sent out'), out],
-    [t('Kind of alarm'), types[c.type] ?? t('not on the list the watch may release')],
+    ...(c.targets ?? []).map(x => [t('Target'), `${x.written ? `${x.written} → ` : ''}${x.path} (${[where(x), `${t('created by the same step')}: ${yesNo(x.own)}`, `${t('exists now')}: ${yesNo(x.existsNow)}`].join('; ')})`]),
     [t('Second alarm in 24 h'), yesNo(c.repeat)],
     [t('Involves the manager'), yesNo(c.manager)],
   ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
   const tools = { claude: 'Claude Code', codex: 'Codex' };
-  const verdicts = (s.verdicts ?? []).map((v, i) => `<li><strong>${esc(t('Analyst {letter}', { letter: 'AB'[i] }))}</strong> (${esc(tools[v.tool] ?? v.tool)}): ${esc(VERDICT_NAMES()[v.verdict] ?? v.verdict)}, ${esc(t('confidence {n}%', { n: Math.round((v.confidence ?? 0) * 100) }))}${v.reason ? ` · ${esc(v.reason)}` : ''}${v.error ? ` <span class="muted">(${esc(v.error)})</span>` : ''}</li>`).join('');
+  const verdicts = (s.verdicts ?? []).map((v, i) => `<li><strong>${esc(t('Analyst {letter}', { letter: 'ABC'[i] }))}</strong> (${esc([tools[v.tool] ?? v.tool, i === 2 && t('tie-breaker')].filter(Boolean).join(', '))}): ${esc(VERDICT_NAMES()[v.verdict] ?? v.verdict)}, ${esc(t('confidence {n}%', { n: Math.round((v.confidence ?? 0) * 100) }))}${v.reason ? ` · ${esc(v.reason)}` : ''}${v.error ? ` <span class="muted">(${esc(v.error)})</span>` : ''}</li>`).join('');
   const why = (s.decision?.reasons ?? []).map(r => reasonName(r)).join('; ');
   return `<div class="lockdown-watch">
       <div class="label">${esc(t('Sentinel (Emergency watch)'))}</div>
@@ -1119,20 +1120,23 @@ function watchReportHtml(s) {
 
 /** Why the watch kept the lockdown, in words (src/sentinel.mjs, REASONS). */
 const reasonName = key => ({
-  ran: t('the command ran and is not known to be harmless'),
-  protected_unknown: t("the protected places couldn't be compared with their state before"),
-  protected_changed: t('something changed in a protected place'),
-  outbound_unknown: t("it couldn't check whether anything was sent out"),
+  protected_changed: t('something outside the working copy is gone or changed'),
+  protected_read: t('a protected folder was really read: the command ran'),
   outbound: t('something may have been sent out'),
-  type: t('this kind of alarm is not on the list the watch may release'),
-  analysts: t('the analysts did not both say false alarm'),
+  repeat: t('it is the second alarm within {hours} hours, and something ran', { hours: 24 }),
+  manager: t('it involves the manager, and something ran'),
+  no_culprit: t('it came from no run or session (the app or the remote access), so there is nothing to stop alone'),
+  analysts: t('the analysts did not say false alarm'),
   analysts_disagree: t('the analysts disagree'),
   unsure: t('an analyst said false alarm without enough confidence'),
-  repeat: t('it is the second alarm within {hours} hours', { hours: 24 }),
-  manager: t('it involves the manager'),
+  real: t('the analysts judged it real'),
+  protected_unknown: t("the protected places couldn't be compared with their state before"),
+  outbound_unknown: t("it couldn't check whether anything was sent out"),
   new_evidence: t('more evidence came while it reviewed'),
   engaged_again: t('someone engaged the lockdown again while it reviewed'),
   error: t('its review failed'),
+  ran: t('the command ran and is not known to be harmless'),
+  type: t('this kind of alarm is not on the list the watch may release'),
 }[key] ?? key);
 
 /** What triggered the lockdown and what it stopped, for the owner to read before releasing it. */
@@ -3758,10 +3762,10 @@ function drawTeams() {
   if (!pickingEffort('#teams')) draw('#teams', html, html);
 }
 
-/** The emergency watch (src/sentinel.mjs), its own team: the Sentinel and its two analysts, each with name and role. */
+/** The emergency watch (src/sentinel.mjs), its own team: the Sentinel and its analysts (A, B and C, the tie-breaker), each with name and role. */
 function watchTeamHtml(w) {
   if (!w) return '';
-  const look = { sentinel: { color: '#c96a5d', face: 'cap' }, 'analyst-a': { color: '#8a93a0' }, 'analyst-b': { color: '#8a93a0' } };
+  const look = { sentinel: { color: '#c96a5d', face: 'cap' }, 'analyst-a': { color: '#8a93a0' }, 'analyst-b': { color: '#8a93a0' }, 'analyst-c': { color: '#8a93a0' } };
   const members = w.members.map(m => `<div class="team-member">${face({ ...m, ...look[m.id] }, online ? (m.status === 'working' ? 'working' : 'idle') : 'offline', 30)}<div><div class="name">${esc(`${m.name} (${m.title})`)}</div><div class="hint">${esc(m.role)}</div></div><div class="team-side">${stateHtml(m.status === 'working' ? [t('Reviewing an alarm'), 'warn'] : [t('On watch'), 'ok'])}</div></div>`).join('');
   return `<div class="team">
       <div class="team-top"><h3>${esc(t('Emergency watch'))}</h3><span class="hint">${esc(w.on ? t('Reviews every automatic alarm') : t('Off: every alarm waits for you'))}</span></div>

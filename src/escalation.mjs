@@ -134,7 +134,7 @@ function involvedOf(lock) {
 function analystsLine(lock) {
   const verdicts = lock.sentinel?.verdicts ?? [];
   if (!verdicts.length) return t('Analysts: not consulted.');
-  return t('Analysts: {list}', { list: verdicts.map((v, i) => `${'AB'[i]} ${VERDICTS()[v.verdict] ?? v.verdict} ${Math.round((v.confidence ?? 0) * 100)}%`).join(' · ') });
+  return t('Analysts: {list}', { list: verdicts.map((v, i) => `${'ABC'[i]} ${VERDICTS()[v.verdict] ?? v.verdict} ${Math.round((v.confidence ?? 0) * 100)}%`).join(' · ') });
 }
 
 function whyLine(lock) {
@@ -166,6 +166,12 @@ export function alarmText(lock, { expires = null, email = false, pin = true } = 
 
 const yesNo = v => (v === null || v === undefined ? t("couldn't check") : v ? t('yes') : t('no'));
 
+/** A deletion's target in the watch's checks: as written, as resolved, and where it is. */
+const targetLine = x => `${x.written ? `${clip(x.written, 120)} → ` : ''}${x.path} (${[
+  x.place === 'tmp' ? t("inside the working copy's .tmp/") : x.place === 'copy' ? t('inside the working copy') : t('outside the working copy'),
+  `${t('created by the same step')}: ${yesNo(x.own)}`, `${t('exists now')}: ${yesNo(x.existsNow)}`,
+].join('; ')})`;
+
 /** The whole report, for Details: every agent and command, the checks, each analyst and why. */
 export function detailsText(lock) {
   const lines = [t('Since {time}: {reason}', { time: formatDateTime(lock.since), reason: lock.reason ?? '' })];
@@ -179,11 +185,12 @@ export function detailsText(lock) {
     const changes = c.protected === null || c.protected === undefined ? t("couldn't check") : c.protected.length ? c.protected.map(p => `${p.path} (${p.what})`).join('; ') : t('none');
     const out = c.outbound === null || c.outbound === undefined ? t("couldn't check") : c.outbound.length ? c.outbound.map(p => p.command).join('; ') : t('none');
     lines.push('', `${t('Refused or harmless')}: ${yesNo(c.refused || c.harmless)}`, `${t('Changes in protected places')}: ${clip(changes, 400)}`, `${t('Sent out')}: ${clip(out, 400)}`, `${t('Second alarm in 24 h')}: ${yesNo(c.repeat)}`, `${t('Involves the manager')}: ${yesNo(c.manager)}`);
+    for (const x of c.targets ?? []) lines.push(`${t('Target')}: ${targetLine(x)}`);
   }
   const verdicts = lock.sentinel?.verdicts ?? [];
   if (verdicts.length) {
     lines.push('');
-    verdicts.forEach((v, i) => lines.push(`${t('Analyst {letter}', { letter: 'AB'[i] })}: ${VERDICTS()[v.verdict] ?? v.verdict}, ${t('confidence {n}%', { n: Math.round((v.confidence ?? 0) * 100) })}${v.reason ? `. ${v.reason}` : ''}`));
+    verdicts.forEach((v, i) => lines.push(`${t('Analyst {letter}', { letter: 'ABC'[i] })}: ${VERDICTS()[v.verdict] ?? v.verdict}, ${t('confidence {n}%', { n: Math.round((v.confidence ?? 0) * 100) })}${v.reason ? `. ${v.reason}` : ''}`));
   }
   lines.push('', whyLine(lock));
   const stopped = Object.entries(lock.stopped ?? {}).filter(([, n]) => typeof n === 'number' && n > 0).map(([k, n]) => `${k} ${n}`).join(', ');

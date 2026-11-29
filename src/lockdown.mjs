@@ -42,6 +42,9 @@ export const RULES = {
 export const WINDOW_MINUTES = 15;
 const KEEP_SIGNALS = 1000; // lines kept when the file is trimmed
 const TRIM_AT = 512 * 1024;
+const KEEP_BYTES = 2 * 1024 * 1024; // at most, once trimmed: a signal keeps its whole command
+// The longest command a signal keeps whole, with its line breaks, for the emergency watch's analysts (src/sentinel.mjs).
+export const COMMAND_MAX = 16_000;
 const KEEP_HISTORY = 20;
 const KEEP_NOTES = 20;
 
@@ -73,14 +76,20 @@ export function protectedFolders(config = loadConfig(), data = DATA) {
 /**
  * Notes a signal for the detection: { at, kind, detail, who, ...facts }. Never throws: a signal never gets in the way of
  * the command that raised it. who: 'step', 'manager', 'session', 'app', 'remote' or 'cli'. facts, for the emergency
- * watch (src/sentinel.mjs): run, step, session (who ran it), cwd, command (the whole command), refused (whether the
- * guard refused it), target (a deletion's folder) and existed (whether that folder existed before the command).
+ * watch (src/sentinel.mjs): run, step, session (who ran it), cwd, copy (the agent's working copy), shell (how the guard
+ * read it: 'bash' or 'both'), command (the whole command, its line breaks kept, up to COMMAND_MAX; whole: not cut),
+ * refused (whether the guard refused it), target (a deletion's folder, resolved), written (that folder as the command
+ * writes it) and existed (whether that folder existed before the command).
  */
 export function recordSignal(kind, detail, { who = null, dir, at = new Date().toISOString(), ...facts } = {}) {
   if (!RULES[kind]) return null;
   const signal = { at, kind, detail: clip(String(detail ?? ''), 300), who };
-  for (const key of ['run', 'step', 'session', 'cwd', 'target']) if (facts[key]) signal[key] = clip(String(facts[key]), 300);
-  if (facts.command) signal.command = clip(String(facts.command), 1000);
+  for (const key of ['run', 'step', 'session', 'cwd', 'copy', 'shell', 'target', 'written']) if (facts[key]) signal[key] = clip(String(facts[key]), 300);
+  if (facts.command) {
+    const command = String(facts.command);
+    signal.command = command.length > COMMAND_MAX ? `${command.slice(0, COMMAND_MAX - 1)}…` : command;
+    signal.whole = command.length <= COMMAND_MAX;
+  }
   for (const key of ['refused', 'existed']) if (typeof facts[key] === 'boolean') signal[key] = facts[key];
   try {
     ensureDir(dir ?? SECURITY_DIR);
@@ -89,6 +98,30 @@ export function recordSignal(kind, detail, { who = null, dir, at = new Date().to
     return null;
   }
   return signal;
+}
+
+/**
+ * An alarm's evidence with each command whole, as its signal keeps it (lockdown.json keeps them clipped, as it is read
+ * before every command): whole, whether the command is the whole one. Read only: the file is not trimmed here.
+ */
+export function wholeEvidence(evidence = [], dir) {
+  const key = s => [s.at, s.kind, s.run ?? '', s.session ?? '', s.detail ?? ''].join('|');
+  const signals = new Map(parseLines(readLines(signalsFile(dir)).slice(-KEEP_SIGNALS)).map(s => [key(s), s]));
+  return evidence.map(e => {
+    const s = signals.get(key(e));
+    return s?.command ? { ...e, command: s.command, whole: s.whole === true } : { ...e, whole: false };
+  });
+}
+
+/** The last lines of a record, KEEP_SIGNALS and KEEP_BYTES at most. */
+function lastLines(lines) {
+  const kept = [];
+  let size = 0;
+  for (let i = lines.length - 1; i >= 0 && kept.length < KEEP_SIGNALS && size + lines[i].length < KEEP_BYTES; i--) {
+    kept.push(lines[i]);
+    size += lines[i].length + 1;
+  }
+  return kept.reverse();
 }
 
 /**
@@ -134,7 +167,7 @@ function recordIncident(entry, dir) {
 function readSignals(dir) {
   const file = signalsFile(dir);
   const lines = readLines(file);
-  if (lines.length && statSync(file).size > TRIM_AT) writeFileSync(file, `${lines.slice(-KEEP_SIGNALS).join('\n')}\n`);
+  if (lines.length && statSync(file).size > TRIM_AT) writeFileSync(file, `${lastLines(lines).join('\n')}\n`);
   return parseLines(lines.slice(-KEEP_SIGNALS));
 }
 
@@ -198,7 +231,8 @@ export async function engage({ reason = '', by = 'owner', from = 'app', evidence
     by: again ? state.by : by,
     from: again ? state.from : from,
     reason: again ? state.reason : clip(String(reason ?? '').trim(), 500) || t('Engaged by the owner'),
-    evidence: [...(again ? state.evidence ?? [] : []), ...evidence].slice(-30),
+    // Each command clipped here, as this file is read before every command: the whole one stays in its signal (wholeEvidence).
+    evidence: [...(again ? state.evidence ?? [] : []), ...evidence.map(e => (e.command ? { ...e, command: clip(e.command, 1000) } : e))].slice(-30),
     stopped: again ? state.stopped ?? {} : {},
     // A person engaging it again while it is on: the emergency watch then leaves the release to the owner.
     engagedAgain: again ? (by !== 'auto' ? { at, by, from } : state.engagedAgain ?? null) : null,
@@ -233,11 +267,11 @@ export async function engage({ reason = '', by = 'owner', from = 'app', evidence
   return readLockdown(dir);
 }
 
-/** The incident's entry for data/security/incidents.jsonl: its whole evidence, notes and review. */
-function incidentEntry(state, { until, releasedBy, releasedFrom }) {
+/** The incident's entry for data/security/incidents.jsonl: its whole evidence (each command whole, from its signal), notes and review. */
+function incidentEntry(state, { until, releasedBy, releasedFrom }, dir) {
   return {
     since: state.since, until, by: state.by, from: state.from, reason: state.reason,
-    evidence: state.evidence ?? [], stopped: state.stopped ?? {}, notes: state.notes ?? [], sentinel: state.sentinel ?? null,
+    evidence: wholeEvidence(state.evidence ?? [], dir), stopped: state.stopped ?? {}, notes: state.notes ?? [], sentinel: state.sentinel ?? null,
     escalation: state.escalation ?? null,
     ...(state.engagedAgain ? { engagedAgain: state.engagedAgain } : {}),
     releasedBy, releasedFrom,
@@ -287,7 +321,7 @@ export function release({ by = 'owner', from = 'app', note = '' } = {}, { dir, h
   if (String(note ?? '').trim()) addNote(note, { from }, { dir, h });
   const state = readLockdown(dir);
   const at = new Date().toISOString();
-  const entry = incidentEntry(state, { until: at, releasedBy: 'owner', releasedFrom: from });
+  const entry = incidentEntry(state, { until: at, releasedBy: 'owner', releasedFrom: from }, dir);
   recordIncident(entry, dir);
   const next = { ...state, active: false, released: at, evidence: [], stopped: {}, notes: [], sentinel: null, escalation: null, engagedAgain: null, history: [...(state.history ?? []), historyEntry(entry)].slice(-KEEP_HISTORY) };
   saveLockdown(next, dir);
@@ -340,7 +374,7 @@ export function sentinelRelease(since, review, { dir, h = hooks } = {}) {
   if (state.active !== true || state.since !== since || state.by !== 'auto' || state.from !== 'detection' || state.engagedAgain || review?.decision?.release !== true) return null;
   const at = new Date().toISOString();
   const reviewed = { ...state, sentinel: { ...review, status: 'released', at } };
-  const entry = incidentEntry(reviewed, { until: at, releasedBy: 'sentinel', releasedFrom: 'sentinel' });
+  const entry = incidentEntry(reviewed, { until: at, releasedBy: 'sentinel', releasedFrom: 'sentinel' }, dir);
   recordIncident(entry, dir);
   const next = { ...reviewed, active: false, released: at, evidence: [], stopped: {}, notes: [], sentinel: null, escalation: null, engagedAgain: null, history: [...(state.history ?? []), historyEntry(entry)].slice(-KEEP_HISTORY) };
   saveLockdown(next, dir);
