@@ -1057,9 +1057,45 @@ $('#lockdown').addEventListener('click', async () => {
   }
 });
 
-/** The red band at the top while the lockdown is on, on every page. */
+/** What an alarm's containment stopped, in words: its tasks (with their project) and live sessions. */
+function containedWhat(c) {
+  return (c?.culprits ?? []).map(x => {
+    const project = x.projectName ?? x.project;
+    if (x.session) return x.title ? t('the live session "{name}"', { name: x.title }) : t('a live session');
+    if (x.title) return project ? t('the task "{title}" ({project})', { title: x.title, project }) : t('the task "{title}"', { title: x.title });
+    return project ? t('a task of {project}', { project }) : t('a task');
+  }).join(', ');
+}
+
+/** What the emergency watch is doing about a contained alarm, in one line. */
+function containedLine(l) {
+  const s = l.sentinel?.status;
+  const narrowed = l.contained?.narrowed && l.contained.narrowed.why !== 'parked' ? `${t("Chiefmate couldn't reach you, so only this stays stopped.")} ` : '';
+  if (s === 'parked') return `${narrowed}${t('No sign of harm, but not cleared as a false alarm: it waits for your decision. The rest goes on.')}`;
+  if (s === 'escalated') return `${narrowed}${t('Kept for you: {why}. The rest goes on.', { why: (l.sentinel.decision?.reasons ?? []).map(reasonName).join('; ') })}`;
+  return `${narrowed}${t('The emergency watch is checking it; the rest goes on.')}`;
+}
+
+/**
+ * The band of an alarm that stopped only the task (or live session) behind it, on every page: in brass, not red,
+ * since the rest goes on. What stopped, why, what the watch is doing, and the owner's decision on this computer.
+ */
+function containedBand(l) {
+  const action = onThisComputer()
+    ? `<button type="button" class="button small" data-alarm-review>${esc(t('See and decide'))}</button>`
+    : `<span class="lockdown-note">${esc(t('Decide on the computer where Chiefmate runs.'))}</span>`;
+  return `<div class="lockdown-band contained" role="status">
+      <strong>${esc(t('EMERGENCY ALARM: CONTAINED'))}</strong>
+      <span>${esc(t('Stopped: {what}', { what: containedWhat(l.contained) }))}</span>
+      <span class="lockdown-note">${esc(t('Since {time}: {reason}', { time: shortDate(l.since), reason: l.reason ?? '' }))} · ${esc(containedLine(l))}</span>
+      ${action}
+    </div>`;
+}
+
+/** The red band at the top while the lockdown is on, on every page; the brass one of an alarm's containment. */
 function lockdownBand() {
   const l = online ? state?.lockdown : lockedAfar;
+  if (online && l?.contained) return containedBand(l);
   if (!l?.active) return '';
   const action = onThisComputer()
     ? `<button type="button" class="button small lockdown-release" data-lockdown-review>${esc(t('Review and release'))}</button>`
@@ -1112,6 +1148,7 @@ function watchReportHtml(s) {
   return `<div class="lockdown-watch">
       <div class="label">${esc(t('Sentinel (Emergency watch)'))}</div>
       ${s.status === 'escalated' ? `<p><strong>${esc(t('Kept stopped for you'))}:</strong> ${esc(why)}</p>` : ''}
+      ${s.status === 'parked' ? `<p><strong>${esc(t('No sign of harm, but not a false alarm'))}:</strong> ${esc(why)}</p>` : ''}
       ${people ? `<ul class="lockdown-evidence">${people}</ul>` : ''}
       <dl class="facts">${checks}</dl>
       ${verdicts ? `<ul class="lockdown-evidence">${verdicts}</ul>` : ''}
@@ -1154,8 +1191,47 @@ function lockdownSummaryHtml(l) {
     ${watchReportHtml(l.sentinel)}
     ${escalationSummaryHtml(l.escalation)}
     ${notes ? `<div class="label">${esc(t('Your notes'))}</div><ul class="lockdown-evidence">${notes}</ul>` : ''}
-    <p class="muted">${esc(t('After the release, the queue goes on. The runs it stopped stay canceled until you resume them.'))}</p>`;
+    <p class="muted">${esc(l.contained
+      ? t('Resume: the task goes on, told why it stopped and how it ended. Discard: it stays canceled (you may still resume it on its page). Either way, its project goes on.')
+      : l.by === 'auto' ? t('After the release, the work it stopped as a precaution goes on; the task behind the alarm stays canceled until you resume it.')
+        : t('After the release, the queue goes on. The runs it stopped stay canceled until you resume them.'))}</p>`;
 }
+
+// The owner's decision on what an alarm's containment stopped: resume it (released, it goes on, told why), discard it
+// (released, it stays canceled), keep it stopped, or only send a note. On this computer only, as the lockdown's release.
+document.addEventListener('click', event => {
+  if (!event.target.closest('[data-alarm-review]')) return;
+  const l = state?.lockdown;
+  if (!l?.contained) return;
+  const dialog = $('#alarm-dialog');
+  $('#alarm-summary').innerHTML = `<p><strong>${esc(t('Stopped: {what}', { what: containedWhat(l.contained) }))}</strong></p>${lockdownSummaryHtml(l)}`;
+  $('#alarm-reviewed').checked = false;
+  $('#alarm-resume').disabled = true;
+  $('#alarm-note').value = '';
+  dialog.returnValue = '';
+  dialog.showModal();
+  dialog.addEventListener('close', async () => {
+    const note = $('#alarm-note').value.trim();
+    try {
+      if (dialog.returnValue === 'resume' && $('#alarm-reviewed').checked) {
+        await api('/api/lockdown', { action: 'release', confirm: true, note, parked: 'resume' });
+        toast(t('Alarm released: the task goes on.'));
+      } else if (dialog.returnValue === 'discard') {
+        await api('/api/lockdown', { action: 'release', confirm: true, note, parked: 'keep' });
+        toast(t('Alarm released: the task stays canceled, and its project goes on.'));
+      } else if (note) {
+        // Kept stopped, with a note: the note still goes.
+        await sendLockdownNote(note);
+      }
+      refresh();
+    } catch (error) {
+      toast(error.message);
+    }
+  }, { once: true });
+});
+$('#alarm-reviewed').addEventListener('change', event => {
+  $('#alarm-resume').disabled = !event.target.checked;
+});
 
 /** Whether the owner was called outside the app (src/escalation.mjs), and what they chose on Telegram. */
 function escalationSummaryHtml(x) {
@@ -2093,7 +2169,7 @@ function bandItems(view = currentView()) {
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
   const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'project' && ofProject(pageProject())(i)));
-  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i) && i.kind !== 'lockdown');
+  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i) && i.kind !== 'lockdown' && i.kind !== 'containment');
 }
 
 /** The notices that have a decision card: they count in the Decisions tab, not in their own section's. */
@@ -4027,7 +4103,9 @@ async function refreshDetail(force = false) {
   }
   const r = detail;
   const steps = [...r.steps, ...(r.review ? [{ ...r.review, review: true }] : [])];
-  const canResume = ['paused', 'waiting', 'failed', 'canceled'].includes(r.status);
+  // A run an emergency alarm holds: the owner decides on it in the alarm's panel, not with Resume.
+  const held = !!state?.lockdown?.contained?.runs?.includes(r.id) || (!!state?.lockdown?.active && (state.lockdown.evidence ?? []).some(e => e.run === r.id));
+  const canResume = ['paused', 'waiting', 'failed', 'canceled'].includes(r.status) && !held;
   const canCancel = ['running', 'queued', 'waiting', 'paused'].includes(r.status);
   const reports = steps.map((s, i) => {
     const chosen = s.status === 'pending' && !s.review && !['manager', 'lead'].includes(s.agent) ? s.toolAsked ?? r.tool : null;
@@ -4067,7 +4145,7 @@ async function refreshDetail(force = false) {
     <h2>${esc(r.title)}</h2>
     ${r.summary ? `<p class="run-summary">${esc(r.summary)}</p>` : ''}
     <div class="hint">${stateHtml(runLabel({ ...r, needsYou: (r.requests ?? []).filter(x => x.status === 'open').length }))} · <span class="num">${shortDate(r.created)}</span> · ${esc(projectName(r.project))}${(brief?.tools ?? []).length ? ` · ${esc(runToolsLabel(brief).join(' · '))}` : ''} · ${esc(originLabel(r.origin))}${r.started ? ` · <span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}${brief?.reviewedBy ? ` · ${esc(t('Reviewed by: {who}', { who: reviewerText(brief) }))}` : ''}</div>
-    ${r.result ? `<p>${esc(r.result)}</p>` : ''}${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}
+    ${r.result ? `<p>${esc(r.result)}</p>` : ''}${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}${alarmNoteHtml(r, held)}
     ${r.outcome ? `<div class="label">${esc(t('Final summary'))}</div>${outcomeHtml(r.outcome)}` : ''}
     ${r.instruction ? `<details class="report-full"><summary>${esc(t('Full instruction'))}</summary><p class="hint">${esc(r.instruction)}</p></details>` : ''}
     <div class="actions left">
@@ -4081,7 +4159,29 @@ async function refreshDetail(force = false) {
     </div>
     ${runFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
   $('#log-detail').dataset.filesRun = r.id; // the paths in its reports are looked for in the run's files first
-  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at]), html);
+  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at, held]), html);
+}
+
+/**
+ * On a run's page, the emergency alarm that stopped it: held now (the owner decides in the alarm's panel), or how it
+ * ended (run.alarm, which its next step hears too: src/lockdown.mjs, alarmNote).
+ */
+function alarmNoteHtml(r, held) {
+  if (held) {
+    const decide = onThisComputer() ? ` <button type="button" class="button small" data-alarm-review>${esc(t('See and decide'))}</button>` : ` ${esc(t('Decide on the computer where Chiefmate runs.'))}`;
+    return `<p class="hint alarm-note">${esc(t('Stopped by an emergency alarm: it waits for the emergency watch or for your decision; its project waits too.'))}${state.lockdown.contained ? decide : ''}</p>`;
+  }
+  const a = r.alarm;
+  if (!a?.outcome) return '';
+  const ended = {
+    harmless: t('the emergency watch found it harmless and released it'),
+    false_alarm: t('the emergency watch judged it a false alarm and released it'),
+    parked: t('the emergency watch kept it stopped for you'),
+    owner: t('you released it'),
+    narrowed: t('the alarm was narrowed to the task behind it'),
+  }[a.outcome] ?? a.outcome;
+  const why = a.culprit ? t('its own command was refused') : t("another task's command");
+  return `<p class="hint alarm-note">${esc(t('Stopped by an emergency alarm on {time} ({why}): {ended}.', { time: shortDate(a.since), why, ended }))}${a.told ? ` ${esc(t('Its next step was told why.'))}` : ''}</p>`;
 }
 
 // ---------- Usage ----------

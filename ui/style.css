@@ -99,6 +99,13 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .lockdown-dialog textarea, .lockdown-screen textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .lockdown-watch { margin: 10px 0; padding: 8px 10px; border-left: 2px solid var(--urgent); }
 .lockdown-watch .facts { margin: 6px 0; }
+/* An alarm contained to the task behind it: brass, not red, as the rest goes on */
+.lockdown-band.contained { background: var(--raised); border-bottom-color: var(--accent); border-left: 2px solid var(--accent); color: var(--text); }
+.lockdown-band.contained strong { color: var(--accent); }
+.lockdown-band.contained .lockdown-note { color: var(--muted); }
+.alarm-dialog { border-color: var(--accent); }
+.alarm-dialog .lockdown-watch { border-left-color: var(--accent); }
+.alarm-note { border-left: 2px solid var(--accent); padding-left: 8px; }
 /* Calling the owner outside the app (Telegram, the PIN, the e-mail): the Crew page's panel and its setup */
 .escalation-dialog { width: min(640px, calc(100vw - 32px)); }
 .escalation-step { border-top: 1px solid var(--line); padding: 12px 0 4px; }
