@@ -814,13 +814,16 @@ details summary { cursor: pointer; }
 .confirm p { margin: 0 0 6px; line-height: 1.6; white-space: pre-line; max-height: 50vh; overflow-y: auto; }
 .context-dialog { width: min(980px, calc(100vw - 32px)); }
 .context-text { max-height: 70vh; overflow: auto; }
-.toast { position: fixed; right: 20px; bottom: 40px; max-width: 420px; padding: 10px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
+/* A short note at the bottom right, above an agent's panel (as the band "Done: … Undo") */
+.toast { position: fixed; right: 20px; bottom: 40px; z-index: 30; max-width: 420px; padding: 10px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; opacity: 0; pointer-events: none; transition: opacity 0.2s; }
 .toast.visible { opacity: 1; }
 /* The band "Done: … Undo" (showUndo in ui/app.js), where the toast shows, above an agent's panel, for 10 seconds */
 .undo-bar { position: fixed; right: 20px; bottom: 40px; z-index: 30; display: flex; align-items: center; gap: 14px; max-width: min(560px, calc(100vw - 40px)); padding: 7px 8px 7px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; }
 .undo-bar[hidden] { display: none; }
 .undo-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .undo-bar .button { flex: none; }
+/* With an agent's panel open, both show beside it, off its field and Send (on a phone, at the top: see below) */
+@media (min-width: 1000px) { .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { right: calc(min(480px, 100vw) + 20px); } }
 /* What a confirmation can't undo afterwards (a merge, what a push sends), apart, in red */
 .confirm .confirm-final { margin: 8px 0 0; padding: 7px 10px; border-left: 2px solid var(--error); background: rgba(224, 112, 106, 0.08); color: var(--strong); }
 .confirm-final[hidden] { display: none; }
@@ -1365,6 +1368,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .away, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
   .button, .button.small { display: inline-flex; align-items: center; justify-content: center; }
   .suggestion { padding: 6px 12px; }
+  .button.mic { min-width: 44px; } /* the microphone alone beside Send (an agent's panel) */
+  .msg.first > summary { min-height: 44px; } /* a live session's first message, folded: its line opens it */
 }
 
 /* Narrow windows: the content column never grows wider than the screen (a phone would zoom the whole app out) */
@@ -1429,12 +1434,18 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   .attn-band .attn-actions .button, .attn-more .button { min-width: 44px; }
 
-  /* The toasts above the bottom bar (with the keyboard open, at the top of the visible area, off the field); an agent's
-     panel from the title bar down to the visible bottom (above the keyboard) */
+  /* The toasts above the bottom bar (with the keyboard open, at the top of the visible area, off the field; with an agent's
+     panel on the screen, over the title bar, off the panel's field, Send and Close); an agent's panel from the title bar
+     down to the visible bottom (above the keyboard) */
   .toast, .undo-bar { bottom: calc(68px + env(safe-area-inset-bottom)); }
   html.typing .toast, html.typing .undo-bar { top: calc(var(--vv-top, 0px) + 8px + env(safe-area-inset-top)); bottom: auto; }
+  .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { top: calc(var(--vv-top, 0px) + env(safe-area-inset-top)); bottom: auto; }
   .agent-panel { top: calc(var(--vv-top, 0px) + 48px + env(safe-area-inset-top)); bottom: auto; height: calc(var(--app-h, 100dvh) - 48px - env(safe-area-inset-top)); width: 100vw; }
   .agent-form textarea { max-height: calc(5lh + 18px); resize: none; }
+  /* An agent waiting for your answer: its talk, with the request, takes the larger share of the panel, its live feed the
+     smaller (a request cut at the top of a small box would have to be scrolled inside it to be read) */
+  .agent-panel:has(.talk.request [data-needs-done]) .agent-feed { flex: 1 1 30%; }
+  .agent-panel:has(.talk.request [data-needs-done]) .agent-talk { flex: 1 1 60%; }
 
   /* With the keyboard open, the bottom bar, the status bar (unless the connection is lost) and the notices step aside; in a
      conversation, so do the title bar, the headers and the decisions: its last messages and the field take the whole visible

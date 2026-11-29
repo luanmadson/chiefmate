@@ -7693,6 +7693,10 @@ function keyboardOpen() {
 // field and Send).
 const TYPING_PLACES = { 'typing-chat': '.chat-column', 'typing-call': '.call-bar', 'typing-panel': '#agent-panel' };
 let typingFrom = null; // the screen and its scroll before typing in a conversation or the call bar, given back after
+// That scroll once more, as the keyboard goes after the field was left (a tap off it): the app gets its height back a
+// frame before the conversation does (--view-h), and the browser would bring the screen to its top in between, the
+// field out of sight under the bottom bar (fit).
+let givenBack = null;
 function fitTyping() {
   const field = document.activeElement;
   const typing = touchScreen() && typingField(field) && keyboardOpen();
@@ -7701,7 +7705,7 @@ function fitTyping() {
   const view = $('.view.active');
   const [[, chat], [, call]] = places;
   const aside = chat || call; // the page's screen steps aside, or shrinks under the bar
-  if (aside && !typingFrom) typingFrom = { view, top: view.scrollTop };
+  if (aside && !typingFrom) [typingFrom, givenBack] = [{ view, top: view.scrollTop }, null];
   root.classList.toggle('typing', typing);
   for (const [name, on] of places) root.classList.toggle(name, on);
   for (const area of [$('#message'), $('#live-text'), $('#agent-form').text]) fitField(area);
@@ -7710,6 +7714,7 @@ function fitTyping() {
   if (chat) view.scrollTop = 0;
   else if (!aside && typingFrom) {
     if (typingFrom.view === view) view.scrollTop = typingFrom.top;
+    givenBack = keyboardOpen() ? { ...typingFrom, until: Date.now() + 1500 } : null;
     typingFrom = null;
   }
 }
@@ -7726,6 +7731,13 @@ if (window.visualViewport) {
     // A page left scrolled once the keyboard is gone goes back to the top; never while typing, against Safari's own pan.
     if (scrollY && !keyboardOpen()) scrollTo(0, 0);
     fitTyping();
+    // The keyboard gone: the conversation takes its height now, and the screen its scroll before the typing (givenBack).
+    if (givenBack && !keyboardOpen()) {
+      const { view, top, until } = givenBack;
+      givenBack = null;
+      root.style.setProperty('--view-h', `${Math.round($('.content').clientHeight)}px`);
+      if (Date.now() < until && view === $('.view.active')) view.scrollTop = top;
+    }
     // The field being typed in stays in sight once the app fits above the keyboard (in its screen's own scrolling).
     if (shrank && typingField(document.activeElement)) requestAnimationFrame(() => document.activeElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
   };
