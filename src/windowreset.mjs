@@ -475,11 +475,15 @@ export function resetNotices(config = loadConfig(), { runs = listRuns(), at = Da
   });
 }
 
-/** Each account's window resets for the app's card: the settings, what was read, whether it is worth it now, the last try. */
+/**
+ * Each account's window resets for the app's card: the settings, what was read, whether it is worth it now, the last
+ * try, and "held": with the automatic mode on and the window past its share, what keeps it from using one.
+ */
 export function resetView(config, account, { runs = listRuns(), at = Date.now() } = {}) {
   const f = resetFacts(config, account, { runs, at });
   return {
-    settings: f.settings, resets: f.resets, worth: f.worth, why: f.worth ? null : whyText(f), using: f.using,
+    settings: f.settings, resets: f.resets, worth: f.worth, using: f.using,
+    held: f.settings.auto && !f.worth && !f.why.includes('window') ? whyText(f) : null,
     last: f.last ? { at: f.last.at, by: f.last.by, used: f.last.used, left: f.last.left, reason: f.last.reason ? reasonText(f.last.reason) : null } : null,
   };
 }

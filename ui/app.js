@@ -3974,8 +3974,9 @@ function windowResetHtml(a) {
   const last = !w.last ? '' : w.last.used
     ? (w.last.left == null ? t('Last used {when}.', { when: shortDate(w.last.at) }) : t('Last used {when}: {count} left.', { when: shortDate(w.last.at), count: w.last.left }))
     : t('Last try {when}, not used: {reason}', { when: shortDate(w.last.at), reason: w.last.reason ?? '' });
+  const held = w.held ? ` ${t('Not using one now: {why}.', { why: w.held })}` : '';
   return `<div class="hint">${esc(seen + until)}</div>
-      <div class="hint">${esc(auto)}${last ? ` ${esc(last)}` : ''}</div>
+      <div class="hint">${esc(auto + held)}${last ? ` ${esc(last)}` : ''}</div>
       <div class="actions left">
         <button type="button" class="button secondary small" data-window-auto="${s.auto ? 'off' : 'on'}" data-account="${esc(a.id)}">${esc(s.auto ? t('Turn the automatic mode off') : t('Turn the automatic mode on'))}</button>
         ${r.count > 0 ? `<button type="button" class="button secondary small" data-window-reset-use="${esc(a.id)}"${w.using ? ' disabled' : ''}>${esc(w.using ? t('Using one…') : t('Use one now'))}</button>` : ''}
