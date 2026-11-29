@@ -24,7 +24,7 @@ import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRea
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import {
-  accountHold, calledBy, engineeringBrief, findProblems, limitingRescue, listener, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
+  accountHold, calledBy, crewLeft, engineeringBrief, findProblems, limitingRescue, listener, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
 } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -4428,6 +4428,19 @@ test("the watchdog's server gone: nothing on its port and its note of being aliv
   const [gone] = findProblems({ health: false, state: null, memory: { free: 8, total: 16 }, at, down: wentDown({ note, listening: null, at }) });
   assert.ok(gone.id === 'server_down' && gone.level === 'stuck' && gone.text.includes(note.at) && gone.text.includes('4242') && gone.text.includes('nothing listens on its port'), gone.text);
   assert.ok(findProblems({ health: false, state: null, memory: { free: 8, total: 16 }, at, off: true, down: null }).length === 0);
+  // What its crew left running, stopped before the start: only the crew's kinds under its process, started before its
+  // note (an id Windows gave again since is someone else's), never a window's.
+  const list = [
+    { pid: 10, parent: 4242, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(40) },
+    { pid: 11, parent: 10, name: 'git.exe', cmd: 'git status', created: ago(14) },
+    { pid: 12, parent: 4242, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(5) },
+    { pid: 13, parent: 4242, name: 'node.exe', cmd: 'node src/cli.mjs session-run s1', created: ago(60) },
+    { pid: 14, parent: 13, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(59) },
+    { pid: 15, parent: 4242, name: 'claude.exe', cmd: 'claude', created: ago(30) },
+    { pid: 16, parent: 77, name: 'claude.exe', cmd: 'claude -p', created: ago(30) },
+  ];
+  assert.deepEqual(crewLeft({ beat: note.at, pid: 4242 }, list).map(p => p.pid), [10, 11]);
+  assert.deepEqual(crewLeft({ beat: note.at, pid: null }, list), []);
 });
 
 test('the port listener: a free port is nobody listening, not a failure; a port in use names its process', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {

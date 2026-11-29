@@ -1654,16 +1654,17 @@ if (process.platform === 'win32') {
       });
       process.env.CHIEFMATE_PORT = String(free);
       const config = { owner: 'Owner', language: 'en', watchdog: {}, port: free };
-      // What this computer has now (orphans, its free memory) is no part of it.
-      const see = async () => {
-        const r = await watch.look(config, watch.readWatch(), { quick: true });
-        return { ...r, orphans: [], problems: r.problems.filter(p => !['orphans', 'memory_low'].includes(p.id)) };
-      };
       const healthy = { running: [], queue: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
-      const round = async ({ beatAgo, starts }) => {
+      const round = async ({ beatAgo, starts, processes = [] }) => {
         rmSync(watchFile, { force: true });
         power.beat(new Date(Date.now() - beatAgo * 60_000).toISOString());
+        // What this computer has now (its processes, orphans, its free memory) is no part of it: made-up processes.
+        const see = async () => {
+          const r = await watch.look(config, watch.readWatch(), { quick: true });
+          return { ...r, processes, orphans: [], problems: r.problems.filter(p => !['orphans', 'memory_low'].includes(p.id)) };
+        };
         const calls = [];
+        const stopped = [];
         const seenBy = [];
         const told = [];
         const noticed = [];
@@ -1682,17 +1683,29 @@ if (process.platform === 'win32') {
           seenBy.push(...found.problems.map(p => p.text));
           return { ok: true, error: null, summary: 'Started it.', needs: '', report: '', actions: [], log: null };
         };
-        const result = await watch.watchOnce({ config, see, start, call, answers: async () => !!fake, notice: (...args) => noticed.push(args), tell: async text => told.push(text) });
+        const stop = async pids => {
+          calls.push('stop');
+          stopped.push(...pids);
+        };
+        const result = await watch.watchOnce({ config, see, start, stop, call, answers: async () => !!fake, notice: (...args) => noticed.push(args), tell: async text => told.push(text) });
         fake?.close();
         fake = null;
-        return { result, calls, seenBy, told, noticed, after: watch.readWatch() };
+        const { processes: _list, ...shown } = result;
+        return { result: shown, calls, stopped, seenBy, told, noticed, after: watch.readWatch() };
       };
       const off = power.offOnPurpose(readState().power);
-      const back = await round({ beatAgo: 12, starts: true });
+      // The server's own Claude Code, started before its last note, is stopped before the start; a process that took
+      // its id after that note is not.
+      const before = new Date(Date.now() - 20 * 60_000).toISOString();
+      const left = [
+        { pid: 9101, parent: process.pid, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: before },
+        { pid: 9102, parent: process.pid, name: 'git.exe', cmd: 'git status', created: new Date().toISOString() },
+      ];
+      const back = await round({ beatAgo: 12, starts: true, processes: left });
       const down = back.after.downs ?? [];
-      expect(!off && back.calls.join() === 'start' && !back.result.rescue && !back.result.problems.some(p => p.id === 'server_down') && down.length === 1 && down[0].answers === true && down[0].pid === process.pid
-        && back.told.length === 1 && back.told[0].includes('went down') && back.told[0].includes('started it again') && back.noticed.length === 1 && !back.after.seen?.server_down,
-        `a Chiefmate whose server went down was not started again at once, or the rescuer was called, or it was not told: ${JSON.stringify({ off, ...back })}`);
+      expect(!off && back.calls.join() === 'stop,start' && back.stopped.join() === '9101' && !back.result.rescue && !back.result.problems.some(p => p.id === 'server_down') && down.length === 1 && down[0].answers === true && down[0].pid === process.pid
+        && down[0].stopped?.join() === 'claude.exe 9101' && back.told.length === 1 && back.told[0].includes('went down') && back.told[0].includes('started it again') && back.told[0].includes('claude.exe 9101') && back.noticed.length === 1 && !back.after.seen?.server_down,
+        `a Chiefmate whose server went down was not started again at once (after stopping what its crew left), or the rescuer was called, or it was not told: ${JSON.stringify({ off, ...back })}`);
       const failed = await round({ beatAgo: 12, starts: false });
       expect(failed.calls.join() === 'start,rescuer' && failed.seenBy.some(text => text.includes('nothing listens on its port') && text.includes('started it again at once')) && failed.result.rescue?.answers === false
         && !!failed.result.rescue?.needs && failed.after.downs?.at(-1)?.answers === false && failed.after.rescues?.at(-1)?.answers === false,

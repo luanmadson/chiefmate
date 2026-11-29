@@ -253,13 +253,28 @@ export function wentDown({ note, listening, at = Date.now() }) {
   return { beat: note.at, pid: note.pid ?? null };
 }
 
-/** What the watchdog sees now: health, state, memory and orphans, with the problems, and its server gone (down). Changes nothing. */
+/**
+ * The crew's processes a server gone left running (crewUnder its process, from its note of being alive): only those
+ * started before that note, since Windows reuses process ids and nothing started after it is the server's.
+ */
+export function crewLeft(down, list) {
+  if (!down?.pid) return [];
+  const before = Date.parse(down.beat);
+  return crewUnder(down.pid, list).filter(p => p.created && Date.parse(p.created) <= before);
+}
+
+/**
+ * What the watchdog sees now: health, state, memory, the processes and the orphans among them, with the problems, and
+ * its server gone (down). Changes nothing.
+ */
 export async function look(config = loadConfig(), watch = readWatch(), { quick = false } = {}) {
   const health = await alive({ tries: quick ? 1 : 4, config });
   const state = health ? await api('/api/state', null, { config, timeout: 30_000 }).catch(() => null) : null;
+  let processes = null;
   let orphans = [];
   try {
-    orphans = orphansIn(await processList());
+    processes = await processList();
+    orphans = orphansIn(processes);
   } catch {
     // the process list is a help, not a must
   }
@@ -269,7 +284,7 @@ export async function look(config = loadConfig(), watch = readWatch(), { quick =
   // its server gone, on Windows, where the watchdog starts it again (startChiefmate)
   const down = !health && !off && process.platform === 'win32' ? wentDown({ note: aliveNote(), listening: await listener(config).catch(() => undefined) }) : null;
   const problems = findProblems({ health, state, memory, orphans, seen: watch.seen ?? {}, lastCheck: watch.last?.at ?? null, off, down });
-  return { health, state, orphans, problems, down };
+  return { health, state, processes, orphans, problems, down };
 }
 
 /**
@@ -300,22 +315,32 @@ async function tellManager(text, config) {
 
 /**
  * Chiefmate's server gone (look's "down"): the watchdog starts it again at once, as the sign-in does, with no rescuer
- * (no AI, no hourly limit), and keeps it in "downs" (data/watch/state.json, the latest 20) and its log. Once it answers,
- * the owner (a Windows notification) and the manager (its news) hear of it at once. start, notice, tell: stand-ins for
- * the tests. Returns whether it answers again.
+ * (no AI, no hourly limit), and keeps it in "downs" (data/watch/state.json, the latest 20) and its log. First it stops
+ * what the server's crew left running (crewLeft in processes, the list look read), as a restart does, so a step resumed
+ * after the start never meets its own Claude Code still at work. Once it answers, the owner (a Windows notification)
+ * and the manager (its news) hear of it at once. start, stop, notice, tell: stand-ins for the tests. Returns whether it
+ * answers again.
  */
-export async function startAgain(down, { config = loadConfig(), start = startChiefmate, notice = notify, tell = tellManager } = {}) {
+export async function startAgain(down, { config = loadConfig(), processes = [], start = startChiefmate, stop = stopPids, notice = notify, tell = tellManager } = {}) {
+  const left = crewLeft(down, processes ?? []);
+  try {
+    if (left.length) await stop(left.map(p => p.pid));
+  } catch (error) {
+    log(`could not stop what the server left: ${clip(error.message, 200)}`);
+  }
   const answers = await start(config).catch(error => {
     log(`could not start Chiefmate: ${clip(error.message, 200)}`);
     return false;
   });
+  const stopped = left.map(p => `${p.name} ${p.pid}`);
   const watch = readWatch();
-  saveWatch({ ...watch, downs: [...(watch.downs ?? []), { at: now(), beat: down.beat, pid: down.pid, answers }].slice(-20) });
+  saveWatch({ ...watch, downs: [...(watch.downs ?? []), { at: now(), beat: down.beat, pid: down.pid, stopped, answers }].slice(-20) });
   const last = `its last note of being alive at ${down.beat}${down.pid ? ` (process ${down.pid})` : ''}`;
-  log(`server gone (${last}, nothing on its port): started it again, ${answers ? 'it answers' : 'it does not answer'}`);
+  const crew = stopped.length ? `, after stopping what its crew left running (${stopped.join(', ')})` : '';
+  log(`server gone (${last}, nothing on its port): started it again${crew}, ${answers ? 'it answers' : 'it does not answer'}`);
   if (answers) {
     notice(t('Chiefmate watchdog'), t('Chiefmate went down without a stop, at about {time}, and the watchdog started it again: it answers.', { time: formatDateTime(down.beat) }), 'chiefmate:operations');
-    await tell(`Chiefmate's server went down with no stop from Chiefmate (${last}; nothing listened on its port): it crashed or was ended from outside. The watchdog started it again at once, with no rescuer, and it answers on /api/health; the runs it cut off go back to the queue at its start.`, config);
+    await tell(`Chiefmate's server went down with no stop from Chiefmate (${last}; nothing listened on its port): it crashed or was ended from outside. The watchdog started it again at once, with no rescuer${crew}, and it answers on /api/health; the runs it cut off go back to the queue at its start.`, config);
   }
   return answers;
 }
@@ -323,11 +348,11 @@ export async function startAgain(down, { config = loadConfig(), start = startChi
 /**
  * One check ("node src/cli.mjs watch"): looks, starts again a server gone (startAgain), remembers when each problem was
  * first seen, tells the owner and the manager of what is new and calls the rescuer when Chiefmate is stuck. dryRun:
- * only looks (nothing is saved, said or done). see, start, call, answers, notice, tell: stand-ins for the tests (the
- * look, the start, the rescuer, its check that Chiefmate answers, the owner's notification, the manager's news).
- * Returns { problems, rescue, told }.
+ * only looks (nothing is saved, said or done). see, start, stop, call, answers, notice, tell: stand-ins for the tests
+ * (the look, the start, stopping processes, the rescuer, its check that Chiefmate answers, the owner's notification,
+ * the manager's news). Returns { problems, rescue, told }.
  */
-export async function watchOnce({ dryRun = false, config = loadConfig(), see = () => look(config, readWatch(), { quick: dryRun }), start = startChiefmate, call = callRescuer, answers, notice = notify, tell = tellManager } = {}) {
+export async function watchOnce({ dryRun = false, config = loadConfig(), see = () => look(config, readWatch(), { quick: dryRun }), start = startChiefmate, stop = stopPids, call = callRescuer, answers, notice = notify, tell = tellManager } = {}) {
   const watch = readWatch();
   const at = Date.now();
   const seen = { ...(watch.seen ?? {}) };
@@ -336,7 +361,7 @@ export async function watchOnce({ dryRun = false, config = loadConfig(), see = (
   const settings = watchSettings(config);
   // Gone, not hung: started again at once, unless a rescue is at work (it may be starting it), then a look again.
   if (result.down && !rescueGoingOn(readWatch(), at, settings)) {
-    if (await startAgain(result.down, { config, start, notice, tell })) result = await see();
+    if (await startAgain(result.down, { config, processes: result.processes, start, stop, notice, tell })) result = await see();
     else {
       for (const p of result.problems.filter(p => p.id === 'server_down')) {
         Object.assign(p, { text: `${p.text} The watchdog started it again at once, but it still does not answer.`, say: t("Chiefmate went down without a stop and didn't come back when the watchdog started it again.") });
