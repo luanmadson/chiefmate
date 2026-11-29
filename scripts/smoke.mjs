@@ -709,6 +709,29 @@ try {
     const afterRelease = await (await fetch(`${base}/api/state`)).json();
     expect(released.ok && !afterRelease.lockdown?.active && afterRelease.lockdown?.last?.reason === 'Smoke test' && afterRelease.lockdown.last.notes?.length === 2, 'the owner could not release the lockdown on this computer, or the notes were lost');
     expect((await ask(remote.port, '/api/state', tailnet)).status === 200, 'the remote access stayed off after the release');
+    // An alarm contained to one run (src/lockdown.mjs, scope), as the detection engages one and the watch parks it: no
+    // red screen and the rest going on (merges, the remote access), the app showing it at a glance; the run behind it
+    // resumed or redone only by the owner's choice in the alarm's panel, which also leaves it canceled.
+    const security = path.join(data, 'security');
+    const heldSince = new Date().toISOString();
+    writeFileSync(path.join(security, 'lockdown.json'), JSON.stringify({
+      ...JSON.parse(readFileSync(path.join(security, 'lockdown.json'), 'utf8')), active: true, since: heldSince, by: 'auto', from: 'detection', reason: 'Smoke containment',
+      evidence: [{ at: heldSince, kind: 'wide_delete', detail: 'rm -r x', who: 'step', run: 'smoke-held', step: '1', refused: true }], stopped: { runs: 1, runIds: ['smoke-held'] },
+      scope: { culprits: [{ run: 'smoke-held', step: 1, project: 'alpha', projectName: 'Alpha', title: 'Held task' }], runs: ['smoke-held'], sessions: [], projects: ['alpha'] },
+      sentinel: { status: 'parked', at: heldSince, decision: { release: true, outcome: 'parked', reasons: ['analysts'] } },
+    }));
+    const heldState = await (await fetch(`${base}/api/state`)).json();
+    const heldNotice = heldState.attention.items.find(i => i.kind === 'containment');
+    expect(!heldState.lockdown?.active && heldState.lockdown?.contained?.runs?.[0] === 'smoke-held' && heldNotice?.run === 'smoke-held' && /Held task/.test(heldNotice.text) && !heldState.attention.items.some(i => i.kind === 'lockdown'),
+      `the containment is not shown as one: ${JSON.stringify({ lockdown: heldState.lockdown, heldNotice })}`);
+    expect((await ask(remote.port, '/api/state', tailnet)).status === 200, 'the remote access went off for a containment');
+    const heldResume = await keyless('/api/resume', { id: 'smoke-held' });
+    const heldRetry = await keyless('/api/retry', { id: 'smoke-held', by: 'manager' });
+    expect(heldResume.status === 409 && heldRetry.status === 409 && /owner|dono/i.test((await heldResume.json()).error ?? ''), `the run behind the alarm was resumed or redone without the owner: ${heldResume.status} ${heldRetry.status}`);
+    const heldRelease = await post('/api/lockdown', { action: 'release', confirm: true, parked: 'keep' });
+    const afterHeld = await (await fetch(`${base}/api/state`)).json();
+    expect(heldRelease.ok && !afterHeld.lockdown?.contained && !afterHeld.lockdown?.active && afterHeld.lockdown?.last?.parked === 'kept' && afterHeld.lockdown.last.contained?.runs?.[0] === 'smoke-held',
+      `the owner could not leave the held run canceled: ${JSON.stringify(afterHeld.lockdown?.last)}`);
     // Calling the owner outside the app (src/escalation.mjs): shown in the state with no secret, set up on this computer
     // only (a PIN set here, refused through the remote access), and nothing sent to Telegram (no token in this data).
     expect(afterRelease.escalation?.ready === false && afterRelease.escalation.telegram === null, `the escalation's view is missing: ${JSON.stringify(afterRelease.escalation)}`);
@@ -3176,6 +3199,16 @@ try {
     mkdirSync(security, { recursive: true });
     writeFileSync(path.join(security, 'lockdown.json'), JSON.stringify({ active: true, since: new Date().toISOString(), reason: 'smoke' }));
     const lockedRefused = refuses('git status');
+    // An alarm contained to one run and one live session (src/lockdown.mjs, scope): the guard refuses their commands
+    // alone; another run's, and the manager's, go on.
+    const refusesAs = (command, env) => /"permissionDecision":"deny"/.test(execFileSync(hook, {
+      shell: true, encoding: 'utf8', env: { ...process.env, CHIEFMATE_RUN: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '', ...env },
+      input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command } }),
+    }));
+    writeFileSync(path.join(security, 'lockdown.json'), JSON.stringify({ active: true, since: new Date().toISOString(), reason: 'smoke', scope: { culprits: [{ run: 'smoke-held' }, { session: 'smoke-session' }], runs: ['smoke-held'], sessions: ['smoke-session'], projects: ['alpha'] } }));
+    const containedRefused = [refusesAs('git status', { CHIEFMATE_RUN: 'smoke-held' }), refusesAs('git status', { CHIEFMATE_SESSION: 'smoke-session' })];
+    const othersGo = [refusesAs('git status', { CHIEFMATE_RUN: 'smoke-other' }), refusesAs('git status', { CHIEFMATE_MANAGER: '1' })];
+    expect(containedRefused.every(Boolean) && !othersGo.some(Boolean), `the guard misjudged a containment: ${JSON.stringify({ containedRefused, othersGo })}`);
     rmSync(path.join(security, 'lockdown.json'));
     const profileRefused = refuses(`ls "${path.join(data, 'browser-profile')}"`);
     const protectedNoted = readFileSync(path.join(security, 'signals.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
