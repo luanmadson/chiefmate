@@ -23,7 +23,7 @@ import {
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
-import { calledBy, engineeringBrief, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply } from '../src/watch.mjs';
+import { calledBy, engineeringBrief, limitingRescue, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
@@ -4247,6 +4247,9 @@ test('the SOS on Telegram: "socorro" from the linked chat calls the rescuer and 
   const hanging = async (url, init) => new Promise((resolve, reject) => init.signal.addEventListener('abort', () => reject(new Error(String(cut = true)))));
   assert.equal(await pollOnce({ ...o, fetch: hanging }, { until: () => true, every: 20 }), 0);
   assert.ok(cut);
+  // A lockdown refuses the SOS: while it sent no message (not escalated yet, or the owner's own), nothing is read for it.
+  const locked = await escalatedAlarm();
+  assert.equal(listening({ ...locked.o, sos: o.sos }), false, 'read for "socorro" in a lockdown');
 });
 
 test("the SOS: the rescuer's instructions when the owner calls it, its answer read, its report in plain words, one rescue at a time", () => {
@@ -4263,15 +4266,21 @@ test("the SOS: the rescuer's instructions when the owner calls it, its answer re
   assert.deepEqual(readAnswer('Looked at the log.\nSUMMARY: The server was hung; I restarted it.\nNEEDS OWNER: não\nIt answers again.'),
     { summary: 'The server was hung; I restarted it.', needs: '', report: 'Looked at the log.\n\nIt answers again.' });
   assert.equal(readAnswer('SUMMARY: s\nNEEDS OWNER: Sign in to Claude again.').needs, 'Sign in to Claude again.');
-  // One rescue at a time: a place the server held for an SOS counts 2 minutes; a rescue at work, its limit and 5 more.
+  // One rescue at a time: a place the server held for an SOS counts 2 minutes; a rescue at work, while its process
+  // runs, its limit and 5 more at most.
   const at = Date.parse('2026-11-29T12:00:00Z');
   const ago = minutes => new Date(at - minutes * 60_000).toISOString();
   const settings = { maxMinutes: 15 };
-  assert.ok(rescueGoingOn({ rescuing: { pid: null, since: ago(1) } }, at, settings));
+  const runs = () => true;
+  assert.ok(rescueGoingOn({ rescuing: { pid: null, since: ago(1) } }, at, settings, () => false));
   assert.equal(rescueGoingOn({ rescuing: { pid: null, since: ago(3) } }, at, settings), null);
-  assert.ok(rescueGoingOn({ rescuing: { pid: 42, since: ago(19) } }, at, settings));
-  assert.equal(rescueGoingOn({ rescuing: { pid: 42, since: ago(21) } }, at, settings), null);
+  assert.ok(rescueGoingOn({ rescuing: { pid: 42, since: ago(19) } }, at, settings, runs));
+  assert.equal(rescueGoingOn({ rescuing: { pid: 42, since: ago(21) } }, at, settings, runs), null);
   assert.equal(rescueGoingOn({ rescuing: null }, at, settings), null);
+  // Its process gone (the shortcut's window closed mid-rescue), the place is free at once.
+  assert.equal(rescueGoingOn({ rescuing: { pid: 42, since: ago(1) } }, at, settings, () => false), null);
+  assert.ok(processRuns(process.pid));
+  assert.equal(processRuns(2147483644), false);
   // Its report for the owner: the diagnosis, what its actions did and what needs them; and Telegram's answers.
   const record = { ok: true, at: ago(5), summary: 'The server was hung; I restarted it.', done: ['Restarted Chiefmate: it answers again.'], needs: '' };
   const [diagnosis, did, needs] = rescueLines(record);
@@ -4280,7 +4289,26 @@ test("the SOS: the rescuer's instructions when the owner calls it, its answer re
   assert.equal(sosReply({ refused: 'Off.' }), 'Off.');
   assert.ok(sosReply({ answered: record }).includes(record.summary));
   assert.notEqual(sosReply({ started: true }), sosReply({ going: { since: ago(1) } }));
+  assert.ok(sosReply({ late: ago(90) }).includes('"socorro"') && sosReply({ late: ago(90) }) !== sosReply({ started: true }));
   assert.notEqual(calledBy('telegram'), calledBy('app'));
+});
+
+test("the watchdog's hourly limit: its own rescues count, and an SOS only when it saw what is stuck now", () => {
+  const at = Date.parse('2026-11-29T10:30:00Z');
+  const ago = minutes => new Date(at - minutes * 60_000).toISOString();
+  const settings = { everyMinutes: 60 };
+  const down = [{ id: 'server_down', level: 'stuck' }];
+  // The owner tried the button 10 minutes ago and the checks saw nothing (or something else): Chiefmate down now is rescued.
+  assert.equal(limitingRescue([{ by: 'app', at: ago(10), problems: [] }], down, at, settings), null);
+  assert.equal(limitingRescue([{ by: 'telegram', at: ago(10), problems: ['memory_low'] }], down, at, settings), null);
+  // An SOS that saw it down holds it; the watchdog's own rescue always does (one from before the SOS has no "by").
+  assert.ok(limitingRescue([{ by: 'shortcut', at: ago(10), problems: ['server_down'] }], down, at, settings));
+  assert.ok(limitingRescue([{ by: 'watchdog', at: ago(10), problems: ['orphans'] }], down, at, settings));
+  assert.ok(limitingRescue([{ at: ago(10), problems: [] }], down, at, settings));
+  // The last that counts decides, an SOS after it or not; past every_minutes, nothing holds.
+  assert.equal(limitingRescue([{ by: 'watchdog', at: ago(30), problems: [] }, { by: 'app', at: ago(5), problems: [] }], down, at, settings)?.by, 'watchdog');
+  assert.equal(limitingRescue([{ by: 'watchdog', at: ago(61), problems: ['server_down'] }, { by: 'app', at: ago(5), problems: [] }], down, at, settings), null);
+  assert.equal(limitingRescue(undefined, down, at, settings), null);
 });
 
 test("Call engineering: one picture, from the SOS and from the notice alike: the checks, the state, the manager, the end of the log and the rescuer's last report", () => {

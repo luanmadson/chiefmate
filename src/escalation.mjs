@@ -431,7 +431,7 @@ export async function pollOnce(options = {}, { timeout = POLL_SECONDS, until = n
 
 /**
  * Whether Telegram needs reading now: a chat being linked, an alarm with messages sent still going on, or, with a
- * chat linked and the SOS on (hooks.sos), all the time, for "socorro" ("sos": only for it). false: no need.
+ * chat linked and the SOS on (hooks.sos), all the time out of a lockdown, for "socorro" ("sos": only for it). false: no need.
  */
 export function listening(o) {
   const secrets = readSecrets(o);
@@ -442,13 +442,14 @@ export function listening(o) {
   if (state.awaiting && Date.now() < Date.parse(state.awaiting.until) + PIN_WAIT_MINUTES * 60_000) return true;
   const lock = readLockdown(o.dir);
   if (lock.active === true && !!state.incidents?.[lock.since]?.messages?.length) return true;
-  return o.sos && secrets.telegram.chats?.length ? 'sos' : false;
+  // A lockdown refuses the SOS (src/watch.mjs): nothing to read for it then.
+  return o.sos && secrets.telegram.chats?.length && lock.active !== true ? 'sos' : false;
 }
 
 /**
  * The server's loop: an escalation as soon as the alarm waits for the owner, Telegram read only while it matters (no
- * request at all otherwise: with a chat linked, it matters all the time, for "socorro"), and the buttons of alarms that
- * are over taken off. A wait only for "socorro" ends when a lockdown begins, so its call goes at once.
+ * request at all otherwise: with a chat linked, it matters all the time out of a lockdown, for "socorro"), and the buttons
+ * of alarms that are over taken off. A wait only for "socorro" ends when a lockdown begins, so its call goes at once.
  */
 export function startEscalation(options = {}) {
   const o = io(options);

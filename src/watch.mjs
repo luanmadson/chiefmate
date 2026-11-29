@@ -35,6 +35,8 @@ const LOW_MEMORY = 0.08;
 const CHIEFMATE_RAM = 2 * 1024 ** 3;
 // A rescue the server claimed for the owner's SOS holds the place this long, until its process takes it over.
 const LAUNCH_MS = 2 * MINUTE;
+// A "socorro" read this long after it was sent (the computer asleep, Chiefmate off on purpose) calls no rescuer.
+const LATE_MS = 30 * MINUTE;
 // Where the owner's SOS came from, as the rescuer and the manager read it.
 const CALLED_FROM = { app: "the app's SOS button", shortcut: 'the desktop shortcut', telegram: 'Telegram', terminal: 'a terminal' };
 
@@ -270,9 +272,8 @@ export async function watchOnce({ dryRun = false, config = loadConfig() } = {}) 
   const settings = watchSettings(config);
   // Read again: the owner's SOS may have started or ended a rescue while this check looked.
   const latest = readWatch();
-  const lastRescue = latest.rescues?.at(-1);
   const busy = !!rescueGoingOn(latest, at, settings);
-  const rescueNow = stuck.length > 0 && settings.rescuer && !busy && (!lastRescue || age(lastRescue.at, at) >= settings.everyMinutes * MINUTE);
+  const rescueNow = stuck.length > 0 && settings.rescuer && !busy && !limitingRescue(latest.rescues, stuck, at, settings);
   const checked = new Date(at).toISOString();
   saveWatch({ ...latest, seen, notified, last: { at: checked, problems: result.problems.map(p => p.id) } });
   // What is new calls the owner on the emergency channel first, when it should (a rescue takes minutes).
@@ -300,11 +301,36 @@ export async function watchOnce({ dryRun = false, config = loadConfig() } = {}) 
   return { ...result, rescue: null, told: told.map(p => p.id) };
 }
 
-/** The rescue going on ({ pid, since, by, telegram }), or null; one the server claimed for an SOS (no pid yet) holds for LAUNCH_MS. */
-export function rescueGoingOn(watch = readWatch(), at = Date.now(), settings = watchSettings()) {
+/**
+ * The rescue that holds the watchdog's own for every_minutes, or null: the last one it started, or an SOS that saw one
+ * of the stuck problems found now (stuck). An SOS on anything else, or on nothing (the owner trying the button), never
+ * holds the rescue of a problem it didn't see.
+ */
+export function limitingRescue(rescues = [], stuck = [], at = Date.now(), settings = watchSettings()) {
+  const ids = new Set(stuck.map(p => p.id));
+  const last = rescues.findLast(r => (r.by ?? 'watchdog') === 'watchdog' || (r.problems ?? []).some(id => ids.has(id)));
+  return last && age(last.at, at) < settings.everyMinutes * MINUTE ? last : null;
+}
+
+/** Whether a process runs: signal 0 only looks (EPERM: it runs, as another user). */
+export function processRuns(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+/**
+ * The rescue going on ({ pid, since, by, telegram }), or null: while its process runs (runs: a stand-in for the tests),
+ * for the rescuer's limit and 5 minutes more at most; one the server claimed for an SOS (no pid yet) holds for LAUNCH_MS.
+ */
+export function rescueGoingOn(watch = readWatch(), at = Date.now(), settings = watchSettings(), runs = processRuns) {
   const r = watch.rescuing;
   if (!r?.since) return null;
-  return age(r.since, at) < (r.pid ? (settings.maxMinutes + 5) * MINUTE : LAUNCH_MS) ? r : null;
+  if (!r.pid) return age(r.since, at) < LAUNCH_MS ? r : null;
+  return age(r.since, at) < (settings.maxMinutes + 5) * MINUTE && runs(r.pid) ? r : null;
 }
 
 /** Who called a rescue, in the owner's words. */
@@ -373,6 +399,7 @@ export function sosReply(r) {
   if (r.refused) return r.refused;
   if (r.going) return t('The rescuer is already at work, since {time}: its summary comes here when it ends.', { time: formatDateTime(r.going.since) });
   if (r.answered) return [t('The rescuer already acted after your message, at {time}:', { time: formatDateTime(r.answered.at) }), ...rescueLines(r.answered)].join('\n');
+  if (r.late) return t('Your message from {time} only arrived now: Chiefmate answers again. If you still need the rescuer, send "socorro" again.', { time: formatDateTime(r.late) });
   return t('Calling the rescuer: its summary comes here in a few minutes.');
 }
 
@@ -399,8 +426,9 @@ export function launchSos(by) {
  * The owner's SOS from the app or Telegram (src/server.mjs, src/escalation.mjs): the rescuer now, past the watchdog's
  * hourly limit, in a process of its own (launchSos). Never two at once: a call while one goes on gets that one's report
  * (on Telegram too). sentAt: when a Telegram message was sent; a rescue started since then answers it (Chiefmate may
- * have been down meanwhile). dryRun: only says what it would do. launch: a stand-in for the tests. Returns { started }
- * | { going } | { answered } | { refused }.
+ * have been down meanwhile), and one read over LATE_MS after it was sent calls none (late: Chiefmate answers again, the
+ * owner sends it again if still needed). dryRun: only says what it would do. launch: a stand-in for the tests. Returns
+ * { started } | { going } | { answered } | { late } | { refused }.
  */
 export function callRescuerNow({ by = 'app', sentAt = null, dryRun = false, config = loadConfig(), launch = launchSos, at = Date.now() } = {}) {
   const refused = sosRefusal(config);
@@ -413,6 +441,7 @@ export function callRescuerNow({ by = 'app', sentAt = null, dryRun = false, conf
   }
   const last = watch.rescues?.at(-1);
   if (sentAt && last?.since && Date.parse(last.since) >= Date.parse(sentAt)) return { answered: last };
+  if (sentAt && at - Date.parse(sentAt) > LATE_MS) return { late: sentAt };
   if (dryRun) return { started: false, dryRun: true };
   // The place is held before the process starts, so a second click doesn't start another.
   saveWatch({ ...watch, rescuing: { pid: null, since: new Date(at).toISOString(), by, telegram: by === 'telegram' } });
@@ -423,7 +452,8 @@ export function callRescuerNow({ by = 'app', sentAt = null, dryRun = false, conf
 /**
  * "node src/cli.mjs sos": the owner's SOS in this process (the desktop shortcut's window, a terminal, or launched by the
  * server: "claimed", the place it held). Refused in an emergency lockdown or with the rescuer off; with a rescue going
- * on, it waits for that one's report. print: each line for the owner, in their language. Returns the rescue's record.
+ * on, it waits for that one's report (and calls the rescuer itself when that one left none). A failure before its
+ * rescue is recorded gives the place back. print: each line for the owner, in their language. Returns the record.
  */
 export async function sosNow({ by = 'terminal', claimed = false, print = () => {}, config = loadConfig(), see = () => look(config, readWatch()), call = callRescuer, answers, notice, tell, warn } = {}) {
   const watch = readWatch();
@@ -440,22 +470,34 @@ export async function sosNow({ by = 'terminal', claimed = false, print = () => {
     print(t('The rescuer is already at work, since {time} (called by {who}): its report comes here when it ends.', { time: formatDateTime(going.since), who: calledBy(going.by) }));
     while (rescueGoingOn(readWatch(), Date.now(), settings)) await sleep(5000);
     const last = readWatch().rescues?.at(-1) ?? null;
-    if (last) for (const line of rescueLines(last)) print(line);
+    // No record since that place was taken (its process ended first, or a claimed place lapsed): this one calls it.
+    if (!last || Date.parse(last.since ?? last.at) < Date.parse(going.since)) {
+      print(t('That rescue ended with no report: calling the rescuer now.'));
+      return sosNow({ by, print, config, see, call, answers, notice, tell, warn });
+    }
+    for (const line of rescueLines(last)) print(line);
     return last;
   }
   // The place is this process's from now on (looking takes up to a minute or two when Chiefmate doesn't answer).
   saveWatch({ ...watch, rescuing: { pid: process.pid, since: now(), by, telegram: !!(ours && going.telegram) } });
-  print(t('Checking Chiefmate…'));
-  const found = await see();
-  print(found.health ? t('Chiefmate answers.') : t("Chiefmate doesn't answer."));
-  const seen = found.problems.map(p => p.say || p.text);
-  print(seen.length ? t('The checks found: {what}', { what: seen.join(' ') }) : t('The checks found no problem.'));
-  print(t('Calling the rescuer: it takes a few minutes.'));
-  const record = await runRescue(found, { by, config, settings, call, onAction: text => print(`  · ${text}`), ...(answers ? { answers } : {}), ...(notice ? { notice } : {}), ...(tell ? { tell } : {}), ...(warn ? { warn } : {}) });
-  print('');
-  for (const line of rescueLines(record)) print(line);
-  if (record.report) print(`\n${record.report}`);
-  return record;
+  try {
+    print(t('Checking Chiefmate…'));
+    const found = await see();
+    print(found.health ? t('Chiefmate answers.') : t("Chiefmate doesn't answer."));
+    const seen = found.problems.map(p => p.say || p.text);
+    print(seen.length ? t('The checks found: {what}', { what: seen.join(' ') }) : t('The checks found no problem.'));
+    print(t('Calling the rescuer: it takes a few minutes.'));
+    const record = await runRescue(found, { by, config, settings, call, onAction: text => print(`  · ${text}`), ...(answers ? { answers } : {}), ...(notice ? { notice } : {}), ...(tell ? { tell } : {}), ...(warn ? { warn } : {}) });
+    print('');
+    for (const line of rescueLines(record)) print(line);
+    if (record.report) print(`\n${record.report}`);
+    return record;
+  } catch (error) {
+    // Recorded, the rescue gave its place back already; before that, it is given back here while it is still this process's.
+    const after = readWatch();
+    if (after.rescuing?.pid === process.pid) saveWatch({ ...after, rescuing: null });
+    throw error;
+  }
 }
 
 /** The end of a file: its last lines, at most about 4,000 characters ('' when there is none). */
