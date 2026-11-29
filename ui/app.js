@@ -1764,6 +1764,8 @@ function attnNotice(i, brief = false) {
     : decide ? `<a class="button small" href="#decisions">${esc(t('Decide'))}</a>`
     // the session renewing with usage to spare (src/spending.mjs): spend all until then, or not now
     : i.kind === 'spare' ? `<button type="button" class="button small" data-session-boost="on"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Spend all until {time}', { time: clockTime(i.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Not now'))}</button>`
+    // an account's 5-hour window full while a window reset would give it back (src/windowreset.mjs): use one now
+    : i.kind === 'window-reset' && i.account ? `<button type="button" class="button small" data-window-reset-use="${esc(i.account)}">${esc(t('Use one window reset now'))}</button>`
     // an account no one signed in to yet (src/claude.mjs): its sign-in window
     : i.kind === 'login' && i.account && offered('account-login') ? `<button type="button" class="button small" data-account-login="${esc(i.account)}">${esc(t('Sign in'))}</button>${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
     : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
@@ -2283,7 +2285,7 @@ const newsEvent = kind => ({
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'),
-  lead_forward: t('passed on by a team lead'),
+  lead_forward: t('passed on by a team lead'), window_reset: t('window reset'),
 }[kind] ?? kind);
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).
@@ -3954,6 +3956,33 @@ async function refreshDetail(force = false) {
 // ---------- Usage ----------
 
 /**
+ * An account's window resets of claude.ai (src/windowreset.mjs), in its card while the reading is on: how many the last
+ * reading saw and until when, the owner's switch of the automatic mode, "Use one now" and the last try.
+ */
+function windowResetHtml(a) {
+  const w = a?.windowReset;
+  if (!w || !state.plan?.reader?.enabled) return '';
+  const r = w.resets ?? {};
+  const s = w.settings ?? {};
+  const seen = r.seen == null ? t('Window resets: none seen on claude.ai yet.')
+    : r.models?.length ? t('Window resets ({models}): {count} left, read {when}.', { models: r.models.join(', '), count: r.count, when: shortDate(r.read_at) })
+    : t('Window resets: {count} left, read {when}.', { count: r.count, when: shortDate(r.read_at) });
+  const until = r.seen != null && r.expires ? ` ${t('Valid until {when}.', { when: shortDate(r.expires) })}` : '';
+  const auto = s.auto
+    ? t('Automatic: on. It uses one past {window} of the 5-hour window, below {week} of the week, more than {minutes} min before it renews, with work queued.', { window: percent(s.atWindow), week: percent(s.belowWeek), minutes: s.minMinutes })
+    : t('Automatic: off. With the window full and work waiting, you get an urgent notice to use one.');
+  const last = !w.last ? '' : w.last.used
+    ? (w.last.left == null ? t('Last used {when}.', { when: shortDate(w.last.at) }) : t('Last used {when}: {count} left.', { when: shortDate(w.last.at), count: w.last.left }))
+    : t('Last try {when}, not used: {reason}', { when: shortDate(w.last.at), reason: w.last.reason ?? '' });
+  return `<div class="hint">${esc(seen + until)}</div>
+      <div class="hint">${esc(auto)}${last ? ` ${esc(last)}` : ''}</div>
+      <div class="actions left">
+        <button type="button" class="button secondary small" data-window-auto="${s.auto ? 'off' : 'on'}" data-account="${esc(a.id)}">${esc(s.auto ? t('Turn the automatic mode off') : t('Turn the automatic mode on'))}</button>
+        ${r.count > 0 ? `<button type="button" class="button secondary small" data-window-reset-use="${esc(a.id)}"${w.using ? ' disabled' : ''}>${esc(w.using ? t('Using one…') : t('Use one now'))}</button>` : ''}
+      </div>`;
+}
+
+/**
  * The Claude accounts (src/accounts.mjs), side by side, when the settings list more than one: each with its 5-hour
  * window and week in colored bars, when each renews, what the session will leave unused, its mode (its own buttons),
  * its runs going on, its projects, its free resets and its sign-in.
@@ -3990,6 +4019,7 @@ function accountsPanel() {
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
       ${readLine}
+      ${windowResetHtml(a)}
     </div>`;
   };
   return `<div class="panel accounts-panel">
@@ -4036,6 +4066,7 @@ function drawUsage() {
       ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc(usageResets(u.five_hour)))}
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc(usageResets(u.seven_day)))}
       <div class="hint">${esc(measured)}</div>
+      ${windowResetHtml(state.accounts?.[0])}
     </div>`}
     ${toolPlanPanel(tools.codex?.plan ? 'Codex · ChatGPT' : 'Codex', tools.codex, tools.codex?.updated
       ? t("Read {when}, from what Codex last reported on this computer, in your sessions or the crew's steps.", { when: shortDate(tools.codex.updated) })
@@ -5740,7 +5771,7 @@ function readerPanel(reader) {
       <p>${esc(line)}</p>
       ${read.map(r => `<p class="hint">${esc(r)}</p>`).join('')}
       ${status.excerpt?.length ? `<details><summary class="hint">${esc(t('What was read'))}</summary><pre>${esc(status.excerpt.join('\n'))}</pre></details>` : ''}
-      <p class="hint">${esc(t("When on, Chiefmate itself (never an agent) opens your account's usage page every few hours, with no window, in a browser profile of its own, and only reads it: it never clicks anything on your account. It updates the free resets when the page shows them. See the risks in the README."))}</p>
+      <p class="hint">${esc(t("When on, Chiefmate itself (never an agent) opens your account's usage page every few hours, with no window, in a browser profile of its own, and reads it. It updates the free resets when the page shows them. The one thing it may click is a window reset: when you or the manager ask, or by itself with an account's automatic mode on; never the full reset, nor anything that costs money. See the risks in the README."))}</p>
       <div class="actions left">
         <button type="button" class="button secondary small" data-reader="${reader.enabled ? 'off' : 'on'}">${esc(reader.enabled ? t('Turn off') : t('Turn on'))}</button>
         ${reader.signedIn ? `<button type="button" class="button secondary small" data-reader="now"${reader.reading ? ' disabled' : ''}>${esc(t('Read now'))}</button>` : ''}
@@ -6920,7 +6951,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-open],[data-work-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7167,6 +7198,21 @@ document.addEventListener('click', async event => {
     } else if (target.hasAttribute('data-spending-dismiss')) {
       await api('/api/spending', { dismiss: true, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
       toast(t('Not now: no more offers until the session renews.'));
+    } else if (target.dataset.windowAuto) {
+      // an account's automatic window resets of claude.ai (src/windowreset.mjs): the owner's switch
+      const on = target.dataset.windowAuto === 'on';
+      const s = (state.accounts ?? []).find(a => a.id === target.dataset.account)?.windowReset?.settings ?? {};
+      const about = t("Chiefmate will use one of this account's window resets by itself when the 5-hour window passes {window}, the week is below {week}, more than {minutes} min are left before the window renews and its projects have work queued. It never uses the full reset, nor anything that costs money.", { window: percent(s.atWindow), week: percent(s.belowWeek), minutes: s.minMinutes });
+      if (on && !(await confirmDialog(t('Automatic window resets'), about, t('Turn on')))) return;
+      await api('/api/window-reset', { account: target.dataset.account, auto: on });
+      toast(on ? t('Automatic window resets turned on.') : t('Automatic window resets turned off.'));
+    } else if (target.dataset.windowResetUse) {
+      // one window reset now, on the account's claude.ai page: it takes up to a minute or two
+      if (!(await confirmDialog(t('Use a window reset'), t("Chiefmate opens this account's usage page on claude.ai, clicks only the window reset and confirms only a confirmation that says it resets the 5-hour limit."), t('Use one now'), t("A window reset used can't be given back.")))) return;
+      target.disabled = true;
+      toast(t('Using a window reset on claude.ai…'));
+      const { attempt: a } = await api('/api/window-reset', { account: target.dataset.windowResetUse, use: true });
+      toast(a.used ? (a.left == null ? t('Window reset used: the 5-hour window is back.') : t('Window reset used: {count} left.', { count: a.left })) : t('Not used: {reason}', { reason: a.reasonText ?? '' }));
     } else if (target.dataset.reader) {
       const action = target.dataset.reader;
       // with several Claude accounts, the button names the account whose profile it reads or signs in

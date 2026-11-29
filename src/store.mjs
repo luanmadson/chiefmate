@@ -101,6 +101,19 @@ export function recordUsage(info, account = defaultAccount()) {
   }
 }
 
+/**
+ * After a window reset used on claude.ai (src/windowreset.mjs): the 5-hour window as the page shows it then ("used",
+ * 0 when it showed none), with no renewal yet and nothing refused, until Claude Code reports it again on the next call.
+ * The week stays as reported.
+ */
+export function noteWindowReset(account = defaultAccount(), used = 0) {
+  const usage = readUsage(account);
+  writeJson(usageFile(account), {
+    ...usage, updated: now(), status: 'allowed',
+    five_hour: { used: Number.isFinite(used) ? used : 0, resets: null, status: 'allowed', source: 'window_reset' },
+  });
+}
+
 // ---------- State (schedule, reminders already sent, the manager's session) ----------
 
 export const readState = () => readJson(STATE_FILE, { schedule: {}, reminders_sent: {}, manager: {} });
