@@ -847,7 +847,7 @@ async function sessionCommand() {
     for (const e of items) console.log(`${formatDateTime(e.at)} ${who[e.kind] ?? e.kind}${e.first ? ' (first message)' : ''}${e.failed ? ' (failed)' : ''}${e.kind === 'permission' ? ` [${e.status}]` : ''}: ${e.first ? `${e.text.length} characters, in data/sessions/${record.id}.md` : e.text}`);
     if (!items.length) console.log('No history yet.');
     const summary = record.terminal?.summary;
-    if (summary) console.log(`\nSummary for the manager: Done: ${summary.done}${summary.decided ? `\nDecided: ${summary.decided}` : ''}${summary.open ? `\nLeft open: ${summary.open}` : ''}`);
+    if (summary) console.log(`\nSummary for the manager:\nDone: ${summary.done}${summary.decided ? `\nDecided: ${summary.decided}` : ''}${summary.open ? `\nLeft open: ${summary.open}` : ''}`);
     return;
   }
   if (first === 'say') {
