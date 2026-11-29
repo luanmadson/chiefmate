@@ -391,7 +391,8 @@ export function launchSos(by) {
   const windows = process.platform === 'win32';
   const command = windows ? path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'wscript.exe') : process.execPath;
   const args = windows ? [path.join(ROOT, 'scripts', 'sos.vbs'), by] : [path.join(ROOT, 'src', 'cli.mjs'), 'sos', '--from', by, '--claimed'];
-  spawn(command, args, { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  // A start that fails never takes the server down: the place held lapses in LAUNCH_MS.
+  spawn(command, args, { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).on('error', error => log(`could not start the SOS: ${clip(error.message, 200)}`)).unref();
 }
 
 /**
