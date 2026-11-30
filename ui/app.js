@@ -4230,7 +4230,7 @@ function accountSwitchText(s, list = []) {
 function accountsPanel() {
   const list = state.accounts ?? [];
   const names = new Map((state.projects ?? []).map(p => [p.id, p.name || p.id]));
-  const renews = w => (w?.resets ? t('renews {when} ({relative})', { when: shortDate(w.resets), relative: relative(w.resets) }) : t('not measured yet'));
+  const renews = w => (w?.expired ? t('renewed {when}, no new reading yet', { when: shortDate(w.resets) }) : w?.resets ? t('renews {when} ({relative})',{ when: shortDate(w.resets), relative: relative(w.resets) }) : t('not measured yet'));
   const card = a => {
     const u = a.usage ?? {};
     const f = a.forecast;
@@ -4282,7 +4282,7 @@ function accountsPanel() {
     </div>`;
 }
 
-const usageResets = w => (w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
+const usageResets = w => (w?.expired ? t('Renewed {when}, no new reading yet.', { when: shortDate(w.resets) }) : w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
 
 /** A plan's window by its length: the 5-hour window, the week, or its days or hours. */
 function windowLabel(minutes) {

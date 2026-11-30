@@ -24,7 +24,7 @@ import { CLOSED, planItems } from './planning.mjs';
 import { quarantineHold } from './quarantine.mjs';
 import { activeDoNow, heldByDoNow } from './queue.mjs';
 import { holdReason, readSteer } from './steer.mjs';
-import { listRuns, readState, readUsage, saveState } from './store.mjs';
+import { listRuns, readState, readUsage, saveState, shownUsage } from './store.mjs';
 import { terminalHold } from './terminal.mjs';
 import { clip, now, readJson, writeJson } from './util.mjs';
 
@@ -390,12 +390,14 @@ export function spendingStatus(config = loadConfig(), { account = defaultAccount
 export function accountsStatus(config = loadConfig(), { runs = listRuns(), items = null, at = Date.now() } = {}) {
   return listAccounts(config).map(account => {
     const usage = readUsage(account);
+    // a window past its renewal with no reading since shows as expired, not as its old share (shownUsage)
+    const shown = shownUsage(usage, at);
     const status = spendingStatus(config, { account, usage, runs, items, at });
     const limits = effectiveLimits(config, undefined, at, account);
     return {
       id: account.id, name: account.name, default: !!account.default, own: !!account.configDir,
       projects: Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === account.id),
-      usage: { five_hour: usage.five_hour ?? null, seven_day: usage.seven_day ?? null, updated: usage.updated ?? null, status: usage.status ?? null },
+      usage: { five_hour: shown.five_hour ?? null, seven_day: shown.seven_day ?? null, updated: usage.updated ?? null, status: usage.status ?? null },
       week_pause: limits.pause_at_plan_week ?? null,
       running: (manyAccounts(config) ? runs.filter(r => projectAccount(config, r.project).id === account.id) : runs).filter(r => r.status === 'running').length,
       ...status,

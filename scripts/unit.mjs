@@ -5526,3 +5526,18 @@ test("model and effort in the records: each step's, its tokens, and the comparis
   // Each agent's record is split the same way.
   assert.deepEqual(agentPerformance([one, fixed]).byLevels.map(x => [x.model, x.effort, x.count]), [['sonnet', 'medium', 2]]);
 });
+
+test('a usage reading past its renewal shows as expired, never as its old share', async () => {
+  const { shownUsage } = await import('../src/store.mjs');
+  const { windowText } = await import('../src/manager.mjs');
+  const at = Date.parse('2026-11-30T10:30:00Z');
+  const usage = { updated: '2026-11-30T09:39:00Z', five_hour: { used: 0.4, resets: '2026-11-30T12:00:00Z' }, seven_day: { used: 0.91, resets: '2026-11-30T10:00:00Z' } };
+  const shown = shownUsage(usage, at);
+  assert.equal(shown.five_hour.used, 0.4, 'a window still within its renewal keeps its share');
+  assert.deepEqual([shown.seven_day.used, shown.seven_day.last, shown.seven_day.expired], [null, 0.91, true]);
+  assert.equal(usage.seven_day.used, 0.91, 'the reading on disk is left as it is');
+  assert.match(windowText(shown.seven_day, 'plan week'), /renewed .*no reading since/);
+  assert.doesNotMatch(windowText(shown.seven_day, 'plan week'), /^plan week 91/);
+  // A window with no renewal known, or no share, is left alone.
+  assert.deepEqual(shownUsage({ five_hour: { used: 0.2, resets: null } }, at).five_hour, { used: 0.2, resets: null });
+});

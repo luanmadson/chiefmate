@@ -59,7 +59,7 @@ import {
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
 import { talkTo } from './talk.mjs';
-import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, stepsOf } from './store.mjs';
+import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
@@ -520,7 +520,7 @@ function buildState() {
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
-    usage: { limits: config.limits ?? {}, account: usage, tools: toolsUsage(runs) },
+    usage: { limits: config.limits ?? {}, account: shownUsage(usage), tools: toolsUsage(runs) },
     accounts,
     // the manager's latest switches of an account (src/switch.mjs), newest first, for each account's card
     accountSwitches: accounts.length > 1 ? latestSwitches(undefined, 10) : [],

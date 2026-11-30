@@ -34,7 +34,7 @@ import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
 import { talkSituation } from './talk.mjs';
-import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, stepsOf } from './store.mjs';
+import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
 import { isLocked, ownerKeyFile, secretsFolder } from './lockdown.mjs';
 import { denyRules } from './access.mjs';
 import { updateInfo, updating } from './update.mjs';
@@ -160,6 +160,11 @@ function costsLine(config, runs, sessions) {
   }
 }
 
+/** One window of an account's usage (shownUsage): its share and renewal, or that it renewed with no reading since. */
+export const windowText = (w, name) => (w?.expired
+  ? `${name}: renewed ${formatDateTime(w.resets)}, no reading since (the last one, ${formatPercent(w.last)}, no longer holds)`
+  : `${name} ${formatPercent(w?.used)}${w?.resets ? ` (resets ${formatDateTime(w.resets)})` : ''}`);
+
 /**
  * The Claude accounts (src/accounts.mjs), one line each: its usage, its projects, whether it is the default or the
  * manager's, and the rule that work never moves to another account by itself.
@@ -167,9 +172,9 @@ function costsLine(config, runs, sessions) {
 export function accountsLines(config = loadConfig()) {
   const owner = config.owner || 'the owner';
   const manager = managerAccount(config);
-  const window = (w, name) => `${name} ${formatPercent(w?.used)}${w?.resets ? ` (resets ${formatDateTime(w.resets)})` : ''}`;
+  const window = windowText;
   const lines = listAccounts(config).map(a => {
-    const usage = readUsage(a);
+    const usage = shownUsage(readUsage(a));
     const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === a.id);
     const roles = [a.default ? 'the default' : '', manager.id === a.id ? 'your conversation runs on it' : ''].filter(Boolean).join(', ');
     return `- ${accountLabel(a)}${roles ? ` (${roles})` : ''}: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Projects: ${projects.join(', ') || 'none'}.`;
@@ -220,9 +225,9 @@ export function situation(libraries = []) {
   // A run going on is also among the latest: each run once, the live copy first.
   const talked = [...going.map(l => activeRun(l.run)).filter(Boolean), ...latest].filter((r, i, all) => all.findIndex(x => x.id === r.id) === i);
   lines.push(talkSituation(talked, config.owner || 'the owner'));
-  const window = (w, name) => `${name} ${formatPercent(w?.used)}${w?.resets ? ` (resets ${formatDateTime(w.resets)})` : ''}`;
+  const shown = shownUsage(usage);
   if (manyAccounts(config)) lines.push(...accountsLines(config));
-  else lines.push(`${config.owner}'s account: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}.`);
+  else lines.push(`${config.owner}'s account: ${windowText(shown.five_hour, '5-hour window')}; ${windowText(shown.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}.`);
   const shared = sharedLine(config);
   if (shared) lines.push(shared);
   // who is signed in to each account's folder, and an account whose crew waits for you to confirm it (src/identity.mjs)

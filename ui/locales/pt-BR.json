@@ -3106,5 +3106,7 @@
   "Unknown model \"{model}\": use an alias such as sonnet or opus, or a model id.": "Modelo desconhecido \"{model}\": use um apelido como sonnet ou opus, ou o id de um modelo.",
   "Model and effort chosen for this task: {levels}": "Modelo e esforço escolhidos para esta tarefa: {levels}",
   "By model and effort": "Por modelo e esforço",
-  "{model} · {effort}: {count} task(s), {rate} with no correction, {minutes} min, {tokens} tokens": "{model} · {effort}: {count} tarefa(s), {rate} sem correção, {minutes} min, {tokens} tokens"
+  "{model} · {effort}: {count} task(s), {rate} with no correction, {minutes} min, {tokens} tokens": "{model} · {effort}: {count} tarefa(s), {rate} sem correção, {minutes} min, {tokens} tokens",
+  "renewed {when}, no new reading yet": "renovou {when}, sem leitura nova ainda",
+  "Renewed {when}, no new reading yet.": "Renovou {when}, sem leitura nova ainda."
 }
