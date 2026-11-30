@@ -5607,3 +5607,16 @@ test('consumption: one ledger of every call, by purpose, area, project or agent,
   assert.match(usage, /context at the end 100k of 1.0M \(10%\); 0 compaction\(s\); 0 subagent\(s\); went on 1 time\(s\) after a stop/);
   assert.equal(c.stepUsageLine({ tokens: {} }), null);
 });
+
+test('consumption: only some purposes, the shares among them', async () => {
+  const c = await import('../src/consumption.mjs');
+  const at = Date.parse('2026-11-30T12:00:00Z');
+  const call = (purpose, project, output) => ({ purpose, project, account: 'max', model: 'opus', at: new Date(at - 3_600_000).toISOString(), tokens: { output } });
+  const entries = [call('crew', 'a', 300), call('review', 'b', 100), call('manager', null, 600)];
+  const samples = { max: { five_hour: [{ used: 0.5, resets: '2026-11-30T14:00:00Z' }] } };
+  const r = c.consumption({ by: 'project', days: 7, at, entries, samples, purposes: ['crew', 'review'] });
+  assert.deepEqual(r.rows.map(x => [x.key, x.share]), [['a', 75], ['b', 25]]);
+  // the window's reading is still shared out among every call on the account
+  assert.equal(r.rows[0].points.max.five_hour, 15);
+  assert.match(c.consumptionTable(r), /only crew, review/);
+});

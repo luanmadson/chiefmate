@@ -168,13 +168,15 @@ const groupOf = (e, by) => (by === 'purpose' ? e.purpose : by === 'area' ? e.are
  * the calls on that account inside each window: a window's whole reading goes to its calls, the group's part to the
  * group, and the windows that ended in the period, or go on, add up. answers: the manager's answers by what woke it.
  */
-export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries, samples = {} } = {}) {
+export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries, samples = {}, purposes = null } = {}) {
   if (!GROUPS.includes(by)) throw new Error(t('Group by one of {list}.', { list: GROUPS.join(', ') }));
   days = Number(days);
   if (!Number.isFinite(days) || days <= 0 || days > 90) throw new Error(t('Choose between 1 and 90 days.'));
   const since = at - days * DAY;
   const timed = entries.map(e => ({ ...e, ms: Date.parse(e.at), weight: weigh(e.tokens, e.model) })).filter(e => Number.isFinite(e.ms) && e.ms <= at);
-  const inPeriod = timed.filter(e => e.ms >= since);
+  // only some purposes (--purpose crew,review): the shares among them; a window's points still weigh every call
+  const only = purposes?.length ? new Set(purposes) : null;
+  const inPeriod = timed.filter(e => e.ms >= since && (!only || only.has(e.purpose)));
   const rows = new Map();
   const row = key => rows.get(key) ?? rows.set(key, { key, calls: 0, tokens: 0, weighted: 0, input: 0, cacheRead: 0, contextSum: 0, contextCalls: 0, compactions: 0, subagents: 0, resumed: 0, points: {} }).get(key);
   for (const e of inPeriod) {
@@ -198,7 +200,7 @@ export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries
         const whole = inside.reduce((sum, e) => sum + e.weight, 0);
         if (!whole) continue;
         for (const e of inside) {
-          if (e.ms < since) continue;
+          if (e.ms < since || (only && !only.has(e.purpose))) continue;
           const points = (row(groupOf(e, by)).points[account] ??= { five_hour: 0, seven_day: 0 });
           points[kind] += (s.used * 100 * e.weight) / whole;
         }
@@ -215,7 +217,7 @@ export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries
   return {
     by, days, since: new Date(since).toISOString(), at: new Date(at).toISOString(),
     total: { calls: inPeriod.length, tokens: inPeriod.reduce((sum, e) => sum + sumTokens(e.tokens), 0), weighted: Math.round(total) },
-    rows: list, accounts: Object.keys(samples), answers: managerAnswers(inPeriod, total),
+    ...(only ? { purposes: [...only] } : {}), rows: list, accounts: Object.keys(samples), answers: managerAnswers(inPeriod, total),
   };
 }
 
@@ -243,7 +245,7 @@ const TRIGGERS = { owner: "the owner's messages", agent: "an agent's message", n
 
 /** consumption()'s result as text, for the command line. names: { account id: its name }. */
 export function consumptionTable(result, names = {}) {
-  const lines = [`Consumption by ${result.by}, last ${result.days} day(s): ${result.total.calls} call(s), ${short(result.total.tokens)} tokens, ${short(result.total.weighted)} weighted (shares of the weighted tokens; plan points are each account's window readings shared out by weighted tokens, estimates).`];
+  const lines = [`Consumption by ${result.by}${result.purposes ? ` (only ${result.purposes.join(', ')})` : ''}, last ${result.days} day(s): ${result.total.calls} call(s), ${short(result.total.tokens)} tokens, ${short(result.total.weighted)} weighted (shares of the weighted tokens; plan points are each account's window readings shared out by weighted tokens, estimates).`];
   if (!result.rows.length) lines.push('  Nothing recorded in this period.');
   const width = Math.max(8, ...result.rows.map(r => r.key.length));
   for (const r of result.rows) {

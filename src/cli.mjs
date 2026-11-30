@@ -18,7 +18,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area') });
@@ -328,7 +328,7 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
   node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
   node src/cli.mjs history [n]                  the latest runs
-  node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--json]
+  node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--purpose crew,review,...] [--json]
                                                 who and what took the plan over the last days (7 by default): each
                                                 group's share of the weighted tokens and its points of each account's
                                                 windows, never money; the crew may run it too
@@ -693,7 +693,7 @@ async function requestCommand() {
 async function planCommand() {
   const planning = await import('./planning.mjs');
   // The options that take a value.
-  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
+  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
   const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
   const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
@@ -1714,7 +1714,8 @@ async function main() {
         const { listAccounts } = await import('./accounts.mjs');
         const config = loadConfig();
         const reach = Date.now() - (Number(days) + 7) * 86_400_000; // a week more: the windows that began before the period
-        const result = consumption({ by, days, entries: Number.isFinite(reach) ? spendSince(reach, { runs: listRuns() }) : [], samples: Number.isFinite(reach) ? accountSamples(config, reach) : {} });
+        const purposes = option('--purpose')?.split(',').map(p => p.trim()).filter(Boolean) ?? null;
+        const result = consumption({ by, days, purposes, entries: Number.isFinite(reach) ? spendSince(reach, { runs: listRuns() }) : [], samples: Number.isFinite(reach) ? accountSamples(config, reach) : {} });
         if (has('--json')) return console.log(JSON.stringify(result, null, 2));
         console.log(consumptionTable(result, Object.fromEntries(listAccounts(config).map(a => [a.id, a.name]))));
         return;
