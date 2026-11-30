@@ -35,7 +35,8 @@
         "part": "The final review: open the sources of the central claims, check every change, fix what is wrong and write the pull request text with your verdict."
       },
       "schedule": { "days": [], "time": "09:00" },
-      "eve_reminder": "18:00"
+      "eve_reminder": "18:00",
+      "level": 2
     }
   },
   "crew": {},

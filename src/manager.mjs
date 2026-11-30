@@ -24,7 +24,7 @@ import { defectsLine, senderLabel } from './defects.mjs';
 import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
 import { focus, maxParallel, queued, queueManagerLines } from './queue.mjs';
-import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, prepareLibraries } from './runs.mjs';
+import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
@@ -273,9 +273,19 @@ export function situation(libraries = []) {
   }
   for (const [id, m] of Object.entries(config.missions ?? {})) {
     const next = nextRun(m.schedule);
-    lines.push(`Mission ${id} ("${m.name}", project ${m.project}): ${describeSchedule(m.schedule)}${next ? `, next on ${formatDateTime(next)}` : ''}.`);
+    lines.push(`Mission ${id} ("${m.name}", project ${m.project}, ${missionLevelText(m)}): ${describeSchedule(m.schedule)}${next ? `, next on ${formatDateTime(next)}` : ''}.`);
   }
   return lines.join('\n');
+}
+
+// A mission's approval level on its line in the situation: its runs get it when no other is given.
+function missionLevelText(mission) {
+  try {
+    const level = missionLevel(mission);
+    return level ? `level ${level}` : 'no level set: give --level';
+  } catch {
+    return `level "${clip(String(mission.level), 20)}" not valid: it queues only with --level until its settings say 1, 2 or 3`;
+  }
 }
 
 // ---------- Messages: sent at any time, queued while the manager is busy ----------
