@@ -165,8 +165,10 @@ export function checkLogin({ force = false, only = null, config } = {}) {
   for (const account of accounts) {
     if (only && account.id !== only) continue;
     const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
-    const stale = !info.checked || Date.now() - Date.parse(info.checked) >= IDENTITY_MS - 5_000;
-    if (!force && !only && !loginDue(info) && !stale) continue;
+    const age = info.checked ? Date.now() - Date.parse(info.checked) : Infinity;
+    // due: never read, IDENTITY_MS since the last read, or its expiry's own pace; a failed read is tried again after 5 minutes
+    const due = age >= IDENTITY_MS - 5_000 || (loginDue(info) && (!info.error || age >= 5 * 60_000));
+    if (!force && !only && !due) continue;
     readSignIn(account, { config }).catch(() => {});
   }
   // an account taken out of the settings takes its sign-in with it
