@@ -3222,7 +3222,9 @@ function drawLive() {
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
-  const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>` : '';
+  const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end, or after 30 minutes with no activity.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>`
+    // Gone quiet: the crew went back to work in the project, until the owner writes again.
+    : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is working on this project meanwhile. When you write again, its task here pauses at a safe point.', { time: clockTime(x.quiet) }))}</div>` : '';
   const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
@@ -3303,6 +3305,13 @@ async function sendLive() {
     const m = await api('/api/session/say', { id: liveChat.id, text });
     $('#live-text').value = '';
     fitField($('#live-text'));
+    // A "Work now" conversation quiet for a day started again clean with this message: the new one is shown.
+    if (m.session) {
+      toast(t('This conversation had been quiet for over a day: it ended with its summary, and your message opens a new one, with the project as it is now.'));
+      await refresh();
+      location.hash = sessionHash(m.session);
+      return;
+    }
     if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
     refresh();
@@ -5534,8 +5543,9 @@ async function workNow(id, tool, button, extra = {}) {
       if (!choice) return;
       r = await api('/api/work-now', { project: id, tool, choice, ...extra });
     }
-    const held = r.work?.held?.length ? ` ${t("The crew's task is paused and resumes when you end.")}` : '';
-    toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${t('Session open: the agent reads the project and answers in a moment.')}${held}`);
+    const held = r.work?.held?.length ? ` ${t("The crew's task is paused and resumes when you end, or after 30 minutes with no activity.")}` : '';
+    const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.') : t('Session open: the agent reads the project and answers in a moment.');
+    toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
     location.hash = sessionHash(r);
   } finally {

@@ -32,7 +32,7 @@ import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, findWorkProfile, IDLE_MINUTES, isCommit, milestone, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, wakeWork, workContext, workSystem } from './worknow.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
@@ -373,9 +373,10 @@ function launch(session) {
  * Opens a session from a profile: writes its first message and record, and starts it, in the app (the default) or,
  * with "window", in a window of its own. A profile has one session open in the app at a time: opening it again gives
  * that one ("existing"). When Codex is not signed in, asks the owner to sign in (as a step's "needs-you" does) and
- * starts the session once that is done.
+ * starts the session once that is done. message: the owner's, sent with the first message, in the app (a "Work now"
+ * conversation started again clean, src/worknow.mjs).
  */
-export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, config = loadConfig() } = {}) {
+export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, message = null, config = loadConfig() } = {}) {
   refuseWhileLocked(t('live session'));
   const found = findProfile(config, profileId);
   // "Work now" opens only from the owner's click on the project's page (openWork in src/worknow.mjs), in the app; the
@@ -409,7 +410,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
-    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: [], allowed: [] } : {}),
+    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: message ? [message] : [], allowed: [] } : {}),
     // In a window, Claude Code's own id too: after a restart of the computer, the window opens again in that conversation.
     ...(mode === 'window' && profile.tool === 'claude' ? { toolSession: randomUUID() } : {}),
   };
@@ -501,8 +502,12 @@ export function reopenWindows(boot, { dryRun = false } = {}) {
   return lost.map(s => s.id);
 }
 
-/** Ends a session: stops its turn going on (in the app) or its window's process, and everything they started. */
-export async function endSession(id) {
+/**
+ * Ends a session: stops its turn going on (in the app) or its window's process, and everything they started. fresh: a
+ * "Work now" conversation quiet for a day, ended as the owner comes back to it (src/worknow.mjs): it returns once its
+ * summary is kept, for the new conversation to start from it.
+ */
+export async function endSession(id, { fresh = false } = {}) {
   const session = readSession(id);
   if (!session) throw new Error(t('Session not found.'));
   if (session.mode === 'app') {
@@ -512,10 +517,16 @@ export async function endSession(id) {
       turn.cancel();
     }
     for (const r of session.requests ?? []) if (r.status === 'open') Object.assign(r, { status: 'canceled', done: now() });
-    if (OPEN.includes(session.status)) note(id, t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
+    if (OPEN.includes(session.status)) {
+      note(id, fresh ? t('This conversation had been quiet for over {hours} hours: it ended with its summary, and a new one started clean from it.', { hours: FRESH_HOURS })
+        : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
+    }
     const ended = saveSession({ ...session, status: 'ended', ended: now(), endedBy: 'owner', queue: [], working: null, paused: null });
     // "Work now": the summary for the next conversation, the manager told and the crew's paused runs back in the queue.
-    if (session.work && OPEN.includes(session.status)) closeWork(id).catch(error => console.error('Work now:', error.message));
+    if (session.work && OPEN.includes(session.status)) {
+      const closing = closeWork(id, { fresh }).catch(error => console.error('Work now:', error.message));
+      if (fresh) await closing;
+    }
     return ended;
   }
   if (OPEN.includes(session.status) && process.platform === 'win32') {
@@ -608,7 +619,8 @@ function appSession(id) {
  * The owner's message to a session in the app. It goes at once when the agent is free; while it works, the message
  * waits in the session's queue and goes with the others, in order, when the turn ends. A message to a session that
  * ended resumes it, in the same conversation of the tool. by: "manager" when the manager writes it at the owner's
- * request ("session say <id> ... --owner-asked"): the agent and the app see who wrote it.
+ * request ("session say <id> ... --owner-asked"): the agent and the app see who wrote it. A "Work now" session gone
+ * quiet is back at work: the crew going on in its project pauses again (wakeWork in src/worknow.mjs).
  * Returns { id, text, at, queued, position }.
  */
 export function sayToSession(id, text, { by = 'owner' } = {}) {
@@ -617,7 +629,10 @@ export function sayToSession(id, text, { by = 'owner' } = {}) {
   let session = appSession(id);
   if (session.status === 'ended') session = resumeSession(id);
   const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(by === 'manager' ? { by } : {}) };
-  return enqueue(session, item);
+  const quiet = session.work?.quiet ?? null;
+  const sent = enqueue(quiet ? { ...session, work: { ...session.work, quiet: null } } : session, item);
+  if (quiet) wakeWork(id, quiet).catch(error => console.error('Work now:', error.message));
+  return sent;
 }
 
 function enqueue(session, item) {
@@ -1325,7 +1340,8 @@ export function startSessions() {
 
 /**
  * The "Work now" sessions quiet for IDLE_MINUTES (no turn going on, nothing new since the last summary): their summary
- * is written for the next conversation and the manager told; they stay open. Returns the ids.
+ * is written for the next conversation, the crew's runs they paused go on and the manager is told; they stay open
+ * (closeWork in src/worknow.mjs). Returns the ids.
  */
 export function checkIdleWork(at = Date.now(), close = closeWork) {
   const idle = listSessions().filter(s => {
@@ -1381,7 +1397,8 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
     const app = s.mode === 'app';
     return {
       id: s.id, profile: s.profile, name: s.name, tool: s.tool, project: s.project, folder: s.library_folder, cwd: s.cwd, model: s.model, charge: !!s.charge,
-      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run) } : {}),
+      // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile (src/worknow.mjs).
+      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null } : {}),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,

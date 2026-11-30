@@ -10,7 +10,7 @@ import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsV
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
-import { openWork, releaseWork, workNotesView } from './worknow.mjs';
+import { openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { findAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed } from './claude.mjs';
@@ -51,7 +51,7 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openSession, planSession, profileFor, removeQueued, resumeSession, sayToSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openSession, planSession, profileFor, removeQueued, resumeSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { talkTo } from './talk.mjs';
@@ -1031,7 +1031,8 @@ export function startServer() {
           // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
           return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });
         case '/api/session/say':
-          return reply(res, 200, sayToSession(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          // A "Work now" conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
+          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
         case '/api/session/interrupt':
           return reply(res, 200, { interrupted: interruptSession(String(body.id ?? '')) });
         case '/api/session/resume':
