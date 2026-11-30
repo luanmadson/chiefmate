@@ -3105,7 +3105,7 @@ try {
   const out = execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'tools'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
   expect(/^Codex: 2 step\(s\), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min/m.test(out) && /^Grok: 0 step\(s\)/m.test(out) && /^ {2}task: 2 step\(s\)/m.test(out),
     `"tools" does not sum up the records by tool and kind of task: ${out}`);
-  expect(/^By model and effort/m.test(out) && /^ {2}gpt-x · medium: 2 step(s), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min, mean 4k tokens; 2 chosen for the task$/m.test(out),
+  expect(/^By model and effort/m.test(out) && /^ {2}gpt-x · medium: 2 step\(s\), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min, mean 4k tokens; 2 chosen for the task$/m.test(out),
     `"tools" does not compare the steps by model and effort: ${out}`);
   expect(existsSync(path.join(data, 'manager', 'tools-quality.jsonl')), 'the records are not in data/manager/tools-quality.jsonl');
 } catch (error) {
