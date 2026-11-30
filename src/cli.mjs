@@ -18,10 +18,10 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') });
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -683,8 +683,8 @@ async function planCommand() {
   // The options that take a value.
   const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
-  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
-  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
+  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',
@@ -718,11 +718,11 @@ async function planCommand() {
       return;
     }
     case 'triage':
-      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool') }));
+      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') }));
       return;
     case 'approve':
     case 'later':
-      show(action === 'approve' ? 'Approved' : 'Later', await change({ action, id: which(), by, ...(action === 'approve' && has('--autopilot') ? { autopilot: true } : {}), ...(action === 'approve' ? { tool: option('--tool') } : {}) }));
+      show(action === 'approve' ? 'Approved' : 'Later', await change({ action, id: which(), by, ...(action === 'approve' && has('--autopilot') ? { autopilot: true } : {}), ...(action === 'approve' ? { tool: option('--tool'), model: option('--model'), effort: option('--effort') } : {}) }));
       return;
     case 'discard': {
       const duplicate = option('--duplicate-of');
@@ -1064,6 +1064,7 @@ async function agentsCommand() {
     console.log(describe(a).join('\n'));
     console.log(`  kind: ${a.kind} (settings in ${a.source})${a.hired_at ? `, hired ${a.hired_at}` : ''}${a.maxMinutes ? `, ${a.maxMinutes} min per step` : ''}`);
     for (const [p, s] of Object.entries(a.record.byProject)) console.log(`  in ${p}: ${recordLine(s)}`);
+    for (const x of a.record.byLevels ?? []) console.log(`  on ${x.model ?? 'default'} · ${x.effort ?? 'default'}: ${x.count} task(s), ${percent(x)} approved with no correction, mean ${minutes(x.meanMs)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens`);
     for (const x of a.record.latest) console.log(`  - ${formatDateTime(x.at)} ${x.project}: ${x.task} (${x.status}${x.corrected ? `, corrected${x.note ? `: ${x.note}` : ''}` : ''}) [${x.run}]`);
     for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} of ${v.memoryMax} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
     for (const e of agents.agentHistory({ agent: a.key }).slice(-5)) console.log(`  ${formatDateTime(e.at)} ${e.by}: ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`);
@@ -1328,8 +1329,8 @@ async function queueCommand() {
 async function editCommand() {
   notInStep('edit');
   const [id] = words();
-  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --level ...');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), level: option('--level') };
+  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ...');
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), level: option('--level') };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).`);
 }
@@ -1345,8 +1346,8 @@ async function guideCommand() {
 async function retryCommand() {
   notInStep('retry');
   const [id] = words();
-  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok]');
-  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok] [--model <model>] [--effort <level>]');
+  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Queued again: ${r.title} [${r.id}]. ${r.note ?? ''}`.trim());
 }
 
@@ -1584,9 +1585,14 @@ async function main() {
     }
     case 'tools': {
       // Read here: the records are a file of their own, with or without Chiefmate running.
-      const { qualitySummary, TOOL_NAMES } = await import('./tools.mjs');
-      const summary = qualitySummary();
-      if (has('--json')) return console.log(JSON.stringify(summary, null, 2));
+      const { hasLevels, levelSummary, qualitySummary, readQuality, TOOL_NAMES } = await import('./tools.mjs');
+      const { levelsLabel } = await import('./effort.mjs');
+      // --from <YYYY-MM-DD>: only the steps that ended since that day, to compare a trial's week.
+      const from = option('--from');
+      const records = readQuality().filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
+      const summary = qualitySummary(records);
+      const levels = levelSummary(records);
+      if (has('--json')) return console.log(JSON.stringify({ tools: summary, levels }, null, 2));
       const percent = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '-');
       const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
       const row = (name, x) => `${name}: ${x.count} step(s), ${percent(x.clean, x.count)} approved with no correction, ${x.corrected} corrected by the review, ${x.failed} failed, mean ${minutes(x.meanMs)}`;
@@ -1595,6 +1601,14 @@ async function main() {
         for (const k of x.kinds) console.log(`  ${row(k.kind, k)}`);
       }
       if (!summary.some(x => x.count)) console.log('No step has run on Codex or Grok yet: Claude Code does the work by default (--tool on task, ask, mission and plan).');
+      // Every crew step by the model and effort it ran with (--model and --effort, or the member's own).
+      const older = records.filter(r => !hasLevels(r)).length;
+      console.log(`\nBy model and effort (crew steps on every tool${from ? `, since ${from}` : ''}):`);
+      for (const x of levels) {
+        console.log(`  ${row(levelsLabel(x.model, x.effort), x)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens${x.task ? `; ${x.task} chosen for the task` : ''}`);
+      }
+      if (!levels.length) console.log('  No step recorded with its model and effort yet.');
+      if (older) console.log(`  (${older} older step(s) recorded before the model and effort were, left out)`);
       return;
     }
     case 'mission': {

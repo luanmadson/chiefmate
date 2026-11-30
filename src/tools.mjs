@@ -136,7 +136,8 @@ export function namedCorrections(said, members = {}) {
  * the fixes a team lead's final review sent back do in a delegated review.
  * reviewCommits: the subjects of the commits the final review made. who: the agent behind a member id (src/agents.mjs,
  * agentKey); names: { member id: name }, to read the line; only: which of the steps that ran (the ones not recorded
- * yet). Each record has v: 2 (every crew step of its run is recorded).
+ * yet). Each record has v: 2 (every crew step of its run is recorded), and the model and effort the step ran with
+ * (levels: "task" when chosen for the task, src/effort.mjs) and its tokens, to compare them (levelSummary).
  */
 export function stepRecords(run, reviewCommits = [], { who = () => null, names = {}, only = () => true } = {}) {
   const ran = (run.steps ?? []).filter(s => stepDue(run, s) && only(s));
@@ -159,8 +160,15 @@ export function stepRecords(run, reviewCommits = [], { who = () => null, names =
     v: 2, at, ended: s.ended ?? null, run: run.id, project: run.project, tool: s.tool ?? 'claude', agent: s.agent, who: who(s.agent) ?? null,
     kind: run.kind, mission: run.mission ?? null, task: clip(run.title, 100), chosen: (s.toolAsked ?? run.tool) ? 'task' : 'member', status: s.status,
     durationMs: s.durationMs ?? null, checks, run_status: run.status, ...verdict(s),
+    model: s.model ?? null, effort: s.effort ?? null, levels: s.levels ?? 'member', tokens: stepTokens(s.tokens),
   }));
 }
+
+/** A step's tokens, all kinds summed as the plan's usage weighs them (src/costs.mjs); null when none were read. */
+export const stepTokens = tokens => {
+  const n = ['input', 'output', 'cacheRead', 'cacheWrite'].reduce((sum, k) => sum + (Number(tokens?.[k]) > 0 ? Number(tokens[k]) : 0), 0);
+  return n || null;
+};
 
 /**
  * Whether a step of a run that ended is recorded now: a crew step (never the manager's nor the team lead's) that
@@ -207,14 +215,35 @@ export function readQuality() {
 /** Whether a record's step was approved with no correction: done, no check failed, the run done and the review fixed nothing. */
 export const cleanRecord = r => r.status === 'done' && r.checks !== false && r.run_status === 'done' && r.corrected !== true;
 
-/** Records summed up: how many, approved with no correction, corrected by the review, failed, and a step's mean time. */
+/** Records summed up: how many, approved with no correction, corrected by the review, failed, a step's mean time and tokens. */
 export function sumRecords(list) {
-  const timed = list.filter(r => Number(r.durationMs) > 0);
+  const mean = (field, round = 1) => {
+    const known = list.filter(r => Number(r[field]) > 0);
+    return known.length ? Math.round(known.reduce((n, r) => n + Number(r[field]), 0) / known.length / round) * round : null;
+  };
   return {
     count: list.length, clean: list.filter(cleanRecord).length, corrected: list.filter(r => r.corrected === true).length,
     failed: list.filter(r => r.status === 'failed' || r.run_status === 'failed').length,
-    meanMs: timed.length ? Math.round(timed.reduce((n, r) => n + r.durationMs, 0) / timed.length) : null,
+    meanMs: mean('durationMs'), meanTokens: mean('tokens', 1000),
   };
+}
+
+/** Whether a record says what model and effort its step ran with (the ones made before that was recorded don't). */
+export const hasLevels = r => 'effort' in r && 'model' in r;
+
+/**
+ * The records summed up by model and effort, most steps first: { model, effort, count, clean, corrected, failed,
+ * meanMs, meanTokens, task (how many had them chosen for the task) }. Only records that say both (hasLevels).
+ */
+export function levelSummary(records) {
+  const groups = new Map();
+  for (const r of records.filter(hasLevels)) {
+    const key = `${r.model ?? ''}|${r.effort ?? ''}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  return [...groups.values()]
+    .map(list => ({ model: list[0].model ?? null, effort: list[0].effort ?? null, ...sumRecords(list), task: list.filter(r => r.levels === 'task').length }))
+    .sort((a, b) => b.count - a.count || String(a.model).localeCompare(String(b.model)) || String(a.effort).localeCompare(String(b.effort)));
 }
 
 /**

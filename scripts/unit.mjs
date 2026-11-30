@@ -33,7 +33,7 @@ import {
   agentHistory, agentKey, agentMemoryFile, agentMemoryLines, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
   rankProposal, roster, settleRank, takeAgentMemory, teamLines, trimMemory,
 } from '../src/agents.mjs';
-import { effortChangeLine, effortHistory, effortSource, parseEffort, runEffortChanges, setEffort } from '../src/effort.mjs';
+import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { createdPaths, guardHooks, mainPushTarget, mainPushTargets, plainPush, publishing, riskyCommand } from '../src/guard.mjs';
 import {
@@ -61,7 +61,7 @@ import {
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
   agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexGuard, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
-  namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, toolAvailable, toolEffort, toolModel,
+  hasLevels, levelSummary, namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, stepTokens, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
@@ -71,8 +71,8 @@ import {
   restoreShelf, sameRepository, shelfRef, shelveWork,
 } from '../src/workspace.mjs';
 import {
-  answerLines, applyAnswers, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
-  leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead,
+  answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
+  leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE,
 } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
@@ -5470,4 +5470,58 @@ test("changing a repository through gh or GitHub's API is a publication; reading
     'gh api -X DELETE repos/a/b', 'gh api --method PATCH repos/a/b -F archived=true', 'curl -X DELETE https://api.github.com/repos/a/b',
   ]) assert.equal(publishing(command).length, 1, command);
   for (const command of ['gh api repos/a/b', 'gh repo view a/b', 'gh api -i user']) assert.deepEqual(publishing(command), [], command);
+});
+
+test("model and effort for one task: given with the run or by the lead's plan, never for the reviews, the leads or a sensitive project", () => {
+  assert.equal(taskModel('sonnet'), 'sonnet');
+  assert.equal(taskModel('claude-opus-5-5[1m]'), 'claude-opus-5-5[1m]');
+  for (const none of ['', null, undefined, 'default']) assert.equal(taskModel(none), null);
+  assert.throws(() => taskModel('so net; x'), /Unknown model/);
+  assert.equal(taskEffort('MEDIUM'), 'medium');
+  for (const none of ['', null, 'default']) assert.equal(taskEffort(none), null);
+  assert.throws(() => taskEffort('huge'), /Unknown effort/);
+  // The step's own choice comes before the run's; the final review, the manager, the lead and a sensitive project keep theirs.
+  const run = { model: 'sonnet', effort: 'medium' };
+  assert.deepEqual(taskLevels(run, { agent: 'generalist' }), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(taskLevels(run, { agent: 'generalist', effortAsked: 'high' }), { model: 'sonnet', effort: 'high' });
+  assert.deepEqual(taskLevels({}, { agent: 'generalist' }), { model: null, effort: null });
+  for (const [step, options] of [[{ agent: 'manager' }, { finalReview: true }], [{ agent: 'lead' }, {}], [{ agent: 'manager' }, {}], [{ agent: 'generalist' }, { project: { sensitive: true } }]]) {
+    assert.deepEqual(taskLevels(run, step, options), { model: null, effort: null }, JSON.stringify(step));
+  }
+  assert.equal(levelsLabel('sonnet', null), 'sonnet · default');
+  // The lead's plan: a task's model and effort become its step's; one Chiefmate doesn't know is left out, and said.
+  const crew = { lead: { id: 'lead', name: 'Lead' }, generalist: { id: 'generalist', name: 'Dev', model: 'opus', effort: 'high' }, designer: { id: 'designer', name: 'Design' } };
+  const ask = { kind: 'ask', steps: [leadPlanStep('Translate the app')], review: { agent: 'manager', status: 'pending' } };
+  Object.assign(ask.steps[0], { status: 'done', report: `~~~chiefmate-plan\n${JSON.stringify({ tasks: [
+    { agent: 'generalist', task: 'Translate', model: 'sonnet', effort: 'medium' }, { agent: 'designer', task: 'Check the screens', model: 'not a model!', effort: 'xhigh' },
+  ], note: 'x' })}\n~~~` });
+  const plan = applyPlan(ask, ask.steps[0], crew);
+  assert.deepEqual(ask.steps.slice(1, 3).map(s => [s.agent, s.modelAsked ?? null, s.effortAsked ?? null]), [['generalist', 'sonnet', 'medium'], ['designer', null, 'xhigh']]);
+  assert.ok(plan.dropped.some(d => d.startsWith('designer: model')), JSON.stringify(plan.dropped));
+  // The scale is in the plan's instructions, with each member's own levels, but not in a sensitive project.
+  const lines = project => leadLines({ run: ask, step: ask.steps[0], agents: crew, memory: '', base: 'main', project }).join('\n');
+  assert.ok(lines({}).includes(SCALE_RULE[0]) && lines({}).includes('Dev; opus, effort high') && lines({}).includes('"model": "sonnet", "effort": "medium"'));
+  assert.ok(!lines({ sensitive: true }).includes(SCALE_RULE[0]));
+});
+
+test("model and effort in the records: each step's, its tokens, and the comparison by model and effort", () => {
+  assert.equal(stepTokens({ input: 1000, output: 500, cacheRead: 2000, cacheWrite: 0 }), 3500);
+  assert.equal(stepTokens(null), null);
+  const run = { id: 'r1', project: 'p', kind: 'task', title: 'T', status: 'done', steps: [
+    { agent: 'generalist', status: 'done', tool: 'claude', model: 'sonnet', effort: 'medium', levels: 'task', durationMs: 60000, tokens: { input: 2000, output: 2000 } },
+    { agent: 'designer', status: 'done', tool: 'claude', model: 'opus', effort: 'high', durationMs: 120000 },
+  ] };
+  const [one, two] = stepRecords(run);
+  assert.deepEqual([one.model, one.effort, one.levels, one.tokens], ['sonnet', 'medium', 'task', 4000]);
+  assert.deepEqual([two.model, two.effort, two.levels, two.tokens], ['opus', 'high', 'member', null]);
+  // A record from before the model and effort were recorded is left out of the comparison.
+  const old = { ...one, run: 'r0' };
+  delete old.model;
+  delete old.effort;
+  const fixed = { ...one, run: 'r2', corrected: true, tokens: 6000, durationMs: 180000 };
+  assert.ok(!hasLevels(old) && hasLevels(one));
+  const summary = levelSummary([one, two, fixed, old]);
+  assert.deepEqual(summary.map(x => [x.model, x.effort, x.count, x.clean, x.task, x.meanMs, x.meanTokens]), [['sonnet', 'medium', 2, 1, 2, 120000, 5000], ['opus', 'high', 1, 1, 0, 120000, null]]);
+  // Each agent's record is split the same way.
+  assert.deepEqual(agentPerformance([one, fixed]).byLevels.map(x => [x.model, x.effort, x.count]), [['sonnet', 'medium', 2]]);
 });

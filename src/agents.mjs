@@ -13,7 +13,7 @@ import { effortSource, setEffort } from './effort.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, takeBlock } from './leads.mjs';
 import { listRuns, stepsOf } from './store.mjs';
-import { agentTool, cleanRecord, localDay, readQuality, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
+import { agentTool, cleanRecord, levelSummary, localDay, readQuality, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
 import { clip, DATA, ensureDir, now } from './util.mjs';
 
 /** The ranks, from the first to the highest: more autonomy and responsibility as they go up (docs/crew.md). */
@@ -211,7 +211,8 @@ function sumUp(list) {
 
 /**
  * One agent's record from its steps' records: all of them, the latest RANK_WINDOW (what its rank weighs), by project,
- * the latest five and how many defects of Chiefmate it reported.
+ * by the model and effort its steps ran with (byLevels, src/tools.mjs levelSummary), the latest five and how many
+ * defects of Chiefmate it reported.
  */
 export function agentPerformance(list, defects = 0) {
   const sorted = [...list].sort((a, b) => when(a).localeCompare(when(b)));
@@ -219,6 +220,7 @@ export function agentPerformance(list, defects = 0) {
   return {
     all: sumUp(sorted), recent: sumUp(sorted.slice(-RANK_WINDOW)), defects,
     byProject: Object.fromEntries(projects.map(p => [p, sumUp(sorted.filter(r => r.project === p))])),
+    byLevels: levelSummary(sorted),
     latest: sorted.slice(-5).reverse().map(r => ({
       run: r.run, project: r.project, task: r.task, status: r.status, clean: cleanRecord(r), corrected: r.corrected ?? null, note: r.note || '', at: when(r) || null, durationMs: r.durationMs ?? null, tool: r.tool ?? 'claude',
     })),

@@ -1210,6 +1210,28 @@ try {
     const listed = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
     expect(/^ana +Ana · based on generalist · junior · active · demo, other/m.test(listed) && /record: 3 task\(s\)/.test(listed) && /memory in demo: 1 line\(s\)/.test(listed),
       `"agents show" does not show the agent's record and memory: ${listed}`);
+    // A model and an effort chosen for one task (--model, --effort): the edit of the run and a retry of its step change
+    // them, its crew step runs with them, and its record and the agent's say what it ran with.
+    const { editRun, retryRun } = await load('runs');
+    const { readRun: readSaved } = await load('store');
+    const levelled = createRun({ kind: 'task', projectId: 'demo', agent: 'ana', instruction: 'Smoke test.', model: 'sonnet', effort: 'medium' });
+    editRun(levelled.id, { effort: 'low' });
+    retryRun(levelled.id, { step: 1, model: 'haiku' });
+    let unknown = '';
+    try {
+      createRun({ kind: 'task', projectId: 'demo', agent: 'ana', instruction: 'Smoke test.', effort: 'huge' });
+    } catch (error) {
+      unknown = error.message;
+    }
+    const ranWith = readSaved(levelled.id);
+    await execute(ranWith);
+    const levelStep = ranWith.steps[0];
+    const levelRecord = readFileSync(path.join(records, 'manager', 'tools-quality.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).find(r => r.run === levelled.id);
+    expect(levelStep.model === 'haiku' && levelStep.effort === 'low' && levelStep.levels === 'task' && /Unknown effort "huge"/.test(unknown),
+      `a task's model and effort were not the ones chosen for it: ${levelStep.model} ${levelStep.effort} ${levelStep.levels} ${unknown}`);
+    expect(levelRecord?.model === 'haiku' && levelRecord.effort === 'low' && levelRecord.levels === 'task', `the step's record does not say its model and effort: ${JSON.stringify(levelRecord)}`);
+    const shown = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
+    expect(/on haiku · low: 1 task\(s\), 100% approved with no correction/.test(shown), `"agents show" does not split the record by model and effort: ${shown}`);
     // The manager's situation with a project that has a team lead: its line, with the project's next queued run.
     saveConfig({
       quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
@@ -3073,7 +3095,7 @@ try {
   expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work');
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('~~~agent-memory') && !both.includes('~~~agent-memory'),
     "a crew step does not get its memory, or the final review does");
-  Object.assign(run.steps[0], { status: 'done', tool: 'codex', durationMs: 3 * 60000, report: 'Done.' });
+  Object.assign(run.steps[0], { status: 'done', tool: 'codex', durationMs: 3 * 60000, report: 'Done.', model: 'gpt-x', effort: 'medium', levels: 'task', tokens: { input: 1000, output: 3000 } });
   const review = text({ step: run.review, project: config.projects.p, finalReview: true, previous: run.steps });
   expect(review.includes('ran on Codex') && review.includes('"Corrections:"') && !review.includes('## Working on'), 'the final review does not ask what it fixed in the work done on Codex, or left Claude Code');
   Object.assign(run, { status: 'done', checks: [{ command: 'npm test', ok: true }] });
@@ -3083,6 +3105,8 @@ try {
   const out = execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'tools'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
   expect(/^Codex: 2 step\(s\), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min/m.test(out) && /^Grok: 0 step\(s\)/m.test(out) && /^ {2}task: 2 step\(s\)/m.test(out),
     `"tools" does not sum up the records by tool and kind of task: ${out}`);
+  expect(/^By model and effort/m.test(out) && /^ {2}gpt-x · medium: 2 step(s), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min, mean 4k tokens; 2 chosen for the task$/m.test(out),
+    `"tools" does not compare the steps by model and effort: ${out}`);
   expect(existsSync(path.join(data, 'manager', 'tools-quality.jsonl')), 'the records are not in data/manager/tools-quality.jsonl');
 } catch (error) {
   failures.push(`task tool checks: ${error.message}`);

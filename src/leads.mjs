@@ -7,6 +7,7 @@
 // The lead only runs as steps of the project's runs: it is never on when the project has no work.
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { taskEffort, taskModel } from './effort.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, writeJson } from './util.mjs';
 
@@ -74,7 +75,7 @@ export function takeMemory(report) {
 }
 
 /**
- * The lead's plan, from the ~~~chiefmate-plan block of its report: { tasks: [{ agent, part }], note, dropped, error }.
+ * The lead's plan, from the ~~~chiefmate-plan block of its report: { tasks: [{ agent, part, model?, effort? }], note, dropped, error }.
  * members: the project's crew that may take tasks ({ id: { name } }). Unknown members and tasks past MAX_TASKS are
  * dropped, and said so.
  */
@@ -91,7 +92,10 @@ export function parsePlan(report, members) {
   return { tasks, note: clip(data?.note ?? '', 400), dropped, error: null };
 }
 
-/** The tasks of a plan or of a review's fixes ([{ agent, task }]) that the crew can take, at most MAX_TASKS: { tasks, dropped }. */
+/**
+ * The tasks of a plan or of a review's fixes ([{ agent, task, model?, effort? }]) that the crew can take, at most
+ * MAX_TASKS: { tasks, dropped }. A model or effort Chiefmate doesn't know is left out (the member's own applies), and said in dropped.
+ */
 function pickTasks(list, members) {
   const byName = Object.fromEntries(Object.entries(members).map(([id, a]) => [String(a.name ?? id).toLowerCase(), id]));
   const tasks = [];
@@ -102,9 +106,23 @@ function pickTasks(list, members) {
     const part = String(x?.task ?? x?.part ?? '').trim();
     if (!agent || !part) dropped.push(`${asked || '?'}: ${clip(part, 80) || '(no task)'}${agent ? '' : ' (not in the crew)'}`);
     else if (tasks.length >= MAX_TASKS) dropped.push(`${agent}: ${clip(part, 80)} (past the limit of ${MAX_TASKS})`);
-    else tasks.push({ agent, part });
+    else tasks.push({ agent, part, ...taskLevelsOf(x, agent, dropped) });
   }
   return { tasks, dropped };
+}
+
+/** The model and effort a task of a plan names, when Chiefmate knows them: { model?, effort? }. */
+function taskLevelsOf(x, agent, dropped) {
+  const out = {};
+  for (const [field, parse] of [['model', taskModel], ['effort', taskEffort]]) {
+    try {
+      const value = parse(x?.[field]);
+      if (value) out[field] = value;
+    } catch {
+      dropped.push(`${agent}: ${field} "${clip(String(x[field]), 40)}" unknown, the member's own used`);
+    }
+  }
+  return out;
 }
 
 /** The crew that takes a lead's tasks: the project's crew without the manager, the lead and the inactive members. */
@@ -120,7 +138,11 @@ export function applyPlan(run, planStep, agents) {
     ? parsePlan(planStep.report, taskTakers(agents))
     : { tasks: [], note: '', dropped: [], error: planStep.error || 'the planning step failed' };
   const at = run.steps.indexOf(planStep) + 1;
-  const tasks = plan.tasks.map((x, i) => ({ agent: x.agent, part: x.part, status: 'pending', by: LEAD, task: i + 1, tasks: plan.tasks.length }));
+  // A model or effort the plan gave a task: its step runs with them (src/effort.mjs, taskLevels).
+  const tasks = plan.tasks.map((x, i) => ({
+    agent: x.agent, part: x.part, status: 'pending', by: LEAD, task: i + 1, tasks: plan.tasks.length,
+    ...(x.model ? { modelAsked: x.model } : {}), ...(x.effort ? { effortAsked: x.effort } : {}),
+  }));
   run.steps.splice(at, 0, ...tasks);
   if (tasks.length && !run.steps.some(s => s.agent === LEAD && s.role === 'review')) run.steps.push(leadReviewStep());
   if (!tasks.length) {
@@ -225,7 +247,7 @@ export function applyReview(run, step, agents) {
   if (taken.decision === 'approve') run.lead.verdict = { round, at: now(), note: taken.note };
   else if (taken.decision === 'return' && taken.fixes.length && returnsUsed(run) < MAX_ROUNDS) {
     const fix = returnsUsed(run) + 1;
-    const steps = taken.fixes.map(x => ({ agent: x.agent, part: x.part, status: 'pending', by: LEAD, fix }));
+    const steps = taken.fixes.map(x => ({ agent: x.agent, part: x.part, status: 'pending', by: LEAD, fix, ...(x.model ? { modelAsked: x.model } : {}), ...(x.effort ? { effortAsked: x.effort } : {}) }));
     run.steps.splice(run.steps.indexOf(step) + 1, 0, ...steps, leadReviewStep(round + 1));
   } else {
     why = taken.decision === 'escalate' ? 'lead' : taken.decision === 'return' && taken.fixes.length ? 'rounds' : step.status === 'done' ? 'unclear' : 'failed';
@@ -388,6 +410,16 @@ export function answerLines(projectId, lead, file = inboxFile(projectId), today 
 
 // ---------- What the steps read ----------
 
+/** The scale of model and effort by kind of task, for the lead's plan (docs/effort.md). */
+export const SCALE_RULE = [
+  '### Model and effort for each task',
+  'Give each task the model and effort its kind of work needs, with "model" and "effort" in the task; leave both out to keep the member\'s own (in the crew list above).',
+  '- Simple, well-bounded work (batches of data entries, translations, documentation, a pull request\'s merge conflict): `"model": "sonnet", "effort": "medium"`.',
+  '- Hard code (a bug with no clear cause, a change across many files, concurrency), security and reviews of others\' work: `"model": "opus", "effort": "high"`.',
+  '- `"effort": "max"` only for security work and for the review of a level 2 run.',
+  'When unsure, keep the member\'s own. The final review keeps its own rule. Chiefmate records how each model and effort did, to compare them.',
+];
+
 const memoryText = memory => memory || '(empty: this is the first run with a team lead, so start it)';
 
 const MEMORY_RULES = [
@@ -404,7 +436,7 @@ const MEMORY_RULES = [
  */
 export function leadLines({ run, step, agents, memory, base, project = {}, owner = 'the owner', lang = 'en', inbox = [] }) {
   const lines = ['', '## Project memory (you keep it)', memoryText(memory)];
-  const crew = Object.values(taskTakers(agents)).map(a => `- \`${a.id}\` (${a.name}${a.base && a.base !== a.id ? `, based on ${a.base}` : ''}): ${a.role ?? ''}`.trim());
+  const crew = Object.values(taskTakers(agents)).map(a => `- \`${a.id}\` (${a.name}${a.base && a.base !== a.id ? `, based on ${a.base}` : ''}; ${a.model ?? 'default model'}, effort ${a.effort ?? 'default'}): ${a.role ?? ''}`.trim());
   const goal = run.instruction && run.kind === 'ask' ? 'the request' : "the run's goal";
   if (step.role === 'review' && step.final) {
     const left = Math.max(0, MAX_ROUNDS - returnsUsed(run));
@@ -449,9 +481,11 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       '',
       'Your report explains the plan in a few lines. Then, before the memory block, end it with the plan in this exact format (JSON):',
       '~~~chiefmate-plan',
-      '{"tasks": [{"agent": "<member id>", "task": "<what to do>"}], "note": "<one line on why this plan>"}',
+      '{"tasks": [{"agent": "<member id>", "task": "<what to do>", "model": "<optional>", "effort": "<optional>"}], "note": "<one line on why this plan>"}',
       '~~~',
       'Chiefmate queues the tasks in this run, linked to the request. When there is nothing to do (the request is unclear, already done or not for this crew), leave "tasks" empty and say why in "note".',
+      // A project marked "sensitive" keeps each member's own model and effort (src/effort.mjs, taskLevels).
+      ...(project.sensitive === true ? [] : ['', ...SCALE_RULE]),
     );
   } else {
     lines.push(
