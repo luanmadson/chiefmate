@@ -170,15 +170,15 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   // Also an account's assisted sign-in (src/signin.mjs): urgent while it waits for the owner or when the wrong account
   // signed in; info once verified.
   for (const n of identities ?? identityNotices(config)) {
-    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account });
+    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account, manager: !!n.manager });
   }
   // Info: the manager switched the account of a project, of its conversation or of the new sessions (src/switch.mjs).
-  for (const n of switches ?? switchNotices(config)) add({ ...n, level: 'info', kind: 'account-switch', view: 'usage' });
+  for (const n of switches ?? switchNotices(config)) add({ ...n, level: 'info', kind: 'account-switch', view: 'usage', manager: true });
   // Important: an account of the list on Claude Code's own folder, shared with the owner's terminal (src/accounts.mjs):
   // it works, but a sign-in in the terminal replaces it. Until it gets a folder of its own.
   for (const account of sharedAccounts(config)) {
     add({
-      id: `account-shared:${account.id}`, level: 'important', kind: 'account', view: 'usage', account: account.id,
+      id: `account-shared:${account.id}`, level: 'important', kind: 'account', view: 'usage', account: account.id, manager: true,
       title: t('The account {account} shares its folder with your terminal', { account: account.name }),
       text: t("It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own."),
     });
@@ -324,9 +324,10 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets(active, runs, items), config);
   const rank = i => LEVELS.indexOf(i.level);
+  // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
   return active
     .map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }))
-    .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || String(b.at ?? '').localeCompare(String(a.at ?? '')));
+    .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || !!a.manager - !!b.manager || String(b.at ?? '').localeCompare(String(a.at ?? '')));
 }
 
 const compact = ({ id, level, kind, title, text, view, project, run, url, at }) => ({ id, level, kind, title, text, view, project, run, url: url ?? null, at });

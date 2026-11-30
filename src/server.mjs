@@ -57,7 +57,7 @@ import {
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
-import { switchAccount } from './switch.mjs';
+import { latestSwitches, switchAccount } from './switch.mjs';
 import { talkTo } from './talk.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
@@ -519,6 +519,8 @@ function buildState() {
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
     usage: { limits: config.limits ?? {}, account: usage, tools: toolsUsage(runs) },
     accounts,
+    // the manager's latest switches of an account (src/switch.mjs), newest first, for each account's card
+    accountSwitches: accounts.length > 1 ? latestSwitches(undefined, 10) : [],
     computer: machine,
     // The crew's browsers open (src/browsers.mjs): project, task, since when and whether the task still goes on.
     browsers: openBrowsers(config, latestProcesses()),

@@ -384,7 +384,7 @@ export function identityNotices(config, store = identityStore, at = now()) {
     const assist = assistView(r, at);
     const shown = assist ? assistNotice(account, assist, at) : null;
     const alarm = !e || !HOLDING.includes(e.kind) || (e.kind === 'signed_out' && !e.before) ? null
-      : { id: `identity:${account.id}:${e.kind}:${e.since}`, level: 'urgent', account: account.id, at: e.since, ...identityNotice(account, e, accounts) };
+      : { id: `identity:${account.id}:${e.kind}:${e.since}`, level: 'urgent', account: account.id, at: e.since, manager: true, ...identityNotice(account, e, accounts) };
     return [alarm, shown].filter(Boolean);
   });
 }

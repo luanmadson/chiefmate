@@ -112,7 +112,9 @@ export function loginText(w = loginWarning(), account = null) {
   if (w.step === 'signed_out') {
     return { title: t('Sign in to the Claude account {name}', { name: accountLabel(account) }), text: `${t("No one is signed in to this account yet, so its projects can't run. Use its Sign in button in Usage, or run in a terminal: {command}", { command: loginCommand(account) })}` };
   }
-  const renew = t('To renew it, run in a terminal: {command}', { command: loginCommand(account) });
+  // with accounts, the notice's button is the assisted sign-in (src/signin.mjs): a terminal's sign-in on Claude Code's
+  // own folder would sign in whichever account the browser has
+  const renew = account ? t("Renew it with the account's button in Usage, on the computer: a private window opens and Chiefmate checks the account.") : t('To renew it, run in a terminal: {command}', { command: loginCommand(account) });
   if (w.step === 'expired') {
     const text = account ? t('The sign-in of Claude Code to this account expired {when}: its work stops until you sign in again.', { when: formatDateTime(w.expires) }) : t('The sign-in of Claude Code on this computer expired {when}: the crew and the manager stop until you sign in again.', { when: formatDateTime(w.expires) });
     return { title: `${t('Claude Code sign-in expired')}${named}`, text: `${text} ${renew}` };
