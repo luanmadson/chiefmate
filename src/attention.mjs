@@ -7,6 +7,7 @@
 // notices shown last time ("attention_shown") and the archive ("attention_archive").
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
 import { listAccounts, manyAccounts } from './accounts.mjs';
+import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
@@ -47,7 +48,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
@@ -108,6 +109,8 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   for (const r of repos) {
     add({ id: `repo:${r.id}`, level: 'urgent', kind: 'repo', title: t('The manager asks to create a repository'), text: t('Private repository {repo}', { repo: r.repo }), view: 'manager', at: r.at, seenable: false });
   }
+  // Urgent: one of the owner's repositories to archive, make private or delete, or a folder to the Recycle Bin (src/cleanup.mjs).
+  for (const r of cleanups) add({ id: `cleanup:${r.id}`, level: 'urgent', kind: 'cleanup', ...cleanupNotice(r), view: 'manager', at: r.at, seenable: false });
   // Urgent: a run failed (until a newer run of the same work starts, or 3 days go by).
   for (const r of runs) {
     if (r.status !== 'failed' || !ago(r.ended ?? r.created, FAILED_FOR)) continue;

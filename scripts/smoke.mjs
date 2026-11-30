@@ -4293,6 +4293,202 @@ try {
   rmSync(repoDir, { recursive: true, force: true });
 }
 
+// The owner's cleanup through the manager (src/cleanup.mjs), with stand-ins for gh (a GitHub of one account, its
+// repositories in a file) and for Windows's Recycle Bin (a folder), in a home folder of its own: each change asked
+// through the command line becomes a card and nothing changes; allowed, it is made once, for that repository or folder
+// only; a deletion or a move whose target changed since its card gets a new card instead; never from a step, never
+// another account's repository or Chiefmate's own, never a personal or Chiefmate's folder, and a missing permission to
+// delete is explained. The guard refuses the manager those changes through gh, GitHub's API or a deletion in a shell.
+const cleanDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cleanup-'));
+try {
+  process.env.CHIEFMATE_SMOKE = '1';
+  const src = file => pathToFileURL(path.join(root, 'src', file)).href;
+  const { decide, decisionCards, pushesFile, undoDecision } = await import(src('decisions.mjs'));
+  const { cleanupFile, cleanupLine, openCleanups, repoTargetFacts } = await import(src('cleanup.mjs'));
+  const { attentionItems } = await import(src('attention.mjs'));
+  const { readPushes } = await import(src('guard.mjs'));
+  const { newsMessage } = await import(src('manager.mjs'));
+  const { crewGuard } = await import(src('runs.mjs'));
+  const { claudeArgs } = await import(src('claude.mjs'));
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim();
+  const home = path.join(cleanDir, 'home');
+  const docs = path.join(home, 'Documents');
+  const bin = path.join(cleanDir, 'recycle-bin');
+  const githubFile = path.join(cleanDir, 'github.json');
+  const ghLog = path.join(cleanDir, 'gh.jsonl');
+  const fakeGh = path.join(cleanDir, 'fake-gh.mjs');
+  writeFileSync(fakeGh, [
+    "import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';",
+    'const args = process.argv.slice(2);',
+    "appendFileSync(process.env.FAKE_GH_LOG, `${JSON.stringify(args)}\\n`);",
+    "const repos = JSON.parse(readFileSync(process.env.FAKE_GH_REPOS, 'utf8'));",
+    "const scopes = process.env.FAKE_GH_SCOPES ?? 'repo, read:org';",
+    "if (args[0] !== 'api') process.exit(2);",
+    "if (args[1] === '-i' && args[2] === 'user') { console.log(`HTTP/2.0 200 OK\\nX-Oauth-Scopes: ${scopes}\\n\\n{\"login\":\"sample-owner\"}`); process.exit(0); }",
+    "const method = args.includes('-X') ? args[args.indexOf('-X') + 1] : 'GET';",
+    "const key = (args.slice(1).find((a, i, rest) => !a.startsWith('-') && !['-X', '-F'].includes(rest[i - 1])) ?? '').replace(/^repos\\//, '').toLowerCase();",
+    'const repo = repos[key];',
+    "if (!repo) { console.error('gh: Not Found (HTTP 404)'); process.exit(1); }",
+    "if (method === 'DELETE' && !scopes.includes('delete_repo')) { console.error('gh: Must have admin rights to Repository. (HTTP 403)'); process.exit(1); }",
+    "if (method === 'DELETE') delete repos[key];",
+    "if (args.includes('archived=true')) repo.archived = true;",
+    "if (args.includes('private=true')) Object.assign(repo, { private: true, visibility: 'private' });",
+    'writeFileSync(process.env.FAKE_GH_REPOS, JSON.stringify(repos));',
+    "if (method !== 'DELETE') console.log(JSON.stringify(repo));",
+  ].join('\n'));
+  const fakeBin = path.join(cleanDir, 'fake-bin.mjs');
+  writeFileSync(fakeBin, [
+    "import { mkdirSync, renameSync } from 'node:fs';",
+    "import path from 'node:path';",
+    'const [mode, dir] = process.argv.slice(2);',
+    "if (mode === 'facts') { console.log(JSON.stringify({ type: process.env.FAKE_BIN_TYPE || 'Fixed', max: Number(process.env.FAKE_BIN_MAX || 1000), nuke: 0 })); process.exit(0); }",
+    'mkdirSync(process.env.FAKE_BIN, { recursive: true });',
+    'renameSync(dir, path.join(process.env.FAKE_BIN, path.basename(dir)));',
+    "console.log('moved');",
+  ].join('\n'));
+  const repo = name => ({
+    full_name: name, private: false, visibility: 'public', archived: false, fork: false, stargazers_count: 3, forks_count: 1, subscribers_count: 2, open_issues_count: 4,
+    pushed_at: '2025-01-02T03:04:05Z', size: 120, default_branch: 'main', description: 'An old sample', html_url: `https://github.com/${name}`, has_pages: true, permissions: { admin: true },
+  });
+  // "sample-owner/moved" was transferred: GitHub answers for its old name with another account's repository.
+  writeFileSync(githubFile, JSON.stringify({
+    ...Object.fromEntries(['sample-owner/old-site', 'sample-owner/old-api', 'sample-owner/old-tool', 'other-owner/thing'].map(n => [n, repo(n)])),
+    'sample-owner/moved': repo('other-owner/moved'),
+  }));
+  const github = () => JSON.parse(readFileSync(githubFile, 'utf8'));
+  const ghCalls = () => (existsSync(ghLog) ? readFileSync(ghLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
+  const { CHIEFMATE_RUN, CHIEFMATE_STEP, CHIEFMATE_MANAGER, ...outside } = process.env;
+  const cleanEnv = { CHIEFMATE_SMOKE: '1', CHIEFMATE_GH: fakeGh, CHIEFMATE_RECYCLE: fakeBin, FAKE_GH_LOG: ghLog, FAKE_GH_REPOS: githubFile, FAKE_BIN: bin, USERPROFILE: home, HOME: home };
+  const cli = (command, args, env = {}) => {
+    try {
+      return { ok: true, out: execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), command, ...args], { encoding: 'utf8', windowsHide: true, stdio: 'pipe', env: { ...outside, ...cleanEnv, ...env } }) };
+    } catch (error) {
+      return { ok: false, out: String(error.stderr ?? error.message) };
+    }
+  };
+  const cardsNow = () => {
+    const cleanups = openCleanups();
+    return decisionCards({ config: { projects: {} }, attention: attentionItems({ config: { projects: {} }, cleanups }), cleanups, repos: [], pushes: [], questions: [] });
+  };
+  const cardFor = action => cardsNow().find(c => c.kind === 'cleanup' && c.action === action);
+  const allow = async action => decide({ card: cardFor(action)?.id, action: 'approve' }, cardsNow());
+
+  // Never from a step, never another account's repository (under its old name too), a missing one or no repository:
+  // nothing is asked.
+  const refusals = [
+    cli('repo-archive', ['sample-owner/old-site'], { CHIEFMATE_RUN: 'r1' }), cli('repo-archive', ['other-owner/thing']), cli('repo-archive', ['sample-owner/missing']),
+    cli('repo-delete', ['not a repository']), cli('repo-private', ['sample-owner/..']), cli('repo-archive', ['sample-owner/moved']),
+  ];
+  expect(!refusals.some(r => r.ok) && /owner's own repositories/.test(refusals[1].out) && /not found/.test(refusals[2].out)
+    && /is now other-owner\/moved.*owner's own repositories/.test(refusals[5].out) && !openCleanups().length,
+    `a step's request, another account's repository or a missing one was not refused: ${refusals.map(r => r.out.trim()).join(' | ')}`);
+
+  // Archived: a card and nothing changed; asked again, the same card; allowed, done once.
+  const asked = cli('repo-archive', ['sample-owner/old-site']);
+  expect(asked.ok && /Waiting for the owner's card/.test(asked.out) && !github()['sample-owner/old-site'].archived, `asking to archive changed something, or failed: ${asked.out}`);
+  expect(cli('repo-archive', ['sample-owner/old-site']).ok && openCleanups().length === 1, 'asking again made a second request');
+  const archiveCard = cardFor('archive');
+  expect(archiveCard?.approve && archiveCard.approval === 2 && archiveCard.level === 'urgent' && archiveCard.title.includes('sample-owner/old-site') && archiveCard.detail.includes('repo-archive sample-owner/old-site'),
+    `the request to archive is not a card: ${JSON.stringify(cardsNow())}`);
+  expect((await allow('archive')).done === 'allowed' && cleanupLine().includes('node src/cli.mjs repo-archive sample-owner/old-site'), 'the owner could not allow the archive from its card, or the manager is not told how to run it');
+  const archived = cli('repo-archive', ['sample-owner/old-site']);
+  expect(archived.ok && /Archived sample-owner\/old-site/.test(archived.out) && github()['sample-owner/old-site'].archived, `the repository was not archived: ${archived.out}`);
+  expect(!cli('repo-archive', ['sample-owner/old-site']).ok && readPushes(cleanupFile()).find(r => r.id === archiveCard.cleanup)?.status === 'done', 'the grant was not used up, or the repository was archived twice');
+
+  // Made private: refused on its card first, then asked again and allowed; never anything made public.
+  cli('repo-private', ['sample-owner/old-api']);
+  const hideCard = cardFor('private');
+  expect(hideCard?.approval === 2 && hideCard.risk.includes('3') && hideCard.risk.includes('2'), `the card to make it private does not show the stars and watchers it loses: ${JSON.stringify(hideCard)}`);
+  expect((await decide({ card: hideCard.id, action: 'discard' }, cardsNow())).done === 'refused' && !openCleanups().length, 'refusing the card did not close it');
+  expect(cli('repo-private', ['sample-owner/old-api']).ok && (await allow('private')).done === 'allowed', 'asking again after a refusal, or allowing it, failed');
+  const hidden = cli('repo-private', ['sample-owner/old-api']);
+  expect(hidden.ok && github()['sample-owner/old-api'].private && !cli('repo-private', ['sample-owner/old-api']).ok, `the repository was not made private once: ${hidden.out}`);
+  expect(!ghCalls().some(a => a.some(x => /private=false|visibility=public/.test(x))), 'something was made public');
+
+  // Deleted: never without gh's permission to delete, which the command says how to grant; with it, a level 3 card that
+  // says GitHub keeps it 90 days. Taken back, nothing is deleted; pushed to since the card, a new card; then deleted once.
+  const noScope = cli('repo-delete', ['sample-owner/old-tool']);
+  expect(!noScope.ok && noScope.out.includes('gh auth refresh -h github.com -s delete_repo') && !openCleanups().length, `a deletion without gh's permission was asked, or not explained: ${noScope.out}`);
+  const scoped = { FAKE_GH_SCOPES: 'repo, read:org, delete_repo' };
+  expect(cli('repo-delete', ['sample-owner/old-tool'], scoped).ok, 'asking to delete with the permission failed');
+  const deleteCard = cardFor('delete');
+  expect(deleteCard?.approval === 3 && deleteCard.change.includes('90') && deleteCard.after.includes('90'), `the deletion card does not say GitHub keeps it 90 days: ${JSON.stringify(deleteCard)}`);
+  const given = await allow('delete');
+  undoDecision(given.logged);
+  const takenBack = cli('repo-delete', ['sample-owner/old-tool'], scoped);
+  expect(given.done === 'allowed' && takenBack.ok && /Still waiting/.test(takenBack.out) && github()['sample-owner/old-tool'], `a permission taken back still deleted the repository: ${takenBack.out}`);
+  await allow('delete');
+  writeFileSync(githubFile, JSON.stringify({ ...github(), 'sample-owner/old-tool': { ...github()['sample-owner/old-tool'], pushed_at: '2026-02-03T04:05:06Z' } }));
+  const pushedSince = cli('repo-delete', ['sample-owner/old-tool'], scoped);
+  expect(pushedSince.ok && /changed since the owner's card/.test(pushedSince.out) && github()['sample-owner/old-tool'] && cardFor('delete'),
+    `a repository pushed to since its card was deleted, or got no new card: ${pushedSince.out}`);
+  await allow('delete');
+  const deleted = cli('repo-delete', ['sample-owner/old-tool'], scoped);
+  expect(deleted.ok && /Deleted sample-owner\/old-tool/.test(deleted.out) && /90 days/.test(deleted.out) && !github()['sample-owner/old-tool'], `the repository was not deleted: ${deleted.out}`);
+
+  // Chiefmate's own repository (the one its folder updates from) is never one of them.
+  const own = path.join(cleanDir, 'own');
+  mkdirSync(own);
+  git(own, 'init', '-q');
+  git(own, 'remote', 'add', 'origin', 'https://github.com/sample-owner/old-api.git');
+  Object.assign(process.env, { CHIEFMATE_GH: fakeGh, FAKE_GH_LOG: ghLog, FAKE_GH_REPOS: githubFile });
+  expect(/Chiefmate's own repository/.test(repoTargetFacts('archive', 'sample-owner/old-api', { root: own, config: { projects: {} } }).problem ?? ''), "Chiefmate's own repository was not refused");
+
+  // A folder to the Recycle Bin: never a personal folder, Chiefmate's own, a relative path or one the Recycle Bin can't
+  // keep; the card shows its path, size and what in it is only here; changed since the card, a new card; then moved once.
+  const old = path.join(docs, 'old-project');
+  mkdirSync(old, { recursive: true });
+  git(old, 'init', '-q', '-b', 'main');
+  git(old, 'config', 'user.email', 'sample@example.com');
+  git(old, 'config', 'user.name', 'Sample');
+  writeFileSync(path.join(old, 'a.txt'), 'a');
+  git(old, 'add', '.');
+  git(old, 'commit', '-q', '-m', 'First change');
+  writeFileSync(path.join(old, 'notes.txt'), 'only here');
+  const folderRefusals = [
+    cli('folder-trash', [home]), cli('folder-trash', [docs]), cli('folder-trash', [root]), cli('folder-trash', ['old-project']),
+    cli('folder-trash', [old], { FAKE_BIN_MAX: '0.000001' }), cli('folder-trash', [old], { FAKE_BIN_TYPE: 'Network' }), cli('folder-trash', [old], { CHIEFMATE_RUN: 'r1' }),
+  ];
+  expect(!folderRefusals.some(r => r.ok) && !openCleanups().length && existsSync(old),
+    `a personal or Chiefmate's folder, a relative path, a folder the Recycle Bin can't keep or a step's request was not refused: ${folderRefusals.map(r => r.out.trim()).join(' | ')}`);
+  expect(cli('folder-trash', [old]).ok, 'asking to move a folder to the Recycle Bin failed');
+  const request = openCleanups().find(r => r.action === 'trash');
+  const trashCard = cardFor('trash');
+  expect(request?.git?.changes === 1 && request.git.unpushed === 1 && request.files >= 2 && request.size > 0 && trashCard?.approval === 3 && trashCard.title.includes('old-project') && trashCard.detail.includes('notes.txt'),
+    `the card does not show the folder's size and what in it is only here: ${JSON.stringify({ request, trashCard })}`);
+  await allow('trash');
+  writeFileSync(path.join(old, 'later.txt'), 'written after the card');
+  const changed = cli('folder-trash', [old]);
+  expect(changed.ok && /changed since the owner's card/.test(changed.out) && existsSync(old) && cardFor('trash'), `a folder changed since its card was moved, or got no new card: ${changed.out}`);
+  await allow('trash');
+  const moved = cli('folder-trash', [old]);
+  expect(moved.ok && /Moved .*old-project to the Recycle Bin/.test(moved.out) && !existsSync(old) && existsSync(path.join(bin, 'old-project', 'notes.txt')), `the folder was not moved to the Recycle Bin: ${moved.out}`);
+  expect(newsMessage('Owner', [{ kind: 'cleanup_allowed', text: 'Allowed', at: new Date().toISOString() }]).includes('For the cleanup_allowed events'), 'the manager is not told what to do with an allowed cleanup');
+
+  // The guard: the manager's changes through gh, GitHub's API or a deletion in a shell are refused, with the command to
+  // use; the commands themselves are not. Its signals go to a folder of their own.
+  const hookOf = grants => JSON.parse(claudeArgs({ model: 'm', hooks: crewGuard(path.join(cleanDir, 'guard.jsonl'), grants) }).find((a, i, all) => all[i - 1] === '--settings')).hooks.PreToolUse[0].hooks[0].command;
+  const answer = (hook, command) => execFileSync(hook, {
+    shell: true, encoding: 'utf8', env: { ...process.env, CHIEFMATE_DATA: path.join(cleanDir, 'hook-data') }, input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command }, cwd: cleanDir }),
+  });
+  const manager = hookOf(pushesFile());
+  const nowhere = `${path.parse(cleanDir).root.replaceAll('\\', '/')}chiefmate-smoke-nowhere/old-project`;
+  const refusedNow = {
+    delete: answer(manager, 'gh repo delete sample-owner/old-site --yes'), api: answer(manager, 'gh api -X PATCH repos/sample-owner/old-site -F archived=true'),
+    public: answer(manager, 'gh repo edit sample-owner/old-api --visibility public --accept-visibility-change-consequences'), rm: answer(manager, `rm -rf "${nowhere}"`),
+    crew: answer(hookOf(null), 'gh repo delete sample-owner/old-site --yes'),
+  };
+  const denied = text => /"permissionDecision":"deny"/.test(text);
+  expect(Object.values(refusedNow).every(denied) && refusedNow.delete.includes('repo-delete') && refusedNow.api.includes('repo-archive') && refusedNow.public.includes('never done') && refusedNow.rm.includes('folder-trash'),
+    `the guard let the manager or the crew change a repository or delete a folder another way: ${JSON.stringify(refusedNow)}`);
+  expect(!denied(answer(manager, 'node src/cli.mjs repo-delete sample-owner/old-site')) && !denied(answer(manager, `node src/cli.mjs folder-trash "${nowhere}"`)), 'the guard refused the cleanup commands themselves');
+} catch (error) {
+  failures.push(`the owner's cleanup: ${error.message}`);
+} finally {
+  for (const key of ['CHIEFMATE_GH', 'FAKE_GH_LOG', 'FAKE_GH_REPOS']) delete process.env[key];
+  rmSync(cleanDir, { recursive: true, force: true });
+}
+
 // Live sessions in the app, in this process, with stand-ins for Claude Code and Codex (no real tool, no window): the
 // first message is the first turn; the text and the actions go to the history as they happen; a message sent while
 // the agent works waits in the queue and goes next, in the same session; a refused push becomes a request that the

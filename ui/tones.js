@@ -18,7 +18,7 @@ export const EVENT_TONES = {
   needs_you: 'needs', pr_ready: 'needs', run_parked: 'needs', quarantine: 'needs',
   run_finished: 'done', merged: 'done', update_installed: 'done',
   run_paused: 'info', usage_alert: 'info', session_ended: 'info', plan_proposed: 'info', idle: 'info', away: 'info',
-  owner_decided: 'info', push_allowed: 'info', repo_allowed: 'info', owner_request: 'info', power: 'info',
+  owner_decided: 'info', push_allowed: 'info', repo_allowed: 'info', cleanup_allowed: 'info', owner_request: 'info', power: 'info',
   owner_working: 'info', defect: 'info', focus: 'info', session_spare: 'info', lead_forward: 'info', agent_message: 'info',
   window_reset: 'info',
 };
