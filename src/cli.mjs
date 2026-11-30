@@ -98,6 +98,8 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
                                                 (mission, task and ask also take --model <alias or id> and
                                                 --effort <level>: the model and effort of the run's crew steps,
+                                                and --area product|app|accounts|security|continuity|conflicts|routine:
+                                                what the run is for, for costs --by area;
                                                 docs/effort.md; never the final review's, the leads' or a sensitive
                                                 project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
@@ -138,7 +140,7 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
                                                 in_progress, waiting_owner, done, discarded
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
-                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
+                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link)
   node src/cli.mjs plan done <n>                marks item n as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
@@ -223,9 +225,9 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs queue hold <run>             holds a run in the queue without canceling it; queue release <run>
                                                 lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
-                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--level 1|2|3|none]
+                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--area ..|""] [--level 1|2|3|none]
                                                 changes a run still in the queue: more instructions for its steps, its
-                                                title, summary, agent (of its crew steps), tool, model, effort or approval level
+                                                title, summary, agent (of its crew steps), tool, model, effort, area or approval level
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
   node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
@@ -326,6 +328,10 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
   node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
   node src/cli.mjs history [n]                  the latest runs
+  node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--json]
+                                                who and what took the plan over the last days (7 by default): each
+                                                group's share of the weighted tokens and its points of each account's
+                                                windows, never money; the crew may run it too
   node src/cli.mjs costs [--project <id>] [--weeks n]
                                                 weekly project costs as JSON (8 weeks by default)
   node src/cli.mjs costs add --project <id> --name "<name>" --amount <value> --currency <code>
