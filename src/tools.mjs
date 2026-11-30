@@ -160,7 +160,8 @@ export function stepRecords(run, reviewCommits = [], { who = () => null, names =
     v: 2, at, ended: s.ended ?? null, run: run.id, project: run.project, tool: s.tool ?? 'claude', agent: s.agent, who: who(s.agent) ?? null,
     kind: run.kind, mission: run.mission ?? null, task: clip(run.title, 100), chosen: (s.toolAsked ?? run.tool) ? 'task' : 'member', status: s.status,
     durationMs: s.durationMs ?? null, checks, run_status: run.status, ...verdict(s),
-    model: s.model ?? null, effort: s.effort ?? null, levels: s.levels ?? 'member', tokens: stepTokens(s.tokens),
+    // A step from before the effort was kept says neither (hasLevels): it stays out of the comparison.
+    ...('effort' in s ? { model: s.model ?? null, effort: s.effort ?? null } : {}), levels: s.levels ?? 'member', tokens: stepTokens(s.tokens),
   }));
 }
 

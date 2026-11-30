@@ -5520,6 +5520,7 @@ test("model and effort in the records: each step's, its tokens, and the comparis
   delete old.effort;
   const fixed = { ...one, run: 'r2', corrected: true, tokens: 6000, durationMs: 180000 };
   assert.ok(!hasLevels(old) && hasLevels(one));
+  assert.ok(!hasLevels(stepRecords({ ...run, steps: [{ agent: 'generalist', status: 'done', model: 'opus' }] })[0]), 'a step from before the effort was kept is compared');
   const summary = levelSummary([one, two, fixed, old]);
   assert.deepEqual(summary.map(x => [x.model, x.effort, x.count, x.clean, x.task, x.meanMs, x.meanTokens]), [['sonnet', 'medium', 2, 1, 2, 120000, 5000], ['opus', 'high', 1, 1, 0, 120000, null]]);
   // Each agent's record is split the same way.

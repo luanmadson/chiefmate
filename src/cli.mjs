@@ -96,12 +96,18 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 when the tool is not available or signed in, or the project is
                                                 "sensitive"; the final review is always on Claude Code)
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
+                                                (mission, task and ask also take --model <alias or id> and
+                                                --effort <level>: the model and effort of the run's crew steps,
+                                                docs/effort.md; never the final review's, the leads' or a sensitive
+                                                project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
                                                 the lead plans it into at most 3 tasks for the project's crew, reviews
                                                 their work first, and the manager does the final review; --tool: the
                                                 tool of the tasks the lead plans
-  node src/cli.mjs tools [--json]               how Codex and Grok did on the crew's steps (data/manager/tools-quality.jsonl):
-                                                by tool and kind of task, how many, % approved with no correction, mean time
+  node src/cli.mjs tools [--json] [--from <YYYY-MM-DD>]
+                                                how Codex and Grok did on the crew's steps (data/manager/tools-quality.jsonl):
+                                                by tool and kind of task, how many, % approved with no correction, mean time;
+                                                and every crew step by model and effort, with its mean tokens
   node src/cli.mjs level <run id> <1|2|3|none>  sets (or clears) the approval level of a run
   node src/cli.mjs effort [<agent>] [low|medium|high|xhigh|max|default] [--project <id>] [--chat]
                                                 each agent's effort (docs/effort.md), or changes one: for the
@@ -132,19 +138,19 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
                                                 in_progress, waiting_owner, done, discarded
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
-                            [--tool claude|codex|grok|""] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
+                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link)
   node src/cli.mjs plan done <n>                marks item n as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
                                                 for the crew: proposes an item (status "proposed", the author recorded);
                                                 the manager hears of it and triages it, the owner decides
   node src/cli.mjs plan triage <n> --recommend now|later|discard --level 1|2|3 [--agent <member>] [--priority ...]
-                            [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok]
+                            [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 for the manager: the item then waits for the owner's decision (--risk:
                                                 one line on what to watch, shown on the owner's card; --level: its
                                                 approval level, also shown there; --tool: the tool suggested for its
                                                 task, which runs on it once approved)
-  node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok]
+  node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 the decision: "approve" makes it a task for its agent (one approved task
                                                 per project at a time, the others wait in order), "later" leaves it for
                                                 the future, "discard" sets it aside with a reason (plan restore <n> brings
@@ -217,14 +223,14 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs queue hold <run>             holds a run in the queue without canceling it; queue release <run>
                                                 lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
-                            [--tool claude|codex|grok|""] [--level 1|2|3|none]
+                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--level 1|2|3|none]
                                                 changes a run still in the queue: more instructions for its steps, its
-                                                title, summary, agent (of its crew steps), tool or approval level
+                                                title, summary, agent (of its crew steps), tool, model, effort or approval level
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
-  node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""]
+  node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
                                                 redoes one step of a run that failed, was canceled or paused (by
-                                                default the first one not done), with another agent or tool if given;
+                                                default the first one not done), with another agent, tool, model or effort if given;
                                                 the reviews after it run again
   node src/cli.mjs gap "<what was missing>" [--example "<command>"]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
