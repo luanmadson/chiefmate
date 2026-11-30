@@ -271,6 +271,27 @@ export function identityView(account, store = identityStore, at = now()) {
   };
 }
 
+/**
+ * Whose usage a call in an account's folder spends, by who is signed in there: the account itself while its folder
+ * shows its own identity (ok), nothing known yet (unknown) or no event; the other account when the folder shows the
+ * identity that account shows or pinned (an event "changed" or "duplicate"); null when it shows an identity no account
+ * has, so the numbers are kept nowhere rather than on the wrong account. Two accounts held on one identity with no pin
+ * to tell (both "duplicate") spend that one identity: each keeps its own. accounts: the settings' (listAccounts).
+ */
+export function usageAccount(account, accounts, store = identityStore) {
+  if (!account || account.missing) return account ?? null;
+  const r = store.read(account) ?? {};
+  if (!['changed', 'duplicate'].includes(r.event?.kind)) return account;
+  const fp = r.seen?.fingerprint ?? r.event.now?.fingerprint;
+  if (!fp) return account;
+  const others = accounts.filter(b => b.id !== account.id).map(b => ({ b, rec: store.read(b) ?? {} }));
+  const pinned = others.find(o => o.rec.pin?.fingerprint === fp);
+  if (pinned) return pinned.b;
+  const shows = others.find(o => o.rec.signedIn !== false && o.rec.seen?.fingerprint === fp);
+  if (shows) return shows.rec.event?.kind === 'duplicate' && r.event.kind === 'duplicate' ? account : shows.b;
+  return null;
+}
+
 // ---------- Telling the owner and the manager ----------
 
 /** The owner's urgent notice of an event, in their language: { title, text }. accounts: to name the other account. */

@@ -7,7 +7,7 @@ import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { identityHold, identityRead, identityStore, identityView, noteIdentity, signInStamp } from './identity.mjs';
+import { identityHold, identityRead, identityStore, identityView, noteIdentity, signInStamp, usageAccount } from './identity.mjs';
 import { reportEvent } from './news.mjs';
 import { recordUsage } from './store.mjs';
 import { clip, now } from './util.mjs';
@@ -448,8 +448,10 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * as the guard of a live session: see guard.mjs), env (more environment
  * variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
  * the agent waits for the owner: that time doesn't count against maxMinutes), session ({ id, resume }),
- * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, its usage recorded as
- * that account's; the manager's when not given; one missing from the settings never runs).
+ * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, the manager's when not
+ * given; one missing from the settings never runs). Its usage is recorded on the account actually signed in to that
+ * folder (usageAccount in src/identity.mjs: another account when the folder shows that one's identity, none when it
+ * shows an identity no account has); the "usage" event's "account" is that one's id, or null.
  *
  * Nothing of the user's own Claude Code configuration reaches the agent, by the owner's decision and with no option to
  * turn it on: no user settings, hooks, plugins or skills (--setting-sources project,local), no ~/.claude/CLAUDE.md or
@@ -465,6 +467,15 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * The result's "limit" ({ text, rejected }, else null): that warning (or a final result with its words that is not
  * the agent's own answer, which may quote it), or the account's usage refused during the call.
  */
+/** Whose usage a call on an account spends (usageAccount); the account itself when the settings can't be read now. */
+function spentOn(account) {
+  try {
+    return usageAccount(account, listAccounts(loadConfig()));
+  } catch {
+    return account;
+  }
+}
+
 export function runClaude(options) {
   const {
     dir, prompt, system, model, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0,
@@ -570,8 +581,10 @@ export function runClaude(options) {
       if (interrupting && !inFlight.size) stop(child);
     } else if (event.type === 'rate_limit_event') {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
-      recordUsage(event.rate_limit_info, account);
-      onEvent({ type: 'usage', info: event.rate_limit_info, account: account.id });
+      // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it
+      const spent = spentOn(account);
+      if (spent) recordUsage(event.rate_limit_info, spent);
+      onEvent({ type: 'usage', info: event.rate_limit_info, account: spent?.id ?? null });
     } else if (event.type === 'result') {
       final = event;
       const models = event.modelUsage ?? {};

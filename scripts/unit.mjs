@@ -4444,6 +4444,42 @@ test("who is signed in: the account on Claude Code's own folder read first is no
   assert.equal(other.records.team.pin?.email, 'a***@example.com');
 });
 
+test('usage is recorded on the account actually signed in to the folder, or on none when no account shows that identity', async () => {
+  const { identityRead, noteIdentity, usageAccount } = await import('../src/identity.mjs');
+  const { listAccounts } = await import('../src/accounts.mjs');
+  const config = { accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'usage-team') }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'usage-max') }] };
+  const accounts = listAccounts(config);
+  const [team, max] = accounts;
+  const store = memoryStore();
+  const o = { config, store, tell: () => {} };
+  const whose = account => usageAccount(account, accounts, store)?.id ?? null;
+  const ana = identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team'));
+  const luca = identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max'));
+  // never read: its own; each folder on its own identity: its own
+  assert.equal(whose(team), 'team');
+  noteIdentity('max', luca, o);
+  noteIdentity('team', ana, o);
+  assert.deepEqual([whose(team), whose(max)], ['team', 'max']);
+  // a sign-in of Max in Team's folder: changed, the same as Max's, so Max's usage
+  noteIdentity('team', luca, o);
+  assert.equal(store.records.team.event.kind, 'changed');
+  assert.equal(whose(team), 'max');
+  // a failed read changes nothing
+  noteIdentity('team', { ok: false }, o);
+  assert.equal(whose(team), 'max');
+  // an identity no account has: kept nowhere
+  noteIdentity('team', identityRead(authStatus('rui@example.com', 'org-x', 'Example Other', 'pro')), o);
+  assert.equal(whose(team), null);
+  // the duplicate of the incident: the shared folder not pinned yet, showing Max's pinned identity
+  const shared = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'usage-max-2') }] };
+  const dup = memoryStore();
+  noteIdentity('max', luca, { config: shared, store: dup, tell: () => {} });
+  noteIdentity('team', luca, { config: shared, store: dup, tell: () => {} });
+  const both = listAccounts(shared);
+  assert.equal(dup.records.team.event.kind, 'duplicate');
+  assert.deepEqual(both.map(a => usageAccount(a, both, dup)?.id), ['max', 'max']);
+});
+
 // ---------- The manager's switch of an account (src/switch.mjs) and assisted sign-in (src/signin.mjs) ----------
 
 /** A list kept in memory, as the switches' store. */

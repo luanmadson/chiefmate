@@ -681,7 +681,8 @@ Chiefmate can work with several Claude accounts at once, such as a work seat and
   - you get an urgent notice in the app and a Windows notification at once, also while you are away;
   - the manager gets the news (`account_identity`, always told), with the account, the identity before and now, and what to do;
   - the crew's runs on that account wait in the queue (a run going on stops before its next step), until the manager confirms it (`node src/cli.mjs accounts confirm <id>`, recorded with who and when, which pins what is signed in now) or a verified sign-in comes in;
-  - the manager's conversation and your live sessions on it are only warned, never held.
+  - the manager's conversation and your live sessions on it are only warned, never held;
+  - the usage Claude Code reports on a call in that folder is recorded on the account actually signed in there: the account whose identity the folder shows (pinned or seen), or none when no account shows it, so another account's numbers never land in this one's usage and history.
 
   A read that fails, or one without those fields, changes nothing. The account's card in Usage and `node src/cli.mjs accounts` show each folder (its own, or shared with your terminal), who is signed in, its state and the hold.
 - **The account whose records predate accounts** is the one on Claude Code's own folder (no `config_dir`): its usage history, spending samples and claude.ai reading stay in the data folder itself, and the free resets, costs and queue waits recorded with no account, and the live sessions from before accounts, are its own. It stays that account once it gets a folder of its own: its entry then carries `"legacy": true` (the move writes it), so nothing of Chiefmate's moves and its claude.ai sign-in is kept. Every other account keeps its own in `data/accounts/<id>`.
