@@ -5,7 +5,7 @@ import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
-import { accountHome, projectAccount, sessionAccount } from './accounts.mjs';
+import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { contextWindow, runClaude } from './claude.mjs';
@@ -28,7 +28,7 @@ import { notify } from './notify.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+  bringConversation, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -1024,11 +1024,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const found = finalReview && noTrace(project) ? await traces(dir, base).catch(() => []) : [];
   const choice = stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
-  // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own).
+  // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
+  // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
   const prior = step.attempt ?? null;
   const ranOn = step.tool === 'claude' ? sessionAccount(config, { account: step.account }) : null;
-  // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it.
-  const cutIn = !step.paused && !prior?.retry && ranOn && step.session && conversationFile(accountHome(ranOn, os.homedir()), step.session) ? step.session : null;
+  const ranIn = ranOn ? step.configDir ?? accountHome(ranOn, os.homedir()) : null;
+  // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it,
+  // there or in another folder Chiefmate knows (its account was moved to a folder of its own meanwhile).
+  const kept = id => !!conversationFile(ranIn, id) || !!newestConversation(id, knownHomes(config, os.homedir()));
+  const cutIn = !step.paused && !prior?.retry && ranIn && step.session && kept(step.session) ? step.session : null;
   // A tool chosen for the task but not signed in here: the step runs on Claude Code (the member's own tool asks for the sign-in).
   // A step paused for an update (or cut off in its kept session) resumes on the tool it ran on.
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
@@ -1068,12 +1072,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // A step paused (for an update, the account's limit...) resumes its own session, with its clock and its counts; so
   // does one cut off, in the session Claude Code kept (stopped: why, when it failed or was canceled, then resumed).
   const paused = step.paused ?? (cutIn ? { session: cutIn, why: 'cut', stopped: prior?.stopped ?? null } : null);
-  // The Claude account it runs on (src/accounts.mjs): its project's, now. A session on another account (the owner moved
-  // the project, or it ran before accounts) has its conversation brought there; when that fails, the step goes on in a
-  // new session told what it did.
+  // The Claude account it runs on (src/accounts.mjs): its project's, now, in that account's folder now (home). A
+  // session on another account (the owner moved the project, or it ran before accounts) or in the folder its account
+  // had before a move has its conversation brought there, the newer copy winning; when the conversation had to move and
+  // that fails, the step goes on in a new session told what it did.
   const account = projectAccount(config, run.project);
-  const carried = paused && tool === 'claude' && ranOn && ranOn.id !== account.id && !account.missing ? carryConversation(paused.session, ranOn, account) : null;
-  const notCarried = carried === 'missing';
+  const home = account.missing ? null : accountHome(account, os.homedir());
+  const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(config, os.homedir()) }) : null;
+  const moved = !!brought && !!ranIn && !sameFolder(ranIn, home);
+  const notCarried = moved && brought.status === 'missing';
   const resumable = !!paused && !notCarried;
   // A step that ran before and goes on in a new session is told what it did: one from before that record ran before
   // when its log holds something; one whose record was dropped (a review redone) starts afresh.
@@ -1086,14 +1093,20 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Told once: a later resume finds, and tells, an operation of its own.
   delete step.gitRecovery;
   delete step.freshBase;
-  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id } : {}) });
+  // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
+  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
     step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
   });
-  if (carried === 'carried') logAction(l, { type: 'action', text: t("The step goes on with the Claude account {account}: its conversation was brought from {from}", { account: account.name, from: ranOn.name }) });
+  if (brought?.status === 'carried') {
+    const from = ranOn && ranOn.id !== account.id && sameFolder(brought.from, ranIn) ? ranOn.name : brought.from;
+    logAction(l, { type: 'action', text: ranOn && ranOn.id !== account.id
+      ? t("The step goes on with the Claude account {account}: its conversation was brought from {from}", { account: account.name, from })
+      : t("The step's conversation was brought into the folder of the Claude account {account}, from {from}", { account: account.name, from }) });
+  }
   if (notCarried) logAction(l, { type: 'action', text: t("The step's conversation could not be brought to the Claude account {account}: it goes on in a new session, told what it did", { account: account.name }) });
   // The bubble opens with who asked for the task (src/speech.mjs).
   const asked = paused ? null : askedBy(run, step);

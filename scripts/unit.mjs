@@ -55,7 +55,8 @@ import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
 import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
-  carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, untoldTalk, workLines,
+  bringConversation, carryConversation, checkLines, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
+  unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -932,6 +933,48 @@ test("a paused step's conversation goes with it to another Claude account, or sa
   assert.equal(carryConversation('old', { id: 'main', configDir: null }, b, home), 'carried');
   assert.ok(conversationFile(b.configDir, 'old'));
   assert.equal(conversationFile(b.configDir, '../old'), null);
+});
+
+test("a conversation follows its account's folder: from where it last ran, else the newest copy Chiefmate knows, and nothing else moves", async () => {
+  const { knownHomes } = await import('../src/accounts.mjs');
+  const home = mkdtempSync(path.join(temp, 'follow-home-'));
+  const [own, before, other] = ['claude-team', '.claude', 'claude-max'].map(name => path.join(home, name));
+  const save = (dir, session, text, at) => {
+    const file = path.join(dir, 'projects', 'C--work', `${session}.jsonl`);
+    write(file, text);
+    utimesSync(file, at / 1000, at / 1000);
+    return file;
+  };
+  const read = (dir, session) => readFileSync(path.join(dir, 'projects', 'C--work', `${session}.jsonl`), 'utf8');
+  // the account moved from Claude Code's own folder to its own: the conversation, its outputs and nothing else come along
+  save(before, 's1', 'old folder\n', Date.now() - 60_000);
+  write(path.join(before, 'projects', 'C--work', 's1', 'subagents', 'a.jsonl'), 'sub');
+  write(path.join(before, 'projects', 'C--work', 'unrelated.jsonl'), 'not this one');
+  write(path.join(before, 'settings.json'), '{}');
+  assert.deepEqual(bringConversation('s1', own, { from: before }), { status: 'carried', from: before });
+  assert.equal(read(own, 's1'), 'old folder\n');
+  assert.ok(existsSync(path.join(own, 'projects', 'C--work', 's1', 'subagents', 'a.jsonl')));
+  assert.ok(!existsSync(path.join(own, 'projects', 'C--work', 'unrelated.jsonl')) && !existsSync(path.join(own, 'settings.json')), 'more than that conversation was copied');
+  // the newer copy wins: the target's newer copy stays; an older one is replaced where it is
+  save(own, 's1', 'went on here\n', Date.now());
+  assert.equal(bringConversation('s1', own, { from: before }).status, 'there');
+  assert.equal(read(own, 's1'), 'went on here\n');
+  save(before, 's1', 'went on there\n', Date.now() + 60_000);
+  assert.equal(bringConversation('s1', own, { from: before }).status, 'carried');
+  assert.equal(read(own, 's1'), 'went on there\n');
+  // with no copy where it last ran nor in the target: the newest among the other folders
+  save(before, 's2', 'older\n', Date.now() - 120_000);
+  save(other, 's2', 'newer\n', Date.now() - 1_000);
+  assert.deepEqual(bringConversation('s2', own, { others: [before, other, own] }), { status: 'carried', from: other });
+  assert.equal(read(own, 's2'), 'newer\n');
+  assert.equal(newestConversation('s2', [before, other]).home, other);
+  assert.deepEqual(bringConversation('nowhere', own, { from: before, others: [other] }), { status: 'missing', from: null });
+  // the folders Chiefmate knows: Claude Code's own and each account's, once each; followConversation brings it to the account's
+  const config = { accounts: [{ id: 'team', config_dir: own, legacy: true }, { id: 'max', config_dir: other }, { id: 'again', config_dir: other.toUpperCase() }] };
+  assert.deepEqual(knownHomes(config, home).map(h => path.basename(h)), windows ? ['.claude', 'claude-team', 'claude-max'] : ['.claude', 'claude-team', 'claude-max', 'CLAUDE-MAX']);
+  save(before, 's3', 'before the move\n', Date.now());
+  const followed = followConversation('s3', { id: 'team', configDir: own }, { config, home });
+  assert.deepEqual([followed.status, followed.from, followed.home], ['carried', before, own]);
 });
 
 test('the first message of a new session for a step that ran before, and the turn of one resumed in its session', () => {

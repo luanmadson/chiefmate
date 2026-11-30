@@ -3,6 +3,7 @@
 // one account ("projects.<id>.account"; without it, the default one), and so do the manager's conversation
 // ("manager_account") and each live session (its profile's "account", else its project's). Chiefmate never moves work
 // to another account when one runs out: which account a project uses is the owner's deliberate choice, in the settings.
+import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { t } from './i18n.mjs';
@@ -132,6 +133,26 @@ export function accountEnv(account) {
 
 /** Where Claude Code keeps an account's conversations (the "projects" folder of its configuration). */
 export const accountHome = (account, home) => account?.configDir ?? path.join(home, '.claude');
+
+/** Whether two paths name the same folder (Windows' file names ignore case). */
+export function sameFolder(a, b) {
+  if (!a || !b) return false;
+  const [x, y] = [path.resolve(a), path.resolve(b)];
+  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * Every Claude Code configuration folder Chiefmate knows, where a conversation may be: Claude Code's own (~/.claude of
+ * the user folder home), where every account without a folder of its own ran, as did everything before accounts, and
+ * each account's own.
+ */
+export function knownHomes(config, home = os.homedir()) {
+  const homes = [];
+  for (const dir of [path.join(home, '.claude'), ...listAccounts(config).map(a => a.configDir)]) {
+    if (dir && !homes.some(h => sameFolder(h, dir))) homes.push(path.resolve(dir));
+  }
+  return homes;
+}
 
 /**
  * Where Chiefmate keeps what is an account's own (its usage, the spending's samples, the usage page's reading): the

@@ -1379,7 +1379,7 @@ try {
     writeFileSync(path.join(repo, 'app.md'), 'App\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'Start');
-    const homes = { a: path.join(fixture, 'account-a'), b: path.join(fixture, 'account-b') };
+    const homes = { a: path.join(fixture, 'account-a'), b: path.join(fixture, 'account-b'), moved: path.join(fixture, 'account-b-own') };
     const plan = path.join(fixture, 'plan.json');
     const calls = path.join(fixture, 'calls.jsonl');
     const hung = path.join(fixture, 'hung');
@@ -1472,6 +1472,19 @@ try {
       `the step back from the limit did not finish on the account b with the owner's answer read: ${limitDone.status} ${limitDone.result ?? ''}`);
     expect(limitDone.talk.find(m => m.id === 'm1')?.status === 'delivered', "the owner's message left undelivered at the limit is not marked delivered");
 
+    // The account moved to a folder of its own (the same account, a new folder) while a step was paused there: it goes
+    // on in its session in the new folder, its conversation brought from the folder it started in.
+    writeFileSync(plan, JSON.stringify(['limit', 'done']));
+    await execute(makeRun('resume-move'));
+    const beforeMove = readRun('resume-move').steps[0];
+    saveConfig({ ...settings('b'), accounts: [{ id: 'a', config_dir: homes.a }, { id: 'b', config_dir: homes.moved, legacy: true }] });
+    await execute(Object.assign(readRun('resume-move'), { status: 'queued' }));
+    const afterMove = madeCalls().at(-1);
+    expect(beforeMove.configDir === homes.b && afterMove.resume && afterMove.id === beforeMove.paused?.session && afterMove.home === homes.moved
+      && readRun('resume-move').status === 'done' && readRun('resume-move').steps[0].configDir === homes.moved,
+      `the step paused before its account's move did not go on in its session in the new folder: ${JSON.stringify({ before: beforeMove.configDir, resume: afterMove.resume, home: afterMove.home })}`);
+    saveConfig(settings('b'));
+
     // Cut off with no pause: the run as it was when the computer went down, back in the queue as after the restart,
     // with an edit the agent had not committed yet.
     const crash = async id => {
@@ -1527,6 +1540,66 @@ try {
     expect(newDone.status === 'done' && newDone.requests[0].read, `the resumed step did not finish with the owner's answer read: ${newDone.status}`);
   } catch (error) {
     failures.push(`resumed step: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// The manager's conversation follows its account (src/manager.mjs, src/resume.mjs): a new "manager_account" brings the
+// conversation into that account's folder instead of starting afresh, and so does the account's move to a folder of its
+// own; the next answer goes on in the same session there. In a copy, with a stand-in for Claude Code that keeps each
+// conversation under its CLAUDE_CONFIG_DIR and resumes only one saved there, as Claude Code does.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-follow-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const homes = { a: path.join(fixture, 'claude-a'), b: path.join(fixture, 'claude-b'), moved: path.join(fixture, 'claude-b-own') };
+    const calls = path.join(fixture, 'calls.jsonl');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "const resume = args.includes('--resume');",
+      "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
+      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ id, resume, home }) + '\\n');`,
+      "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
+      "  mkdirSync(path.join(home, 'projects', 'chiefmate'), { recursive: true }); appendFileSync(path.join(home, 'projects', 'chiefmate', id + '.jsonl'), '{}\\n');",
+      "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Noted.' }] } });",
+      "  say({ type: 'result', subtype: 'success', is_error: false, result: 'Noted.', session_id: id, num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const manager = await load('manager');
+    const settings = (account, b = homes.b) => saveConfig({ quick_model: false, owner: 'Ana', manager_account: account, accounts: [{ id: 'a', config_dir: homes.a }, { id: 'b', config_dir: b }] });
+    const called = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+    const settled = async () => {
+      for (let i = 0; i < 300 && manager.chat.responding; i++) await delay(100);
+    };
+    for (const [account, folder, text] of [['a', homes.b, 'First'], ['b', homes.b, 'Second'], ['b', homes.moved, 'Third']]) {
+      settings(account, folder);
+      manager.sendToManager(text);
+      await delay(50);
+      await settled();
+    }
+    const [first, second, third] = called();
+    expect(first && !first.resume && first.home === homes.a && second?.resume && second.id === first.id && second.home === homes.b
+      && third?.resume && third.id === first.id && third.home === homes.moved && called().length === 3,
+    `the manager's conversation did not follow its account and its folder: ${JSON.stringify(called())}`);
+  } catch (error) {
+    failures.push(`the manager's conversation following its account: ${error.message}`);
   } finally {
     for (const [name, value] of Object.entries(env)) {
       if (value === undefined) delete process.env[name];

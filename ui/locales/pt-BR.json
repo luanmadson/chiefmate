@@ -3025,6 +3025,8 @@
   "RECYCLE": "LIXEIRA",
   "DELETE": "EXCLUIR",
   "cleanup allowed": "limpeza permitida",
+  "The step's conversation was brought into the folder of the Claude account {account}, from {from}": "A conversa da etapa foi trazida para a pasta da conta do Claude {account}, de {from}",
+  "The conversation was brought into the folder of the Claude account {account}, from {from}.": "A conversa foi trazida para a pasta da conta do Claude {account}, de {from}.",
   "The account {account} shares its folder with your terminal": "A conta {account} divide a pasta com o seu terminal",
   "It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own.": "Ela usa a pasta padrão do Claude Code (~/.claude), a mesma do Claude do seu terminal: entrar com outra conta lá troca esta conta no Chiefmate também. Ela continua funcionando até o gerente movê-la para uma pasta própria."
 }
