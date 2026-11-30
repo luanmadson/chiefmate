@@ -3469,6 +3469,12 @@ function recordLong(s) {
   });
 }
 
+/** The record by the model and effort the steps ran with, one line each: tasks, with no correction, mean time and tokens. */
+const levelsHtml = list => list.map(x => `<div>${esc(t('{model} · {effort}: {count} task(s), {rate} with no correction, {minutes} min, {tokens} tokens', {
+  model: x.model ?? t('default'), effort: x.effort ?? t('default'), count: x.count, rate: share(x.clean, x.count),
+  minutes: x.meanMs ? Math.max(1, Math.round(x.meanMs / 60000)) : '—', tokens: x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '—',
+}))}</div>`).join('');
+
 /** What the record suggests for the rank: only a suggestion, the manager proposes and you decide. */
 function adviceText(x) {
   if (!x) return '';
@@ -3530,6 +3536,7 @@ function agentCard(a, m, project) {
     [t('Works on'), `${toolBadge(a)} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span> ${m && !inactive ? effortPick(m, { project }) : effortBadge(a.effort)}`],
     [t('Track record'), esc(recordLong(a.record.all))],
     ...(here ? [[t('In this project'), esc(recordShort(here))]] : []),
+    ...(a.record.byLevels?.length ? [[t('By model and effort'), levelsHtml(a.record.byLevels)]] : []),
     ...(a.record.defects ? [[t('Defects found'), esc(t('{count} defect(s) of Chiefmate reported', { count: a.record.defects }))]] : []),
     [t('Last activity'), esc(a.record.all.last ? relative(a.record.all.last) : '—')],
   ];

@@ -50,6 +50,24 @@ Anthropic's advice is to start at the model's default and move one level at a ti
 3. **When the plan's usage is tight**, lower first the levels of simple, mechanical work, never the reviews.
 4. **Your own changes are yours**: the manager adjusts levels as needed, says so in one line, and doesn't undo what you set.
 
+## A model and an effort for one task
+
+Besides each member's own level, a run can carry a model and an effort for its crew's steps, chosen task by task:
+
+- **On the command line**: `--model <alias or id>` (such as `sonnet`, `opus` or `claude-sonnet-5-5`) and `--effort <level>` on `task`, `ask` (the tasks the team lead plans), `mission`, `plan triage` and `plan approve` (the item keeps them, and its task runs with them), `edit` (a run still in the queue; `""` goes back to each member's own) and `retry` (that step only).
+- **In the team lead's plan**: each task may name its own `"model"` and `"effort"`; a value Chiefmate doesn't know is left out, the member's own applies and the plan's record says so.
+- **What it doesn't change**: the final review, the manager's and the team lead's steps keep their own rule, and a project marked `"sensitive": true` keeps each member's own. A step's own choice (the plan, `retry --step`) comes before the run's; the step's log says when a task's choice was used.
+
+The scale the team leads follow, a trial to compare after a week:
+
+| Kind of task | Model and effort |
+|---|---|
+| Simple, well-bounded work: batches of data entries, translations, documentation, a pull request's merge conflict | `sonnet`, `medium` |
+| Hard code, security, reviews of others' work | `opus`, `high` |
+| Security work and the review of a level 2 run | `max` allowed |
+
+**Comparing them.** Every crew step's record (`data/manager/tools-quality.jsonl`) keeps the model and effort it ran with, whether they were chosen for the task, and its tokens (every kind summed, as the plan's usage weighs them). `node src/cli.mjs tools [--from <YYYY-MM-DD>]` sums the steps up by model and effort: how many, % approved with no correction, corrected, failed, mean time and mean tokens; each agent's record (`agents show <key>` and its card in the app) is split the same way. Steps recorded before this record existed are left out.
+
 ## Seeing and changing it
 
 - **In the app**, the Crew section shows each agent's model and effort as a colored mark, with a picker beside it: the manager has two, one for its reviews and one for the conversation. The crews by project, and the Crew tab of each project's page, have the same mark and picker for that project's crew: a change there counts for that project only. "Effort changes" at the bottom of the Crew section lists the latest: who, when, from and to.

@@ -1904,7 +1904,6 @@
   "{id} is not in the queue.": "{id} não está na fila.",
   "Only a run still in the queue can be changed (this one is {status}). To redo a step of a run that ended, use retry.": "Só uma execução ainda na fila pode ser alterada (esta está {status}). Para refazer um passo de uma execução que terminou, use retry.",
   "This run has no crew step to change the agent of: its team lead plans the tasks.": "Esta execução não tem passo da equipe para trocar o agente: o líder de equipe planeja as tarefas.",
-  "Nothing to change: give --instruction-append, --title, --summary, --agent, --tool or --level.": "Nada a alterar: informe --instruction-append, --title, --summary, --agent, --tool ou --level.",
   "This run is going on: guide its agent instead, or cancel it first.": "Esta execução está em andamento: oriente o agente dela, ou cancele-a antes.",
   "Only a run that failed, was canceled or paused (or still waits) can redo a step (this one is {status}): queue a new task instead.": "Só uma execução que falhou, foi cancelada ou pausada (ou ainda espera) pode refazer um passo (esta está {status}): coloque uma nova tarefa na fila.",
   "Step {n} does not exist: this run has {count} step(s).": "O passo {n} não existe: esta execução tem {count} passo(s).",
@@ -3102,5 +3101,10 @@
   "once the sign-in is checked": "quando o login for conferido",
   "once someone signs in to it": "quando alguém entrar na conta",
   "{a} and {b} show the same usage": "{a} e {b} mostram o mesmo uso",
-  "Both accounts show exactly the same usage and renewal, which happens when one account is signed in to both folders. The manager checks who is signed in to each.": "As duas contas mostram exatamente o mesmo uso e a mesma renovação. Isso acontece quando a mesma conta está logada nas duas pastas. O gerente vai conferir quem está logado em cada uma."
+  "Both accounts show exactly the same usage and renewal, which happens when one account is signed in to both folders. The manager checks who is signed in to each.": "As duas contas mostram exatamente o mesmo uso e a mesma renovação. Isso acontece quando a mesma conta está logada nas duas pastas. O gerente vai conferir quem está logado em cada uma.",
+  "Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort or --level.": "Nada a alterar: informe --instruction-append, --title, --summary, --agent, --tool, --model, --effort ou --level.",
+  "Unknown model \"{model}\": use an alias such as sonnet or opus, or a model id.": "Modelo desconhecido \"{model}\": use um apelido como sonnet ou opus, ou o id de um modelo.",
+  "Model and effort chosen for this task: {levels}": "Modelo e esforço escolhidos para esta tarefa: {levels}",
+  "By model and effort": "Por modelo e esforço",
+  "{model} · {effort}: {count} task(s), {rate} with no correction, {minutes} min, {tokens} tokens": "{model} · {effort}: {count} tarefa(s), {rate} sem correção, {minutes} min, {tokens} tokens"
 }

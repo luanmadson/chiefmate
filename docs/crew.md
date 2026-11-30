@@ -44,6 +44,7 @@ Every crew step that runs is recorded once when its run ends: each step of a run
 
 - **Tasks**: steps that ran. **Approved with no correction**: the step done, no check failed, the run done and the final review fixed nothing in it. **Corrected by the review**: what the review's "Corrections:" line names for the agent (the review writes one line, member by member: `Corrections: writer: two claims without a source; curator: none`); without names, its commits or a line about the whole work count for every step. In a delegated review (a level 1 run whose final review is its team lead's, see "The delegated review" in the README), the fixes the lead sent back to the crew count as such a line about the whole work. **Failed**: the step failed. **Mean time** of a step and **last activity**.
 - **Defects found**: the defects of Chiefmate the agent reported from a step (`defect report`).
+- **By model and effort**: the same tasks split by the model and effort each step ran with (its own, or the ones chosen for the task, see "A model and an effort for one task" in [effort.md](effort.md)): tasks, % approved with no correction, mean time and mean tokens. Steps recorded before the model and effort were are left out of it.
 
 ## Its rank
 

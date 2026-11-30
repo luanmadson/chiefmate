@@ -11,7 +11,7 @@ import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory,
 import { contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
-import { currentEffort, effortChangeLine, runEffortChanges } from './effort.mjs';
+import { currentEffort, effortChangeLine, runEffortChanges, taskEffort, taskLevels, taskModel } from './effort.mjs';
 import { guardHooks } from './guard.mjs';
 import { askOwner, finishRequest, markRead, needsSettings, settlingNow } from './needs.mjs';
 import {
@@ -146,11 +146,14 @@ export const missionLevel = mission => parseLevel(mission?.level);
  */
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
-  title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, due = null,
+  title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, due = null,
   fixOf = null, ownerApproved = null,
 }, config = loadConfig()) {
   // The tool chosen for the run's crew steps (--tool); none: each member's own (src/tools.mjs).
   const tool = parseTool(givenTool);
+  // The model and effort chosen for them (--model, --effort); none: each member's own (src/effort.mjs, taskLevels).
+  const model = taskModel(givenModel);
+  const effort = taskEffort(givenEffort);
   let title, steps, finalReview, project;
   if (kind === 'mission') {
     const mission = config.missions?.[missionId];
@@ -211,6 +214,8 @@ export function createRun({
     status: 'queued', created: now(), notBefore, branch: runBranch(config.projects[project], id, title), steps, review: finalReview,
     modules: (Array.isArray(modules) ? modules : String(modules ?? '').split(',')).map(m => String(m).trim()).filter(Boolean),
     ...(tool ? { tool } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
     // The planning board's item this run was queued for: the item follows the run (src/planning.mjs).
     ...(plan != null && plan !== '' ? { plan: Number(String(plan).replace(/^#/, '')) } : {}),
     // The prompt written in the app's prompt builder: the steps get it instead of the one put together from the document.
@@ -298,9 +303,10 @@ function stepAgent(run, step, agent, config) {
 /**
  * Changes a run before it starts (queued, or waiting for the account's limit): { append (more instructions, added to
  * every step's part), title, summary, agent (of its crew steps still to do, not the team lead's), tool (claude, codex
- * or grok; "" for each member's own), level }. Returns the run.
+ * or grok; "" for each member's own), model and effort (of its crew steps; "" for each member's own), level }.
+ * Returns the run.
  */
-export function editRun(id, { append, title, summary, agent, tool, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
+export function editRun(id, { append, title, summary, agent, tool, model, effort, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(run.id) || !['queued', 'waiting'].includes(run.status)) throw new Error(t('Only a run still in the queue can be changed (this one is {status}). To redo a step of a run that ended, use retry.', { status: run.status }));
@@ -343,11 +349,20 @@ export function editRun(id, { append, title, summary, agent, tool, level } = {},
     }
     changes.push('tool');
   }
+  // The model and effort of its crew steps ("" for each member's own): the run's choice covers every step now.
+  for (const [field, value, parse] of [['model', model, taskModel], ['effort', effort, taskEffort]]) {
+    if (value == null) continue;
+    const chosen = parse(value);
+    if (chosen) run[field] = chosen;
+    else delete run[field];
+    for (const s of run.steps) delete s[`${field}Asked`];
+    changes.push(field);
+  }
   if (level != null) {
     run.level = parseLevel(level);
     changes.push('level');
   }
-  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool or --level.'));
+  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort or --level.'));
   run.briefBy = brief;
   (run.edits ??= []).push({ at: now(), by, changes });
   // A title or summary still being generated keeps what was given here.
@@ -373,7 +388,7 @@ function takeOver(step) {
  * run again, and so do the reviews after it (the team lead's and the final one), even when done: the work they judged
  * changes. The other steps done stay done. Returns the run, queued again.
  */
-export function retryRun(id, { step, agent, tool } = {}, { by = 'manager', config = loadConfig() } = {}) {
+export function retryRun(id, { step, agent, tool, model, effort } = {}, { by = 'manager', config = loadConfig() } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(run.id)) throw new Error(t('This run is going on: guide its agent instead, or cancel it first.'));
@@ -394,6 +409,13 @@ export function retryRun(id, { step, agent, tool } = {}, { by = 'manager', confi
     if (chosen) target.toolAsked = chosen;
     else delete target.toolAsked;
   }
+  // The model and effort of that step ("" for the run's choice, or the member's own).
+  for (const [field, value, parse] of [['model', model, taskModel], ['effort', effort, taskEffort]]) {
+    if (value == null) continue;
+    const chosen = parse(value);
+    if (chosen) target[`${field}Asked`] = chosen;
+    else delete target[`${field}Asked`];
+  }
   const reviewsAfter = steps.slice(n).filter(s => s.agent === LEAD && s.role === 'review');
   for (const s of new Set([target, ...steps.slice(n).filter(s => s.status !== 'done'), ...reviewsAfter, ...(run.review ? [run.review] : [])])) {
     s.costActivity ??= legacyStepCosts(s);
@@ -407,7 +429,7 @@ export function retryRun(id, { step, agent, tool } = {}, { by = 'manager', confi
     // A final review the team lead's had replaced (delegated review, src/leads.mjs) is decided again.
     delete s.delegated;
   }
-  (run.retries ??= []).push({ at: now(), by, step: n, agent: target.agent, ...(target.toolAsked ? { tool: target.toolAsked } : {}) });
+  (run.retries ??= []).push({ at: now(), by, step: n, agent: target.agent, ...(target.toolAsked ? { tool: target.toolAsked } : {}), ...(target.modelAsked ? { model: target.modelAsked } : {}), ...(target.effortAsked ? { effort: target.effortAsked } : {}) });
   Object.assign(run, { status: 'queued', notBefore: null, note: t('Step {n} runs again ({agent}).', { n, agent: target.agent }), ended: null });
   saveRun(run);
   return run;
@@ -819,7 +841,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   if (reports.length) {
     const lines = ['', finalReview ? '## Crew reports' : '## What the previous steps did'];
     const role = p => (p.role === 'plan' ? ', planning' : p.role === 'review' ? (p.final ? `, final review round ${p.round ?? 1}` : ', first review') : p.fix ? `, fix round ${p.fix}` : '');
-    for (const p of reports) lines.push('', `### ${p.agent}${role(p)} (${p.status}${p.effort ? `, effort ${p.effort}` : ''})`, fullReport(p) || p.error || '(no report)');
+    for (const p of reports) lines.push('', `### ${p.agent}${role(p)} (${p.status}${p.model ? `, ${p.model}` : ''}${p.effort ? `, effort ${p.effort}` : ''})`, fullReport(p) || p.error || '(no report)');
     add('reports', 'The reports of the steps before', lines);
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
@@ -1030,8 +1052,13 @@ async function noteAuto(step, dir) {
 
 async function runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview = false }) {
   if (!agents[step.agent]) throw new Error(t('Unknown agent: {id}', { id: step.agent }));
-  // The effort is read again at each step: a change made from the app or the command line counts from the next step.
-  const agent = { ...agents[step.agent], effort: currentEffort(run.project, step.agent, agents[step.agent].effort ?? null) ?? undefined };
+  // The model and effort chosen for the task (--model, --effort, the team lead's plan), else the member's own. Its effort
+  // is read again at each step: a change made from the app or the command line counts from the next step.
+  const levels = taskLevels(run, step, { project, finalReview });
+  const agent = {
+    ...agents[step.agent], ...(levels.model ? { model: levels.model } : {}),
+    effort: levels.effort ?? currentEffort(run.project, step.agent, agents[step.agent].effort ?? null) ?? undefined,
+  };
   const previous = run.steps.filter(s => s !== step && s.status !== 'pending' && s.status !== 'skipped');
   const changes = finalReview ? await changedFiles(dir, base).catch(() => '') : '';
   const found = finalReview && noTrace(project) ? await traces(dir, base).catch(() => []) : [];
@@ -1108,7 +1135,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   delete step.gitRecovery;
   delete step.freshBase;
   // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
-  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
+  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), levels: levels.model || levels.effort ? 'task' : 'member', promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
@@ -1126,6 +1153,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const asked = paused ? null : askedBy(run, step);
   if (asked) addSpeech(run, { step: index + 1, agent: step.agent, ...asked });
   saveRun(run);
+  if (levels.model || levels.effort) {
+    logAction(l, { type: 'action', text: t('Model and effort chosen for this task: {levels}', { levels: [levels.model, levels.effort].filter(Boolean).join(', ') }) });
+  }
   if (['expired', 'off', 'unknown'].includes(choice.reason)) {
     logAction(l, { type: 'action', text: t('{tool} is not available to the crew now: this step runs on Claude Code', { tool: TOOL_NAMES[choice.asked] ?? choice.asked }) });
   }

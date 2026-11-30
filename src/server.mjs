@@ -305,6 +305,9 @@ const brief = body => ({
   level: body.level ?? null,
   // The tool of the run's crew steps (--tool): claude, codex or grok; none: each member's own.
   tool: typeof body.tool === 'string' && body.tool.trim() ? body.tool : null,
+  // The model and effort of the run's crew steps (--model, --effort); none: each member's own (src/effort.mjs).
+  model: typeof body.model === 'string' && body.model.trim() ? body.model : null,
+  effort: typeof body.effort === 'string' && body.effort.trim() ? body.effort : null,
 });
 
 /** A run's task, short, for "waiting for <who>: <task>". */
@@ -1026,11 +1029,11 @@ export function startServer() {
           // A line of the agent at work for its speech bubble (cli.mjs say, from its step; src/speech.mjs).
           return reply(res, 200, stepSays(body.run, body.step, body.text));
         case '/api/run/edit':
-          // A run still in the queue: more instructions, its title, summary, agent, tool or level (src/runs.mjs, editRun).
+          // A run still in the queue: more instructions, its title, summary, agent, tool, model, effort or level (src/runs.mjs, editRun).
           return reply(res, 200, summary(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
         case '/api/retry': {
-          // Redoes a step of a run that stopped, with another agent or tool if given (src/runs.mjs, retryRun).
-          const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool }, { by: body.by === 'owner' ? 'owner' : 'manager' });
+          // Redoes a step of a run that stopped, with another agent, tool, model or effort if given (src/runs.mjs, retryRun).
+          const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool, model: body.model, effort: body.effort }, { by: body.by === 'owner' ? 'owner' : 'manager' });
           nudgeQueue();
           return reply(res, 200, summary(run));
         }

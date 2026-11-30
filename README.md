@@ -99,6 +99,8 @@ Every agent runs on **Claude Opus 5.5** by default.
 - The run's card, the queue and the logbook show "on Codex" or "on Grok" for a run whose crew works on them.
 - **How each tool does.** When a run ends, Chiefmate adds one line per crew step to `data/manager/tools-quality.jsonl`: the tool, the agent, the kind of task, the time, whether the checks passed and whether the manager's final review had to correct something (its commits, and the "Corrections:" line the review writes, member by member), with one line on what. `node src/cli.mjs tools` sums up the steps on Codex and Grok by tool and kind of task (how many, % approved with no correction, mean time), so the manager can choose where each tool does best; the same lines make each agent's record (see "Agents of your own").
 
+**A model and an effort for one task.** `--model <alias or id>` and `--effort <level>` on `task`, `ask`, `mission`, `plan triage`, `plan approve`, `edit` and `retry` set them for the run's crew steps, and a team lead's plan can give them task by task (cheaper work on `sonnet` at `medium`, hard code, security and reviews on `opus` at `high`). The final review, the manager's and the team lead's steps keep their own rule, and a project marked `"sensitive": true` keeps each member's own. Every crew step's record keeps the model and effort it ran with and its tokens: `node src/cli.mjs tools` compares them (how many, % approved with no correction, mean time and tokens), and so does each agent's record. See [docs/effort.md](docs/effort.md).
+
 **Crews by project.** A project can have a crew of its own with `"crew"` in its settings: its missions and tasks then take only its members. Each member is based on one of the agents above, with an optional name of its own and instructions for that project only:
 
 ```json
@@ -993,8 +995,10 @@ node src/cli.mjs ask <project> "..."          queues a request for the project's
                                               --summary "..." (one or two sentences): nothing is generated for them;
                                               and --level 1|2|3, the approval level its decision card shows;
                                               and --tool claude|codex|grok, the tool of its crew's steps (see "A tool
-                                              for one task")
-node src/cli.mjs tools [--json]               how Codex and Grok did on the crew's steps, by tool and kind of task
+                                              for one task"); and --model, --effort for its crew's steps
+node src/cli.mjs tools [--json] [--from <day>]
+                                              how Codex and Grok did on the crew's steps, by tool and kind of task,
+                                              and every crew step by model and effort (tokens too)
 node src/cli.mjs level <run id> <1|2|3|none>  sets (or clears) a run's approval level
 node src/cli.mjs effort [<agent>] [low|medium|high|xhigh|max|default] [--project <id>] [--chat]
                                               each agent's effort, or changes one (for that project only with
@@ -1012,14 +1016,15 @@ node src/cli.mjs agents propose <key> --rank <rank> --why "..."
 node src/cli.mjs plan [list]                  the planning board's open items (--project, --status, --priority; --all)
 node src/cli.mjs plan add <project> "..."     adds an item (--priority high|medium|low, --status, --description)
 node src/cli.mjs plan set <n> --status ...    changes an item (--title, --description, --project, --priority, --agent, --tool,
-                                              --run, --pr, --level, --archive, --restore)
+                                              --model, --effort, --run, --pr, --level, --archive, --restore)
 node src/cli.mjs plan done <n>                marks an item as completed
 node src/cli.mjs plan propose <project> "..." for the crew: proposes an item (--summary "<1-2 sentences>", --agent <member>,
                                               --priority); the manager triages it, you decide
 node src/cli.mjs plan triage <n> --recommend now|later|discard
                                               for the manager: the item waits for your decision (--agent, --priority,
                                               --note "<why>", --risk "<what to watch>", --order <position>, --level 1|2|3,
-                                              --tool claude|codex|grok: the tool suggested for its task)
+                                              --tool claude|codex|grok: the tool suggested for its task; --model,
+                                              --effort: the model and effort of its task)
 node src/cli.mjs plan approve|later|discard <n>
                                               your decision: "approve" makes it a task for its agent, one per project
                                               at a time, in your order (discard: --reason "...", --duplicate-of <m>;
@@ -1070,10 +1075,11 @@ node src/cli.mjs queue [list]                 the queue in the order it runs, nu
 node src/cli.mjs queue move <run> --before <run> | --top
                                               reorders the queue (still one run per project at a time)
 node src/cli.mjs queue hold <run>             holds a run in its place without canceling it; queue release <run> lets it go
-node src/cli.mjs edit <run> [--instruction-append "..."] [--title ...] [--summary ...] [--agent ...] [--tool ...] [--level ...]
+node src/cli.mjs edit <run> [--instruction-append "..."] [--title ...] [--summary ...] [--agent ...] [--tool ...] [--model ...]
+                         [--effort ...] [--level ...]
                                               changes a run still in the queue
 node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work, delivered at a safe point
-node src/cli.mjs retry <run> [--step n] [--agent ...] [--tool ...]
+node src/cli.mjs retry <run> [--step n] [--agent ...] [--tool ...] [--model ...] [--effort ...]
                                               redoes one step of a run that failed, was canceled or paused, and the
                                               reviews after it
 node src/cli.mjs gap "<what was missing>"     for the manager: records a tool Chiefmate lacks (a command it doesn't

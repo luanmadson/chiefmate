@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { taskEffort, taskModel } from './effort.mjs';
 import { reportEvent } from './news.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { parseTool } from './tools.mjs';
@@ -277,7 +278,7 @@ function checkAgent(project, agent) {
   return id;
 }
 
-/** Checks and applies the fields given: project, title, description, priority, status, agent, tool, run, pr. */
+/** Checks and applies the fields given: project, title, description, priority, status, agent, tool, model, effort, run, pr. */
 function applyFields(item, fields) {
   const has = key => fields[key] !== undefined && fields[key] !== null;
   if (has('project')) {
@@ -294,6 +295,13 @@ function applyFields(item, fields) {
   if (has('agent')) item.agent = checkAgent(item.project, fields.agent);
   // The tool suggested for its task (claude, codex or grok; "" clears it): the task runs on it (src/tools.mjs).
   if (has('tool')) item.tool = parseTool(fields.tool);
+  // The model and effort chosen for its task ("" clears them: the member's own; src/effort.mjs).
+  for (const [field, parse] of [['model', taskModel], ['effort', taskEffort]]) {
+    if (!has(field)) continue;
+    const value = parse(fields[field]);
+    if (value) item[field] = value;
+    else delete item[field];
+  }
   if (has('level')) item.level = parseLevel(fields.level);
   if (has('status')) {
     const status = parseStatus(fields.status);
@@ -418,14 +426,14 @@ const TRIAGE_FROM = ['proposed', 'triaged', 'future', 'todo'];
 /**
  * The manager's triage: { priority, agent, recommend (now | later | discard), note (one line on why), risk (one line on
  * what to watch, for the owner's decision card), order (a position in the owner's list), level (the approval level: 1,
- * 2 or 3), tool (the tool suggested for its task) }. The item then waits for the owner's decision.
+ * 2 or 3), tool, model and effort (suggested for its task) }. The item then waits for the owner's decision.
  */
-export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool } = {}) {
+export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool, model, effort } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
   if (item.archived || !TRIAGE_FROM.includes(item.status)) throw new Error(`Item #${item.id} is ${item.archived ? 'archived' : item.status}: only proposed, future or to-do items are triaged.`);
   if (recommend == null || recommend === '') throw new Error(`Recommend something: --recommend ${RECOMMENDATIONS.join('|')}.`);
-  applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined });
+  applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined });
   if (!item.agent) throw new Error(`Say which agent would do item #${item.id}: --agent <member>.`);
   Object.assign(item, { recommend: parseRecommendation(recommend), recommend_note: clip(note, 200) || item.recommend_note || '', recommend_risk: clip(risk, 200) || item.recommend_risk || '', triaged_at: now(), status: 'triaged', updated: now() });
   placeAt(board, item, order != null && order !== '' ? order : item.rank ?? Number.MAX_SAFE_INTEGER);
@@ -438,7 +446,7 @@ export function triageItem(id, { priority, agent, recommend, note, risk, order, 
  * "later" (future) or "discard" (with a reason; "restore" brings it back). by: who decided, the owner, the manager
  * (which discards proposals that make no sense or repeat another) or the autopilot (src/autopilot.mjs).
  */
-export async function decideItem(id, decision, { reason, by = 'owner', tool, via = 'app', news = null, undoable = true, grace = 0 } = {}) {
+export async function decideItem(id, decision, { reason, by = 'owner', tool, model, effort, via = 'app', news = null, undoable = true, grace = 0 } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
   if (item.archived) throw new Error(`Item #${item.id} is archived: restore it first.`);
@@ -450,6 +458,7 @@ export async function decideItem(id, decision, { reason, by = 'owner', tool, via
     if (!loadConfig().projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings: its task can't be queued.`);
     checkAgent(item.project, item.agent);
     if (tool !== undefined && tool !== null) item.tool = parseTool(tool);
+    if (model != null || effort != null) applyFields(item, { model, effort });
     Object.assign(item, { status: 'approved', approved_at: stamp, decided_by: by });
     // The owner's click in the app: its task starts after the undo window ("grace", UNDO_GRACE_MS in src/store.mjs).
     if (grace > 0) item.starts_at = new Date(Date.now() + grace).toISOString();
@@ -475,7 +484,7 @@ export async function decideItem(id, decision, { reason, by = 'owner', tool, via
 }
 
 // What a decision changes on an item, put back when it is undone.
-const UNDONE_FIELDS = ['status', 'rank', 'approved_at', 'discarded_at', 'discard_reason', 'decided_by', 'tool', 'starts_at'];
+const UNDONE_FIELDS = ['status', 'rank', 'approved_at', 'discarded_at', 'discard_reason', 'decided_by', 'tool', 'model', 'effort', 'starts_at'];
 
 /**
  * Whether a decision on an item can still be undone: null when it can, else why not. An approval can while its task
@@ -573,7 +582,7 @@ async function startNext() {
   for (const item of next.values()) {
     try {
       if (!config.projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings`);
-      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null }));
+      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null }));
     } catch (error) {
       // Back to "to do", with the reason, so it doesn't hold the project's turn.
       console.error(`Planning: item #${item.id} could not start:`, error.message);
@@ -585,7 +594,7 @@ async function startNext() {
 
 /** The app's commands: { action: add | set | archive | restore | propose | triage | approve | later | discard | reorder, id, ...fields }. */
 export async function changePlan(body = {}) {
-  const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
+  const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':
       return addItem(fields);
@@ -600,7 +609,7 @@ export async function changePlan(body = {}) {
       return proposeItem({ project: body.project, title: body.title, summary: body.summary ?? body.description, agent: body.agent, priority: body.priority, by: who.by, run: who.run });
     }
     case 'triage':
-      return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool });
+      return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool, model: body.model, effort: body.effort });
     case 'approve':
       // The manager's approval for the owner, within the autopilot's limits only.
       if (body.autopilot) return (await import('./autopilot.mjs')).autopilotApprove(body.id);
@@ -608,7 +617,7 @@ export async function changePlan(body = {}) {
     case 'later':
     case 'discard':
       return decideItem(body.id, body.action, {
-        reason: body.reason, by: body.by === 'manager' ? 'manager' : 'owner', tool: body.tool, via: body.via,
+        reason: body.reason, by: body.by === 'manager' ? 'manager' : 'owner', tool: body.tool, model: body.model, effort: body.effort, via: body.via,
         // The owner's "Do" in the app starts the task after the undo window; the manager's and the command line's at once.
         grace: body.action === 'approve' && body.by !== 'manager' && ['app', 'remote'].includes(body.via) ? UNDO_GRACE_MS : 0,
       });

@@ -18,10 +18,10 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') });
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -96,12 +96,18 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 when the tool is not available or signed in, or the project is
                                                 "sensitive"; the final review is always on Claude Code)
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
+                                                (mission, task and ask also take --model <alias or id> and
+                                                --effort <level>: the model and effort of the run's crew steps,
+                                                docs/effort.md; never the final review's, the leads' or a sensitive
+                                                project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
                                                 the lead plans it into at most 3 tasks for the project's crew, reviews
                                                 their work first, and the manager does the final review; --tool: the
                                                 tool of the tasks the lead plans
-  node src/cli.mjs tools [--json]               how Codex and Grok did on the crew's steps (data/manager/tools-quality.jsonl):
-                                                by tool and kind of task, how many, % approved with no correction, mean time
+  node src/cli.mjs tools [--json] [--from <YYYY-MM-DD>]
+                                                how Codex and Grok did on the crew's steps (data/manager/tools-quality.jsonl):
+                                                by tool and kind of task, how many, % approved with no correction, mean time;
+                                                and every crew step by model and effort, with its mean tokens
   node src/cli.mjs level <run id> <1|2|3|none>  sets (or clears) the approval level of a run
   node src/cli.mjs effort [<agent>] [low|medium|high|xhigh|max|default] [--project <id>] [--chat]
                                                 each agent's effort (docs/effort.md), or changes one: for the
@@ -132,19 +138,19 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
                                                 in_progress, waiting_owner, done, discarded
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
-                            [--tool claude|codex|grok|""] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
+                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link)
   node src/cli.mjs plan done <n>                marks item n as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
                                                 for the crew: proposes an item (status "proposed", the author recorded);
                                                 the manager hears of it and triages it, the owner decides
   node src/cli.mjs plan triage <n> --recommend now|later|discard --level 1|2|3 [--agent <member>] [--priority ...]
-                            [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok]
+                            [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 for the manager: the item then waits for the owner's decision (--risk:
                                                 one line on what to watch, shown on the owner's card; --level: its
                                                 approval level, also shown there; --tool: the tool suggested for its
                                                 task, which runs on it once approved)
-  node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok]
+  node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 the decision: "approve" makes it a task for its agent (one approved task
                                                 per project at a time, the others wait in order), "later" leaves it for
                                                 the future, "discard" sets it aside with a reason (plan restore <n> brings
@@ -217,14 +223,14 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs queue hold <run>             holds a run in the queue without canceling it; queue release <run>
                                                 lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
-                            [--tool claude|codex|grok|""] [--level 1|2|3|none]
+                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--level 1|2|3|none]
                                                 changes a run still in the queue: more instructions for its steps, its
-                                                title, summary, agent (of its crew steps), tool or approval level
+                                                title, summary, agent (of its crew steps), tool, model, effort or approval level
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
-  node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""]
+  node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
                                                 redoes one step of a run that failed, was canceled or paused (by
-                                                default the first one not done), with another agent or tool if given;
+                                                default the first one not done), with another agent, tool, model or effort if given;
                                                 the reviews after it run again
   node src/cli.mjs gap "<what was missing>" [--example "<command>"]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
@@ -683,8 +689,8 @@ async function planCommand() {
   // The options that take a value.
   const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
-  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
-  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
+  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',
@@ -718,11 +724,11 @@ async function planCommand() {
       return;
     }
     case 'triage':
-      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool') }));
+      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') }));
       return;
     case 'approve':
     case 'later':
-      show(action === 'approve' ? 'Approved' : 'Later', await change({ action, id: which(), by, ...(action === 'approve' && has('--autopilot') ? { autopilot: true } : {}), ...(action === 'approve' ? { tool: option('--tool') } : {}) }));
+      show(action === 'approve' ? 'Approved' : 'Later', await change({ action, id: which(), by, ...(action === 'approve' && has('--autopilot') ? { autopilot: true } : {}), ...(action === 'approve' ? { tool: option('--tool'), model: option('--model'), effort: option('--effort') } : {}) }));
       return;
     case 'discard': {
       const duplicate = option('--duplicate-of');
@@ -1064,6 +1070,7 @@ async function agentsCommand() {
     console.log(describe(a).join('\n'));
     console.log(`  kind: ${a.kind} (settings in ${a.source})${a.hired_at ? `, hired ${a.hired_at}` : ''}${a.maxMinutes ? `, ${a.maxMinutes} min per step` : ''}`);
     for (const [p, s] of Object.entries(a.record.byProject)) console.log(`  in ${p}: ${recordLine(s)}`);
+    for (const x of a.record.byLevels ?? []) console.log(`  on ${x.model ?? 'default'} · ${x.effort ?? 'default'}: ${x.count} task(s), ${percent(x)} approved with no correction, mean ${minutes(x.meanMs)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens`);
     for (const x of a.record.latest) console.log(`  - ${formatDateTime(x.at)} ${x.project}: ${x.task} (${x.status}${x.corrected ? `, corrected${x.note ? `: ${x.note}` : ''}` : ''}) [${x.run}]`);
     for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} of ${v.memoryMax} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
     for (const e of agents.agentHistory({ agent: a.key }).slice(-5)) console.log(`  ${formatDateTime(e.at)} ${e.by}: ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`);
@@ -1328,8 +1335,8 @@ async function queueCommand() {
 async function editCommand() {
   notInStep('edit');
   const [id] = words();
-  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --level ...');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), level: option('--level') };
+  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ...');
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), level: option('--level') };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).`);
 }
@@ -1345,8 +1352,8 @@ async function guideCommand() {
 async function retryCommand() {
   notInStep('retry');
   const [id] = words();
-  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok]');
-  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok] [--model <model>] [--effort <level>]');
+  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Queued again: ${r.title} [${r.id}]. ${r.note ?? ''}`.trim());
 }
 
@@ -1584,9 +1591,14 @@ async function main() {
     }
     case 'tools': {
       // Read here: the records are a file of their own, with or without Chiefmate running.
-      const { qualitySummary, TOOL_NAMES } = await import('./tools.mjs');
-      const summary = qualitySummary();
-      if (has('--json')) return console.log(JSON.stringify(summary, null, 2));
+      const { hasLevels, levelSummary, qualitySummary, readQuality, TOOL_NAMES } = await import('./tools.mjs');
+      const { levelsLabel } = await import('./effort.mjs');
+      // --from <YYYY-MM-DD>: only the steps that ended since that day, to compare a trial's week.
+      const from = option('--from');
+      const records = readQuality().filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
+      const summary = qualitySummary(records);
+      const levels = levelSummary(records);
+      if (has('--json')) return console.log(JSON.stringify({ tools: summary, levels }, null, 2));
       const percent = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '-');
       const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
       const row = (name, x) => `${name}: ${x.count} step(s), ${percent(x.clean, x.count)} approved with no correction, ${x.corrected} corrected by the review, ${x.failed} failed, mean ${minutes(x.meanMs)}`;
@@ -1595,6 +1607,14 @@ async function main() {
         for (const k of x.kinds) console.log(`  ${row(k.kind, k)}`);
       }
       if (!summary.some(x => x.count)) console.log('No step has run on Codex or Grok yet: Claude Code does the work by default (--tool on task, ask, mission and plan).');
+      // Every crew step by the model and effort it ran with (--model and --effort, or the member's own).
+      const older = records.filter(r => !hasLevels(r)).length;
+      console.log(`\nBy model and effort (crew steps on every tool${from ? `, since ${from}` : ''}):`);
+      for (const x of levels) {
+        console.log(`  ${row(levelsLabel(x.model, x.effort), x)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens${x.task ? `; ${x.task} chosen for the task` : ''}`);
+      }
+      if (!levels.length) console.log('  No step recorded with its model and effort yet.');
+      if (older) console.log(`  (${older} older step(s) recorded before the model and effort were, left out)`);
       return;
     }
     case 'mission': {
