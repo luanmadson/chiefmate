@@ -3100,5 +3100,7 @@
   "No one is signed in to {account}: it waits for the sign-in": "Ninguém está logado em {account}: espera o login",
   "The folder of {account} shows another account: it waits for the manager": "A pasta de {account} mostra outra conta: espera o gerente",
   "once the sign-in is checked": "quando o login for conferido",
-  "once someone signs in to it": "quando alguém entrar na conta"
+  "once someone signs in to it": "quando alguém entrar na conta",
+  "{a} and {b} show the same usage": "{a} e {b} mostram o mesmo uso",
+  "Both accounts show exactly the same usage and renewal, which happens when one account is signed in to both folders. The manager checks who is signed in to each.": "As duas contas mostram exatamente o mesmo uso e a mesma renovação. Isso acontece quando a mesma conta está logada nas duas pastas. O gerente vai conferir quem está logado em cada uma."
 }

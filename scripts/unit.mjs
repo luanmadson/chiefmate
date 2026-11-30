@@ -4480,6 +4480,51 @@ test('usage is recorded on the account actually signed in to the folder, or on n
   assert.deepEqual(both.map(a => usageAccount(a, both, dup)?.id), ['max', 'max']);
 });
 
+test('two accounts with identical readings: an important notice and the manager told once per pair; false alarms stay silent; it ends by itself', async () => {
+  const { noteTwinReadings, twinNotices, twinReadings } = await import('../src/identity.mjs');
+  const { attentionItems } = await import('../src/attention.mjs');
+  const at = '2026-11-30T12:00:00.000Z';
+  const reading = (five, fiveAt, week, weekAt) => ({ updated: at, five_hour: { used: five, resets: fiveAt, status: 'allowed' }, seven_day: { used: week, resets: weekAt, status: 'allowed' } });
+  const [team, max, pro] = [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max' }, { id: 'pro', name: 'Pro' }];
+  const twin = reading(0.42, '2026-11-30T15:00:00.000Z', 0.61, '2026-12-03T09:00:00.000Z');
+  // false alarms: both at 0% with no renewal, the same 5 hours with another week, another week's renewal, a single account, a week already over
+  assert.deepEqual(twinReadings([{ account: team, usage: reading(0, null, 0, null) }, { account: max, usage: reading(0, null, 0, null) }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }, { account: max, usage: reading(0.42, '2026-11-30T15:00:00.000Z', 0.3, '2026-12-03T09:00:00.000Z') }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }, { account: max, usage: reading(0.42, '2026-11-30T15:00:00.000Z', 0.61, '2026-12-05T09:00:00.000Z') }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }, { account: max, usage: twin }], '2026-12-04T00:00:00.000Z'), []);
+  // all at zero with renewals known: still silent
+  const zero = reading(0, '2026-11-30T15:00:00.000Z', 0, '2026-12-03T09:00:00.000Z');
+  assert.deepEqual(twinReadings([{ account: team, usage: zero }, { account: max, usage: zero }], at), []);
+  // identical: one pair, once
+  const pairs = twinReadings([{ account: team, usage: twin }, { account: max, usage: twin }, { account: pro, usage: reading(0.1, '2026-11-30T16:00:00.000Z', 0.2, '2026-12-04T09:00:00.000Z') }], at);
+  assert.deepEqual(pairs.map(p => p.accounts.map(a => a.id)), [['team', 'max']]);
+  // the notice and the news, from the latest readings
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'twins-team') }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'twins-max') }] };
+  const readings = { team: twin, max: twin };
+  const read = account => readings[account.id];
+  const told = [];
+  let keys = [];
+  const o = { read, at, report: (kind, text) => told.push({ kind, text }), store: { read: () => keys, write: k => (keys = k) } };
+  const notices = twinNotices(config, { read, at });
+  assert.deepEqual(notices.map(n => [n.id, n.level, n.manager]), [['twins:max+team', 'important', true]]);
+  assert.match(notices[0].title, /Team and Max show the same usage/);
+  const item = attentionItems({ config, identities: [], switches: [], twins: notices, logins: [] }).find(i => i.id === 'twins:max+team');
+  assert.deepEqual([item?.kind, item?.view], ['account', 'usage']);
+  noteTwinReadings(config, o);
+  noteTwinReadings(config, o);
+  assert.deepEqual(told.map(n => n.kind), ['account_twins'], 'the pair was not told, or told twice while it lasts');
+  assert.ok(told[0].text.includes('node src/cli.mjs accounts') && told[0].text.includes('Team (team)') && told[0].text.includes('only a warning'));
+  // the readings differ: the notice ends by itself and the pair is forgotten; back again, it is told again
+  readings.max = reading(0.5, '2026-11-30T15:00:00.000Z', 0.61, '2026-12-03T09:00:00.000Z');
+  assert.deepEqual(twinNotices(config, { read, at }), []);
+  noteTwinReadings(config, o);
+  assert.deepEqual(keys, []);
+  readings.max = twin;
+  noteTwinReadings(config, o);
+  assert.equal(told.length, 2);
+});
+
 // ---------- The manager's switch of an account (src/switch.mjs) and assisted sign-in (src/signin.mjs) ----------
 
 /** A list kept in memory, as the switches' store. */

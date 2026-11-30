@@ -8,6 +8,8 @@
 // ("account_identity"); until the manager confirms it ("node src/cli.mjs accounts confirm <id>", which pins what is
 // signed in now) or a verified sign-in pins it, the crew's runs on that account wait in the queue. The manager's
 // conversation and the owner's live sessions are only warned. A read that fails, or lacks those fields, changes nothing.
+// A call's usage is kept on the account actually signed in to its folder (usageAccount); two accounts with identical
+// usage readings warn the owner and the manager (twinReadings), a second net for a read that missed a change.
 import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import os from 'node:os';
@@ -16,9 +18,11 @@ import { accountData, accountHome, accountLabel, listAccounts } from './accounts
 import { formatDateTime, t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
-import { clip, now, readJson, writeJson } from './util.mjs';
+import { readUsage } from './store.mjs';
+import { DATA, clip, now, readJson, writeJson } from './util.mjs';
 
 export const IDENTITY_FILE = 'claude-identity.json';
+const TWINS_FILE = path.join(DATA, 'accounts', 'twins.json');
 /** The states that hold the crew's runs on an account until the manager confirms it (or a verified sign-in). */
 export const HOLDING = ['changed', 'duplicate', 'signed_out'];
 const KEEP = 20; // the confirmations and the ended events kept
@@ -290,6 +294,65 @@ export function usageAccount(account, accounts, store = identityStore) {
   const shows = others.find(o => o.rec.signedIn !== false && o.rec.seen?.fingerprint === fp);
   if (shows) return shows.rec.event?.kind === 'duplicate' && r.event.kind === 'duplicate' ? account : shows.b;
   return null;
+}
+
+// ---------- Two accounts with identical readings (a second net for when the identity read fails) ----------
+
+/** One reading's window, comparable: its percentage and renewal, or null when its renewal is unknown. */
+const windowOf = w => (w && w.resets && Number.isFinite(w.used) ? `${w.used}@${w.resets}` : null);
+
+/**
+ * The pairs of accounts whose latest readings are identical (readings: [{ account, usage }], usage as readUsage gives):
+ * the same 5-hour percentage and renewal and the same week percentage and renewal, both renewals known, the week's not
+ * passed yet, and not everything at zero. Two folders signed in to one account report the same numbers; two accounts
+ * rarely do. Returns [{ accounts: [a, b], usage }], each pair once.
+ */
+export function twinReadings(readings, at = now()) {
+  const keyed = readings.map(({ account, usage }) => {
+    const five = windowOf(usage?.five_hour);
+    const week = windowOf(usage?.seven_day);
+    const live = week && Date.parse(usage.seven_day.resets) > Date.parse(at);
+    const zero = usage?.five_hour?.used === 0 && usage?.seven_day?.used === 0;
+    return { account, usage, key: five && live && !zero ? `${five}|${week}` : null };
+  });
+  const pairs = [];
+  keyed.forEach((x, i) => {
+    for (const y of keyed.slice(i + 1)) if (x.key && x.key === y.key) pairs.push({ accounts: [x.account, y.account], usage: x.usage });
+  });
+  return pairs;
+}
+
+/** Each account's latest reading (src/store.mjs, readUsage), for twinReadings. */
+const latestReadings = (config, read) => listAccounts(config).map(account => ({ account, usage: read(account) }));
+
+/** The pairs told to the manager while they last (data/accounts/twins.json: their keys). Tests give their own. */
+export const twinStore = { read: () => readJson(TWINS_FILE, []), write: keys => writeJson(TWINS_FILE, keys) };
+const pairKey = ([a, b]) => [a.id, b.id].sort().join('+');
+
+/** The owner's important notice of each pair, while it lasts: only a warning, nothing is held. */
+export function twinNotices(config, { read = readUsage, at = now() } = {}) {
+  return twinReadings(latestReadings(config, read), at).map(({ accounts: [a, b], usage }) => ({
+    id: `twins:${pairKey([a, b])}`, level: 'important', account: a.id, manager: true, at: usage.updated ?? null,
+    title: t('{a} and {b} show the same usage', { a: a.name, b: b.name }),
+    text: t('Both accounts show exactly the same usage and renewal, which happens when one account is signed in to both folders. The manager checks who is signed in to each.', { a: a.name, b: b.name }),
+  }));
+}
+
+/**
+ * The manager's news of each pair, once while it lasts (the event "account_twins"): told when a pair starts, forgotten
+ * once its readings differ, so a pair that comes back is told again. Called after each usage reading is recorded.
+ */
+export function noteTwinReadings(config, { read = readUsage, store = twinStore, report = reportEvent, at = now() } = {}) {
+  const pairs = twinReadings(latestReadings(config, read), at);
+  const keys = pairs.map(p => pairKey(p.accounts));
+  const told = store.read() ?? [];
+  for (const p of pairs) {
+    if (told.includes(pairKey(p.accounts))) continue;
+    const [a, b] = p.accounts;
+    report('account_twins', `The Claude accounts ${accountLabel(a)} and ${accountLabel(b)} show identical usage readings (5 hours ${Math.round(p.usage.five_hour.used * 100)}%, renewing ${formatDateTime(p.usage.five_hour.resets)}; week ${Math.round(p.usage.seven_day.used * 100)}%, renewing ${formatDateTime(p.usage.seven_day.resets)}): one account may be signed in to both folders while the identity read missed it. Check who is signed in to each with "node src/cli.mjs accounts"; if one folder shows the wrong account, sign it in again with the assisted sign-in (or confirm it if that is meant). Nothing is held for this: it is only a warning.`, { config });
+  }
+  if (JSON.stringify(told) !== JSON.stringify(keys)) store.write(keys);
+  return pairs;
 }
 
 // ---------- Telling the owner and the manager ----------

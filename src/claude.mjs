@@ -7,7 +7,7 @@ import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { identityHold, identityRead, identityStore, identityView, noteIdentity, signInStamp, usageAccount } from './identity.mjs';
+import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
 import { reportEvent } from './news.mjs';
 import { recordUsage } from './store.mjs';
 import { clip, now } from './util.mjs';
@@ -476,6 +476,15 @@ function spentOn(account) {
   }
 }
 
+/** After a reading: two accounts with identical readings tell the manager, once per pair (noteTwinReadings). */
+function twinCheck() {
+  try {
+    noteTwinReadings(loadConfig());
+  } catch (error) {
+    console.error('Identical readings:', error.message); // a warning never gets in the way of the call
+  }
+}
+
 export function runClaude(options) {
   const {
     dir, prompt, system, model, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0,
@@ -583,7 +592,10 @@ export function runClaude(options) {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
       // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it
       const spent = spentOn(account);
-      if (spent) recordUsage(event.rate_limit_info, spent);
+      if (spent) {
+        recordUsage(event.rate_limit_info, spent);
+        twinCheck();
+      }
       onEvent({ type: 'usage', info: event.rate_limit_info, account: spent?.id ?? null });
     } else if (event.type === 'result') {
       final = event;

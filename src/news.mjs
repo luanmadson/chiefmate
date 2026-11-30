@@ -25,7 +25,7 @@ export const NEWS_EVENTS = [
   'update_installed', 'update_blocked', 'memory_alert', 'usage_alert', 'session_ended', 'plan_proposed',
   'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'owner_request',
   'lockdown', 'security_warning', 'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
-  'conflict', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin',
+  'conflict', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
 ];
 
 // The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push, a new
@@ -33,8 +33,9 @@ export const NEWS_EVENTS = [
 // emergency lockdown, the session put in "Spend all" for the owner or offered to them (src/spending.mjs), a window
 // reset of claude.ai used, refused or waiting for the owner (src/windowreset.mjs) and a Claude account's folder showing
 // another identity, the same as another account's or no one signed in (src/identity.mjs, which holds its crew until the
-// manager confirms it) and the result of an assisted sign-in (src/signin.mjs): always told to the manager, whatever "manager_updates" says.
-const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'lockdown', 'security_warning', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin'];
+// manager confirms it), the result of an assisted sign-in (src/signin.mjs) and two accounts showing identical usage
+// readings (the identity check's second net): always told to the manager, whatever "manager_updates" says.
+const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'lockdown', 'security_warning', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins'];
 
 /**
  * While the owner is away, these events wait for the summary when they are back (such as the session put in "Spend
