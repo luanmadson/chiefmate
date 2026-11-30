@@ -158,6 +158,9 @@ test('project costs keep recurring expenses by currency and reject invalid entri
   assert.deepEqual(listExpenses(dir), [monthly]);
   assert.equal(ownerOnly('/api/costs'), true);
   assert.equal(ownerOnly('/api/costs/expense', { action: 'add', by: 'manager' }), true);
+  // the manager's switch and assisted sign-in go without the key; anyone else's need it; the check of one only reads
+  for (const body of [{ use: 'max', by: 'manager' }, { assist: 'team', by: 'manager' }, { verify: 'team' }]) assert.equal(ownerOnly('/api/accounts', body), false, JSON.stringify(body));
+  for (const body of [{ use: 'max' }, { assist: 'team', by: 'owner' }, { assist: 'team', login: 'team', by: 'manager' }]) assert.equal(ownerOnly('/api/accounts', body), true, JSON.stringify(body));
 });
 
 // A project's working copy, its clone, a library, a folder outside every root and Chiefmate's own data folder.
@@ -2871,6 +2874,8 @@ test('from afar, what opens on the computer is refused and not offered, and the 
   }
   // What doesn't open anything goes on as it is.
   assert.deepEqual(fromAfar('/api/browser', { action: 'close', pid: 1 }), { body: { action: 'close', pid: 1 }, refused: false });
+  // the assisted sign-in's window opens only on this computer; a switch may come from afar
+  assert.deepEqual([fromAfar('/api/accounts', { assist: 'team', by: 'manager' }).refused, fromAfar('/api/accounts', { use: 'max', by: 'manager' }).refused], [true, false]);
   assert.deepEqual(fromAfar('/api/project/dev', { action: 'stop' }).body, { action: 'stop' });
   assert.deepEqual(fromAfar('/api/task', { x: 1 }), { body: { x: 1 } });
 });
