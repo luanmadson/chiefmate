@@ -1,11 +1,12 @@
 // The conversation with the manager: a Claude Code session that carries on from message to message.
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
-import { accountLabel, listAccounts, managerAccount, manyAccounts, projectAccount, sharedAccounts } from './accounts.mjs';
+import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
 import { limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
@@ -24,6 +25,7 @@ import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
+import { followConversation } from './resume.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
@@ -914,9 +916,16 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     chat.context = state.manager.context ?? null;
 
     const model = manager.model ?? config.default_model;
-    // The manager's account (src/accounts.mjs): a conversation started on another account can't be carried on here.
+    // The manager's account (src/accounts.mjs), for the whole answer and its continuations: a conversation that ran on
+    // another account, or in the folder its account had before a move, is brought into this one's folder first
+    // (src/resume.mjs); one found nowhere starts afresh.
     const account = managerAccount(config);
-    if (state.manager.session && state.manager.account && state.manager.account !== account.id) delete state.manager.session;
+    const folder = account.missing ? null : accountHome(account, os.homedir());
+    if (state.manager.session && folder) {
+      const before = state.manager.configDir ?? (state.manager.account ? accountHome(findAccount(config, state.manager.account), os.homedir()) : folder);
+      const brought = followConversation(state.manager.session, account, { from: before, config });
+      if (brought.status === 'missing' && !sameFolder(before, folder)) delete state.manager.session;
+    }
     const libraries = await chatLibraries(config);
     await processes(60_000).catch(() => {}); // the projects running on this computer, for the situation
     const snapshot = gather(libraries);
@@ -1048,6 +1057,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       if (!resumed && (r.ok || r.text)) delete state.manager.handoff; // the summary went into the new conversation
       state.manager.session = r.session;
       state.manager.account = account.id;
+      // the folder the conversation ran in: the next answer brings it from there when the account or its folder changed
+      if (folder) state.manager.configDir = folder;
       compacted = compactions;
       const before = resumed ? state.manager.context ?? {} : {};
       if (filled) {
@@ -1132,6 +1143,12 @@ async function renewIfFull() {
   if (!manager) return;
   Object.assign(chat, { responding: true, renewing: true, interrupting: false, partial: '', actions: [], since: now() });
   try {
+    // The renewal goes on with the conversation it closes: on the account its last answer ran on, in that account's
+    // folder now (brought there when it moved), never on another one mid-way. An account gone from the settings: the
+    // manager's.
+    const ranOn = state.manager.account ? findAccount(config, state.manager.account) : null;
+    const account = ranOn && !ranOn.missing ? ranOn : managerAccount(config);
+    if (!account.missing) followConversation(session, account, { from: state.manager.configDir ?? null, config });
     const run = runClaude({
       dir: ROOT,
       prompt: HANDOFF_PROMPT,
@@ -1140,7 +1157,7 @@ async function renewIfFull() {
       effort: manager.chat_effort ?? manager.effort,
       tools: ['Read', 'Glob', 'Grep'],
       disallowed: [...CHAT_DISALLOWED, 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
-      account: managerAccount(config),
+      account,
       attribution: config.attribution !== false,
       maxMinutes: 10,
       session: { id: session, resume: true },
