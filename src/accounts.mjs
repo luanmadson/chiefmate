@@ -2,7 +2,8 @@
 // so its sign-in, its conversations and its usage (the plan's 5-hour window and week) are its own. Each project stays on
 // one account ("projects.<id>.account"; without it, the default one), and so do the manager's conversation
 // ("manager_account") and each live session (its profile's "account", else its project's). Chiefmate never moves work
-// to another account when one runs out: which account a project uses is the owner's deliberate choice, in the settings.
+// to another account by itself when one runs out: moving a project, the manager's conversation or the new sessions is
+// the manager's to do when the work needs it, with a reason, the owner told (account-use, src/switch.mjs).
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';

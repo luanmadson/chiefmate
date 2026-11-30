@@ -174,7 +174,7 @@ export function accountsLines(config = loadConfig()) {
     const roles = [a.default ? 'the default' : '', manager.id === a.id ? 'your conversation runs on it' : ''].filter(Boolean).join(', ');
     return `- ${accountLabel(a)}${roles ? ` (${roles})` : ''}: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Projects: ${projects.join(', ') || 'none'}.`;
   });
-  return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project is ${owner}'s choice, in the settings):`, ...lines];
+  return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
 }
 
 /**

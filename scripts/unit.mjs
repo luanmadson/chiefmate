@@ -3350,9 +3350,11 @@ test("Claude Code's sign-in: only its expiry is read, warned 3 days before its e
   assert.ok(strong.title && strong.text.includes(LOGIN_RENEW) && !strong.text.includes('example.com'));
   assert.notEqual(loginText(loginWarning(info, at(5))).title, strong.title, 'the day before the earliest end reads as the others');
   assert.equal(loginText(null), null);
-  assert.equal(loginLine('the owner', info, at(7)), null);
-  assert.ok(loginLine('the owner', info, at(5)).includes(LOGIN_RENEW));
-  assert.ok(loginLine('the owner', info, at(0.5)).endsWith('remind them now.'));
+  // an installation without an accounts list: Claude Code's own sign-in, in a terminal, as before accounts
+  const bare = { config: {} };
+  assert.equal(loginLine('the owner', info, at(7), bare), null);
+  assert.ok(loginLine('the owner', info, at(5), bare).includes(LOGIN_RENEW));
+  assert.ok(loginLine('the owner', info, at(0.5), bare).endsWith('remind them now.'));
 });
 
 // ---------- Calling the owner outside the app (src/escalation.mjs): Telegram simulated, e-mail on a local server ----------
@@ -4312,8 +4314,9 @@ test("Claude accounts: each account's sign-in is warned on its own, a new one as
   const infos = { team: { expires: '2026-12-05T12:00:00.000Z', checked: 'x' }, max: { expires: null, checked: 'x', signedOut: true } };
   const warned = loginWarnings(config, at, infos);
   assert.deepEqual(warned.map(w => [w.account.id, w.warning.step]), [['team', '1d'], ['max', 'signed_out']]);
-  const line = loginLine('the owner', undefined, at, { config, infos });
-  assert.ok(line.includes('node src/cli.mjs account-login max') && line.includes(LOGIN_RENEW) && line.includes('Team'));
+  // the manager starts the assisted sign-in itself (the move for the account on Claude Code's own folder); never Claude Code's own sign-in in a terminal
+  const line = loginLine('the owner', undefined, at, { config, infos, store: memoryStore() });
+  assert.ok(line.includes('node src/cli.mjs account-login max --assist --expect-plan <plan>"') && line.includes('account-login team --assist --expect-plan <plan> --move') && line.includes('only signs in') && !line.includes(LOGIN_RENEW), line);
   const text = loginText({ step: 'signed_out' }, warned[1].account);
   assert.ok(text.title.includes('Max') && text.text.includes('account-login max'));
   // Claude Code's own configuration is never "signed out" here: its expiry warns, as before accounts
@@ -4385,6 +4388,11 @@ test("who is signed in: the first identity is pinned; a change, the same identit
   assert.deepEqual(told.at(-1), ['team', 'changed']);
   const news = identityNews(teamAccount, store.records.team.event, { config, accounts: [teamAccount, maxAccount] });
   assert.ok(news.includes('accounts confirm team') && news.includes("Never confirm an identity you can't explain") && news.includes('a***@example.com') && !news.includes('ana@example.com'));
+  assert.ok(!news.includes('YOUR OWN'), "another account's news said it was the manager's own");
+  // the manager's own account: said plainly, with the way out first, before the sign-in or the move
+  const ownNews = identityNews(teamAccount, store.records.team.event, { config: { ...config, manager_account: 'team' }, accounts: [teamAccount, maxAccount] });
+  const out = ownNews.indexOf('node src/cli.mjs account-use max --manager --why "<reason>"');
+  assert.ok(ownNews.includes('YOUR OWN account') && ownNews.includes("Chiefmate's short calls") && out > 0 && out < ownNews.indexOf('What to do') && ownNews.indexOf('What to do') < ownNews.indexOf('account-login team --assist --move'), ownNews);
   // the manager confirms it: pinned, recorded, the crew goes on
   const confirmed = confirmIdentity('team', { ...o, by: 'manager' });
   assert.deepEqual([confirmed.event, confirmed.pinned.email, hold('team'), store.records.team.confirmations.at(-1).before.email, store.records.team.confirmations.at(-1).by], ['changed', 'l***@example.com', null, 'a***@example.com', 'manager']);
@@ -4415,7 +4423,8 @@ test("who is signed in: each warning of a sign-in's end reaches the manager once
   noteLoginWarnings(config, { at: at(5), infos, store, report });
   noteLoginWarnings(config, { at: at(4.5), infos, store, report });
   assert.deepEqual(reported.map(r => [r.kind, r.urgent]), [['login_ending', false]], 'the 3-day warning did not reach the manager once');
-  assert.ok(reported[0].text.includes('Team (team)') && reported[0].text.includes('Ana') && reported[0].text.includes('claude auth login'));
+  // the manager starts the assisted sign-in, with the move off the shared folder; Ana only authorizes
+  assert.ok(reported[0].text.includes('Team (team)') && reported[0].text.includes('Ana only signs in') && reported[0].text.includes('node src/cli.mjs account-login team --assist --expect-plan <plan> --move') && !reported[0].text.includes('claude auth login'), reported[0].text);
   noteLoginWarnings(config, { at: at(3.5), infos, store, report });
   noteLoginWarnings(config, { at: at(-1), infos, store, report });
   assert.deepEqual(reported.map(r => r.urgent), [false, true, true], 'the day before and the expiry were not told, once each');

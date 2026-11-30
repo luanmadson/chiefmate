@@ -281,26 +281,48 @@ export function noteLoginWarnings(config, { at = Date.now(), infos = logins, sto
     const key = `${w.expires}:${w.step}`;
     const record = store.read(account) ?? {};
     if ((record.loginNews ?? []).includes(key)) continue;
-    report('login_ending', `Claude Code's sign-in to the Claude account ${accountLabel(account)} ${whenEnds(w)}: without it, the work on that account stops (the crew, and your conversation or the live sessions on it). Only ${owner} can renew it, with the account's Sign in button in Usage or "${loginCommand(account)}" in a terminal on this computer; remind them${w.step === '3d' ? '' : ' now'}.`, { config, urgent: w.step !== '3d' });
+    report('login_ending', `Claude Code's sign-in to the Claude account ${accountLabel(account)} ${whenEnds(w)}: without it, the work on that account stops (the crew, and your conversation or the live sessions on it). ${renewText(account, { config, owner, plan: record.pin?.plan, now: w.step !== '3d' })}`, { config, urgent: w.step !== '3d' });
     store.write(account, { ...record, loginNews: [...(record.loginNews ?? []), key].slice(-10) });
   }
 }
 
 const whenEnds = w => (w.step === 'expired' ? `expired ${formatDateTime(w.expires)}` : `may end from ${formatDateTime(loginFrom(w.expires))} on, by ${formatDateTime(w.expires)} at the latest`);
 
+/** The manager's assisted sign-in of an account (src/signin.mjs); one on Claude Code's own folder is moved off it too. */
+export const assistCommand = (account, plan = null) => `node src/cli.mjs account-login ${account.id} --assist --expect-plan ${plan || '<plan>'}${account.configDir ? '' : ' --move'}`;
+
+/** Whether an account is in the settings' "accounts" (not the one an installation without that list runs on). */
+const listed = (config, account) => {
+  const list = settingsOf(config).accounts;
+  return Array.isArray(list) && list.some(a => String(a?.id ?? '').trim().toLowerCase() === account.id);
+};
+
+/**
+ * How the manager renews an account's sign-in: for an account of the list, it starts the assisted sign-in itself (with
+ * the move for one on Claude Code's own folder, which a sign-in in the owner's terminal would replace) and the owner
+ * only authorizes; with no list, Claude Code's own sign-in in a terminal, as before accounts. now: an urgent warning.
+ */
+function renewText(account, { config, owner = 'the owner', plan = null, now = false } = {}) {
+  if (!listed(config, account)) return `Only ${owner} can renew it, by running "${LOGIN_RENEW}" in a terminal; remind them${now ? ' now' : ''}.`;
+  const move = account.configDir ? '' : `, which also moves it off Claude Code's own folder (~/.claude, shared with ${owner}'s terminal: never have it signed in again there from a terminal)`;
+  return `Start the assisted sign-in${now ? ' now' : ''}: "${assistCommand(account, plan)}"${move}; ${owner} only signs in with the right account and authorizes in the private window it opens, and Chiefmate checks who signed in.`;
+}
+
 /** One line for the manager's situation while a warning lasts, else null; with several accounts, one per account warned. */
-export function loginLine(owner = 'the owner', info = loginInfo, at = Date.now(), { config, infos } = {}) {
+export function loginLine(owner = 'the owner', info = loginInfo, at = Date.now(), { config, infos, store = identityStore } = {}) {
   if (infos || manyAccounts(config)) {
     const lines = loginWarnings(config, at, infos ?? logins).map(({ account, warning: w }) => {
       const name = `the Claude account ${accountLabel(account)}`;
-      if (w.step === 'signed_out') return `No one is signed in to ${name} yet: its projects can't run until ${owner} signs in, with the account's Sign in button in the app's Usage section or "${loginCommand(account)}" in a terminal on this computer.`;
-      return `Claude Code's sign-in to ${name} ${whenEnds(w)}: without it, the work on that account stops. Only ${owner} can renew it, by running "${loginCommand(account)}" in a terminal; remind them${w.step === '3d' ? '' : ' now'}.`;
+      const renew = renewText(account, { config, owner, plan: store.read(account)?.pin?.plan, now: w.step !== '3d' });
+      if (w.step === 'signed_out') return `No one is signed in to ${name} yet: its projects can't run until it is signed in. ${renew}`;
+      return `Claude Code's sign-in to ${name} ${whenEnds(w)}: without it, the work on that account stops. ${renew}`;
     });
     return lines.length ? lines.join(' ') : null;
   }
   const w = loginWarning(info, at);
   if (!w) return null;
-  return `Claude Code's sign-in on this computer ${whenEnds(w)}: without it the crew and you stop. Only ${owner} can renew it, by running "${LOGIN_RENEW}" in a terminal; remind them${w.step === '3d' ? '' : ' now'}.`;
+  const account = listAccounts(config).find(a => a.default);
+  return `Claude Code's sign-in on this computer ${whenEnds(w)}: without it the crew and you stop. ${renewText(account, { config, owner, plan: account && listed(config, account) ? store.read(account)?.pin?.plan : null, now: w.step !== '3d' })}`;
 }
 
 /** The file a file tool writes (Write, Edit, MultiEdit, NotebookEdit), or null. */

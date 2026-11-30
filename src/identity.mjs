@@ -14,7 +14,7 @@ import { createHash } from 'node:crypto';
 import { statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountData, accountHome, accountLabel, listAccounts } from './accounts.mjs';
+import { accountData, accountHome, accountLabel, listAccounts, managerAccount } from './accounts.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
@@ -404,7 +404,13 @@ export function identityNews(account, event, { config = {}, accounts = [] } = {}
     duplicate: `the account on Claude Code's own folder is probably the one a sign-in in the terminal replaced: give it a folder of its own, signed in to its own account (${signIn}); only if ${owner} meant both to be the same account, run "${confirm}".`,
     signed_out: `have it signed in again (${signIn}): only ${owner} can authorize the sign-in.`,
   }[event.kind];
-  return `The Claude account ${label}, on ${folderText(account)}: ${what}. Before: ${identityText(event.before)}. Now: ${event.kind === 'signed_out' ? 'no one signed in' : identityText(event.now)}. The crew's runs on it wait in the queue until you confirm it or a verified sign-in comes in; your conversation and ${owner}'s live sessions on it go on, only warned. What to do: ${todo}`;
+  // the manager's own account: its answers and Chiefmate's short calls run in that folder, on whoever is signed in there
+  const mine = managerAccount(config).id === account.id;
+  const way = accounts.find(b => b.id !== account.id && !b.missing);
+  const own = mine
+    ? ` This is YOUR OWN account (manager_account): your answers and Chiefmate's short calls run in that folder and spend whichever account is signed in there. First move yourself off it, before the sign-in or the move: node src/cli.mjs account-use ${way?.id ?? '<an account that is fine>'} --manager --why "<reason>"${way ?' (if its state is ok in node src/cli.mjs accounts; else another that is fine)' : ''}; then do the rest.`
+    : '';
+  return `The Claude account ${label}, on ${folderText(account)}: ${what}. Before: ${identityText(event.before)}. Now: ${event.kind === 'signed_out' ? 'no one signed in' : identityText(event.now)}. The crew's runs on it wait in the queue until you confirm it or a verified sign-in comes in; your conversation and ${owner}'s live sessions on it go on, only warned.${own} What to do: ${todo}`;
 }
 
 /**
