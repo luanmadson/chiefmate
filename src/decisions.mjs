@@ -9,19 +9,21 @@
 // tried and the guard refused becomes a card too: the owner allows that one push (src/guard.mjs, takeGrant) or refuses it.
 // In a project whose owner lets its main branch go through a card ("main_push": "card"), so does a push of the main
 // branch, by the manager or by a "Work now" session, with what goes at a glance (commits, files, migrations).
-// So does a private repository the manager asks to create (cli.mjs repo-create; see repoCreate).
+// So does a private repository the manager asks to create (cli.mjs repo-create; see repoCreate), and a cleanup it asks
+// for: one of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle
+// Bin (src/cleanup.mjs).
 // Every click is on record (recordDecision in src/store.mjs): who, when, from where, from what to what. What has had
 // no effect yet can be undone (undoDecision): the card comes back for another answer. A merge or a discard can't.
 // Each card carries the approval level the manager gave its run, item or question ("approval": 1, the manager
 // decides and does it; 2, the owner approves; 3, never without the owner; null, not given). The app folds the level 1
 // cards apart and counts only the others as needing the owner.
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attention.mjs';
 import { ownerAnswered } from './charge.mjs';
+import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
 import { loadConfig } from './config.mjs';
 import { GRANT_MINUTES, logPush, mainPushTarget, mainPushTargets, plainPush, pushesFile, pushFacts, readPushes, repoOf, samePath } from './guard.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
@@ -297,17 +299,6 @@ const cliRepo = r => `node src/cli.mjs repo-create ${r.name} --private --from "$
 /** The repository requests still waiting for the owner, oldest first. */
 export const openRepoRequests = (list = readPushes(reposFile())) => list.filter(r => r.status === 'open' && Date.now() - Date.parse(r.at) < PUSH_OPEN_FOR);
 
-const runCommand = (file, args, cwd) => {
-  const r = spawnSync(file, args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 120_000 });
-  return { ok: r.status === 0, out: String(r.stdout ?? '').trim(), err: String(r.stderr || r.error?.message || '').trim() };
-};
-const gitIn = (dir, ...args) => runCommand('git', ['-C', dir, ...args]);
-/** GitHub's command line; in the smoke test, a stand-in (CHIEFMATE_GH, a .mjs run with this Node.js). */
-function gh(...args) {
-  const stand = process.env.CHIEFMATE_SMOKE && process.env.CHIEFMATE_GH;
-  return stand ? runCommand(process.execPath, [stand, ...args]) : runCommand('gh', args);
-}
-
 /**
  * What creating the repository "name" from "dir" would do, checked now: { owner, name, repo, dir, branch, commits,
  * count }, or { problem } when it can't: a bad name, not the top folder of a git repository, no branch or commit, a
@@ -355,6 +346,9 @@ export function addRepoRequest({ owner, name, repo, dir, branch, commits = [], c
 
 /** The owner's answer to a repository request: allowed (once, for GRANT_MINUTES) or refused. Returns the request. */
 export const answerRepo = (id, allow) => answerRequest(reposFile(), openRepoRequests, id, allow);
+
+/** The owner's answer to a cleanup request (src/cleanup.mjs): allowed (once, for GRANT_MINUTES) or refused. Returns the request. */
+export const answerCleanup = (id, allow) => answerRequest(cleanupFile(), openCleanups, id, allow);
 
 /**
  * "cli.mjs repo-create": without the owner's grant, a request and its card ({ request, again }); with it, the
@@ -635,9 +629,10 @@ function repoCard(notice, r) {
 
 /**
  * The cards, in the notices' order (not seen first, then by level and time): { id (the notice's), kind (merge,
- * decision, question, push, repo), level, approval, seen, label, title, what, change, risk, recommend, detail, approve, ... }.
+ * decision, question, push, repo, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
+ * approve, ... }.
  */
-export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), repos = openRepoRequests(), runs = null } = {}) {
+export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), repos = openRepoRequests(), cleanups = openCleanups(), runs = null } = {}) {
   const cards = [];
   // Every run, read only when a card needs to find the fix of its conflict.
   let all = runs;
@@ -647,6 +642,9 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
       if (n.kind === 'repo') {
         const r = repos.find(x => n.id === `repo:${x.id}`);
         if (r) cards.push(repoCard(n, r));
+      } else if (n.kind === 'cleanup') {
+        const r = cleanups.find(x => n.id === `cleanup:${x.id}`);
+        if (r) cards.push(cleanupCard(n, r));
       } else if (n.kind === 'push') {
         const p = pushes.find(x => n.id === `push:${x.id}`);
         if (p && mainCardOn(config, p)) cards.push(pushCard(n, p, config));
@@ -754,6 +752,13 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
       news = tell(`The owner refused, from the app, the private repository ${r.repo} from ${r.dir}. Don't ask for it again.`, ref);
     }
     return { card: c.id, done: r.status, logged: log({ to: r.status, undo: { repo: r.id } }, news) };
+  } else if (c.kind === 'cleanup' && ['approve', 'discard'].includes(action)) {
+    // An archive, a repository made private or deleted, a folder to the Recycle Bin: the manager makes it once, when told.
+    const r = answerCleanup(c.cleanup, action === 'approve');
+    let news = null;
+    if (r.status === 'allowed') reportEvent('cleanup_allowed', cleanupNews(r), { urgent: true });
+    else news = tell(cleanupNews(r), ref);
+    return { card: c.id, done: r.status, logged: log({ to: r.status, undo: { cleanup: r.id } }, news) };
   } else if (c.kind === 'question' && ['answer', 'discard'].includes(action)) {
     if (action === 'answer' && !String(option ?? '').trim() && !String(note ?? '').trim()) throw new Error(t('Choose an option or write your answer.'));
     // A restart confirmed: still fresh, and nothing forbids it now (else the card stays open, with the reason).
@@ -837,11 +842,15 @@ export function undoBlock(entry) {
       return unread ? null : 'read';
     }
     case 'push':
-    case 'repo': {
-      const [file, open, id] = entry.kind === 'push' ? [pushesFile(), openPushes, entry.undo.push] : [reposFile(), openRepoRequests, entry.undo.repo];
+    case 'repo':
+    case 'cleanup': {
+      const [file, open, id] = {
+        push: [pushesFile(), openPushes, entry.undo.push], repo: [reposFile(), openRepoRequests, entry.undo.repo], cleanup: [cleanupFile(), openCleanups, entry.undo.cleanup],
+      }[entry.kind];
       const p = readPushes(file).find(x => x.id === id);
       if (!p) return 'gone';
-      if (p.status === 'used') return 'used';
+      // A cleanup's grant is spent once its command ran, whatever came of it.
+      if (p.status === 'used' || (entry.kind === 'cleanup' && ['done', 'failed', 'changed'].includes(p.status))) return 'used';
       if (p.status !== entry.to) return 'changed';
       if (!open([{ ...p, status: 'open' }]).length) return 'expired';
       // A permission is taken back any time before it is used; a refusal, until the manager reads it.
@@ -888,7 +897,8 @@ export function undoDecision(id, { by = 'owner', via = 'app' } = {}) {
   else if (entry.kind === 'request') reopenRequest(entry);
   else if (entry.kind === 'question') reopenQuestion(entry.undo.question, entry.to);
   else if (entry.kind === 'repo') reopenRequestIn(reposFile(), openRepoRequests, entry.undo.repo, entry.to);
-  const allowed = ['push', 'repo'].includes(entry.kind) && entry.to === 'allowed';
+  else if (entry.kind === 'cleanup') reopenRequestIn(cleanupFile(), openCleanups, entry.undo.cleanup, entry.to);
+  const allowed = ['push', 'repo', 'cleanup'].includes(entry.kind) && entry.to === 'allowed';
   // A push: its grant is taken back on record, and a "Work now" session that asked hears of it in its conversation.
   const push = entry.kind === 'push' ? reopenRequestIn(pushesFile(), openPushes, entry.undo.push, entry.to) : null;
   if (push && allowed) logPush(pushesFile(), 'taken back', push);

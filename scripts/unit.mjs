@@ -23,7 +23,9 @@ import {
 import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
-import { calledBy, engineeringBrief, limitingRescue, processRuns, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply } from '../src/watch.mjs';
+import {
+  accountHold, calledBy, crewLeft, engineeringBrief, findProblems, limitingRescue, listener, processRuns, queueHold, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
+} from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
@@ -88,6 +90,7 @@ import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses,
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
 import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
+import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
 } from '../src/terminal.mjs';
@@ -3806,6 +3809,11 @@ test("delegated review: in a level 1 run the lead's approval is final once the c
   assert.equal(awaitsDelegation(run), true);
   const prompt = leadLines({ run, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site, owner: 'Someone', lang: 'en' }).join('\n');
   for (const part of ['~~~chiefmate-review', "Team lead's verdict", '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
+  assert.doesNotMatch(prompt, /The mission's final review/, "a task has no mission's review");
+  // A mission's run (scheduled ones get the mission's level 1): the lead's final review carries the mission's own review.
+  const missionRun = levelOne({ kind: 'mission', mission: 'weekly', instruction: null, review: { agent: 'manager', part: 'Open five sources per article.', status: 'pending' } });
+  const missionPrompt = leadLines({ run: missionRun, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site }).join('\n');
+  assert.ok(missionPrompt.includes("## The mission's final review") && missionPrompt.includes('Open five sources per article.'), "the lead's final review of a mission lacks the mission's review");
 
   // The checks pass: the manager's review is skipped, and the lead's report is the text of the pull request.
   assert.equal(settleDelegation(run, { delegated: true, checks: [{ command: 'npm test', ok: true }] }), true);
@@ -4425,6 +4433,123 @@ test("the watchdog's hourly limit: its own rescues count, and an SOS only when i
   assert.equal(limitingRescue(undefined, down, at, settings), null);
 });
 
+test("the watchdog's server gone: nothing on its port and its note of being alive stopped, never a server on its port, a recent note or none", () => {
+  const at = Date.parse('2026-11-28T22:34:00Z');
+  const ago = minutes => new Date(at - minutes * 60_000).toISOString();
+  const note = { at: ago(13), pid: 4242 };
+  // 28/11, 22:24: killed from outside, no stop from Chiefmate; the check at 22:34 finds its port free.
+  assert.deepEqual(wentDown({ note, listening: null, at }), { beat: note.at, pid: 4242 });
+  // A server still on its port is hung (the rescuer's restart); a note under 3 minutes old may be an update's restart.
+  assert.equal(wentDown({ note, listening: { pid: 4242, cmd: 'node src/cli.mjs server --log' }, at }), null);
+  assert.equal(wentDown({ note: { at: ago(2), pid: 4242 }, listening: null, at }), null);
+  assert.ok(wentDown({ note: { at: ago(3) }, listening: null, at }));
+  // No note (a first start) and a port that couldn't be read are left to the rescuer, as before.
+  assert.equal(wentDown({ note: null, listening: null, at }), null);
+  assert.equal(wentDown({ note, listening: undefined, at }), null);
+  // What the rescuer and the manager read says it is gone, with the note's time and process.
+  const [gone] = findProblems({ health: false, state: null, memory: { free: 8, total: 16 }, at, down: wentDown({ note, listening: null, at }) });
+  assert.ok(gone.id === 'server_down' && gone.level === 'stuck' && gone.text.includes(note.at) && gone.text.includes('4242') && gone.text.includes('nothing listens on its port'), gone.text);
+  assert.ok(findProblems({ health: false, state: null, memory: { free: 8, total: 16 }, at, off: true, down: null }).length === 0);
+  // What its crew left running, stopped before the start: only the crew's kinds under its process, started before its
+  // note (an id Windows gave again since is someone else's), never a window's.
+  const list = [
+    { pid: 10, parent: 4242, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(40) },
+    { pid: 11, parent: 10, name: 'git.exe', cmd: 'git status', created: ago(14) },
+    { pid: 12, parent: 4242, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(5) },
+    { pid: 13, parent: 4242, name: 'node.exe', cmd: 'node src/cli.mjs session-run s1', created: ago(60) },
+    { pid: 14, parent: 13, name: 'claude.exe', cmd: 'claude -p --output-format stream-json', created: ago(59) },
+    { pid: 15, parent: 4242, name: 'claude.exe', cmd: 'claude', created: ago(30) },
+    { pid: 16, parent: 77, name: 'claude.exe', cmd: 'claude -p', created: ago(30) },
+  ];
+  assert.deepEqual(crewLeft({ beat: note.at, pid: 4242 }, list).map(p => p.pid), [10, 11]);
+  assert.deepEqual(crewLeft({ beat: note.at, pid: null }, list), []);
+});
+
+test('the port listener: a free port is nobody listening, not a failure; a port in use names its process', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
+  // The port in the settings, never the one this process was given (CHIEFMATE_PORT wins over the settings).
+  const given = process.env.CHIEFMATE_PORT;
+  delete process.env.CHIEFMATE_PORT;
+  const server = net.createServer();
+  try {
+    await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const found = await listener({ port });
+    assert.equal(found?.pid, process.pid, JSON.stringify(found));
+    assert.match(found.cmd, /node/i);
+    await new Promise(resolve => server.close(resolve));
+    // The server down: Get-NetTCPConnection finds nothing, which PowerShell ends with code 1.
+    assert.equal(await listener({ port }), null);
+  } finally {
+    server.close();
+    if (given === undefined) delete process.env.CHIEFMATE_PORT;
+    else process.env.CHIEFMATE_PORT = given;
+  }
+});
+
+test("the watchdog's queue against each Claude account: its runs at once, its pauses of the 5-hour window and the week, and its waits for a limit", () => {
+  const at = Date.parse('2026-11-29T11:14:00Z');
+  const later = minutes => new Date(at + minutes * 60_000).toISOString();
+  const account = (id, projects, { parallel = 1, limit = 0.85, five = 0.2, week = false } = {}) => ({
+    id, name: id === 'main' ? 'Team' : 'Max', projects, session: { parallel, limit }, week_holds: week,
+    usage: { five_hour: { used: five, resets: later(110) }, seven_day: { used: 0.3, resets: later(5000) } },
+  });
+  // accountHold: each reason, in order; a window already renewed holds nothing.
+  assert.equal(accountHold(account('main', [], { parallel: 2 }), { going: 2, at }), 'parallel');
+  assert.equal(accountHold(account('main', [], { limit: 0.6, five: 0.6 }), { at }), 'five_hour');
+  assert.equal(accountHold({ ...account('main', [], { limit: 0.6, five: 0.9 }), usage: { five_hour: { used: 0.9, resets: later(-5) } } }, { at }), null);
+  assert.equal(accountHold(account('main', [], { week: true }), { at }), 'seven_day');
+  assert.equal(accountHold(account('max', [], { parallel: 4 }), { waits: 1, at }), 'waiting');
+  assert.equal(accountHold(account('max', [], { parallel: 4 }), { going: 3, at }), null);
+
+  const memory = { free: 8, total: 16 };
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString() };
+  const base = { parallel: { max: 5 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  const queued = (id, project) => ({ id, title: id, project, status: 'queued' });
+  const stuck = state => findProblems({ health: true, state: { ...base, ...state }, memory, seen, at }).filter(p => p.id === 'queue_stuck');
+  // 29/11, 10:04: the Team account's runs at once all going, a run of another of its projects waits: nothing stuck.
+  const team = account('main', ['work-a', 'work-b', 'work-c'], { parallel: 2 });
+  const max = account('max', ['chiefmate', 'site'], { parallel: 4 });
+  const going = [{ id: 'r1', project: 'work-a', actions: [{ at: later(-1) }] }, { id: 'r2', project: 'work-b', actions: [{ at: later(-1) }] }];
+  assert.deepEqual(stuck({ accounts: [team, max], running: going, queue: [queued('q1', 'work-c')] }), []);
+  // 29/11, 11:14: Team at its pause of 60%, Max out until 13:10 with a run waiting for it: nothing stuck either.
+  const paused = account('main', ['work-a'], { limit: 0.6, five: 0.62 });
+  const waiting = { id: 'w1', title: 'w1', project: 'chiefmate', status: 'waiting', notBefore: later(116) };
+  assert.deepEqual(stuck({ accounts: [paused, max], running: [], queue: [queued('q1', 'work-a'), waiting, queued('q2', 'site')] }), []);
+  // The week at its pause holds its runs as well.
+  assert.deepEqual(stuck({ accounts: [account('main', ['work-a'], { week: true }), max], running: [], queue: [queued('q1', 'work-a')] }), []);
+  // A run whose account has room and nothing holding it, still waiting after two checks: stuck, its account named.
+  const [found] = stuck({ accounts: [team, max], running: going, queue: [queued('q1', 'work-c'), queued('q2', 'site')] });
+  assert.ok(found?.level === 'stuck' && found.text.includes('[q2]') && found.text.includes('account Max') && !found.text.includes('[q1]'), JSON.stringify(found));
+  // With no accounts in the state (an older Chiefmate), the total alone, as before.
+  assert.equal(stuck({ running: [], queue: [queued('q1', 'work-a')] })[0]?.level, 'stuck');
+});
+
+test("the watchdog's queue: a run the queue holds on purpose is never stuck (held, behind a Do now, its project paused or out of the focus, the free terminal open)", () => {
+  const at = Date.parse('2026-11-29T16:44:00Z');
+  const memory = { free: 8, total: 16 };
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString() };
+  const base = { running: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  const queued = (id, project, marks = {}) => ({ id, title: id, project, status: 'queued', hold: null, onHold: false, ...marks });
+  const steer = holds => ({ mode: 'focus', projects: Object.entries(holds).map(([id, hold]) => ({ id, control: hold ? 'active' : 'focus', hold })) });
+  const terminal = (project, released = false) => ({ open: [{ id: 's1', project, status: 'open', terminal: true, released }] });
+  // Each reason, in plain cases.
+  assert.equal(queueHold(queued('q1', 'p', { onHold: true, hold: { by: 'owner', reason: 'later' } }), base), 'hold');
+  assert.equal(queueHold(queued('q1', 'p', { hold: { by: 'owner', doNow: { run: 'r9', scope: 'all' } } }), base), 'hold');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, steer: steer({ p: 'paused' }) }), 'focus');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, steer: steer({ p: 'focus', other: null }) }), 'focus');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('p') }), 'terminal');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('p', true) }), null, 'a free terminal that let the crew go on held its runs');
+  assert.equal(queueHold(queued('q1', 'p'), { ...base, sessions: terminal('other'), steer: steer({ p: null }) }), null);
+
+  // In the checks: only what is held on purpose is left out; a run held by nothing next to them is still stuck.
+  const stuck = state => findProblems({ health: true, state: { ...base, ...state }, memory, seen, at }).filter(p => p.id === 'queue_stuck');
+  const held = [queued('q1', 'a', { onHold: true, hold: { by: 'manager', reason: 'waits for #12' } }), queued('q2', 'b', { hold: { by: 'owner', doNow: { run: 'r9', scope: 'all' } } }), queued('q3', 'c'), queued('q4', 'd')];
+  const state = { queue: held, steer: steer({ a: null, b: null, c: 'paused', d: null }), sessions: terminal('d') };
+  assert.deepEqual(stuck(state), []);
+  const [found] = stuck({ ...state, queue: [...held, queued('q5', 'e')] });
+  assert.ok(found?.level === 'stuck' && found.text.includes('[q5]') && !/\[q[1-4]\]/.test(found.text), JSON.stringify(found));
+});
+
 test("Call engineering: one picture, from the SOS and from the notice alike: the checks, the state, the manager, the end of the log and the rescuer's last report", () => {
   const dir = mkdtempSync(path.join(temp, 'brief-'));
   const log = path.join(dir, 'server.log');
@@ -4697,4 +4822,96 @@ test("the crew waits for the free terminal of its project until it closes or the
   assert.ok(terminalLine(terminalConfig, { ...session, released: true }).includes('Sam let the crew go on'));
   // Its commands of Chiefmate come as its own: the owner's free terminal, never the owner.
   assert.equal(senderLabel({ kind: 'session', id: 's1', name: 'Free terminal: Site', terminal: true, tool: 'Claude Code' }), 'the owner\'s free terminal "Free terminal: Site" [s1], Claude Code');
+});
+
+test("a folder goes to the Recycle Bin only when it is no personal folder, nor Chiefmate's, a system's, a protected one or a project's", () => {
+  const base = realpathSync.native(mkdtempSync(path.join(temp, 'cleanup-')));
+  const home = path.join(base, 'home');
+  const docs = path.join(home, 'Documents');
+  const root = path.join(docs, 'GitHub', 'chiefmate');
+  const clone = path.join(docs, 'site');
+  const old = path.join(docs, 'old-project');
+  const secret = path.join(docs, 'secret');
+  for (const dir of [path.join(root, 'workspaces', 'site'), path.join(clone, 'src'), path.join(old, 'src'), secret, path.join(base, 'Windows'), path.join(home, 'AppData', 'Local', 'x')]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(path.join(old, 'notes.txt'), 'x');
+  const config = { projects: { site: { local_clone: clone, repository: 'sample-owner/site' } }, security: { protected_folders: [secret] } };
+  const problem = dir => folderProblem(dir, { home, root, config, data: path.join(root, 'data'), env: { SystemRoot: path.join(base, 'Windows') } });
+  assert.equal(problem(old), null);
+  assert.equal(problem(path.join(old, 'src')), null);
+  for (const [dir, words] of [
+    ['old-project', 'full path'], [path.join(docs, 'missing'), 'does not exist'], [path.join(old, 'notes.txt'), 'not a folder'], [path.parse(base).root, 'whole drive'],
+    [home, 'home folder'], [base, 'home folder'], [docs, 'right in the home folder'],
+    [root, "Chiefmate's own"], [path.join(root, 'workspaces', 'site'), "Chiefmate's own"], [path.join(docs, 'GitHub'), "Chiefmate's own"],
+    [path.join(base, 'Windows'), 'system'], [path.join(home, 'AppData', 'Local', 'x'), 'system'], [secret, 'protected'],
+    [clone, 'project site'], [path.join(clone, 'src'), 'project site'],
+  ]) assert.match(problem(dir) ?? '', new RegExp(words), dir);
+  // OneDrive's folder counts as a home folder (Documents or Desktop may live right in it); deeper folders may go.
+  const cloud = path.join(base, 'cloud');
+  mkdirSync(path.join(cloud, 'Documents', 'old'), { recursive: true });
+  const inCloud = dir => folderProblem(dir, { home, root, config, data: path.join(root, 'data'), env: { OneDrive: cloud } });
+  assert.match(inCloud(cloud) ?? '', /OneDrive's/);
+  assert.match(inCloud(path.join(cloud, 'Documents')) ?? '', /right in the home folder or in OneDrive/);
+  assert.equal(inCloud(path.join(cloud, 'Documents', 'old')), null);
+  // A link or a junction is never followed: the folder itself must be named.
+  if (windows) {
+    symlinkSync(old, path.join(docs, 'link'), 'junction');
+    assert.match(problem(path.join(docs, 'link')) ?? '', /link/);
+  }
+});
+
+test("a folder's size counts its files, not what a link points to; sizes read in KB, MB and GB", () => {
+  const dir = mkdtempSync(path.join(temp, 'size-'));
+  mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
+  writeFileSync(path.join(dir, 'a', 'one.txt'), 'x'.repeat(1000));
+  writeFileSync(path.join(dir, 'a', 'b', 'two.txt'), 'y'.repeat(500));
+  const outside = mkdtempSync(path.join(temp, 'outside-'));
+  writeFileSync(path.join(outside, 'big.txt'), 'z'.repeat(100_000));
+  if (windows) symlinkSync(outside, path.join(dir, 'link'), 'junction');
+  assert.deepEqual(folderSize(dir), { size: 1500, files: windows ? 3 : 2, folders: 2, partial: false });
+  assert.equal(folderSize(path.join(dir, 'missing')).partial, true);
+  assert.match(formatSize(0), /^0 KB$/);
+  assert.match(formatSize(1500), /^2 KB$/);
+  assert.match(formatSize(1.5 * 1024 ** 2), /^1[.,]5 MB$/);
+  assert.match(formatSize(2.25 * 1024 ** 3), /^2[.,]3 GB$/);
+});
+
+test('a cleanup card shows what changes: its level, what is lost, what comes back and the command', () => {
+  const notice = { id: 'cleanup:c1', level: 'urgent' };
+  const repo = {
+    id: 'c1', action: 'delete', repo: 'sample-owner/old', visibility: 'private', stars: 3, forks: 2, watchers: 1, issues: 4, size: 2048, pushed: '2026-01-02T03:04:05Z',
+    description: 'An old sample', url: 'https://github.com/sample-owner/old', pages: false, projects: ['Old site'], at: '2026-11-29T10:00:00.000Z',
+  };
+  const deleting = cleanupCard(notice, repo);
+  assert.deepEqual([deleting.kind, deleting.action, deleting.approval, deleting.cleanup, deleting.approve], ['cleanup', 'delete', 3, 'c1', true]);
+  assert.ok(deleting.title.includes('sample-owner/old') && deleting.change.includes('90') && deleting.after.includes('90'), deleting.change);
+  // Its private forks go with it, and the project of the settings that still uses it is named.
+  assert.ok(deleting.risk.includes('2') && deleting.risk.includes('Old site'), deleting.risk);
+  assert.ok(deleting.what.includes('An old sample') && deleting.detail.includes('`node src/cli.mjs repo-delete sample-owner/old`'), deleting.detail);
+  assert.equal(cleanupCard(notice, { ...repo, action: 'archive' }).approval, 2);
+  const hiding = cleanupCard(notice, { ...repo, action: 'private', visibility: 'public', pages: true, projects: [] });
+  assert.equal(hiding.approval, 2);
+  assert.ok(hiding.risk.includes('3') && hiding.risk.includes('1') && !hiding.risk.includes('Old site'), hiding.risk);
+  const folder = {
+    id: 'c2', action: 'trash', dir: 'C:\\Users\\sample\\Documents\\old', size: 3 * 1024 ** 2, files: 10, folders: 2, partial: false,
+    git: { isTop: true, changes: 2, changed: ['a.txt', 'b.txt'], remotes: [], unpushed: 5, stashes: 1 }, nested: [], bin: { max: null }, at: '2026-11-29T10:00:00.000Z',
+  };
+  const trashing = cleanupCard(notice, folder);
+  assert.equal(trashing.approval, 3);
+  assert.ok(trashing.title.includes(folder.dir) && trashing.what.includes('3 MB') && trashing.what.includes('5'), trashing.what);
+  assert.ok(trashing.detail.includes('`a.txt`') && trashing.detail.includes("folder-trash 'C:/Users/sample/Documents/old'"), trashing.detail);
+  // A folder's name with a quote of its own is still read as it is.
+  assert.ok(cleanupCard(notice, { ...folder, dir: "C:\\Users\\sample\\Sam's old" }).detail.includes('folder-trash "C:/Users/sample/Sam\'s old"'));
+  // A folder that holds repositories: each one's work that is only here.
+  const parent = cleanupCard(notice, { ...folder, git: null, nested: [{ name: 'one', changes: 1, unpushed: 0, changed: ['x.txt'] }, { name: 'two', unreadable: 'dubious ownership' }] });
+  assert.ok(parent.what.includes('one') && parent.what.includes('two') && parent.detail.includes('`x.txt`'), parent.what);
+});
+
+test("changing a repository through gh or GitHub's API is a publication; reading it is not", () => {
+  for (const command of [
+    'gh repo archive a/b --yes', 'gh repo edit a/b --visibility private --accept-visibility-change-consequences', 'gh repo delete a/b --yes',
+    'gh api -X DELETE repos/a/b', 'gh api --method PATCH repos/a/b -F archived=true', 'curl -X DELETE https://api.github.com/repos/a/b',
+  ]) assert.equal(publishing(command).length, 1, command);
+  for (const command of ['gh api repos/a/b', 'gh repo view a/b', 'gh api -i user']) assert.deepEqual(publishing(command), [], command);
 });

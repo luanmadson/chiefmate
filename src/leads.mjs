@@ -429,6 +429,15 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       ...(crew.length ? crew : ['- (nobody: escalate instead of sending the work back)']),
     );
     if (run.kind === 'ask' && run.instruction) lines.push('', '## The request', run.instruction);
+    // A mission's own final review (its settings' "review"): the lead reviewing in the manager's place follows it too.
+    if (run.kind === 'mission' && run.review?.part) {
+      lines.push(
+        '',
+        "## The mission's final review (in the manager's place, follow it too)",
+        run.review.part,
+        `What it says to fix goes back to the crew ("return"); when you approve, the text it asks for is your report, with your verdict at its end.`,
+      );
+    }
   } else if (step.role === 'plan') {
     lines.push(
       '',

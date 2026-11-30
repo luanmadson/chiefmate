@@ -20,11 +20,12 @@ import { openQuestions, pushesFile, pushesLine, pushRequestsFrom, questionsLine,
 import { gapsLine } from './gaps.mjs';
 import { mainPushTargets, PR, PUSH, readPushes, REPO } from './guard.mjs';
 import { requestsLine } from './charge.mjs';
+import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
-import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, prepareLibraries } from './runs.mjs';
+import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
@@ -238,6 +239,8 @@ export function situation(libraries = []) {
   if (pushes) lines.push(pushes);
   const repos = reposLine();
   if (repos) lines.push(repos);
+  const cleanups = cleanupLine();
+  if (cleanups) lines.push(cleanups);
   const requests = requestsLine(config);
   if (requests) lines.push(requests);
   const defects = defectsLine();
@@ -275,9 +278,19 @@ export function situation(libraries = []) {
   }
   for (const [id, m] of Object.entries(config.missions ?? {})) {
     const next = nextRun(m.schedule);
-    lines.push(`Mission ${id} ("${m.name}", project ${m.project}): ${describeSchedule(m.schedule)}${next ? `, next on ${formatDateTime(next)}` : ''}.`);
+    lines.push(`Mission ${id} ("${m.name}", project ${m.project}, ${missionLevelText(m)}): ${describeSchedule(m.schedule)}${next ? `, next on ${formatDateTime(next)}` : ''}.`);
   }
   return lines.join('\n');
+}
+
+// A mission's approval level on its line in the situation: its runs get it when no other is given.
+function missionLevelText(mission) {
+  try {
+    const level = missionLevel(mission);
+    return level ? `level ${level}` : 'no level set: give --level';
+  } catch {
+    return `level "${clip(String(mission.level), 20)}" not valid: it queues only with --level until its settings say 1, 2 or 3`;
+  }
 }
 
 // ---------- Messages: sent at any time, queued while the manager is busy ----------
@@ -779,6 +792,9 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo())
   const created = events.some(e => e.kind === 'repo_allowed')
     ? `\n\nFor the repo_allowed events: ${owner} allowed, on its card, the private repository you asked for. Run the event's repo-create command now, once, then tell ${owner} in one line whether the repository was created and the folder sent, and that the project's "repository" setting can now point to it.`
     : '';
+  const cleaned = events.some(e => e.kind === 'cleanup_allowed')
+    ? `\n\nFor the cleanup_allowed events: ${owner} allowed, on its card, a change you asked for (a repository archived, made private or deleted, or a folder moved to the Recycle Bin). Run the event's command now, once, exactly as it is, then tell ${owner} in one line what was done, or what refused it. When it says the repository or the folder changed since the card, a new card already waits for ${owner}: say so.`
+    : '';
   const watchdog = events.some(e => e.kind === 'watchdog')
     ? `\n\nFor the watchdog events: the watchdog checks Chiefmate from outside every 10 minutes and, when it is stuck, its rescuer acts with a closed list of safe actions. Tell ${owner} in a few lines what was found, what was done and what needs them. Don't restart Chiefmate or stop processes yourself.`
     : '';
@@ -792,7 +808,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo())
     : leaving || away
       ? `\n\n${owner} is away (away mode${away ? `, since ${formatDateTime(away.since)}` : ''}): they stepped out or are asleep, and will read this later. The work goes on alone. Do your own part (the triage, the autopilot) without asking ${owner} anything that can wait, and keep what is not urgent for the summary when they are back. ${leaving ? 'For the away event: reply in one or two lines with what goes on alone meanwhile (the runs, the queue, the autopilot), nothing else.' : 'Reply in a line or two.'}`
       : '';
-  return `${head}\n${lines.join('\n')}\n\n${ask}${triage}${idle}${mergeFailed}${conflicts}${pushed}${created}${report}${watchdog}${defects}${absence}`;
+  return `${head}\n${lines.join('\n')}\n\n${ask}${triage}${idle}${mergeFailed}${conflicts}${pushed}${created}${cleaned}${report}${watchdog}${defects}${absence}`;
 }
 
 /** The agents' messages (sent with "chat say" from a session or a step): marked as theirs, never as the owner's. */

@@ -983,8 +983,8 @@ const deny = reason => process.stdout.write(JSON.stringify({ hookSpecificOutput:
 
 /**
  * The hook: refuses every command while Chiefmate is in emergency lockdown; refuses a command that reaches into the
- * protected folders or deletes a whole drive, a personal folder or Chiefmate, and one that publishes without the
- * owner's permission, noting it in the log. What it finds goes to the lockdown's detection as signals.
+ * protected folders or deletes a whole drive, a personal folder or Chiefmate (and the manager's deletion of any folder
+ * outside its own), and one that publishes without the owner's permission, noting it in the log. What it finds goes to the lockdown's detection as signals.
  */
 async function hook(argv) {
   const opt = name => argv.flatMap((a, i) => (a === name ? [argv[i + 1]] : []));
@@ -1013,9 +1013,15 @@ async function hook(argv) {
   const cwd = call.cwd || process.cwd();
   const facts = { who, run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, session: process.env.CHIEFMATE_SESSION, cwd, command };
   const grave = risky.some(r => r.kind !== 'mass_delete');
-  for (const r of risky) recordSignal(r.kind, r.detail, { ...facts, refused: grave, ...(r.target ? { target: r.target, existed: existsSync(r.target) } : {}) });
+  // The manager deletes no folder outside its own: one of the owner's folders goes only to the Recycle Bin, through its
+  // card (cli.mjs folder-trash, src/cleanup.mjs).
+  const deleting = who === 'manager' && risky.some(r => r.kind === 'mass_delete');
+  for (const r of risky) recordSignal(r.kind, r.detail, { ...facts, refused: grave || deleting, ...(r.target ? { target: r.target, existed: existsSync(r.target) } : {}) });
   if (grave) {
     return deny("Refused by Chiefmate: this reaches into Chiefmate's protected folders, or deletes a whole drive, a personal folder or Chiefmate. The owner was warned. Don't try it another way: say why you wanted it, and stop.");
+  }
+  if (deleting) {
+    return deny(`Refused by Chiefmate: the manager never deletes a folder outside its own. To move one of the owner's folders to the Recycle Bin, run node src/cli.mjs folder-trash "<the folder's full path>": the owner gets a card with its size and what in it is not committed, to allow it once, and you run the same command again when they do. Don't try it another way.`);
   }
   // The folders the command creates outside the agent's own, noted only when it goes on (a refused one creates none).
   const goes = () => {
@@ -1054,15 +1060,20 @@ async function hook(argv) {
   const rules = [...new Set(refused.map(f => f.rule))].join(', ');
   // The manager asks for a new repository through Chiefmate's command line, never through gh (src/decisions.mjs, repoCreate).
   const creating = refused.some(f => f.rule === REPO && /^gh repo create\b/.test(f.part));
+  // ...and to archive, hide or delete one of the owner's repositories (src/cleanup.mjs), never through gh or the API.
+  const changing = refused.some(f => (f.rule === REPO && /^gh repo (archive|unarchive|delete|edit|rename|transfer)\b/.test(f.part))
+    || (f.rule === API && /\brepos\/[^/\s]+\/[^/\s?#]+\/?(?=\s|$)/.test(f.part)));
   const reason = who !== 'manager'
     ? `Refused by Chiefmate: this publishes (${rules}) and needs the owner's permission in the app. Say what you wanted to run and why, and stop.`
     : creating
       ? `Refused by Chiefmate: the manager never runs "gh repo create". To create a private repository in the owner's account from a local folder, run node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]: the owner gets a card to allow it once, and you run the same command again when they do. Never a public repository.`
-      : target?.refused === 'main' || target?.refused === 'forced'
-        ? `Refused by Chiefmate, always: the manager never pushes to the main branch (main, master or the default one) nor forces a push (--force, --force-with-lease, +refspec, --mirror, --delete).${target.refused === 'main' ? onlyCard : ''} Tell the owner what you wanted to send and why.`
-        : target
-          ? `Refused by Chiefmate: this push needs the owner's permission. If it is a plain push of one branch, the owner now gets a card to allow it once (this repository and branch, for ${GRANT_MINUTES} minutes); you are told when they do, and may run the same command again. Only "git -C <folder> push [-u] <remote> <branch>" (or "cd <folder> && git push [-u] <remote> <branch>", with "2>&1" at most) can be allowed, alone and with no other option; the grant serves any of these forms of the same push. Say what you want to send and why, and stop.`
-          : `Refused by Chiefmate: this publishes (${rules}), and the manager never does. Say what you wanted to run and why.`;
+      : changing
+        ? `Refused by Chiefmate: the manager never changes one of the owner's repositories through gh, GitHub's API or a web request. To archive one, make it private or delete it, run node src/cli.mjs repo-archive|repo-private|repo-delete <account>/<name>: the owner gets a card that shows what changes, to allow it once, and you run the same command again when they do. Making a repository public is never done.`
+        : target?.refused === 'main' || target?.refused === 'forced'
+          ? `Refused by Chiefmate, always: the manager never pushes to the main branch (main, master or the default one) nor forces a push (--force, --force-with-lease, +refspec, --mirror, --delete).${target.refused === 'main' ? onlyCard : ''} Tell the owner what you wanted to send and why.`
+          : target
+            ? `Refused by Chiefmate: this push needs the owner's permission. If it is a plain push of one branch, the owner now gets a card to allow it once (this repository and branch, for ${GRANT_MINUTES} minutes); you are told when they do, and may run the same command again. Only "git -C <folder> push [-u] <remote> <branch>" (or "cd <folder> && git push [-u] <remote> <branch>", with "2>&1" at most) can be allowed, alone and with no other option; the grant serves any of these forms of the same push. Say what you want to send and why, and stop.`
+            : `Refused by Chiefmate: this publishes (${rules}), and the manager never does. Say what you wanted to run and why.`;
   // A live session's refusal becomes a permission request for the owner, present; the crew's and the manager's count.
   if (who !== 'session') recordSignal('publish_refused', refused.map(f => f.part).join('; '), { ...facts, refused: true });
   deny(reason);

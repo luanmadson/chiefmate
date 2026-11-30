@@ -2191,7 +2191,12 @@ function drawClock() {
 // fades a card to the end, under "Left for later".
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
-const decisionKind = c => ({ merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'), repo: t('New repository') })[c.kind] ?? '';
+const decisionKind = c => ({
+  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'), repo: t('New repository'),
+  cleanup: { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action],
+})[c.kind] ?? '';
+// A push, a new repository or a cleanup the manager asks is allowed (once) or refused: no "Not now".
+const allowOrRefuse = c => ['push', 'repo', 'cleanup'].includes(c.kind);
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
 // fix of a conflict whose work you already approved is the manager's to merge too.
 const managerSettles = c => c.approval === 1 || !!c.approvedBefore;
@@ -2231,13 +2236,13 @@ function decisionCardHtml(c) {
   const choices = c.kind === 'question'
     ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
     : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
-      : c.approve ? button('approve', label(c.kind === 'push' ? t('Allow push') : c.kind === 'repo' ? t('Allow creation') : t('Approve'))) : '';
+      : c.approve ? button('approve', label({ push: t('Allow push'), repo: t('Allow creation'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
   const buttons = [
     choices,
-    // Someone else's review only informs: "Hide" sends it to the archive. A push or a repository the manager asks is
-    // allowed or refused.
-    c.seen || c.kind === 'push' || c.kind === 'repo' ? '' : button('later', c.thirdParty ? label(t('Hide')) : label(t('Not now'), t('Later')), ' secondary'),
-    c.thirdParty ? '' : button('discard', label(c.kind === 'push' || c.kind === 'repo' ? t('Refuse') : t('Discard')), ' danger'),
+    // Someone else's review only informs: "Hide" sends it to the archive. A push, a repository or a cleanup the manager
+    // asks is allowed or refused.
+    c.seen || allowOrRefuse(c) ? '' : button('later', c.thirdParty ? label(t('Hide')) : label(t('Not now'), t('Later')), ' secondary'),
+    c.thirdParty ? '' : button('discard', label(allowOrRefuse(c) ? t('Refuse') : t('Discard')), ' danger'),
     button('talk', label(t('Talk about this'), t('Talk')), ' secondary'),
   ].join('');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
@@ -2366,6 +2371,15 @@ $('#decisions').addEventListener('click', async event => {
   if (c.kind === 'push' && action === 'approve' && !(await confirmDialog(t('Allow this push'), `${c.title}. ${c.what} ${c.change}${c.main ? ` ${c.risk}` : ''}`, t('Allow push'), used))) return;
   // And creating a repository: the manager may then create it, private, and send the folder once.
   if (c.kind === 'repo' && action === 'approve' && !(await confirmDialog(t('Allow this repository'), `${c.what} ${c.change}`, t('Allow creation'), used))) return;
+  // And a cleanup: archiving or making a repository private is confirmed; deleting one or moving a folder to the
+  // Recycle Bin (level 3) takes a strong confirmation. The permission can be taken back until the manager uses it.
+  if (c.kind === 'cleanup' && action === 'approve') {
+    const back = t('You can take the permission back until the manager uses it.');
+    const sure = c.approval === 3
+      ? await strongConfirm(t('Allow this change'), [c.title, c.what, c.change, c.risk, `${back} ${c.after}`].filter(Boolean).join('\n\n'), t('Allow once'), c.action === 'trash' ? t('RECYCLE') : t('DELETE'))
+      : await confirmDialog(t('Allow this change'), `${c.title}. ${c.what} ${c.change}`, t('Allow once'), `${back} ${c.after}`);
+    if (!sure) return;
+  }
   // Restarting the computer takes a strong confirmation, as shutting it down: no accidental click.
   if (c.restartYes && action === 'answer' && button.dataset.option === c.restartYes
     && !(await strongConfirm(t('Restart the computer'), [c.title, c.what].filter(Boolean).join('\n\n'), c.restartYes, t('RESTART')))) return;
@@ -2406,7 +2420,7 @@ const newsEvent = kind => ({
   merge_failed: t('merge failed'), needs_you: t('needs you'), update_installed: t('update installed'), update_blocked: t('update blocked'),
   memory_alert: t('memory alert'), usage_alert: t('usage alert'), session_ended: t('live session ended'), plan_proposed: t('new proposal'),
   idle: t('empty queue'), autopilot_report: t('autopilot report'), watchdog: t('watchdog'), lockdown: t('emergency lockdown'), security_warning: t('security warning'),
-  away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), repo_allowed: t('repository allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
+  away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), repo_allowed: t('repository allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'),
