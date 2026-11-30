@@ -180,10 +180,13 @@ export function folderProblem(dir, { home = os.homedir(), root = ROOT, config = 
   return null;
 }
 
-const WEIGH_MAX = 200_000; // entries looked at to weigh a folder; past it, its size is "at least"
+const SIZE_ENTRIES_MAX = 200_000; // entries looked at to weigh a folder; past it, its size is "at least"
 
-/** A folder's size: { size (bytes), files, folders, partial (some of it could not be read, or there was too much) }. Links are not followed. */
-export function weigh(dir) {
+/**
+ * A folder's size: { size (bytes), files, folders, partial (some of it could not be read, or there was too much) }. A
+ * link counts as one entry among the files: it is neither followed nor weighed.
+ */
+export function folderSize(dir) {
   let size = 0;
   let files = 0;
   let folders = 0;
@@ -199,7 +202,7 @@ export function weigh(dir) {
       continue;
     }
     for (const e of entries) {
-      if (files + folders >= WEIGH_MAX) return { size, files, folders, partial: true };
+      if (files + folders >= SIZE_ENTRIES_MAX) return { size, files, folders, partial: true };
       const full = path.join(d, e.name);
       if (e.isDirectory() && !e.isSymbolicLink()) {
         folders++;
@@ -323,7 +326,7 @@ export function folderFacts(dir, options = {}) {
   }
   if (bin?.type !== 'Fixed') return { problem: `${p} is not on a local disk (${bin?.type ?? '?'}): Windows would delete it for good, with no Recycle Bin.` };
   if (Number(bin.nuke) === 1) return { problem: `The Recycle Bin of ${p}'s drive is set to delete at once: Windows would delete the folder for good.` };
-  const weight = weigh(p);
+  const weight = folderSize(p);
   const max = Number(bin.max) > 0 ? Number(bin.max) * 1024 ** 2 : null;
   if (max && weight.size > max) {
     return { problem: `${p} (${formatSize(weight.size)}) is bigger than the Recycle Bin of its drive (${formatSize(max)}): Windows would delete it for good. The owner may delete it by hand, or make the Recycle Bin bigger first.` };
