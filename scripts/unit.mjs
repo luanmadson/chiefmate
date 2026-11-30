@@ -4831,6 +4831,13 @@ test("a folder goes to the Recycle Bin only when it is no personal folder, nor C
     [path.join(base, 'Windows'), 'system'], [path.join(home, 'AppData', 'Local', 'x'), 'system'], [secret, 'protected'],
     [clone, 'project site'], [path.join(clone, 'src'), 'project site'],
   ]) assert.match(problem(dir) ?? '', new RegExp(words), dir);
+  // OneDrive's folder counts as a home folder (Documents or Desktop may live right in it); deeper folders may go.
+  const cloud = path.join(base, 'cloud');
+  mkdirSync(path.join(cloud, 'Documents', 'old'), { recursive: true });
+  const inCloud = dir => folderProblem(dir, { home, root, config, data: path.join(root, 'data'), env: { OneDrive: cloud } });
+  assert.match(inCloud(cloud) ?? '', /OneDrive's/);
+  assert.match(inCloud(path.join(cloud, 'Documents')) ?? '', /right in the home folder or in OneDrive/);
+  assert.equal(inCloud(path.join(cloud, 'Documents', 'old')), null);
   // A link or a junction is never followed: the folder itself must be named.
   if (windows) {
     symlinkSync(old, path.join(docs, 'link'), 'junction');

@@ -102,10 +102,11 @@ export function repoTargetFacts(action, target, { config = loadConfig(), root = 
   if (!REPO_NAME.test(repo) || /\/\.+$/.test(repo)) return { problem: `"${String(target ?? '')}" is not a repository: give it as <account>/<name>.` };
   const account = ghAccount();
   if (account.problem) return account;
-  if (repo.split('/')[0].toLowerCase() !== account.login.toLowerCase()) {
-    return { problem: `${repo} is not in the owner's account (${account.login}, the one gh is signed in to): Chiefmate changes only the owner's own repositories.` };
-  }
-  if (ownRepo(root) === repo.toLowerCase()) return { problem: `${repo} is Chiefmate's own repository, which it updates from: Chiefmate never archives, hides or deletes it.` };
+  const own = ownRepo(root);
+  const refused = n => (n.split('/')[0].toLowerCase() !== account.login.toLowerCase()
+    ? `${n} is not in the owner's account (${account.login}, the one gh is signed in to): Chiefmate changes only the owner's own repositories.`
+    : own === n.toLowerCase() ? `${n} is Chiefmate's own repository, which it updates from: Chiefmate never archives, hides or deletes it.` : null);
+  if (refused(repo)) return { problem: refused(repo) };
   const seen = gh('api', `repos/${repo}`);
   if (!seen.ok) return { problem: /\b404\b|not found/i.test(seen.err) ? `${repo} was not found on GitHub.` : `Could not read ${repo} on GitHub: ${seen.err || seen.out}` };
   let r;
@@ -114,8 +115,10 @@ export function repoTargetFacts(action, target, { config = loadConfig(), root = 
   } catch {
     return { problem: `GitHub's answer about ${repo} could not be read.` };
   }
-  if (r.permissions?.admin === false) return { problem: `The account ${account.login} is not an admin of ${repo}, so it can't change it.` };
   const name = r.full_name ?? repo;
+  // A renamed or transferred repository answers under its new name (GitHub redirects the old one): checked again as that.
+  if (refused(name)) return { problem: `${repo} is now ${name}. ${refused(name)}` };
+  if (r.permissions?.admin === false) return { problem: `The account ${account.login} is not an admin of ${repo}, so it can't change it.` };
   const facts = {
     repo: name, login: account.login, visibility: r.visibility ?? (r.private ? 'private' : 'public'), archived: !!r.archived, fork: !!r.fork,
     stars: r.stargazers_count ?? 0, forks: r.forks_count ?? 0, watchers: r.subscribers_count ?? 0, issues: r.open_issues_count ?? 0,
@@ -151,9 +154,9 @@ const real = p => {
 
 /**
  * Why a folder may never go to the Recycle Bin from here, or null: not a full path, missing, not a folder, a link, a
- * whole drive, the home folder or a folder right in it, Chiefmate's own folder (its data, the crew's working copies),
- * inside it or holding it, a system or program folder, a protected one, or one a project of the settings uses (its
- * clone, its folders, its docs). The paths compared are the real ones.
+ * whole drive, the home folder or OneDrive's or a folder right in them, Chiefmate's own folder (its data, the crew's
+ * working copies), inside it or holding it, a system or program folder, a protected one, or one a project of the
+ * settings uses (its clone, its folders, its docs). The paths compared are the real ones.
  */
 export function folderProblem(dir, { home = os.homedir(), root = ROOT, config = loadConfig(), data = DATA, env = process.env } = {}) {
   const given = String(dir ?? '').trim();
@@ -168,9 +171,11 @@ export function folderProblem(dir, { home = os.homedir(), root = ROOT, config = 
   if (!stat.isDirectory()) return `${given} is not a folder.`;
   const p = real(given);
   const homeDir = real(home);
+  // OneDrive's folder counts as a home folder: Documents and Desktop may live right in it.
+  const homes = [homeDir, ...[env.OneDrive, env.OneDriveConsumer, env.OneDriveCommercial].map(asDir).filter(Boolean).map(real)];
   if (samePath(path.parse(p).root, p)) return `${p} is a whole drive: never.`;
-  if (inside(homeDir, p)) return `${p} is the home folder, or holds it: never.`;
-  if (samePath(path.dirname(p), homeDir)) return `${p} is one of the folders right in the home folder (Documents, Desktop, Downloads...): never.`;
+  if (homes.some(h => inside(h, p))) return `${p} is the home folder or OneDrive's, or holds one: never.`;
+  if (homes.some(h => samePath(path.dirname(p), h))) return `${p} is one of the folders right in the home folder or in OneDrive (Documents, Desktop, Downloads...): never.`;
   if (near(p, real(root))) return `${p} is Chiefmate's own folder (with its data and the crew's working copies), inside it or holding it: never.`;
   const system = [env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramData, path.join(homeDir, 'AppData')].map(asDir).filter(Boolean);
   if (system.some(s => near(p, real(s)))) return `${p} is a system or program folder, inside one or holding one: never.`;
@@ -477,7 +482,7 @@ function repoCard(r) {
       risk: [
         t("Its {stars} star(s) and {watchers} watcher(s) are erased for good: making it public again won't bring them back.", values),
         r.forks ? t('Its {forks} public fork(s) stay public, detached from it.', values) : '',
-        r.pages ? t('Its GitHub Pages site goes offline.') : '',
+        r.pages ? t('On GitHub Free, its GitHub Pages site goes offline.') : '',
         t('Links, sites or tools that read it without signing in stop working.'), used,
       ],
       after: t('Its stars and watchers are erased for good; making it public again is up to you, on GitHub.'),

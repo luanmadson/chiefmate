@@ -4350,7 +4350,11 @@ try {
     full_name: name, private: false, visibility: 'public', archived: false, fork: false, stargazers_count: 3, forks_count: 1, subscribers_count: 2, open_issues_count: 4,
     pushed_at: '2025-01-02T03:04:05Z', size: 120, default_branch: 'main', description: 'An old sample', html_url: `https://github.com/${name}`, has_pages: true, permissions: { admin: true },
   });
-  writeFileSync(githubFile, JSON.stringify(Object.fromEntries(['sample-owner/old-site', 'sample-owner/old-api', 'sample-owner/old-tool', 'other-owner/thing'].map(n => [n, repo(n)]))));
+  // "sample-owner/moved" was transferred: GitHub answers for its old name with another account's repository.
+  writeFileSync(githubFile, JSON.stringify({
+    ...Object.fromEntries(['sample-owner/old-site', 'sample-owner/old-api', 'sample-owner/old-tool', 'other-owner/thing'].map(n => [n, repo(n)])),
+    'sample-owner/moved': repo('other-owner/moved'),
+  }));
   const github = () => JSON.parse(readFileSync(githubFile, 'utf8'));
   const ghCalls = () => (existsSync(ghLog) ? readFileSync(ghLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
   const { CHIEFMATE_RUN, CHIEFMATE_STEP, CHIEFMATE_MANAGER, ...outside } = process.env;
@@ -4369,12 +4373,14 @@ try {
   const cardFor = action => cardsNow().find(c => c.kind === 'cleanup' && c.action === action);
   const allow = async action => decide({ card: cardFor(action)?.id, action: 'approve' }, cardsNow());
 
-  // Never from a step, never another account's repository, a missing one or no repository: nothing is asked.
+  // Never from a step, never another account's repository (under its old name too), a missing one or no repository:
+  // nothing is asked.
   const refusals = [
     cli('repo-archive', ['sample-owner/old-site'], { CHIEFMATE_RUN: 'r1' }), cli('repo-archive', ['other-owner/thing']), cli('repo-archive', ['sample-owner/missing']),
-    cli('repo-delete', ['not a repository']), cli('repo-private', ['sample-owner/..']),
+    cli('repo-delete', ['not a repository']), cli('repo-private', ['sample-owner/..']), cli('repo-archive', ['sample-owner/moved']),
   ];
-  expect(!refusals.some(r => r.ok) && /owner's own repositories/.test(refusals[1].out) && /not found/.test(refusals[2].out) && !openCleanups().length,
+  expect(!refusals.some(r => r.ok) && /owner's own repositories/.test(refusals[1].out) && /not found/.test(refusals[2].out)
+    && /is now other-owner\/moved.*owner's own repositories/.test(refusals[5].out) && !openCleanups().length,
     `a step's request, another account's repository or a missing one was not refused: ${refusals.map(r => r.out.trim()).join(' | ')}`);
 
   // Archived: a card and nothing changed; asked again, the same card; allowed, done once.

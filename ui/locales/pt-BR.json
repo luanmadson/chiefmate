@@ -2980,7 +2980,7 @@
   "Make the repository {repo} private": "Tornar o repositório {repo} privado",
   "From then on only you and the collaborators you invite see it. Only this change is allowed: this repository, once, within {minutes} minutes. Chiefmate never makes a repository public.": "A partir daí, só você e os colaboradores que você convidar o veem. Só esta mudança fica liberada: este repositório, uma vez, em até {minutes} minutos. O Chiefmate nunca torna um repositório público.",
   "Its {forks} public fork(s) stay public, detached from it.": "Os {forks} fork(s) públicos dele continuam públicos, separados dele.",
-  "Its GitHub Pages site goes offline.": "O site do GitHub Pages dele sai do ar.",
+  "On GitHub Free, its GitHub Pages site goes offline.": "No plano GitHub Free, o site do GitHub Pages dele sai do ar.",
   "Links, sites or tools that read it without signing in stop working.": "Links, sites ou ferramentas que o leem sem login deixam de funcionar.",
   "Its stars and watchers are erased for good; making it public again is up to you, on GitHub.": "As estrelas e os acompanhantes dele somem para sempre; torná-lo público de novo cabe só a você, no GitHub.",
   "Its {forks} fork(s) are deleted with it.": "Os {forks} fork(s) dele são excluídos junto.",
