@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
-import { accountLabel, listAccounts, managerAccount, manyAccounts, projectAccount } from './accounts.mjs';
+import { accountLabel, listAccounts, managerAccount, manyAccounts, projectAccount, sharedAccounts } from './accounts.mjs';
 import { limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
@@ -173,6 +173,17 @@ export function accountsLines(config = loadConfig()) {
   return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project is ${owner}'s choice, in the settings):`, ...lines];
 }
 
+/**
+ * The accounts of the list on Claude Code's own folder (src/accounts.mjs, sharedAccounts), in one line, or null: that
+ * folder is shared with the owner's terminal, so a sign-in there replaces the account.
+ */
+export function sharedLine(config = loadConfig()) {
+  const shared = sharedAccounts(config);
+  if (!shared.length) return null;
+  const owner = config.owner || 'the owner';
+  return `Shared folder: ${shared.map(a => `the Claude account ${accountLabel(a)}`).join(' and ')} ${shared.length > 1 ? 'run' : 'runs'} on Claude Code's own folder (~/.claude), the same one ${owner}'s terminal uses: a sign-in there (claude auth login, or /login in the terminal) replaces the account with whichever signs in, and its work then runs on that one. ${shared.length > 1 ? 'They keep' : 'It keeps'} working until moved to a folder of ${shared.length > 1 ? 'their' : 'its'} own.`;
+}
+
 /** A snapshot of the moment, sent along with each of your messages. */
 export function situation(libraries = []) {
   const config = loadConfig();
@@ -208,6 +219,8 @@ export function situation(libraries = []) {
   const window = (w, name) => `${name} ${formatPercent(w?.used)}${w?.resets ? ` (resets ${formatDateTime(w.resets)})` : ''}`;
   if (manyAccounts(config)) lines.push(...accountsLines(config));
   else lines.push(`${config.owner}'s account: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}.`);
+  const shared = sharedLine(config);
+  if (shared) lines.push(shared);
   // the spending modes the owner chose in Usage (src/spending.mjs, src/autopilot.mjs), and what will be left of the session
   lines.push(sessionLine(config, { usage, runs }));
   lines.push(weekLine(config));

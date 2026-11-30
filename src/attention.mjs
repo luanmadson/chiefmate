@@ -6,7 +6,7 @@
 // Nothing is lost: the archive keeps the last ARCHIVE_MAX. In data/state.json: the seen marks ("attention_seen"), the
 // notices shown last time ("attention_shown") and the archive ("attention_archive").
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
-import { listAccounts, manyAccounts } from './accounts.mjs';
+import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
@@ -162,6 +162,15 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const tag = account ? `${account.id}:` : '';
     const level = ['3d', 'signed_out'].includes(w.step) ? 'important' : 'urgent';
     add({ id: `login:${tag}${w.expires ?? ''}:${w.step}`, level, kind: 'login', ...loginText(w, account), view: 'usage', seenable: level === 'important', ...(account ? { account: account.id } : {}) });
+  }
+  // Important: an account of the list on Claude Code's own folder, shared with the owner's terminal (src/accounts.mjs):
+  // it works, but a sign-in in the terminal replaces it. Until it gets a folder of its own.
+  for (const account of sharedAccounts(config)) {
+    add({
+      id: `account-shared:${account.id}`, level: 'important', kind: 'account', view: 'usage', account: account.id,
+      title: t('The account {account} shares its folder with your terminal', { account: account.name }),
+      text: t("It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own."),
+    });
   }
   // The plan's free resets: urgent when one expires within a day, important within 3 days or when it's time to use one
   // (each against the week of its own Claude account, src/accounts.mjs).
