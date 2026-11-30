@@ -42,7 +42,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { cancel, cancelQueued, copyHolders, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
@@ -454,7 +454,9 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const quarantine = quarantineList();
+  const waits = { holders: copyHolders(runs), quarantined: project => quarantine.some(q => q.project === project) };
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine, spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   return {
     now: now(),
@@ -502,9 +504,10 @@ function buildState() {
     running,
     current: running[0] ?? null,
     parallel: { max: maxParallel(config) },
-    // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first; and the
-    // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
-    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce) })),
+    // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first (or waits
+    // for the paused run that keeps its project's working copy, or for a quarantined file); and the owner's "Do now" in
+    // force with the latest changes to the queue (src/queue.mjs).
+    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, waits) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).

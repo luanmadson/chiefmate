@@ -137,9 +137,13 @@ export function holdOf(run, d) {
 /**
  * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
  * and whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy).
+ * What else keeps it waiting on purpose, for the watchdog (queueHold in src/watch.mjs): copyWait, the run of its project
+ * that keeps the working copy, which goes first (holders: copyHolders); quarantine, its project waiting for a file the
+ * antivirus probably took (quarantined: whether a project is held, src/quarantine.mjs).
  */
-export const queueMarks = (run, d) => ({
+export const queueMarks = (run, d, { holders = new Map(), quarantined = () => false } = {}) => ({
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
+  copyWait: waitsForCopy(run, holders) ? [...holders.get(run.project)][0] : null, quarantine: !!quarantined(run.project),
 });
 
 /** The queue's controls for the app: the "Do now" in force and the latest changes, newest first. */

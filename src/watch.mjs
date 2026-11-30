@@ -163,8 +163,10 @@ export function accountHold(account, { going = 0, waits = 0, at = Date.now() } =
  * Why the queue holds a run on purpose (tick in src/queue.mjs), or null: "hold" (held by the owner or the manager, or
  * behind the owner's "Do now": its "hold" in the state), "focus" (its project paused, or out of the owner's focus: the
  * state's "steer", src/steer.mjs), "terminal" (the owner's free terminal open on its project and the crew not let go
- * on, src/terminal.mjs) or "alarm" (an emergency alarm holds it: everything in a total lockdown, else the run behind it
- * and its project's, src/lockdown.mjs). run: one of the state's queue; state: the /api/state.
+ * on, src/terminal.mjs), "alarm" (an emergency alarm holds it: everything in a total lockdown, else the run behind it
+ * and its project's, src/lockdown.mjs), "quarantine" (its project waits for a file the antivirus probably took, which
+ * the owner is told of apart, src/quarantine.mjs) or "copy" (it waits for the run of its project that keeps the working
+ * copy: that one goes first, and is itself checked). run: one of the state's queue; state: the /api/state.
  */
 export function queueHold(run, state) {
   if (run.hold || run.onHold) return 'hold';
@@ -172,6 +174,8 @@ export function queueHold(run, state) {
   if (alarm?.active || alarm?.contained?.runs?.includes(run.id) || alarm?.contained?.projects?.includes(run.project)) return 'alarm';
   if ((state.steer?.projects ?? []).find(p => p.id === run.project)?.hold) return 'focus';
   if ((state.sessions?.open ?? []).some(s => s.terminal && s.project === run.project && !s.released)) return 'terminal';
+  if (run.quarantine) return 'quarantine';
+  if (run.copyWait) return 'copy';
   return null;
 }
 
