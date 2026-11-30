@@ -32,7 +32,7 @@ import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, wakeWork, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
@@ -1397,8 +1397,9 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
     const app = s.mode === 'app';
     return {
       id: s.id, profile: s.profile, name: s.name, tool: s.tool, project: s.project, folder: s.library_folder, cwd: s.cwd, model: s.model, charge: !!s.charge,
-      // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile (src/worknow.mjs).
-      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null } : {}),
+      // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile; stale: quiet
+      // for a day, the owner's next message starts a new conversation (src/worknow.mjs).
+      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,

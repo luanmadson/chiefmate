@@ -5511,6 +5511,52 @@ try {
     live.delete('smoke-work-busy');
     saveRun({ ...readRun('smoke-paused-run'), status: 'canceled', ended: quiet });
   }
+  // Gone quiet (IDLE_MINUTES): the crew's run the session paused goes back to the queue at once, and the session stays
+  // open, marked "quiet", shown in the app and set apart in the manager's line. The owner's message takes the mark off
+  // and pauses again the crew's run going on in the project (a made-up one), kept in its "held". A session in "login"
+  // stands in for one open, so no turn starts.
+  const { endSession, sayToSession, sessionHistory, sessionsState } = await import(src('sessions.mjs'));
+  live.set('smoke-work-again', { run: 'smoke-work-again', project: 'delta', title: 'Busy again', agent: 'generalist', since: quiet, actions: [] });
+  try {
+    saveRun({ id: 'smoke-quiet-run', kind: 'task', project: 'delta', title: 'A quiet task', status: 'paused', created: quiet, steps: [] });
+    writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...record, id: 'smoke-work-quiet', work: { copy: false, held: ['smoke-quiet-run'], titles: { 'smoke-quiet-run': 'A quiet task' } } }));
+    await work.closeWork('smoke-work-quiet', { ended: false });
+    const rested = readSession('smoke-work-quiet');
+    expect(readRun('smoke-quiet-run')?.status === 'queued' && rested.status === 'open' && !rested.work.held.length && !!rested.work.quiet,
+      `a "Work now" session gone quiet kept the crew's run paused, or did not stay open marked quiet: ${JSON.stringify(rested.work)}`);
+    const holds = work.holdsCrew(rested.work);
+    const shown = sessionsState(made, { sessions: [], supported: false }).open.find(s => s.id === 'smoke-work-quiet');
+    expect(shown?.quiet === (holds ? rested.work.quiet : null) && work.workLine([rested], made).includes('open but quiet'), `the app or the manager's line does not show the session gone quiet: ${JSON.stringify(shown)}`);
+    writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...rested, status: 'login' }));
+    sayToSession('smoke-work-quiet', 'Back to the menu.');
+    for (let i = 0; i < 100 && holds && !readSession('smoke-work-quiet')?.work?.held?.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    const back = readSession('smoke-work-quiet');
+    expect(!back.work.quiet && back.queue?.[0]?.text === 'Back to the menu.' && (!holds || (back.work.held.includes('smoke-work-again') && live.get('smoke-work-again').pauseRequest === 'owner')),
+      `the owner's message to a quiet "Work now" session did not pause the crew's run again: ${JSON.stringify(back.work)}`);
+  } finally {
+    live.delete('smoke-work-again');
+    saveRun({ ...readRun('smoke-quiet-run'), status: 'canceled', ended: quiet });
+    writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...readSession('smoke-work-quiet'), status: 'ended', ended: new Date().toISOString() }));
+  }
+  // Quiet for a day (FRESH_HOURS), the conversation starts again clean when the owner comes back: "Work now" again (a
+  // dry run here: nothing ends or opens) plans a new one from the project as it is now, saying so, and with the owner's
+  // message its first turn answers it. The old one ends with a note, its summary kept before the new one opens.
+  for (const id of ['smoke-work', 'smoke-work-goes']) writeFileSync(path.join(sessions, `${id}.json`), JSON.stringify({ ...readSession(id), status: 'ended', ended: new Date().toISOString() }));
+  const old = new Date(Date.now() - (work.FRESH_HOURS + 1) * 3_600_000).toISOString();
+  const staleRecord = { ...record, id: 'smoke-work-stale', created: old, started: old, lastTurn: { at: old, ok: true } };
+  writeFileSync(path.join(sessions, 'smoke-work-stale.json'), JSON.stringify(staleRecord));
+  expect(work.staleWork(staleRecord) && !work.staleWork(record) && sessionsState(made, { sessions: [], supported: false }).open.find(s => s.id === 'smoke-work-stale')?.stale === true,
+    'a "Work now" conversation quiet for a day is not seen, or shown, as one');
+  const again = await work.openWork('delta', { dryRun: true, config: made });
+  expect(again.dryRun && again.fresh === 'smoke-work-stale' && again.prompt.includes('## A conversation started again') && /## Now\nRead the documentation's index/.test(again.prompt) && readSession('smoke-work-stale').status === 'open',
+    `"Work now" on a conversation quiet for a day does not plan a new one from the project as it is now: ${JSON.stringify(again).slice(0, 300)}`);
+  const answering = await work.openWork('delta', { dryRun: true, message: { id: 'm1', text: 'Fix the footer.', at: new Date().toISOString() }, config: made });
+  expect(answering.prompt.includes('answer the message from Owner that comes right after this one'), `a conversation started again with the owner's message does not answer it first: ${answering.prompt.slice(-300)}`);
+  await endSession('smoke-work-stale', { fresh: true });
+  const restarted = readSession('smoke-work-stale');
+  const noted = sessionHistory('smoke-work-stale').items.map(e => e.text).join('\n');
+  expect(restarted.status === 'ended' && !!restarted.work.summarized && /a new one started clean|uma nova começou limpa/.test(noted),
+    `the conversation quiet for a day did not end with its note and summary before the new one: ${JSON.stringify(restarted.work)} ${noted}`);
   // The guard of a "Work now" session: with pushing allowed, a branch of the work goes; the main branch never does,
   // however it is named (HEAD is the branch checked out). Before pushing is allowed, a push that could never go is
   // refused at once, without a permission request for the owner (nothing in the log); a branch of the work asks.
