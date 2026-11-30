@@ -18,10 +18,10 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area') });
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -689,7 +689,7 @@ async function planCommand() {
   // The options that take a value.
   const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
-  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
   const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
@@ -1336,7 +1336,7 @@ async function editCommand() {
   notInStep('edit');
   const [id] = words();
   if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ...');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), level: option('--level') };
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level') };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).`);
 }
@@ -1699,6 +1699,20 @@ async function main() {
       return;
     case 'costs': {
       const manager = !!process.env.CHIEFMATE_MANAGER;
+      // The consumption by purpose, area, project or agent (src/consumption.mjs): shares and plan points, never money,
+      // so the crew may read it too.
+      if (has('--by')) {
+        const by = option('--by');
+        const days = option('--days') ?? 7;
+        const { accountSamples, consumption, consumptionTable, spendSince } = await import('./consumption.mjs');
+        const { listAccounts } = await import('./accounts.mjs');
+        const config = loadConfig();
+        const reach = Date.now() - (Number(days) + 7) * 86_400_000; // a week more: the windows that began before the period
+        const result = consumption({ by, days, entries: Number.isFinite(reach) ? spendSince(reach, { runs: listRuns() }) : [], samples: Number.isFinite(reach) ? accountSamples(config, reach) : {} });
+        if (has('--json')) return console.log(JSON.stringify(result, null, 2));
+        console.log(consumptionTable(result, Object.fromEntries(listAccounts(config).map(a => [a.id, a.name]))));
+        return;
+      }
       if (forAgent() && !manager) throw new Error("Project costs are available to the owner and the manager.");
       const { changeExpense, projectCosts } = await import('./costs.mjs');
       const { projects } = loadConfig();

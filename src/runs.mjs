@@ -10,6 +10,7 @@ import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from 
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
 import { currentEffort, effortChangeLine, runEffortChanges, taskEffort, taskLevels, taskModel } from './effort.mjs';
 import { guardHooks } from './guard.mjs';
@@ -146,7 +147,7 @@ export const missionLevel = mission => parseLevel(mission?.level);
  */
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
-  title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, due = null,
+  title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, area: givenArea = null, due = null,
   fixOf = null, ownerApproved = null,
 }, config = loadConfig()) {
   // The tool chosen for the run's crew steps (--tool); none: each member's own (src/tools.mjs).
@@ -154,6 +155,8 @@ export function createRun({
   // The model and effort chosen for them (--model, --effort); none: each member's own (src/effort.mjs, taskLevels).
   const model = taskModel(givenModel);
   const effort = taskEffort(givenEffort);
+  // What the run is for (--area; src/consumption.mjs): given, else its mission's own (a wrong one in the settings is left out).
+  const area = parseArea(givenArea) ?? (kind === 'mission' && AREAS.includes(config.missions?.[missionId]?.area) ? config.missions[missionId].area : null);
   let title, steps, finalReview, project;
   if (kind === 'mission') {
     const mission = config.missions?.[missionId];
@@ -216,6 +219,7 @@ export function createRun({
     ...(tool ? { tool } : {}),
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
+    ...(area ? { area } : {}),
     // The planning board's item this run was queued for: the item follows the run (src/planning.mjs).
     ...(plan != null && plan !== '' ? { plan: Number(String(plan).replace(/^#/, '')) } : {}),
     // The prompt written in the app's prompt builder: the steps get it instead of the one put together from the document.
@@ -306,7 +310,7 @@ function stepAgent(run, step, agent, config) {
  * or grok; "" for each member's own), model and effort (of its crew steps; "" for each member's own), level }.
  * Returns the run.
  */
-export function editRun(id, { append, title, summary, agent, tool, model, effort, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
+export function editRun(id, { append, title, summary, agent, tool, model, effort, area, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(run.id) || !['queued', 'waiting'].includes(run.status)) throw new Error(t('Only a run still in the queue can be changed (this one is {status}). To redo a step of a run that ended, use retry.', { status: run.status }));
@@ -358,11 +362,18 @@ export function editRun(id, { append, title, summary, agent, tool, model, effort
     for (const s of run.steps) delete s[`${field}Asked`];
     changes.push(field);
   }
+  // What the run is for ("": none), for the consumption ledger (src/consumption.mjs).
+  if (area != null) {
+    const chosen = parseArea(area);
+    if (chosen) run.area = chosen;
+    else delete run.area;
+    changes.push('area');
+  }
   if (level != null) {
     run.level = parseLevel(level);
     changes.push('level');
   }
-  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort or --level.'));
+  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area or --level.'));
   run.briefBy = brief;
   (run.edits ??= []).push({ at: now(), by, changes });
   // A title or summary still being generated keeps what was given here.
@@ -1201,6 +1212,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // With no trace, commits never credit Claude, whatever the installation's setting.
     attribution: config.attribution !== false && !noTrace(project),
     maxMinutes: agent.max_minutes ?? 60,
+    // how the consumption ledger files its calls (src/consumption.mjs)
+    spend: { purpose: stepPurpose(step, finalReview), project: run.project, area: runArea(run), run: run.id, step: index + 1, agent: step.agent },
     isHeld: () => Date.now() < l.heldUntil,
     log: path.join(runDir(run.id), `${name}.jsonl`),
     onEvent: event => {

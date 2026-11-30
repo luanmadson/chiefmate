@@ -9,6 +9,7 @@ import { staleLine } from './attention.mjs';
 import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
 import { limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
+import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
 import { identityLines } from './identity.mjs';
 import { switchLines } from './switch.mjs';
@@ -255,6 +256,13 @@ export function situation(libraries = []) {
   lines.push(sessionsLine(config));
   const sessions = listSessions();
   lines.push(costsLine(config, runs, sessions));
+  // the 3 largest consumers of the last 7 days, and an area past its ceiling (usage_budget; src/consumption.mjs)
+  try {
+    const reach = Date.now() - 14 * 86_400_000;
+    lines.push(consumptionLine({ entries: spendSince(reach, { runs }), samples: accountSamples(config, reach), budget: config.usage_budget ?? {} }));
+  } catch (error) {
+    lines.push(`Consumption, last 7 days: not available (${error.message}).`);
+  }
   const working = workLine(sessions, config);
   if (working) lines.push(working);
   lines.push(planningLine(config.owner || 'the owner'));
@@ -849,6 +857,10 @@ export function agentMessage(owner, items) {
 
 const isAgent = m => m.from === 'agent';
 
+/** What woke the manager for an answer: the owner, an agent, only Chiefmate's news, or the end of an answer cut off. */
+export const answerTrigger = (items = [], resuming = null) => (items.some(m => !isNews(m) && !isAgent(m)) ? 'owner'
+  : items.some(isAgent) ? 'agent' : items.some(isNews) ? 'news' : resuming ? 'resume' : 'other');
+
 /**
  * The text the manager receives: your message, or the queue in order with the time of each one, the agents' messages and
  * Chiefmate's news. cut: the answer cut off by the plan's usage limit that this one finishes (see cutMessage).
@@ -983,6 +995,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
         // The command line refuses to write to this conversation from inside it.
         env: { CHIEFMATE_MANAGER: '1' },
         account,
+        // the consumption ledger files it by what woke the manager (src/consumption.mjs, managerAnswers)
+        spend: { purpose: 'manager', trigger: answerTrigger(answered, resuming) },
         attribution: config.attribution !== false,
         maxMinutes: 15,
         spentMs,
@@ -1173,6 +1187,7 @@ async function renewIfFull() {
       tools: ['Read', 'Glob', 'Grep'],
       disallowed: [...CHAT_DISALLOWED, 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
       account,
+      spend: { purpose: 'manager', trigger: 'renewal' },
       attribution: config.attribution !== false,
       maxMinutes: 10,
       session: { id: session, resume: true },
