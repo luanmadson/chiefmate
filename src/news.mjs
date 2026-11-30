@@ -23,16 +23,17 @@ import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 export const NEWS_EVENTS = [
   'run_finished', 'run_failed', 'run_paused', 'pr_ready', 'merged', 'merge_failed', 'needs_you',
   'update_installed', 'update_blocked', 'memory_alert', 'usage_alert', 'session_ended', 'plan_proposed',
-  'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'repo_allowed', 'owner_request',
+  'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'owner_request',
   'lockdown', 'security_warning', 'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
   'conflict', 'lead_forward', 'window_reset',
 ];
 
-// The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push the owner
-// allowed (for a short time), the owner's "Work now" sessions (src/worknow.mjs), the emergency lockdown, the session
-// put in "Spend all" for the owner or offered to them (src/spending.mjs) and a window reset of claude.ai used, refused
-// or waiting for the owner (src/windowreset.mjs): always told to the manager, whatever "manager_updates" says.
-const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'repo_allowed', 'lockdown', 'security_warning', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset'];
+// The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push, a new
+// repository or a cleanup the owner allowed (for a short time), the owner's "Work now" sessions (src/worknow.mjs), the
+// emergency lockdown, the session put in "Spend all" for the owner or offered to them (src/spending.mjs) and a window
+// reset of claude.ai used, refused or waiting for the owner (src/windowreset.mjs): always told to the manager, whatever
+// "manager_updates" says.
+const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'lockdown', 'security_warning', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset'];
 
 /**
  * While the owner is away, these events wait for the summary when they are back (such as the session put in "Spend

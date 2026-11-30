@@ -10,6 +10,7 @@ import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsV
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
+import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { findAccount } from './accounts.mjs';
@@ -446,6 +447,7 @@ function buildState() {
   const questions = openQuestions();
   const pushes = openPushes();
   const repos = openRepoRequests();
+  const cleanups = openCleanups();
   const security = lockdownView();
   const spending = spendingStatus(config, { usage, runs, items });
   // Each Claude account (src/accounts.mjs): its usage, session, estimate, offer, projects and sign-in, for the app's panel.
@@ -454,7 +456,7 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, cleanups, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   return {
     now: now(),
@@ -529,7 +531,7 @@ function buildState() {
     // What needs the owner, in three levels (src/attention.mjs): the band at the top, the sections, the title and the icon.
     attention: { items: attention, ...attentionSummary(attention), archived: attentionArchive().length },
     // The owner's decisions as cards (src/decisions.mjs): pull requests and branches to merge, proposals, the manager's questions.
-    decisions: decisionCards({ config, attention, items, questions, pushes, repos, runs }),
+    decisions: decisionCards({ config, attention, items, questions, pushes, repos, cleanups, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
     // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.

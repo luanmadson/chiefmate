@@ -274,6 +274,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 it (once, within 30 minutes), creates it (always private), adds it to the
                                                 folder as "origin" and sends the folder's branch. Never public, never a
                                                 name that already exists
+  node src/cli.mjs repo-archive|repo-private|repo-delete <account>/<name>
+                                                for the manager: archives one of the owner's repositories on GitHub,
+                                                makes it private or deletes it (GitHub keeps it 90 days to restore).
+                                                Without the owner's grant, a card for them that shows what changes; with
+                                                it (once, within 30 minutes), done. Never public, never Chiefmate's own
+  node src/cli.mjs folder-trash "<folder>"      for the manager: moves one of the owner's folders, outside Chiefmate and
+                                                its working copies, to the Windows Recycle Bin; the card shows its path,
+                                                size and what in it is not committed. Same grant, once
   node src/cli.mjs close-pr <id> --replaced-by <id> [--yes]
                                                 a run's pull request replaced by a newer run's (same board item, or the
                                                 newer instruction names the old run): shows both; with --yes, closes it
@@ -1910,6 +1918,36 @@ async function main() {
       } else {
         console.log(`${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: the private repository ${r.request.repo}, with ${r.request.dir} (branch ${r.request.branch}) sent to it.`);
         console.log('Nothing was created. When the owner allows it ("repo_allowed" news), run the same command again, once, within 30 minutes.');
+      }
+      return;
+    }
+    case 'repo-archive':
+    case 'repo-private':
+    case 'repo-delete':
+    case 'folder-trash': {
+      // One of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle
+      // Bin: only once the owner allows it on its card (src/cleanup.mjs).
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) {
+        await crewRefused(command, 'The crew never archives, hides or deletes repositories, nor moves folders to the Recycle Bin: ask the owner with needs-you.');
+      }
+      const action = { 'repo-archive': 'archive', 'repo-private': 'private', 'repo-delete': 'delete', 'folder-trash': 'trash' }[command];
+      const [target] = words();
+      if (!target) throw new Error(action === 'trash' ? 'Which folder? node src/cli.mjs folder-trash "<the folder\'s full path>"' : `Which repository? node src/cli.mjs ${command} <account>/<name>`);
+      const { cleanup, cleanupCommand, cleanupWhat } = await import('./cleanup.mjs');
+      const r = cleanup({ action, target });
+      if (r.done) {
+        const name = action === 'trash' ? r.done.dir : r.done.repo;
+        console.log({
+          archive: `Archived ${name}: it is read-only on GitHub now. The owner can unarchive it any time in its settings on GitHub.`,
+          private: `${name} is private now: only the owner and the collaborators they invite see it.`,
+          delete: `Deleted ${name} from GitHub. The owner can restore it for 90 days (on GitHub: Settings, Repositories, Deleted repositories).`,
+          trash: `Moved ${name} to the Recycle Bin: the owner can restore it from there until the Recycle Bin is emptied.`,
+        }[action]);
+      } else {
+        console.log(r.changed
+          ? `It changed since the owner's card, so nothing was done: that grant is spent, and a new card shows it as it is now (${cleanupWhat(r.request)}).`
+          : `${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: ${cleanupWhat(r.request)}. Nothing was done.`);
+        console.log(`When the owner allows it ("cleanup_allowed" news), run the same command again, once, within 30 minutes: ${cleanupCommand(r.request)}`);
       }
       return;
     }

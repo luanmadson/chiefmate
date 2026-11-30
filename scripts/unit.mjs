@@ -90,6 +90,7 @@ import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses,
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
 import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
+import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
 } from '../src/terminal.mjs';
@@ -4805,4 +4806,96 @@ test("the crew waits for the free terminal of its project until it closes or the
   assert.ok(terminalLine(terminalConfig, { ...session, released: true }).includes('Sam let the crew go on'));
   // Its commands of Chiefmate come as its own: the owner's free terminal, never the owner.
   assert.equal(senderLabel({ kind: 'session', id: 's1', name: 'Free terminal: Site', terminal: true, tool: 'Claude Code' }), 'the owner\'s free terminal "Free terminal: Site" [s1], Claude Code');
+});
+
+test("a folder goes to the Recycle Bin only when it is no personal folder, nor Chiefmate's, a system's, a protected one or a project's", () => {
+  const base = realpathSync.native(mkdtempSync(path.join(temp, 'cleanup-')));
+  const home = path.join(base, 'home');
+  const docs = path.join(home, 'Documents');
+  const root = path.join(docs, 'GitHub', 'chiefmate');
+  const clone = path.join(docs, 'site');
+  const old = path.join(docs, 'old-project');
+  const secret = path.join(docs, 'secret');
+  for (const dir of [path.join(root, 'workspaces', 'site'), path.join(clone, 'src'), path.join(old, 'src'), secret, path.join(base, 'Windows'), path.join(home, 'AppData', 'Local', 'x')]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(path.join(old, 'notes.txt'), 'x');
+  const config = { projects: { site: { local_clone: clone, repository: 'sample-owner/site' } }, security: { protected_folders: [secret] } };
+  const problem = dir => folderProblem(dir, { home, root, config, data: path.join(root, 'data'), env: { SystemRoot: path.join(base, 'Windows') } });
+  assert.equal(problem(old), null);
+  assert.equal(problem(path.join(old, 'src')), null);
+  for (const [dir, words] of [
+    ['old-project', 'full path'], [path.join(docs, 'missing'), 'does not exist'], [path.join(old, 'notes.txt'), 'not a folder'], [path.parse(base).root, 'whole drive'],
+    [home, 'home folder'], [base, 'home folder'], [docs, 'right in the home folder'],
+    [root, "Chiefmate's own"], [path.join(root, 'workspaces', 'site'), "Chiefmate's own"], [path.join(docs, 'GitHub'), "Chiefmate's own"],
+    [path.join(base, 'Windows'), 'system'], [path.join(home, 'AppData', 'Local', 'x'), 'system'], [secret, 'protected'],
+    [clone, 'project site'], [path.join(clone, 'src'), 'project site'],
+  ]) assert.match(problem(dir) ?? '', new RegExp(words), dir);
+  // OneDrive's folder counts as a home folder (Documents or Desktop may live right in it); deeper folders may go.
+  const cloud = path.join(base, 'cloud');
+  mkdirSync(path.join(cloud, 'Documents', 'old'), { recursive: true });
+  const inCloud = dir => folderProblem(dir, { home, root, config, data: path.join(root, 'data'), env: { OneDrive: cloud } });
+  assert.match(inCloud(cloud) ?? '', /OneDrive's/);
+  assert.match(inCloud(path.join(cloud, 'Documents')) ?? '', /right in the home folder or in OneDrive/);
+  assert.equal(inCloud(path.join(cloud, 'Documents', 'old')), null);
+  // A link or a junction is never followed: the folder itself must be named.
+  if (windows) {
+    symlinkSync(old, path.join(docs, 'link'), 'junction');
+    assert.match(problem(path.join(docs, 'link')) ?? '', /link/);
+  }
+});
+
+test("a folder's size counts its files, not what a link points to; sizes read in KB, MB and GB", () => {
+  const dir = mkdtempSync(path.join(temp, 'size-'));
+  mkdirSync(path.join(dir, 'a', 'b'), { recursive: true });
+  writeFileSync(path.join(dir, 'a', 'one.txt'), 'x'.repeat(1000));
+  writeFileSync(path.join(dir, 'a', 'b', 'two.txt'), 'y'.repeat(500));
+  const outside = mkdtempSync(path.join(temp, 'outside-'));
+  writeFileSync(path.join(outside, 'big.txt'), 'z'.repeat(100_000));
+  if (windows) symlinkSync(outside, path.join(dir, 'link'), 'junction');
+  assert.deepEqual(folderSize(dir), { size: 1500, files: windows ? 3 : 2, folders: 2, partial: false });
+  assert.equal(folderSize(path.join(dir, 'missing')).partial, true);
+  assert.match(formatSize(0), /^0 KB$/);
+  assert.match(formatSize(1500), /^2 KB$/);
+  assert.match(formatSize(1.5 * 1024 ** 2), /^1[.,]5 MB$/);
+  assert.match(formatSize(2.25 * 1024 ** 3), /^2[.,]3 GB$/);
+});
+
+test('a cleanup card shows what changes: its level, what is lost, what comes back and the command', () => {
+  const notice = { id: 'cleanup:c1', level: 'urgent' };
+  const repo = {
+    id: 'c1', action: 'delete', repo: 'sample-owner/old', visibility: 'private', stars: 3, forks: 2, watchers: 1, issues: 4, size: 2048, pushed: '2026-01-02T03:04:05Z',
+    description: 'An old sample', url: 'https://github.com/sample-owner/old', pages: false, projects: ['Old site'], at: '2026-11-29T10:00:00.000Z',
+  };
+  const deleting = cleanupCard(notice, repo);
+  assert.deepEqual([deleting.kind, deleting.action, deleting.approval, deleting.cleanup, deleting.approve], ['cleanup', 'delete', 3, 'c1', true]);
+  assert.ok(deleting.title.includes('sample-owner/old') && deleting.change.includes('90') && deleting.after.includes('90'), deleting.change);
+  // Its private forks go with it, and the project of the settings that still uses it is named.
+  assert.ok(deleting.risk.includes('2') && deleting.risk.includes('Old site'), deleting.risk);
+  assert.ok(deleting.what.includes('An old sample') && deleting.detail.includes('`node src/cli.mjs repo-delete sample-owner/old`'), deleting.detail);
+  assert.equal(cleanupCard(notice, { ...repo, action: 'archive' }).approval, 2);
+  const hiding = cleanupCard(notice, { ...repo, action: 'private', visibility: 'public', pages: true, projects: [] });
+  assert.equal(hiding.approval, 2);
+  assert.ok(hiding.risk.includes('3') && hiding.risk.includes('1') && !hiding.risk.includes('Old site'), hiding.risk);
+  const folder = {
+    id: 'c2', action: 'trash', dir: 'C:\\Users\\sample\\Documents\\old', size: 3 * 1024 ** 2, files: 10, folders: 2, partial: false,
+    git: { isTop: true, changes: 2, changed: ['a.txt', 'b.txt'], remotes: [], unpushed: 5, stashes: 1 }, nested: [], bin: { max: null }, at: '2026-11-29T10:00:00.000Z',
+  };
+  const trashing = cleanupCard(notice, folder);
+  assert.equal(trashing.approval, 3);
+  assert.ok(trashing.title.includes(folder.dir) && trashing.what.includes('3 MB') && trashing.what.includes('5'), trashing.what);
+  assert.ok(trashing.detail.includes('`a.txt`') && trashing.detail.includes("folder-trash 'C:/Users/sample/Documents/old'"), trashing.detail);
+  // A folder's name with a quote of its own is still read as it is.
+  assert.ok(cleanupCard(notice, { ...folder, dir: "C:\\Users\\sample\\Sam's old" }).detail.includes('folder-trash "C:/Users/sample/Sam\'s old"'));
+  // A folder that holds repositories: each one's work that is only here.
+  const parent = cleanupCard(notice, { ...folder, git: null, nested: [{ name: 'one', changes: 1, unpushed: 0, changed: ['x.txt'] }, { name: 'two', unreadable: 'dubious ownership' }] });
+  assert.ok(parent.what.includes('one') && parent.what.includes('two') && parent.detail.includes('`x.txt`'), parent.what);
+});
+
+test("changing a repository through gh or GitHub's API is a publication; reading it is not", () => {
+  for (const command of [
+    'gh repo archive a/b --yes', 'gh repo edit a/b --visibility private --accept-visibility-change-consequences', 'gh repo delete a/b --yes',
+    'gh api -X DELETE repos/a/b', 'gh api --method PATCH repos/a/b -F archived=true', 'curl -X DELETE https://api.github.com/repos/a/b',
+  ]) assert.equal(publishing(command).length, 1, command);
+  for (const command of ['gh api repos/a/b', 'gh repo view a/b', 'gh api -i user']) assert.deepEqual(publishing(command), [], command);
 });
