@@ -849,7 +849,8 @@ export function undoBlock(entry) {
       }[entry.kind];
       const p = readPushes(file).find(x => x.id === id);
       if (!p) return 'gone';
-      if (p.status === 'used') return 'used';
+      // A cleanup's grant is spent once its command ran, whatever came of it.
+      if (p.status === 'used' || (entry.kind === 'cleanup' && ['done', 'failed', 'changed'].includes(p.status))) return 'used';
       if (p.status !== entry.to) return 'changed';
       if (!open([{ ...p, status: 'open' }]).length) return 'expired';
       // A permission is taken back any time before it is used; a refusal, until the manager reads it.

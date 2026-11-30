@@ -4877,7 +4877,9 @@ test('a cleanup card shows what changes: its level, what is lost, what comes bac
   const trashing = cleanupCard(notice, folder);
   assert.equal(trashing.approval, 3);
   assert.ok(trashing.title.includes(folder.dir) && trashing.what.includes('3 MB') && trashing.what.includes('5'), trashing.what);
-  assert.ok(trashing.detail.includes('`a.txt`') && trashing.detail.includes('folder-trash "C:/Users/sample/Documents/old"'), trashing.detail);
+  assert.ok(trashing.detail.includes('`a.txt`') && trashing.detail.includes("folder-trash 'C:/Users/sample/Documents/old'"), trashing.detail);
+  // A folder's name with a quote of its own is still read as it is.
+  assert.ok(cleanupCard(notice, { ...folder, dir: "C:\\Users\\sample\\Sam's old" }).detail.includes('folder-trash "C:/Users/sample/Sam\'s old"'));
   // A folder that holds repositories: each one's work that is only here.
   const parent = cleanupCard(notice, { ...folder, git: null, nested: [{ name: 'one', changes: 1, unpushed: 0, changed: ['x.txt'] }, { name: 'two', unreadable: 'dubious ownership' }] });
   assert.ok(parent.what.includes('one') && parent.what.includes('two') && parent.detail.includes('`x.txt`'), parent.what);

@@ -45,8 +45,10 @@ const LOCKED = {
 export const cleanupFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'cleanup.json');
 const OPEN_FOR = 24 * 3600_000; // a request not answered in a day leaves the cards
 const KEEP = 100;
+// A folder in a command line, as bash and PowerShell both read it as it is: in single quotes (no "$" expanded), unless it has one.
+const quoted = p => (p.includes("'") ? `"${p}"` : `'${p}'`);
 /** The command that asks for a change, and makes it once allowed. */
-export const cleanupCommand = r => `node src/cli.mjs ${CLEANUPS[r.action].command} ${r.action === 'trash' ? `"${r.dir.replaceAll('\\', '/')}"` : r.repo}`;
+export const cleanupCommand = r => `node src/cli.mjs ${CLEANUPS[r.action].command} ${r.action === 'trash' ? quoted(r.dir.replaceAll('\\', '/')) : r.repo}`;
 
 /** 820 KB, 1.5 MB, 2.3 GB. */
 export function formatSize(bytes) {
@@ -305,7 +307,8 @@ function recycleBin(mode, dir) {
   if (stand) return runCommand(process.execPath, [stand, mode, dir]);
   if (process.platform !== 'win32') return { ok: false, out: '', err: "the Recycle Bin is Windows's, and this computer runs another system" };
   const script = Buffer.from(mode === 'move' ? TO_BIN : BIN_FACTS, 'utf16le').toString('base64');
-  return runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', script], { env: { ...process.env, CHIEFMATE_TRASH_PATH: dir }, timeout: mode === 'move' ? 600_000 : 60_000 });
+  // The move ends within the two minutes the manager's command gets: past that, what was moved is in the Recycle Bin.
+  return runCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', script], { env: { ...process.env, CHIEFMATE_TRASH_PATH: dir }, timeout: mode === 'move' ? 110_000 : 60_000 });
 }
 
 /**
