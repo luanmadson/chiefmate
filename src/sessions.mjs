@@ -334,7 +334,7 @@ export function openConsole(name, cwd, args, onError = error => console.error(er
     return 'terminal';
   }
   const quote = s => `'${String(s).replaceAll("'", "''")}'`;
-  const command = `$Host.UI.RawUI.WindowTitle = ${quote(title)}; & ${quote(process.execPath)} ${quote(cli)} ${args.join(' ')}`;
+  const command = `$Host.UI.RawUI.WindowTitle = ${quote(title)}; & ${quote(process.execPath)} ${quote(cli)} ${args.map(quote).join(' ')}`;
   // "start" gives PowerShell a console window of its own. The line is written as cmd.exe reads it (no double quotes inside).
   spawn('cmd.exe', [`/d /c start "" powershell.exe -NoLogo -NoProfile -Command "${command}"`], { ...options, windowsHide: true, windowsVerbatimArguments: true }).once('error', onError).unref();
   return 'powershell';

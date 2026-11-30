@@ -369,6 +369,18 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs account-login <id> [--dry-run]
                                                 signs in to a Claude account: Claude Code's own sign-in, in your
                                                 browser, on the account's configuration folder (CLAUDE_CONFIG_DIR)
+  node src/cli.mjs account-login <id> --assist [--email <address>] [--expect-plan <plan>] [--move] [--dir <folder>]
+                           [--in-profile]       the manager's assisted sign-in: a window on this computer with Claude
+                                                Code's sign-in, its page in a private browser window (--in-profile: the
+                                                account's claude.ai reading profile); the owner only authorizes and
+                                                Chiefmate checks who signed in. In its own folder only when nothing runs
+                                                there; --dir signs in to a fresh folder and points the account at it once
+                                                verified; --move does that for an account on Claude Code's own folder
+                                                (<home>/.claude-<id> by default), its data kept. --verify checks it again
+  node src/cli.mjs account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>"
+                                                the manager's switch of the account a project, its own conversation or
+                                                the new live sessions run on: recorded, and the owner gets a notice. Never
+                                                mid-turn: a step going on, the answer going on and open sessions keep theirs
   node src/cli.mjs autopilot [on|off] [--mode save|normal|all] [--week-pace 1.2|all] [--window-5h 0.85]
                            [--quiet 23:00-07:00|off] [--report 08:00|off] [--session save|normal|all]
                                                 the autopilot: when a project's queue empties, the manager puts its next
@@ -1281,7 +1293,7 @@ function passLine(pass) {
 /** A run of the queue in one line, with its position. */
 function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
-  const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}: accounts confirm ${r.accountHold.account})` : '';
+  const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}${r.accountHold.state === 'signing_in' ? '' : `: accounts confirm ${r.accountHold.account}`})` : '';
   const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', signIn, passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
@@ -2195,7 +2207,9 @@ async function main() {
       const { identityText, identityView } = await import('./identity.mjs');
       const config = loadConfig();
       const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
-      const states = { ok: 'fine', changed: 'CHANGED: another identity than the one pinned', duplicate: 'DUPLICATE: the same identity as another account', signed_out: 'SIGNED OUT', unknown: 'not read yet' };
+      const states = { ok: 'fine', changed: 'CHANGED: another identity than the one pinned', duplicate: 'DUPLICATE: the same identity as another account', signed_out: 'SIGNED OUT', signing_in: 'SIGNING IN (assisted)', unknown: 'not read yet' };
+      const { assistLine } = await import('./signin.mjs');
+      const { latestSwitches, switchText } = await import('./switch.mjs');
       for (const a of listAccounts(config)) {
         const u = readUsage(a);
         const s = sessionNow(config, undefined, Date.now(), a);
@@ -2203,12 +2217,43 @@ async function main() {
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === a.id);
         console.log(`${accountLabel(a)}${a.default ? ' [default]' : ''}: ${a.configDir ? `its own folder, ${a.configDir}` : "Claude Code's own folder (~/.claude), SHARED with your terminal: a sign-in there replaces it"}${a.legacy ? ' (its records predate accounts)' : ''}`);
         console.log(`  signed in: ${v.identity ? identityText(v.identity) : v.state === 'signed_out' ? 'no one' : '-'}; ${states[v.state] ?? v.state}${v.since ? ` since ${formatDateTime(v.since)}` : ''}${v.pinned && v.state !== 'ok' ? `; pinned: ${identityText(v.pinned)}` : ''}`);
-        if (v.hold) console.log(`  HELD: its crew's runs wait until the manager confirms it (node src/cli.mjs accounts confirm ${a.id}) or a verified sign-in comes in`);
+        if (v.hold) console.log(v.hold.state === 'signing_in' ? "  HELD: its crew's runs wait until the assisted sign-in going on is verified" : `  HELD: its crew's runs wait until the manager confirms it (node src/cli.mjs accounts confirm ${a.id}) or a verified sign-in comes in`);
+        if (v.assist) console.log(`  ${assistLine(v.assist)}`);
         if (v.confirmed) console.log(`  last confirmed ${formatDateTime(v.confirmed.at)} by ${v.confirmed.by}: ${identityText(v.confirmed.now)}`);
         console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}`);
         console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }
+      const switches = latestSwitches();
+      if (switches.length) console.log(`Latest switches (account-use):\n${switches.map(s => `  ${switchText(s, config.owner || 'the owner')}`).join('\n')}`);
+      return;
+    }
+    case 'account-use': {
+      // The manager's switch of an account (src/switch.mjs), through the running Chiefmate: never a step's nor a live session's.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('account-use', 'A step never switches an account: only the manager does.');
+      if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never switches an account: ask the manager.');
+      const to = rest[0];
+      if (!to || to.startsWith('--')) throw new Error('Use: account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>" (the ids: node src/cli.mjs accounts)');
+      const { switched } = await api('/api/accounts', { use: to, project: option('--project') ?? null, manager: has('--manager'), sessions: has('--sessions'), why: option('--why') ?? '', by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+      const { switchText } = await import('./switch.mjs');
+      const config = loadConfig();
+      console.log(`Switched: ${switchText(switched, config.owner || 'the owner')}.`);
+      console.log({
+        after_answer: 'Your answer going on keeps its account; the next one runs on the new account, your conversation carried.',
+        next_step: "The project's step going on ends on its account; its next step runs on the new one, its conversation carried.",
+      }[switched.applies] ?? (switched.what === 'sessions' ? 'The live sessions already open keep their account; new ones open on the new account.' : 'From now on.'));
+      console.log(`${config.owner || 'The owner'} gets a short notice.`);
+      return;
+    }
+    case 'signin-browser': {
+      // Claude Code's BROWSER in the assisted sign-in's window (scripts/signin-browser.cmd): the page in a private window only.
+      const { openSignInPage } = await import('./signin.mjs');
+      const { browserPath, openOnProfile, readerAccount } = await import('./usagepage.mjs');
+      const config = loadConfig();
+      const place = process.env.CHIEFMATE_SIGNIN_PLACE === 'profile' ? 'profile' : 'private';
+      const account = readerAccount(config, process.env.CHIEFMATE_SIGNIN_ACCOUNT ?? null);
+      const where = openSignInPage(rest[0], { place, browser: browserPath(config), profile: account.missing ? null : url => openOnProfile(url, config, account) });
+      console.log(where === 'profile' ? "Sign-in page opened on the account's claude.ai reading profile." : 'Sign-in page opened in a private browser window.');
       return;
     }
     case 'account-login': {
@@ -2219,6 +2264,41 @@ async function main() {
       const account = findAccount(config, rest[0]);
       if (!rest[0] || account.missing) throw new Error('Use: account-login <account id> (the ids: node src/cli.mjs accounts)');
       accountEnv(account);
+      // The manager's assisted sign-in (src/signin.mjs), through the running Chiefmate on this computer: a window opens
+      // with Claude Code's sign-in, its page in a private browser window, and Chiefmate checks who signed in.
+      if (has('--assist') || has('--verify')) {
+        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('account-login --assist', 'A step never signs an account in: only the manager does.');
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never signs an account in: ask the manager.');
+        const { assistLine } = await import('./signin.mjs');
+        if (has('--verify')) {
+          const { verified } = await api('/api/accounts', { verify: account.id });
+          console.log(`The assisted sign-in of ${account.id}: ${verified.status}${verified.reasons?.length ? ` (${verified.reasons.join('; ')})` : ''}.`);
+          return;
+        }
+        const body = { assist: account.id, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', email: option('--email') ?? null, expectPlan: option('--expect-plan') ?? null, move: has('--move'), dir: option('--dir') ?? null, place: has('--in-profile') ? 'profile' : 'private' };
+        const { assist, accounts } = await api('/api/accounts', body);
+        const view = accounts.find(a => a.id === account.id)?.assist;
+        console.log(`A sign-in window opened on this computer for ${account.id}, ${assist.fresh ? `in the fresh folder ${assist.dir} (the account is pointed at it once verified)` : `in its own folder ${assist.dir} (its crew waits meanwhile)`}; the page opens in ${body.place === 'profile' ? "the account's claude.ai reading profile" : 'a private browser window'}.`);
+        console.log(`${config.owner || 'The owner'} got an urgent notice to sign in${assist.expect.email || assist.expect.plan ? ` with ${[assist.expect.email, assist.expect.plan && `plan ${assist.expect.plan}`].filter(Boolean).join(', ')}` : ''} and authorize. Chiefmate checks who signed in once the window's sign-in ends, and you get the news (account_signin). Now: ${assistLine(view)}`);
+        return;
+      }
+      if (has('--assist-window')) {
+        // Inside the window the server opened: Claude Code's sign-in on the folder, its page through BROWSER.
+        const { signInEnv } = await import('./signin.mjs');
+        const dir = option('--dir');
+        if (!dir) throw new Error('--assist-window needs --dir <folder>.');
+        const { file, args, env } = loginProcess(account, { email: option('--email') ?? null, env: signInEnv(dir, { place: option('--place') ?? 'private', account: account.id }) });
+        console.log(`Signing in to the Claude account "${account.name}" (folder ${dir}).\nIn the browser window that opens, sign in with that account and click Authorize. Chiefmate checks the account afterwards.\n`);
+        const r = spawnSync(file, args, { stdio: 'inherit', env });
+        const out = await api('/api/accounts', { verify: account.id, exited: r.status ?? 1 }).then(x => x.verified).catch(error => ({ status: 'error', reasons: [error.message] }));
+        const said = { verified: '\nDone: the right account signed in, and Chiefmate checked it.', wrong: `\nThe wrong account signed in (${(out.reasons ?? []).join('; ')}). Nothing was switched; the manager was told.`, failed: '\nNo one signed in. Nothing changed.' };
+        console.log(said[out.status] ?? `\nChiefmate could not check the sign-in now (${(out.reasons ?? []).join('; ') || out.status}); the manager checks it.`);
+        if (process.stdin.isTTY) {
+          console.log('Press Enter to close this window.');
+          await new Promise(resolve => process.stdin.once('data', resolve));
+        }
+        return;
+      }
       const { file, args, env } = loginProcess(account);
       if (has('--dry-run')) {
         console.log(JSON.stringify({ account: account.id, configDir: account.configDir, command: [file, ...args] }, null, 2));

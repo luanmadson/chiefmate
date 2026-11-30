@@ -207,9 +207,20 @@ export async function signInBeforeStep(account) {
  * How to sign an account in: Claude Code's own sign-in for a Claude subscription ("auth login --claudeai", which opens
  * the browser), with the account's CLAUDE_CONFIG_DIR. Chiefmate never sees the password nor the credentials.
  */
-export function loginProcess(account) {
+export function loginProcess(account, { email = null, env = {} } = {}) {
   const [file, first] = command();
-  return { file, args: [...first, 'auth', 'login', '--claudeai'], env: environment(accountEnv(account)) };
+  return { file, args: [...first, 'auth', 'login', '--claudeai', ...(email ? ['--email', email] : [])], env: environment({ ...accountEnv(account), ...env }) };
+}
+
+/**
+ * Asks Claude Code who is signed in to a folder (`claude auth status --json` with CLAUDE_CONFIG_DIR; it only reads):
+ * resolves with its stdout, also when it ends with an error (signed out). For the assisted sign-in's check (src/signin.mjs).
+ */
+export function readStatusIn(dir) {
+  const [file, first] = command();
+  return new Promise(resolve => {
+    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment({ CLAUDE_CONFIG_DIR: dir }) }, (error, stdout) => resolve(String(stdout ?? '')));
+  });
 }
 
 /** The earliest end of a sign-in, LOGIN_EARLY before the expiry Claude Code reports. */

@@ -10,6 +10,7 @@ import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
 import { identityNotices } from './identity.mjs';
+import { switchNotices } from './switch.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
@@ -49,7 +50,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, identities = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, identities = undefined, switches = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
@@ -166,9 +167,13 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   // Urgent: a Claude account's folder showing another identity, the same as another account's or no one signed in any
   // more (src/identity.mjs): its crew waits until the manager confirms it or signs it in again.
+  // Also an account's assisted sign-in (src/signin.mjs): urgent while it waits for the owner or when the wrong account
+  // signed in; info once verified.
   for (const n of identities ?? identityNotices(config)) {
-    add({ id: n.id, level: 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account });
+    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account });
   }
+  // Info: the manager switched the account of a project, of its conversation or of the new sessions (src/switch.mjs).
+  for (const n of switches ?? switchNotices(config)) add({ ...n, level: 'info', kind: 'account-switch', view: 'usage' });
   // Important: an account of the list on Claude Code's own folder, shared with the owner's terminal (src/accounts.mjs):
   // it works, but a sign-in in the terminal replaces it. Until it gets a folder of its own.
   for (const account of sharedAccounts(config)) {

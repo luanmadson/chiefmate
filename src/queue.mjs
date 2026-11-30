@@ -171,7 +171,9 @@ export function accountHoldText(hold, config = loadConfig()) {
     changed: `another identity is signed in to its folder (${identityText(hold.now)}, pinned ${identityText(hold.before)})`,
     duplicate: `its folder shows the same identity as ${hold.other ? name(hold.other) : 'another account'}'s (${identityText(hold.now)})`,
     signed_out: 'no one is signed in to its folder',
+    signing_in: 'an assisted sign-in is going on in its folder',
   }[hold.state] ?? hold.state;
+  if (hold.state === 'signing_in') return `WAITS for its Claude account ${name(hold.account)}'s sign-in since ${formatDateTime(hold.since)}: ${why}; it starts once that sign-in is verified (or gives up after 45 minutes)`;
   return `WAITS for its Claude account ${name(hold.account)}'s sign-in since ${formatDateTime(hold.since)}: ${why}; it starts once you confirm it (node src/cli.mjs accounts confirm ${hold.account}) or a verified sign-in comes in`;
 }
 

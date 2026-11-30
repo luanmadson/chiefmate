@@ -3045,5 +3045,21 @@
   "folder shared with your terminal": "pasta dividida com o seu terminal",
   "Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it.": "A pasta da conta do Claude dela mostra outra conta, a mesma de outra, ou ninguém logado: ela começa quando o gerente confirmar.",
   "The account {account} shares its folder with your terminal": "A conta {account} divide a pasta com o seu terminal",
-  "It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own.": "Ela usa a pasta padrão do Claude Code (~/.claude), a mesma do Claude do seu terminal: entrar com outra conta lá troca esta conta no Chiefmate também. Ela continua funcionando até o gerente movê-la para uma pasta própria."
+  "It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own.": "Ela usa a pasta padrão do Claude Code (~/.claude), a mesma do Claude do seu terminal: entrar com outra conta lá troca esta conta no Chiefmate também. Ela continua funcionando até o gerente movê-la para uma pasta própria.",
+  "plan {plan}": "plano {plan}",
+  "Sign in to {account} in the window that opened": "Entre na conta {account} na janela que abriu",
+  "In the private browser window, sign in with the account {expected} and click Authorize. Chiefmate checks the account by itself.": "Na janela privada do navegador, entre com a conta {expected} e clique em Autorizar. O Chiefmate confere a conta sozinho.",
+  "In the private browser window, sign in with the account of {account} and click Authorize. Chiefmate checks the account by itself.": "Na janela privada do navegador, entre com a conta de {account} e clique em Autorizar. O Chiefmate confere a conta sozinho.",
+  "The wrong account signed in to {account}": "Entrou a conta errada em {account}",
+  "The sign-in brought {now}, not the account expected for {account}{expected}. Nothing was switched; the manager signs it in again.": "O login trouxe {now}, e não a conta esperada para {account}{expected}. Nada foi trocado; o gerente refaz o login.",
+  "{account} signed in and checked": "{account} entrou e foi conferida",
+  "{now}, now in a folder of its own ({dir}). Its work goes on there.": "{now}, agora numa pasta própria ({dir}). O trabalho dela segue lá.",
+  "{now}. Its work goes on.": "{now}. O trabalho dela segue.",
+  "New sessions of {project} go from {from} to {to}": "As sessões novas de {project} passam de {from} para {to}",
+  "New sessions go from {from} to {to}": "As sessões novas passam de {from} para {to}",
+  "The project {project} goes from {from} to {to}": "O projeto {project} passa de {from} para {to}",
+  "The manager switched an account": "O gerente trocou uma conta",
+  "once its answer ends": "quando a resposta dele terminar",
+  "from its next step": "a partir da próxima etapa",
+  "The manager's conversation goes from {from} to {to}": "A conversa do gerente passa de {from} para {to}"
 }

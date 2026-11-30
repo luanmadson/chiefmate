@@ -11,6 +11,7 @@ import { limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
 import { identityLines } from './identity.mjs';
+import { switchLines } from './switch.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
@@ -55,7 +56,7 @@ const held = () => updating() || stopping();
  * with them).
  */
 export const chat = {
-  responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false,
+  responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, configDir: null,
 };
 
 // Above this share of the context window, the conversation is renewed with a summary as soon as the manager is free.
@@ -227,6 +228,9 @@ export function situation(libraries = []) {
   // who is signed in to each account's folder, and an account whose crew waits for you to confirm it (src/identity.mjs)
   const signedIn = identityLines(config);
   if (signedIn) lines.push(signedIn);
+  // the latest switches of an account (src/switch.mjs: node src/cli.mjs account-use)
+  const switched = switchLines(config);
+  if (switched) lines.push(switched);
   // the spending modes the owner chose in Usage (src/spending.mjs, src/autopilot.mjs), and what will be left of the session
   lines.push(sessionLine(config, { usage, runs }));
   lines.push(weekLine(config));
@@ -925,6 +929,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     // (src/resume.mjs); one found nowhere starts afresh.
     const account = managerAccount(config);
     const folder = account.missing ? null : accountHome(account, os.homedir());
+    chat.configDir = folder; // what runs on that folder, for the assisted sign-in (src/signin.mjs)
     if (state.manager.session && folder) {
       const before = state.manager.configDir ?? (state.manager.account ? accountHome(findAccount(config, state.manager.account), os.homedir()) : folder);
       const brought = followConversation(state.manager.session, account, { from: before, config });
@@ -1153,6 +1158,7 @@ async function renewIfFull() {
     const ranOn = state.manager.account ? findAccount(config, state.manager.account) : null;
     const account = ranOn && !ranOn.missing ? ranOn : managerAccount(config);
     if (!account.missing) followConversation(session, account, { from: state.manager.configDir ?? null, config });
+    chat.configDir = account.missing ? null : accountHome(account, os.homedir());
     const run = runClaude({
       dir: ROOT,
       prompt: HANDOFF_PROMPT,

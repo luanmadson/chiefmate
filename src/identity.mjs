@@ -22,6 +22,15 @@ export const IDENTITY_FILE = 'claude-identity.json';
 /** The states that hold the crew's runs on an account until the manager confirms it (or a verified sign-in). */
 export const HOLDING = ['changed', 'duplicate', 'signed_out'];
 const KEEP = 20; // the confirmations and the ended events kept
+/** How long an assisted sign-in (src/signin.mjs) waits for the owner before it counts as given up. */
+export const ASSIST_MS = 45 * 60_000;
+
+/** An account's assisted sign-in still waiting for the owner (its record's "assist"), or null. */
+export const pendingAssist = (r, at = now()) =>
+  (r?.assist?.status === 'waiting' && Date.parse(at) - Date.parse(r.assist.since) < ASSIST_MS ? r.assist : null);
+
+/** One in the account's own folder (not a fresh one): its crew waits, and what shows there is not judged until it ends. */
+const signingInPlace = (r, at) => !!pendingAssist(r, at) && !r.assist.fresh;
 
 /** Where each account's record is: its own data (src/accounts.mjs, accountData). Tests give their own. */
 export const identityStore = {
@@ -82,13 +91,19 @@ const shownText = id => (id ? [id.email, id.org, id.plan].filter(Boolean).join('
  * and the same identity as another account's, seen or pinned) or "signed_out". With two accounts on one identity and no
  * pin to tell, the one on Claude Code's own folder (shared with the owner's terminal) is the duplicate and the other is
  * pinned; when that doesn't tell either, both wait. pin: true when the identity seen is to be pinned (the first one).
+ * An assisted sign-in going on in the account's own folder is "signing_in" (nothing judged nor pinned until it is
+ * verified); an identity an assisted sign-in refused ("refused") is "changed", never pinned as the first one.
  * Returns Map(id → { state, other, pin }).
  */
-export function judge(accounts, records) {
+export function judge(accounts, records, at = now()) {
   const verdicts = new Map();
   const seenOf = id => (records[id]?.signedIn === false ? null : records[id]?.seen?.fingerprint ?? null);
   for (const a of accounts) {
     const r = records[a.id] ?? {};
+    if (signingInPlace(r, at)) {
+      verdicts.set(a.id, { state: 'signing_in' });
+      continue;
+    }
     if (r.signedIn === false) {
       verdicts.set(a.id, { state: 'signed_out' });
       continue;
@@ -101,6 +116,10 @@ export function judge(accounts, records) {
     const partners = accounts.filter(b => b.id !== a.id && (seenOf(b.id) === fp || records[b.id]?.pin?.fingerprint === fp));
     if (r.pin) {
       verdicts.set(a.id, r.pin.fingerprint === fp ? { state: 'ok' } : { state: 'changed', other: partners[0]?.id ?? null });
+      continue;
+    }
+    if (r.refused?.fingerprint === fp) {
+      verdicts.set(a.id, { state: 'changed', other: partners[0]?.id ?? null });
       continue;
     }
     // Not pinned yet: an identity no other account has is this one's; one another account pinned is that one's; with
@@ -116,10 +135,11 @@ export function judge(accounts, records) {
  * event opened on a change (told once: tell) and closed once it ended.
  */
 function settle(accounts, records, at, tell, config) {
-  const verdicts = judge(accounts, records);
+  const verdicts = judge(accounts, records, at);
   for (const a of accounts) {
     const r = records[a.id];
     const v = verdicts.get(a.id);
+    if (v.state === 'signing_in') continue; // judged once the assisted sign-in is verified (src/signin.mjs)
     if (v.pin && r.seen) r.pin = { ...kept(r.seen), at, by: 'first' };
     const kind = HOLDING.includes(v.state) ? v.state : null;
     if (!kind) {
@@ -142,7 +162,12 @@ function settle(accounts, records, at, tell, config) {
   }
 }
 
-/** Reads every account's record, lets change(records) work on them, settles them and writes those that changed. */
+/**
+ * Reads every account's record, lets change(records, accounts) work on them, settles them and writes those that
+ * changed. Returns { result (what change returned), records }. Also for src/signin.mjs.
+ */
+export const changeRecords = (change, { config, at = now(), tell = tellOwner, store = identityStore } = {}) => update(config, at, tell, store, change);
+
 function update(config, at, tell, store, change) {
   const accounts = listAccounts(config);
   const records = Object.fromEntries(accounts.map(a => [a.id, { ...(store.read(a) ?? {}) }]));
@@ -196,11 +221,30 @@ export function confirmIdentity(id, { by = 'manager', config, at = now(), tell =
  * Why an account's runs wait for its sign-in, or null: { account, state ("changed", "duplicate", "signed_out"), since,
  * before and now (shownIdentity), other (the account it shows the same identity as) }.
  */
-export function identityHold(account, store = identityStore) {
+export function identityHold(account, store = identityStore, at = now()) {
   if (!account || account.missing) return null;
-  const e = store.read(account)?.event;
+  const r = store.read(account) ?? {};
+  // an assisted sign-in going on in its own folder: nothing starts there until it is verified (src/signin.mjs)
+  if (signingInPlace(r, at)) return { account: account.id, state: 'signing_in', since: r.assist.since, before: shownIdentity(r.pin), now: null, other: null };
+  const e = r.event;
   if (!e || !HOLDING.includes(e.kind)) return null;
   return { account: account.id, state: e.kind, since: e.since ?? null, before: shownIdentity(e.before), now: shownIdentity(e.now), other: e.other ?? null };
+}
+
+/**
+ * An account's assisted sign-in for the app and the command line (its record's "assist", src/signin.mjs), or null:
+ * { status ("waiting", "verified", "wrong", "failed" or "expired"), since, ended, fresh (a folder of its own being
+ * signed in, the account pointed at it once verified), dir, move, expect ({ email (masked), plan }), seen (who signed
+ * in, shownIdentity), reason (why it was refused) }.
+ */
+export function assistView(r, at = now()) {
+  const a = r?.assist;
+  if (!a) return null;
+  const status = a.status === 'waiting' && !pendingAssist(r, at) ? 'expired' : a.status;
+  return {
+    status, since: a.since, ended: a.ended ?? null, fresh: !!a.fresh, dir: a.dir ?? null, move: !!a.move,
+    expect: { email: a.expect?.email ?? null, plan: a.expect?.plan ?? null }, seen: shownIdentity(a.seen), reason: a.reason ?? null,
+  };
 }
 
 /**
@@ -209,14 +253,15 @@ export function identityHold(account, store = identityStore) {
  * ("ok", "changed", "duplicate", "signed_out" or "unknown"), since (of the state, for an event), hold (identityHold),
  * identified (the last good read), confirmed (the latest confirmation) }.
  */
-export function identityView(account, store = identityStore) {
+export function identityView(account, store = identityStore, at = now()) {
   const r = store.read(account) ?? {};
-  const state = r.event?.kind ?? (r.signedIn === false ? 'signed_out' : r.seen ? 'ok' : 'unknown');
+  const state = signingInPlace(r, at) ? 'signing_in' : r.event?.kind ?? (r.signedIn === false ? 'signed_out' : r.seen ? 'ok' : 'unknown');
   const last = r.confirmations?.at(-1) ?? null;
   return {
     folder: account.configDir ? 'own' : 'shared', identity: r.signedIn === false ? null : shownIdentity(r.seen), pinned: shownIdentity(r.pin), state,
-    since: r.event?.since ?? null, hold: identityHold(account, store), identified: r.checked ?? null,
+    since: state === 'signing_in' ? r.assist.since : r.event?.since ?? null, hold: identityHold(account, store, at), identified: r.checked ?? null,
     confirmed: last ? { at: last.at, by: last.by, event: last.event, now: shownIdentity(last.now) } : null,
+    assist: assistView(r, at),
   };
 }
 
@@ -256,7 +301,9 @@ export function identityNews(account, event, { config = {}, accounts = [] } = {}
   const label = accountLabel(account);
   const other = event.other ? accounts.find(a => a.id === event.other) ?? { id: event.other, name: event.other } : null;
   const confirm = `node src/cli.mjs accounts confirm ${account.id}`;
-  const signIn = `"node src/cli.mjs account-login ${account.id}" in a terminal on this computer, or the account's Sign in button in Usage`;
+  const signIn = account.configDir
+    ? `the assisted sign-in, "node src/cli.mjs account-login ${account.id} --assist --expect-plan <plan>" (add --dir <fresh folder> while something runs on it)`
+    : `the move to a folder of its own with the assisted sign-in, "node src/cli.mjs account-login ${account.id} --assist --move --expect-plan <plan>"`;
   const what = {
     changed: `another identity is signed in to its folder than the one pinned${other ? `, the same as the account ${accountLabel(other)}'s` : ''}`,
     duplicate: `its folder shows the same identity as the account ${accountLabel(other ?? { id: '?' })}'s`,
@@ -281,13 +328,58 @@ export function tellOwner(account, event, { config, accounts } = {}) {
   reportEvent('account_identity', identityNews(account, event, { config, accounts }), { config, urgent: true });
 }
 
-/** The app's urgent notices of the events: one per account in an alarm, until it ends (a folder never signed in has its own). */
-export function identityNotices(config, store = identityStore) {
+/** What an assisted sign-in expects, for the owner: "a***@example.com, plan team", or "". */
+const expectText = expect => [expect?.email, expect?.plan ? t('plan {plan}', { plan: expect.plan }) : null].filter(Boolean).join(', ');
+
+/**
+ * The owner's notice of an account's assisted sign-in (assistView), or null: urgent while it waits for them (one line:
+ * what to do) and when the wrong account signed in; for a day, an info one once verified.
+ */
+export function assistNotice(account, assist, at = now()) {
+  const name = account.name ?? account.id;
+  const want = expectText(assist.expect);
+  const base = { id: `assist:${account.id}:${assist.status}:${assist.since}`, account: account.id, at: assist.ended ?? assist.since };
+  if (assist.status === 'waiting') {
+    return {
+      ...base, level: 'urgent', title: t('Sign in to {account} in the window that opened', { account: name }),
+      text: want
+        ? t('In the private browser window, sign in with the account {expected} and click Authorize. Chiefmate checks the account by itself.', { expected: want })
+        : t('In the private browser window, sign in with the account of {account} and click Authorize. Chiefmate checks the account by itself.', { account: name }),
+    };
+  }
+  const recent = Date.parse(at) - Date.parse(assist.ended ?? assist.since) < 24 * 3600_000;
+  // in its own folder, the wrong account is the "changed" alarm's (identityNotice)
+  if (assist.status === 'wrong' && assist.fresh && recent) {
+    return {
+      ...base, level: 'urgent', title: t('The wrong account signed in to {account}', { account: name }),
+      text: t('The sign-in brought {now}, not the account expected for {account}{expected}. Nothing was switched; the manager signs it in again.', { now: shownText(assist.seen), account: name, expected: want ? ` (${want})` : '' }),
+    };
+  }
+  if (assist.status === 'verified' && recent) {
+    return {
+      ...base, level: 'info', title: t('{account} signed in and checked', { account: name }),
+      text: assist.fresh
+        ? t('{now}, now in a folder of its own ({dir}). Its work goes on there.', { now: shownText(assist.seen), dir: assist.dir ?? '' })
+        : t('{now}. Its work goes on.', { now: shownText(assist.seen) }),
+    };
+  }
+  return null;
+}
+
+/**
+ * The app's notices of the accounts' sign-ins: an urgent one per account in an alarm, until it ends (a folder never
+ * signed in has its own), and those of its assisted sign-in (assistNotice). Each with its "level".
+ */
+export function identityNotices(config, store = identityStore, at = now()) {
   const accounts = listAccounts(config);
   return accounts.flatMap(account => {
-    const e = store.read(account)?.event;
-    if (!e || !HOLDING.includes(e.kind) || (e.kind === 'signed_out' && !e.before)) return [];
-    return [{ id: `identity:${account.id}:${e.kind}:${e.since}`, account: account.id, at: e.since, ...identityNotice(account, e, accounts) }];
+    const r = store.read(account) ?? {};
+    const e = r.event;
+    const assist = assistView(r, at);
+    const shown = assist ? assistNotice(account, assist, at) : null;
+    const alarm = !e || !HOLDING.includes(e.kind) || (e.kind === 'signed_out' && !e.before) ? null
+      : { id: `identity:${account.id}:${e.kind}:${e.since}`, level: 'urgent', account: account.id, at: e.since, ...identityNotice(account, e, accounts) };
+    return [alarm, shown].filter(Boolean);
   });
 }
 
@@ -301,7 +393,22 @@ export function identityLines(config, store = identityStore) {
   const views = accounts.map(a => ({ a, v: identityView(a, store), r: store.read(a) ?? {} }));
   if (!views.some(x => x.v.state !== 'unknown')) return null;
   const by = pin => (pin.by === 'owner' ? `confirmed by ${owner}` : pin.by === 'manager' ? 'confirmed by you' : pin.by === 'verified' ? 'by a verified sign-in' : 'the first seen');
-  const one = ({ a, v, r }) => {
+  const assist = ({ a, v }) => {
+    const s = v.assist;
+    if (!s || (s.status !== 'waiting' && Date.now() - Date.parse(s.ended ?? s.since) > 24 * 3600_000)) return '';
+    const where = s.fresh ? ` in a fresh folder (${s.dir}), the account pointed at it once verified` : ' in its own folder (its crew waits meanwhile)';
+    const what = {
+      waiting: `waits for ${owner} to sign in and authorize since ${formatDateTime(s.since)}${where}`,
+      verified: `verified ${formatDateTime(s.ended)}: ${identityText(s.seen)}${s.fresh ? `, now in ${s.dir}` : ''}`,
+      wrong: `REFUSED ${formatDateTime(s.ended)}: ${identityText(s.seen)} signed in (${s.reason}); nothing was switched: sign it in again with the right account ("node src/cli.mjs account-login ${a.id} --assist ...")`,
+      failed: `ended ${formatDateTime(s.ended)} with no one signed in (${s.reason ?? 'the window closed'})`,
+      expired: `gave up waiting for ${owner} (started ${formatDateTime(s.since)}); nothing changed`,
+    }[s.status];
+    return what ? ` Assisted sign-in: ${what}.` : '';
+  };
+  const one = x => `${line(x)}${assist(x)}`;
+  const line = ({ a, v, r }) => {
+    if (v.state === 'signing_in') return `${accountLabel(a)}: SIGNING IN`;
     if (r.event && HOLDING.includes(r.event.kind)) return `${r.event.kind.toUpperCase().replace('_', ' ')} since ${formatDateTime(r.event.since)}: ${identityNews(a, r.event, { config, accounts })}`;
     if (v.state === 'unknown') return `${accountLabel(a)}: not read yet`;
     if (v.state === 'signed_out') return `${accountLabel(a)}: no one signed in yet`;

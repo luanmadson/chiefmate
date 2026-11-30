@@ -194,6 +194,9 @@ function openWindow(kind, url, config, { start = startWindow, alive = windowAliv
  */
 export const openLogin = (config = loadConfig(), stand = {}, account = null) => openWindow('login', LOGIN_PAGE, config, { ...stand, account: account ?? readerAccount(config) });
 
+/** Claude Code's sign-in page on an account's claude.ai reading profile (src/signin.mjs, place "profile"), as its sign-in window. */
+export const openOnProfile = (url, config = loadConfig(), account = null, stand = {}) => openWindow('login', url, config, { ...stand, account: account ?? readerAccount(config), restart: true });
+
 /** A page a step asks you to see (needs-you): each new one gives the window the full time again. */
 export const openOwnerPage = (url, config = loadConfig(), stand = {}) => openWindow('owner', url, config, { ...stand, restart: true });
 
