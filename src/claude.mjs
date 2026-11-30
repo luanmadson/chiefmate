@@ -5,9 +5,22 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
+import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
+import { identityHold, identityRead, identityStore, identityView, noteIdentity, signInStamp } from './identity.mjs';
+import { reportEvent } from './news.mjs';
 import { recordUsage } from './store.mjs';
 import { clip, now } from './util.mjs';
+
+/** The settings, or none when they can't be read now. */
+const settingsOf = config => {
+  if (config) return config;
+  try {
+    return loadConfig();
+  } catch {
+    return {};
+  }
+};
 
 /** The Claude Code executable: CHIEFMATE_CLAUDE, the one from the official installer, or whatever is on the PATH. */
 export function executable() {
@@ -61,11 +74,15 @@ export const LOGIN_URGENT = DAY;
 export const LOGIN_RENEW = 'claude auth login';
 
 /**
- * Each account's sign-in (src/accounts.mjs), by account id: { expires, checked, error, signedOut }. Checked when
- * Chiefmate starts and once a day. "loginInfo" is the default account's, for older readers.
+ * Each account's sign-in (src/accounts.mjs), by account id: { expires, checked, error, signedOut }. Read when Chiefmate
+ * starts, every IDENTITY_MS, as soon as the account's sign-in file changes and before a step starts on it after such a
+ * change (who is signed in: src/identity.mjs). "loginInfo" is the default account's, for older readers.
  */
 export const logins = {};
 export const loginInfo = { expires: null, checked: null, error: null };
+// Who is signed in is read again this often at least, and the sign-in files looked at (their date only) this often.
+export const IDENTITY_MS = 10 * 60_000;
+export const WATCH_MS = 30_000;
 
 function parseStatus(text) {
   try {
@@ -105,24 +122,83 @@ export function loginRead(info, error, stdout, at = now()) {
   return { expires: expires ?? (error ? info.expires : null), checked: at, error: expires || !error ? null : error.message, signedOut };
 }
 
+// By account id: the sign-in file's stamp when it was last read (src/identity.mjs, signInStamp), and the reads going on.
+const stamps = new Map();
+const reading = new Map();
+// Whether this process watches the sign-in files (the server: watchSignIns).
+let watching = false;
+
 /**
- * Asks Claude Code when each account's sign-in expires (`claude auth status --json`, with the account's
- * CLAUDE_CONFIG_DIR; it reads only, nothing changes). "only": one account's id, asked now.
+ * Reads one account's sign-in now (`claude auth status --json`, with the account's CLAUDE_CONFIG_DIR; it reads only,
+ * nothing changes): its expiry, and who is signed in (noteIdentity in src/identity.mjs keeps only what it needs). One read
+ * per account at a time. Resolves with the account's facts once noted.
+ */
+export function readSignIn(account, { config } = {}) {
+  if (reading.has(account.id)) return reading.get(account.id);
+  const [file, first] = command();
+  const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
+  const read = new Promise(resolve => {
+    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment(accountEnv(account)) }, (error, stdout) => {
+      // the stamp after the read: a token Claude Code renewed while answering is no change to read again
+      stamps.set(account.id, signInStamp(account));
+      Object.assign(info, loginRead(info, error, stdout));
+      if (account.default) Object.assign(loginInfo, info);
+      try {
+        noteIdentity(account.id, identityRead(stdout), { config });
+        noteLoginWarnings(config);
+      } catch (e) {
+        console.error('Sign-in:', e.message);
+      }
+      resolve(info);
+    });
+  }).finally(() => reading.delete(account.id));
+  reading.set(account.id, read);
+  return read;
+}
+
+/**
+ * Asks Claude Code about each account's sign-in (readSignIn) when it is due: never read, its expiry's own pace
+ * (loginDue), or IDENTITY_MS since the last read. force: every account now; "only": one account's id, asked now.
  */
 export function checkLogin({ force = false, only = null, config } = {}) {
-  const [file, first] = command();
   const accounts = listAccounts(config);
   for (const account of accounts) {
     if (only && account.id !== only) continue;
     const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
-    if (!force && !only && !loginDue(info)) continue;
-    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment(accountEnv(account)) }, (error, stdout) => {
-      Object.assign(info, loginRead(info, error, stdout));
-      if (account.default) Object.assign(loginInfo, info);
-    });
+    const stale = !info.checked || Date.now() - Date.parse(info.checked) >= IDENTITY_MS - 5_000;
+    if (!force && !only && !loginDue(info) && !stale) continue;
+    readSignIn(account, { config }).catch(() => {});
   }
   // an account taken out of the settings takes its sign-in with it
   for (const id of Object.keys(logins)) if (!accounts.some(a => a.id === id)) delete logins[id];
+}
+
+/**
+ * In the server: every WATCH_MS, each account's sign-in file is looked at (its date and size, never what it holds) and
+ * the account read again at once when it changed (a sign-in, a sign-out, another account signed in), besides the reads
+ * that are due (checkLogin). So a change shows within a minute. every: 0 (tests) only reads again before each step.
+ */
+export function watchSignIns({ every = WATCH_MS } = {}) {
+  watching = true;
+  if (!every) return;
+  setInterval(() => {
+    try {
+      for (const account of listAccounts()) if (signInStamp(account) !== stamps.get(account.id)) readSignIn(account).catch(() => {});
+      checkLogin();
+    } catch (error) {
+      console.error('Sign-in:', error.message);
+    }
+  }, every).unref();
+}
+
+/**
+ * Before a step starts on an account: in the server, its sign-in is read again first when its file changed since the
+ * last read (at most 30 seconds); then why its runs wait, if they do (identityHold in src/identity.mjs), or null.
+ */
+export async function signInBeforeStep(account) {
+  if (!account || account.missing) return null;
+  if (watching && signInStamp(account) !== stamps.get(account.id)) await Promise.race([readSignIn(account), new Promise(resolve => setTimeout(resolve, 30_000).unref())]);
+  return identityHold(account);
 }
 
 /**
@@ -166,13 +242,34 @@ export function loginWarnings(config, at = Date.now(), infos = logins) {
   });
 }
 
-/** Each account's sign-in, for the app's Usage section: [{ id, name, default, configDir, expires, checked, signedOut, warning }]. */
-export function loginStates(config, at = Date.now(), infos = logins) {
+/**
+ * Each account's sign-in, for the app's Usage section and the command line: [{ id, name, default, legacy, configDir,
+ * expires, checked, signedOut, warning, folder, identity, pinned, state, since, hold, confirmed }], the last ones from
+ * identityView in src/identity.mjs (who is signed in, its state and the hold of its crew's runs).
+ */
+export function loginStates(config, at = Date.now(), infos = logins, store = identityStore) {
   const warnings = loginWarnings(config, at, infos);
   return listAccounts(config).map(a => {
     const info = infos[a.id] ?? (a.default ? loginInfo : {});
-    return { ...a, expires: info.expires ?? null, checked: info.checked ?? null, signedOut: !!info.signedOut, warning: warnings.find(w => w.account.id === a.id)?.warning ?? null };
+    return { ...a, expires: info.expires ?? null, checked: info.checked ?? null, signedOut: !!info.signedOut, warning: warnings.find(w => w.account.id === a.id)?.warning ?? null, ...identityView(a, store) };
   });
+}
+
+/**
+ * The manager's news when a warning of a sign-in's end starts (3 days before its earliest end, the day before, once
+ * expired: loginWarnings), once each for each account ("login_ending"; noted in its record of src/identity.mjs). The
+ * owner's notices keep their own ids (src/attention.mjs).
+ */
+export function noteLoginWarnings(config, { at = Date.now(), infos = logins, store = identityStore, report = reportEvent } = {}) {
+  const owner = settingsOf(config).owner || 'the owner';
+  for (const { account, warning: w } of loginWarnings(config, at, infos)) {
+    if (!['3d', '1d', 'expired'].includes(w.step)) continue;
+    const key = `${w.expires}:${w.step}`;
+    const record = store.read(account) ?? {};
+    if ((record.loginNews ?? []).includes(key)) continue;
+    report('login_ending', `Claude Code's sign-in to the Claude account ${accountLabel(account)} ${whenEnds(w)}: without it, the work on that account stops (the crew, and your conversation or the live sessions on it). Only ${owner} can renew it, with the account's Sign in button in Usage or "${loginCommand(account)}" in a terminal on this computer; remind them${w.step === '3d' ? '' : ' now'}.`, { config, urgent: w.step !== '3d' });
+    store.write(account, { ...record, loginNews: [...(record.loginNews ?? []), key].slice(-10) });
+  }
 }
 
 const whenEnds = w => (w.step === 'expired' ? `expired ${formatDateTime(w.expires)}` : `may end from ${formatDateTime(loginFrom(w.expires))} on, by ${formatDateTime(w.expires)} at the latest`);

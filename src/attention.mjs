@@ -9,6 +9,7 @@ import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
 import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
+import { identityNotices } from './identity.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
@@ -48,7 +49,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, identities = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
@@ -162,6 +163,11 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const tag = account ? `${account.id}:` : '';
     const level = ['3d', 'signed_out'].includes(w.step) ? 'important' : 'urgent';
     add({ id: `login:${tag}${w.expires ?? ''}:${w.step}`, level, kind: 'login', ...loginText(w, account), view: 'usage', seenable: level === 'important', ...(account ? { account: account.id } : {}) });
+  }
+  // Urgent: a Claude account's folder showing another identity, the same as another account's or no one signed in any
+  // more (src/identity.mjs): its crew waits until the manager confirms it or signs it in again.
+  for (const n of identities ?? identityNotices(config)) {
+    add({ id: n.id, level: 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account });
   }
   // Important: an account of the list on Claude Code's own folder, shared with the owner's terminal (src/accounts.mjs):
   // it works, but a sign-in in the terminal replaces it. Until it gets a folder of its own.

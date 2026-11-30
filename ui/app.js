@@ -2651,8 +2651,8 @@ const holdTag = h => `<span class="tag held" title="${esc(holdWhy(h))}">${esc(h.
 const holdWhy = h => (h.doNow ? t('Waits for “{title}” to end (Do now)', { title: h.doNow.title })
   : h.reason ? t('Why: {reason}', { reason: h.reason }) : h.by === 'owner' ? t('No reason given') : t('Held by the manager, no reason given'));
 
-/** A run's marks in the queue: do now, held (by whom), resumes first, past the limits. */
-const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
+/** A run's marks in the queue: do now, held (by whom), waiting for its account's sign-in, resumes first, past the limits. */
+const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.accountHold ? `<span class="tag held" title="${esc(t("Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it."))}">${esc(t('Waiting for its account'))}</span>` : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
 
 /**
  * A queued run's controls: up and down (within the list shown: prev and next, or the whole queue), Release when held,
@@ -2683,6 +2683,7 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
 function queueStart(r, expected) {
   const steer = state.steer?.projects.find(p => p.id === r.project)?.hold ?? null;
   if (r.hold) return r.hold.doNow ? t('after the “Do now” run') : r.hold.by === 'owner' ? t('when you release it') : t('when the manager releases it');
+  if (r.accountHold) return t('when the manager confirms its account');
   if (steer) return { paused: t('when you resume its project'), all: t('when you resume the work'), focus: t('when the focus ends') }[steer];
   if (r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew) return `${shortDate(r.notBefore)} (${relative(r.notBefore)})`;
   return expected();
@@ -2736,7 +2737,7 @@ function drawQueue() {
     return room-- > 0 ? t('in a moment') : t('when a run ends');
   };
   // the run the server starts next (focus in src/queue.mjs): the first free one ready now, else the one that waits the least
-  const startable = list.filter(r => !steerHold(r.project) && !r.hold);
+  const startable = list.filter(r => !steerHold(r.project) && !r.hold && !r.accountHold);
   const soon = r => !r.notBefore || new Date(r.notBefore).getTime() <= Date.now() + skew;
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
@@ -2753,7 +2754,7 @@ function drawQueue() {
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -4153,6 +4154,14 @@ function accountsPanel() {
       ? `<button type="button" class="button small" data-account-login="${esc(a.id)}">${esc(login.signedOut ? t('Sign in') : t('Renew the sign-in'))}</button>`
       : '';
     const loginLine = login.signedOut ? t('Not signed in yet') : login.expires ? t('Signed in until {when}', { when: shortDate(login.expires) }) : login.checked ? t('Sign-in not read') : '';
+    // who is signed in to its folder, its state and whether the folder is shared with the terminal (src/identity.mjs)
+    const who = login.identity ? [login.identity.email, login.identity.org, login.identity.plan].filter(Boolean).join(' · ') : '';
+    const identityLine = [
+      login.state === 'changed' ? t('Another account signed in ({who}): the crew waits for the manager', { who })
+        : login.state === 'duplicate' ? t('The same account as another one ({who}): the crew waits for the manager', { who })
+          : login.state === 'signed_out' && login.hold ? t('No one signed in: the crew waits') : who ? t('Signed in: {who}', { who }) : '',
+      login.folder === 'shared' ? t('folder shared with your terminal') : '',
+    ].filter(Boolean).join(' · ');
     const resets = (state.plan?.resets ?? []).filter(g => g.available && g.account === a.id);
     // the reading of its usage page on claude.ai, on a browser profile of its own (src/usagepage.mjs), when it is on
     const reader = state.plan?.reader?.enabled ? (state.plan.readers ?? []).find(r => r.account === a.id) : null;
@@ -4163,6 +4172,7 @@ function accountsPanel() {
       `<button type="button" class="tab${key === s.configured?.mode ? ' active' : ''}" aria-pressed="${key === s.configured?.mode}" data-session-mode="${key}" data-account="${esc(a.id)}" title="${esc(about)}">${esc(label)}</button>`).join('');
     return `<div class="account-card">
       <div class="account-head"><strong>${esc(a.name)}</strong>${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="hint">${esc(loginLine)}</span>${signIn}</div>
+      ${identityLine ? `<div class="hint account-identity"${login.hold ? ' data-held' : ''}>${esc(identityLine)}</div>` : ''}
       ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
@@ -4992,7 +5002,7 @@ function drawProjectRuns(id) {
       <div class="label" style="margin-top:16px">${esc(t('Queue'))}</div>${waiting.join('') || `<div class="hint">${esc(t('Nothing in the queue for this project.'))}</div>`}
     </div>`;
   const signature = [online, runs.map(a => [a.id, a.title, a.step, a.agent, a.status, a.doing, a.speech?.now, member(a.agent ?? 'manager', a.project).status]),
-    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits])];
+    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold])];
   if (draw('#project-runs', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 

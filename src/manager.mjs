@@ -10,6 +10,7 @@ import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, m
 import { limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
+import { identityLines } from './identity.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
@@ -223,6 +224,9 @@ export function situation(libraries = []) {
   else lines.push(`${config.owner}'s account: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}.`);
   const shared = sharedLine(config);
   if (shared) lines.push(shared);
+  // who is signed in to each account's folder, and an account whose crew waits for you to confirm it (src/identity.mjs)
+  const signedIn = identityLines(config);
+  if (signedIn) lines.push(signedIn);
   // the spending modes the owner chose in Usage (src/spending.mjs, src/autopilot.mjs), and what will be left of the session
   lines.push(sessionLine(config, { usage, runs }));
   lines.push(weekLine(config));

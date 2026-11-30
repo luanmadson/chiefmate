@@ -4297,6 +4297,110 @@ test("Claude accounts: each account's sign-in is warned on its own, a new one as
   assert.equal(loginRead({}, Object.assign(new Error('x'), { code: 1 }), JSON.stringify({ loggedIn: false, loginExpiresAt: null }), 'now').signedOut, true);
 });
 
+// ---------- Who is signed in to each account's folder (src/identity.mjs), with made-up identities ----------
+
+/** "claude auth status --json" as Claude Code 2.1 answers for a claude.ai sign-in, made up. */
+const authStatus = (email, orgId, orgName, plan) => JSON.stringify({
+  loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email, orgId, orgName, subscriptionType: plan, planTier: `${plan}_tier`,
+  configDirectory: path.join(temp, 'made-up'), loginExpiresAt: '2026-12-20T12:00:00.000Z',
+});
+const memoryStore = () => {
+  const records = {};
+  return { records, read: a => structuredClone(records[a.id] ?? {}), write: (a, r) => (records[a.id] = structuredClone(r)) };
+};
+
+test('who is signed in: only a fingerprint, the plan, the organization and a masked e-mail are kept; a failed read is no answer', async () => {
+  const { fingerprint, identityRead, maskEmail } = await import('../src/identity.mjs');
+  const read = identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team'));
+  assert.deepEqual(read, { ok: true, signedIn: true, identity: { fingerprint: fingerprint('org-team-1', 'ana@example.com'), email: 'a***@example.com', org: 'Example Team', plan: 'team', tier: 'team_tier' } });
+  assert.ok(!JSON.stringify(read).includes('ana@example.com') && !JSON.stringify(read).includes('org-team-1'), 'the e-mail or the organization id was kept');
+  assert.equal(fingerprint('org-team-1', ' Ana@Example.com '), fingerprint('org-team-1', 'ana@example.com'));
+  assert.notEqual(fingerprint('org-team-1', 'ana@example.com'), fingerprint('org-other', 'ana@example.com'));
+  assert.deepEqual(identityRead(JSON.stringify({ loggedIn: false })), { ok: true, signedIn: false });
+  for (const bad of ['', 'not json', '[]', JSON.stringify({ loggedIn: true }), JSON.stringify({ loggedIn: true, email: 'ana@example.com' })]) assert.deepEqual(identityRead(bad), { ok: false }, bad);
+  assert.deepEqual([maskEmail('ana@example.com'), maskEmail('x'), maskEmail('')], ['a***@example.com', 'x***', '']);
+});
+
+test("who is signed in: the first identity is pinned; a change, the same identity as another account or a sign-out holds the crew, told once, until confirmed", async () => {
+  const { confirmIdentity, identityHold, identityLines, identityNews, identityNotices, identityRead, identityView, noteIdentity } = await import('../src/identity.mjs');
+  const { accountHoldText, queueMarks } = await import('../src/queue.mjs');
+  const { accountHold } = await import('../src/watch.mjs');
+  const config = { owner: 'Ana', default_account: 'max', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'claude-max-id') }], projects: { site: { account: 'team' } } };
+  const store = memoryStore();
+  const told = [];
+  const o = { config, store, tell: (account, event) => told.push([account.id, event.kind]) };
+  const max = identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max'));
+  const team = identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team'));
+  const [teamAccount, maxAccount] = [{ id: 'team', name: 'Team', configDir: null }, { id: 'max', name: 'Max', configDir: path.join(temp, 'claude-max-id') }];
+  const hold = id => identityHold(id === 'team' ? teamAccount : maxAccount, store);
+
+  // the first reading after the update: both folders on one identity; the one on Claude Code's own folder waits
+  noteIdentity('max', max, o);
+  noteIdentity('team', max, o);
+  assert.deepEqual([store.records.max.pin?.email, store.records.team.pin, hold('team')?.state, hold('team')?.other, hold('max')], ['l***@example.com', undefined, 'duplicate', 'max', null]);
+  assert.deepEqual(told, [['team', 'duplicate']]);
+  noteIdentity('team', max, o);
+  noteIdentity('team', { ok: false }, o);
+  assert.equal(told.length, 1, 'the same event was told twice, or a failed read changed it');
+  // the queue's hold line, the app's mark and the watchdog's reading of it
+  const holds = new Map([['team', hold('team')]]);
+  assert.equal(queueMarks({ id: 'r1', project: 'site' }, null, holds, config).accountHold.state, 'duplicate');
+  assert.match(accountHoldText(hold('team'), config), /^WAITS for its Claude account Team \(team\)'s sign-in .*the same identity as Max \(max\)'s .*accounts confirm team/);
+  assert.equal(accountHold({ login: { hold: hold('team') } }), 'identity');
+  const notice = identityNotices(config, store);
+  assert.deepEqual(notice.map(n => n.account), ['team']);
+  assert.ok(notice[0].title.includes('Team') && notice[0].text.includes('l***@example.com') && notice[0].text.includes('Max'));
+  assert.ok(identityLines(config, store).includes('DUPLICATE since'));
+
+  // signed in to its own account: pinned, and the hold ends by itself
+  noteIdentity('team', team, o);
+  assert.deepEqual([store.records.team.pin?.email, hold('team'), identityView(teamAccount, store).folder, identityView(maxAccount, store).folder], ['a***@example.com', null, 'shared', 'own']);
+  // a sign-in in the terminal replaces it: changed, the same as Max's
+  noteIdentity('team', max, o);
+  assert.deepEqual([hold('team')?.state, hold('team')?.before.email, hold('team')?.now.email, hold('team')?.other], ['changed', 'a***@example.com', 'l***@example.com', 'max']);
+  assert.deepEqual(told.at(-1), ['team', 'changed']);
+  const news = identityNews(teamAccount, store.records.team.event, { config, accounts: [teamAccount, maxAccount] });
+  assert.ok(news.includes('accounts confirm team') && news.includes("Never confirm an identity you can't explain") && news.includes('a***@example.com') && !news.includes('ana@example.com'));
+  // the manager confirms it: pinned, recorded, the crew goes on
+  const confirmed = confirmIdentity('team', { ...o, by: 'manager' });
+  assert.deepEqual([confirmed.event, confirmed.pinned.email, hold('team'), store.records.team.confirmations.at(-1).before.email, store.records.team.confirmations.at(-1).by], ['changed', 'l***@example.com', null, 'a***@example.com', 'manager']);
+  assert.throws(() => confirmIdentity('nobody', o), /Unknown Claude account/);
+  // signed out: held and told; nothing to confirm then; signed in again with its pin, it goes on
+  noteIdentity('team', identityRead(JSON.stringify({ loggedIn: false })), o);
+  assert.deepEqual([hold('team')?.state, told.at(-1)], ['signed_out', ['team', 'signed_out']]);
+  assert.throws(() => confirmIdentity('team', o), /nothing to confirm/);
+  noteIdentity('team', max, o);
+  assert.equal(hold('team'), null);
+  // a folder no one ever signed in to waits too, with no alarm: its own notice asks for the sign-in
+  const fresh = { ...config, accounts: [...config.accounts, { id: 'new', name: 'New', config_dir: path.join(temp, 'claude-new') }] };
+  const before = told.length;
+  noteIdentity('new', identityRead(JSON.stringify({ loggedIn: false })), { ...o, config: fresh });
+  assert.deepEqual([identityHold({ id: 'new' }, store)?.state, told.length - before, identityNotices(fresh, store).length], ['signed_out', 1, 0]);
+});
+
+test("who is signed in: each warning of a sign-in's end reaches the manager once, as it starts; the app gets each account's folder and identity", async () => {
+  const { loginStates, noteLoginWarnings } = await import('../src/claude.mjs');
+  const { identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'claude-max-w') }] };
+  const store = memoryStore();
+  const reported = [];
+  const report = (kind, text, options) => reported.push({ kind, text, urgent: options.urgent });
+  const expires = '2026-12-10T12:00:00.000Z';
+  const infos = { team: { expires, checked: 'x' }, max: { expires: '2027-02-01T00:00:00.000Z', checked: 'x' } };
+  const at = days => Date.parse(expires) - days * 86400_000;
+  noteLoginWarnings(config, { at: at(5), infos, store, report });
+  noteLoginWarnings(config, { at: at(4.5), infos, store, report });
+  assert.deepEqual(reported.map(r => [r.kind, r.urgent]), [['login_ending', false]], 'the 3-day warning did not reach the manager once');
+  assert.ok(reported[0].text.includes('Team (team)') && reported[0].text.includes('Ana') && reported[0].text.includes('claude auth login'));
+  noteLoginWarnings(config, { at: at(3.5), infos, store, report });
+  noteLoginWarnings(config, { at: at(-1), infos, store, report });
+  assert.deepEqual(reported.map(r => r.urgent), [false, true, true], 'the day before and the expiry were not told, once each');
+  noteIdentity('max', identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max')), { config, store, tell: () => {} });
+  const states = loginStates(config, at(5), infos, store);
+  assert.deepEqual(states.map(s => [s.id, s.folder, s.state, s.identity?.email ?? null, s.hold]), [['team', 'shared', 'unknown', null, null], ['max', 'own', 'ok', 'l***@example.com', null]]);
+  assert.equal(states[0].warning.step, '3d', 'the sign-in warning is still there for the app');
+});
+
 test('Claude accounts: each free reset is of its own account; one recorded before accounts is of the first configuration', async () => {
   const { availableResets, planResets } = await import('../src/plan.mjs');
   const { listAccounts } = await import('../src/accounts.mjs');

@@ -362,8 +362,10 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 window back): what it would do (the window, the week, the resets left,
                                                 the work queued); --yes uses one. The owner's switch: --auto on|off
                                                 [--at-window 0.98] [--below-week 0.9] [--min-minutes 60]
-  node src/cli.mjs accounts                    the Claude accounts: each one's configuration folder, usage, session
-                                                and projects
+  node src/cli.mjs accounts                    the Claude accounts: each one's folder (its own, or shared with the
+                                                terminal), who is signed in and its state, usage, session and projects
+  node src/cli.mjs accounts confirm <id>       confirms who is signed in to an account's folder now (the manager's,
+                                                or the owner's): that identity is pinned and its crew's runs go on
   node src/cli.mjs account-login <id> [--dry-run]
                                                 signs in to a Claude account: Claude Code's own sign-in, in your
                                                 browser, on the account's configuration folder (CLAUDE_CONFIG_DIR)
@@ -1279,7 +1281,8 @@ function passLine(pass) {
 /** A run of the queue in one line, with its position. */
 function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
-  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
+  const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}: accounts confirm ${r.accountHold.account})` : '';
+  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', signIn, passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
 
@@ -2174,16 +2177,34 @@ async function main() {
       return;
     }
     case 'accounts': {
+      // "accounts confirm <id>": the manager's (or the owner's) confirmation of who is signed in to an account's folder
+      // now (src/identity.mjs), through the running Chiefmate: it pins that identity and its crew's runs go on.
+      if (words()[0] === 'confirm') {
+        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('accounts confirm', "A step never confirms an account's sign-in: only the manager or the owner does.");
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error("A live session never confirms an account's sign-in: ask the manager or the owner.");
+        const id = words()[1];
+        if (!id) throw new Error('Which account? node src/cli.mjs accounts confirm <id> (the ids: node src/cli.mjs accounts)');
+        const { confirmed } = await api('/api/accounts', { confirm: id, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+        const { identityText } = await import('./identity.mjs');
+        console.log(`Confirmed: the Claude account ${confirmed.account} is ${identityText(confirmed.pinned)}${confirmed.event ? ` (it ended the "${confirmed.event.replace('_', ' ')}" event)` : ''}. Its crew's runs go on.`);
+        return;
+      }
       const { accountLabel, listAccounts, projectAccount } = await import('./accounts.mjs');
       const { readUsage } = await import('./store.mjs');
       const { sessionNow } = await import('./spending.mjs');
+      const { identityText, identityView } = await import('./identity.mjs');
       const config = loadConfig();
       const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
+      const states = { ok: 'fine', changed: 'CHANGED: another identity than the one pinned', duplicate: 'DUPLICATE: the same identity as another account', signed_out: 'SIGNED OUT', unknown: 'not read yet' };
       for (const a of listAccounts(config)) {
         const u = readUsage(a);
         const s = sessionNow(config, undefined, Date.now(), a);
+        const v = identityView(a);
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === a.id);
-        console.log(`${accountLabel(a)}${a.default ? ' [default]' : ''}: ${a.configDir ? `configuration ${a.configDir}` : "Claude Code's own configuration"}`);
+        console.log(`${accountLabel(a)}${a.default ? ' [default]' : ''}: ${a.configDir ? `its own folder, ${a.configDir}` : "Claude Code's own folder (~/.claude), SHARED with your terminal: a sign-in there replaces it"}${a.legacy ? ' (its records predate accounts)' : ''}`);
+        console.log(`  signed in: ${v.identity ? identityText(v.identity) : v.state === 'signed_out' ? 'no one' : '-'}; ${states[v.state] ?? v.state}${v.since ? ` since ${formatDateTime(v.since)}` : ''}${v.pinned && v.state !== 'ok' ? `; pinned: ${identityText(v.pinned)}` : ''}`);
+        if (v.hold) console.log(`  HELD: its crew's runs wait until the manager confirms it (node src/cli.mjs accounts confirm ${a.id}) or a verified sign-in comes in`);
+        if (v.confirmed) console.log(`  last confirmed ${formatDateTime(v.confirmed.at)} by ${v.confirmed.by}: ${identityText(v.confirmed.now)}`);
         console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}`);
         console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);

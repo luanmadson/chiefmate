@@ -8,7 +8,7 @@ import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
-import { contextWindow, runClaude } from './claude.mjs';
+import { contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
 import { currentEffort, effortChangeLine, runEffortChanges } from './effort.mjs';
@@ -486,8 +486,12 @@ function pausedNote(why) {
   if (why === 'focus') return t('Paused at a safe point by your focus. It resumes by itself when its project is free again.');
   if (why === 'stop') return t('Paused at a safe point because Chiefmate was shut down. It resumes by itself at the next start.');
   if (why === 'reboot') return t('Paused at a safe point because the computer is restarting. It resumes by itself, first in the queue, once Chiefmate is back.');
+  if (why === 'account') return accountNote();
   return t('Paused for an update of Chiefmate. It resumes by itself as soon as the update is over.');
 }
+
+/** A run waiting for its Claude account's sign-in (src/identity.mjs), in the owner's words. */
+const accountNote = () => t("Waits for its Claude account: its folder shows another account, the same as another one's, or no one signed in. It goes on by itself once the manager confirms it or signs it in again.");
 
 /**
  * Whether a run keeps its project's working copy while it is not going on: paused (or back in the queue) in the middle
@@ -1635,6 +1639,14 @@ export async function execute(run) {
 
   try {
     if (!project) throw new Error(t('Unknown project: {id}', { id: run.project }));
+    // Who is signed in to its account's folder, read again first when its sign-in file changed (src/identity.mjs):
+    // another identity, the same as another account's or no one, and the run waits in the queue, its working copy
+    // untouched, until the manager confirms it.
+    if (await signInBeforeStep(projectAccount(config, run.project))) {
+      Object.assign(run, { status: 'queued', note: accountNote(), ...(run.prepared ? { resumeFirst: true } : {}) });
+      saveRun(run);
+      return;
+    }
     // Over the limits already: wait before touching the working copy.
     const early = checkLimits(run, config);
     if (early) return wait(early.waitUntil, early.note, early.limitWait);
@@ -1763,6 +1775,11 @@ export async function execute(run) {
           continue;
         }
         log(t('The manager reviews the work after all: {why}', { why: escalationText(run.lead.escalated.why) }));
+      }
+      // Before each step, its account's sign-in (as at the start): the run goes back to the queue at a safe point.
+      if (await signInBeforeStep(projectAccount(config, run.project))) {
+        l.pauseRequest = 'account';
+        return await pauseForUpdate();
       }
       const limit = checkLimits(run, config);
       if (limit) return wait(limit.waitUntil, limit.note, limit.limitWait);

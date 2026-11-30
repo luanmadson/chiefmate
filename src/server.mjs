@@ -14,7 +14,8 @@ import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { findAccount } from './accounts.mjs';
-import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed } from './claude.mjs';
+import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed, watchSignIns } from './claude.mjs';
+import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
@@ -43,7 +44,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
@@ -439,6 +440,8 @@ function buildState() {
   const queue = queueInTurn(runs);
   const control = queueControl(runs);
   const doNowInForce = control.doNow;
+  // the runs waiting for their account's sign-in (src/identity.mjs), by account
+  const holds = accountHolds(config);
   const conversation = readConversation();
   // The runs the app lists without a title and summary of their own (older ones) get them, one at a time.
   for (const r of [...queue, ...runs.slice(0, 30)]) if (needsBrief(r)) describeLater(r.id, r);
@@ -508,7 +511,7 @@ function buildState() {
     parallel: { max: maxParallel(config) },
     // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first; and the
     // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
-    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce) })),
+    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
@@ -766,8 +769,9 @@ const KEYLESS = {
   // An account's window reset of claude.ai (src/windowreset.mjs): what it would do, and the manager's use of one; the
   // automatic mode and its values are the owner's.
   '/api/window-reset': b => !!b.preview || (b.use === true && b.by === 'manager' && ['auto', 'at_window', 'below_week', 'min_minutes'].every(k => b[k] === undefined)),
-  // Reading an account's sign-in again (after "cli.mjs account-login" in a window); only reads.
-  '/api/accounts': b => !!b.check && !b.login,
+  // Reading an account's sign-in again (after "cli.mjs account-login" in a window), which only reads; and the manager's
+  // confirmation of who is signed in to an account's folder (src/identity.mjs).
+  '/api/accounts': b => !b.login && (!!b.check || (!!b.confirm && b.by === 'manager')),
   '/api/watchdog': true,
   // Opening the app's window, and the trade of its pairing code for the key.
   '/api/owner/window': true,
@@ -786,9 +790,11 @@ export function startServer() {
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   checkClaude();
   setInterval(checkClaude, 10 * 60_000);
-  // Claude Code's sign-in: at the start, then once a day (hourly within the warning; checkLogin skips the rest).
+  // Claude Code's sign-in, and who is signed in to each account's folder (src/identity.mjs): at the start, every 10
+  // minutes, and at once when an account's sign-in file changes (watchSignIns; not in the smoke test's server).
   checkLogin({ force: true });
-  setInterval(checkLogin, 60 * 60_000).unref();
+  if (process.env.CHIEFMATE_SMOKE) setInterval(checkLogin, 60 * 60_000).unref();
+  else watchSignIns();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();
@@ -1316,8 +1322,14 @@ export function startServer() {
           return reply(res, 200, spendingStatus(config, { account: findAccount(config, body.account) }));
         }
         case '/api/accounts': {
-          // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check").
+          // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check"),
+          // and the manager's (or the owner's) confirmation of who is signed in to its folder ("confirm", src/identity.mjs).
           const config = loadConfig();
+          if (body.confirm) {
+            const confirmed = confirmIdentity(body.confirm, { by: body.by === 'manager' && !isOwner(req.headers) && !remote ? 'manager' : 'owner', config });
+            nudgeQueue();
+            return reply(res, 200, { confirmed, accounts: loginStates(config) });
+          }
           if (body.check) checkLogin({ only: findAccount(config, body.check).id, config });
           const opened = body.login ? openAccountLogin(config, body.login, { dryRun: !!body.dryRun }) : null;
           if (opened?.opened) for (const delay of [60_000, 180_000, 420_000, 900_000]) setTimeout(() => checkLogin({ only: opened.account }), delay).unref();

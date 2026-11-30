@@ -1549,6 +1549,106 @@ try {
   }
 }
 
+// Who is signed in to each account's folder (src/identity.mjs), in a copy with a stand-in for Claude Code that answers
+// "auth status --json" with a made-up identity kept in each folder: the first identities are pinned (and only a
+// fingerprint, the plan, the organization and a masked e-mail are kept); a step that signs another account in to its
+// folder holds the run before its next step, back in the queue, which starts nothing on that account until the
+// manager confirms it; then the run goes on and finishes.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-identity-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+    const homes = { team: path.join(fixture, 'claude-team'), max: path.join(fixture, 'claude-max') };
+    const status = (email, orgId, orgName, plan) => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: '2027-01-15T12:00:00.000Z' });
+    const ana = status('ana@example.com', 'org-team', 'Example Team', 'team');
+    const luca = status('luca@example.com', 'org-max', 'Example Max', 'max');
+    for (const [home, who] of [[homes.team, ana], [homes.max, luca]]) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, 'who.json'), who);
+      writeFileSync(path.join(home, '.credentials.json'), 'made-up');
+    }
+    const swap = path.join(fixture, 'swap-once');
+    writeFileSync(swap, '');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "if (args[0] === 'auth') {",
+      "  const who = path.join(home, 'who.json');",
+      "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
+      "  process.stdout.write(readFileSync(who, 'utf8')); process.exit(0);",
+      "}",
+      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      // the first step signs the Max account in to the Team folder, as a sign-in in the terminal would
+      `  if (existsSync(${JSON.stringify(swap)})) { rmSync(${JSON.stringify(swap)}); writeFileSync(path.join(home, 'who.json'), readFileSync(${JSON.stringify(path.join(homes.max, 'who.json'))}, 'utf8')); writeFileSync(path.join(home, '.credentials.json'), 'made-up, another'); }`,
+      "  say({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { loginStates, readSignIn, watchSignIns } = await load('claude');
+    const { confirmIdentity, identityHold } = await load('identity');
+    const { listAccounts } = await load('accounts');
+    const { readRun, saveRun } = await load('store');
+    const { nudgeQueue, queueManagerLines, startQueue } = await load('queue');
+    const { DATA } = await load('util');
+    saveConfig({
+      quick_model: false, max_parallel: 2, owner: 'Ana', default_account: 'max', limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
+      accounts: [{ id: 'team', name: 'Team', config_dir: homes.team, legacy: true }, { id: 'max', name: 'Max', config_dir: homes.max }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'team' } },
+    });
+    const [team, max] = listAccounts();
+    await readSignIn(team);
+    await readSignIn(max);
+    const kept = [path.join(DATA, 'claude-identity.json'), path.join(DATA, 'accounts', 'max', 'claude-identity.json')].map(f => (existsSync(f) ? readFileSync(f, 'utf8') : ''));
+    const states = loginStates();
+    expect(kept.every(k => k.includes('***@example.com')) && !kept.some(k => /ana@example\.com|luca@example\.com|org-team|org-max/.test(k))
+      && states.map(s => `${s.id}:${s.folder}:${s.state}:${s.identity?.email}`).join() === 'team:own:ok:a***@example.com,max:own:ok:l***@example.com',
+    `the first identities were not pinned, or more than the fingerprint, the plan, the organization and a masked e-mail was kept: ${JSON.stringify(states.map(s => [s.id, s.state, s.identity]))}`);
+    // a run of two steps on the Team account; its first step signs another account in to the folder
+    watchSignIns({ every: 0 });
+    startQueue({ timer: false });
+    saveRun({ id: 'identity-run', kind: 'task', project: 'demo', title: 'identity-run', created: new Date().toISOString(), status: 'queued', branch: 'identity-run', steps: [1, 2].map(() => ({ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' })) });
+    const settledRun = async want => {
+      for (let i = 0; i < 300 && !want(readRun('identity-run')); i++) await delay(100);
+      return readRun('identity-run');
+    };
+    nudgeQueue();
+    const heldRun = await settledRun(r => r.status === 'queued' && r.steps[0].status === 'done');
+    await delay(300);
+    nudgeQueue();
+    await delay(300);
+    const still = readRun('identity-run');
+    expect(heldRun.steps.map(s => s.status).join() === 'done,pending' && still.status === 'queued' && still.resumeFirst && identityHold(team)?.state === 'changed' && identityHold(team)?.other === 'max'
+      && queueManagerLines(undefined, [still]).join(' ').includes('WAITS for its Claude account Team (team)'),
+    `a step ran, or the run started again, after another account was signed in to its account's folder: ${JSON.stringify({ status: still.status, steps: still.steps.map(s => s.status), hold: identityHold(team) })}`);
+    // the manager confirms it: the run goes on and finishes
+    confirmIdentity('team', { by: 'manager' });
+    nudgeQueue();
+    const done = await settledRun(r => ['done', 'failed'].includes(r.status));
+    expect(done.status === 'done' && !identityHold(team) && loginStates().find(s => s.id === 'team').confirmed?.by === 'manager',
+      `the run did not go on once the manager confirmed the account: ${done.status} ${done.result ?? ''}`);
+  } catch (error) {
+    failures.push(`who is signed in to each account's folder: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // The manager's conversation follows its account (src/manager.mjs, src/resume.mjs): a new "manager_account" brings the
 // conversation into that account's folder instead of starting afresh, and so does the account's move to a folder of its
 // own; the next answer goes on in the same session there. In a copy, with a stand-in for Claude Code that keeps each
