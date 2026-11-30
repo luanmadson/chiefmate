@@ -13,7 +13,7 @@ import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
 import { isLocked } from './lockdown.mjs';
-import { listAccounts, projectAccount } from './accounts.mjs';
+import { legacyAccount, projectAccount } from './accounts.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
 import { checkQuarantine, quarantineHold } from './quarantine.mjs';
 import { holdReason, readSteer } from './steer.mjs';
@@ -488,8 +488,8 @@ function tick() {
   if (waiting.length) {
     // the session's pause (src/spending.mjs) in place of the 5-hour limit: a boost or a new mode counts at once; each
     // run against its own project's account (src/accounts.mjs)
-    // a wait recorded before accounts was made on Claude Code's own configuration
-    const legacy = (listAccounts(config).find(a => !a.configDir) ?? listAccounts(config).find(a => a.default)).id;
+    // a wait recorded before accounts was made on the account of that time (legacyAccount)
+    const legacy = legacyAccount(config).id;
     for (const run of waiting) {
       const account = projectAccount(config, run.project);
       if (!limitWaitCleared(run, effectiveLimits(config, undefined, undefined, account), readUsage(account), account, legacy)) continue;

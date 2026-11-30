@@ -8,13 +8,14 @@
 // which one it is), reads once more, and the app keeps a single "Sign in to claude.ai" card with a button to reopen it.
 // A page a step asks the owner to see (needs-you, src/needs.mjs) opens in a window on the same profile, with the same
 // time limit while the reading is on: both warn WARN_MINUTES before closing, and wait while the owner is using them.
-// Each Claude account (src/accounts.mjs) is read on a profile of its own, signed in to that account: Claude Code's own
-// configuration on the profile from before accounts (data/browser-profile), another account in data/accounts/<id>, each
-// with its own status and sign-in window. A request's page always opens on the first profile.
+// Each Claude account (src/accounts.mjs) is read on a profile of its own, signed in to that account: the account whose
+// records predate accounts (legacyAccount, also once it has a folder of its own) on the profile from before accounts
+// (data/browser-profile), another account in data/accounts/<id>, each with its own status and sign-in window. A
+// request's page always opens on the first profile.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { accountData, findAccount, listAccounts, manyAccounts } from './accounts.mjs';
+import { accountData, findAccount, legacyAccount, listAccounts, manyAccounts } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { t } from './i18n.mjs';
 import { isLocked } from './lockdown.mjs';
@@ -25,7 +26,10 @@ import { DATA, ensureDir, now, readJson, writeJson } from './util.mjs';
 export const PROFILE_DIR = path.join(DATA, 'browser-profile');
 const OWNER_FILE = path.join(DATA, 'owner-window.json');
 
-/** The account read when none is given: Claude Code's own configuration, whose profile is the one from before accounts. */
+/**
+ * The account read when none is given: the one whose records predate accounts (legacyAccount), whose profile is the
+ * one from before accounts, also once it has a folder of its own.
+ */
 export const readerAccount = (config, id = null) => {
   if (id) return findAccount(config, id);
   let c;
@@ -34,7 +38,7 @@ export const readerAccount = (config, id = null) => {
   } catch {
     c = {};
   }
-  return listAccounts(c).find(a => !a.configDir) ?? listAccounts(c).find(a => a.default);
+  return legacyAccount(c);
 };
 /** An account's reading: its browser profile, its status and its sign-in window. */
 const filesOf = account => {

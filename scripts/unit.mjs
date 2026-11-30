@@ -4152,6 +4152,41 @@ test('Claude accounts: the list, the default, each project and session on its ow
   assert.equal(sessionAccount(config, {}).id, 'team');
 });
 
+test("Claude accounts: the records from before accounts stay the legacy account's, also once it has a folder of its own", async () => {
+  const { accountData, legacyAccount, listAccounts, sessionAccount, sharedAccounts } = await import('../src/accounts.mjs');
+  const { planResets } = await import('../src/plan.mjs');
+  const { profileOf, readerAccount } = await import('../src/usagepage.mjs');
+  const { sharedLine } = await import('../src/manager.mjs');
+  const { DATA } = await import('../src/util.mjs');
+  const dir = id => path.join(temp, `claude-${id}`);
+  const resets = [{ kind: 'full', expires: '2099-01-01T00:00:00.000Z', used: false }];
+  const before = { owner: 'Ana', default_account: 'max', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: dir('max') }], plan_resets: resets };
+  // the move gives the Team seat a folder of its own and marks its entry: nothing of Chiefmate's moves
+  const moved = { ...before, accounts: [{ id: 'team', name: 'Team', config_dir: dir('team'), legacy: true }, before.accounts[1]] };
+  for (const config of [before, moved]) {
+    const [team, max] = listAccounts(config);
+    assert.deepEqual([team.legacy, max.legacy, legacyAccount(config).id], [true, false, 'team']);
+    assert.equal(accountData(team), DATA, "the usage, spending and claude.ai reading of the legacy account stay where they were");
+    assert.equal(accountData(max), path.join(DATA, 'accounts', 'max'));
+    // only the path of the reading's browser profile is worked out: the folder itself is never touched
+    assert.deepEqual([profileOf(team), profileOf(max)], [path.join(DATA, 'browser-profile'), path.join(DATA, 'accounts', 'max', 'browser-profile')]);
+    assert.equal(readerAccount(config).id, 'team');
+    assert.equal(sessionAccount(config, {}).id, 'team', 'a live session from before accounts stays on the legacy account');
+    assert.equal(planResets(config)[0].account, 'team', 'a free reset recorded with no account is the legacy account\'s');
+  }
+  // the shared folder is flagged until the move, and for the manager in one line
+  assert.deepEqual(sharedAccounts(before).map(a => a.id), ['team']);
+  assert.match(sharedLine(before), /Team \(team\) runs on Claude Code's own folder \(~\/\.claude\), the same one Ana's terminal uses: a sign-in there .*replaces the account/);
+  assert.deepEqual([sharedAccounts(moved), sharedLine(moved)], [[], null]);
+  assert.deepEqual(sharedAccounts({}), [], 'one account with no list, as before accounts, is not flagged');
+  // every account with a folder from the start: none is legacy, the records with no account go to the default one,
+  // and each keeps its own data folder
+  const own = { default_account: 'b', accounts: [{ id: 'a', config_dir: dir('a') }, { id: 'b', config_dir: dir('b') }] };
+  assert.deepEqual([listAccounts(own).some(a => a.legacy), legacyAccount(own).id, accountData(listAccounts(own)[1])], [false, 'b', path.join(DATA, 'accounts', 'b')]);
+  // with no list, the one account is Claude Code's own and the legacy one; an account missing from the settings is never
+  assert.deepEqual([listAccounts({})[0].legacy, accountData({ id: 'gone', missing: true, legacy: true })], [true, path.join(DATA, 'accounts', 'gone')]);
+});
+
 test('Claude accounts: a limit holds only its own account, and each account has its own session and runs at once', async () => {
   const { withinAccounts } = await import('../src/queue.mjs');
   const { listAccounts } = await import('../src/accounts.mjs');

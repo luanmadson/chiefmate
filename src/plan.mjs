@@ -1,6 +1,6 @@
 // The plan's free resets, the week's pace, and the alerts about your account, this computer and the settings' backup.
 // Alerts only warn (a band in the app and a Windows notification, once each): they never pause anything.
-import { accountLabel, findAccount, listAccounts, manyAccounts } from './accounts.mjs';
+import { accountLabel, findAccount, legacyAccount, listAccounts, manyAccounts } from './accounts.mjs';
 import { loginCommand, loginFrom, loginWarning, loginWarnings } from './claude.mjs';
 import { BACKUP_PROBLEMS, backupConfig, backupProblems, FULL_BACKUP_DIR, loadConfig, markBackupTold, saveConfig } from './config.mjs';
 import { formatDateTime, formatPercent, t } from './i18n.mjs';
@@ -38,11 +38,11 @@ export function parseExpiry(text) {
 /**
  * "plan_resets" in the settings: [{ kind: "full", expires: ISO, used: false, note, account }]. Claude Code doesn't
  * report them, so you record them (or the optional claude.ai reading does). Each comes back with its number, from 1,
- * and its Claude account (src/accounts.mjs): one recorded without it is of Claude Code's own configuration, the
- * account there was before accounts.
+ * and its Claude account (src/accounts.mjs): one recorded without it is of the account there was before accounts
+ * (legacyAccount), also once that account has a folder of its own.
  */
 export const planResets = (config = loadConfig()) => {
-  const legacy = (listAccounts(config).find(a => !a.configDir) ?? listAccounts(config).find(a => a.default)).id;
+  const legacy = legacyAccount(config).id;
   return (config.plan_resets ?? []).map((g, i) => ({ ...g, account: g.account ?? legacy, index: i + 1, available: !g.used && (!g.expires || Date.parse(g.expires) > Date.now()) }));
 };
 
