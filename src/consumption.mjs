@@ -259,6 +259,26 @@ export function consumptionTable(result, names = {}) {
 }
 
 /**
+ * A step's consumption in one line, for its report (node src/cli.mjs report): its tokens (input, output, read from and
+ * written to the cache), the context at its end, its compactions and subagents, and how many times it went on after a
+ * stop (each call after the first: a pause, a limit, the owner's message). null: nothing recorded.
+ */
+export function stepUsageLine(step) {
+  const k = step?.tokens;
+  if (!sumTokens(k)) return null;
+  const c = step.context;
+  const calls = Array.isArray(step.costActivity) ? step.costActivity.length : 0;
+  const read = num(k.input) + num(k.cacheRead) + num(k.cacheWrite);
+  return [
+    `Tokens: input ${short(num(k.input))}, output ${short(num(k.output))}, cache read ${short(num(k.cacheRead))}, cache written ${short(num(k.cacheWrite))} (${read ? Math.round((num(k.cacheRead) / read) * 100) : 0}% of the context read from the cache), ${short(weigh(k, step.model))} weighted`,
+    c?.used ? `context at the end ${short(c.used)}${c.window ? ` of ${short(c.window)} (${Math.round((c.used / c.window) * 100)}%)` : ''}` : '',
+    `${num(c?.compactions)} compaction(s)`,
+    `${num(step.subagents)} subagent(s)`,
+    calls > 1 ? `went on ${calls - 1} time(s) after a stop` : 'not resumed',
+  ].filter(Boolean).join('; ');
+}
+
+/**
  * The areas over their ceiling (usage_budget in the settings: { <area>: <% of an account's plan week> }): each with the
  * account, the points it took of that account's week in the period and its ceiling. No ceiling, no alert.
  */

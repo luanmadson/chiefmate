@@ -1747,8 +1747,12 @@ async function main() {
       const { effortChangeLine, runEffortChanges } = await import('./effort.mjs');
       const changes = runEffortChanges(run).map(e => `- ${effortChangeLine(e)}`);
       if (changes.length) console.log(`Effort changed during the run:\n${changes.join('\n')}\n`);
+      const { runArea, stepUsageLine } = await import('./consumption.mjs');
+      if (runArea(run)) console.log(`Area: ${runArea(run)}\n`);
       for (const step of stepsOf(run)) {
-        console.log(`## ${step.agent} (${step.status}, ${formatDuration(step.durationMs)}, ${step.model ?? ''}${step.started && 'effort' in step ? `, effort ${step.effort ?? 'default'}` : ''})\n${fullReport(step) || step.error || '(no report)'}\n`);
+        // what the step consumed (tokens, cache, context, compactions, subagents, resumptions), for the crew too
+        const usage = stepUsageLine(step);
+        console.log(`## ${step.agent} (${step.status}, ${formatDuration(step.durationMs)}, ${step.model ?? ''}${step.started && 'effort' in step ? `, effort ${step.effort ?? 'default'}` : ''})\n${usage ? `${usage}\n\n` : ''}${fullReport(step) || step.error || '(no report)'}\n`);
       }
       return;
     }

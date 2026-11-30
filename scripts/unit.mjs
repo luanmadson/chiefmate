@@ -5541,3 +5541,69 @@ test('a usage reading past its renewal shows as expired, never as its old share'
   // A window with no renewal known, or no share, is left alone.
   assert.deepEqual(shownUsage({ five_hour: { used: 0.2, resets: null } }, at).five_hour, { used: 0.2, resets: null });
 });
+
+test('consumption: one ledger of every call, by purpose, area, project or agent, in shares and plan points', async () => {
+  const c = await import('../src/consumption.mjs');
+  const { answerTrigger } = await import('../src/manager.mjs');
+  // Areas: given, checked; a run's own, else a conflict's fix or a scheduled mission's.
+  assert.equal(c.parseArea(' Security '), 'security');
+  assert.equal(c.parseArea(''), null);
+  assert.throws(() => c.parseArea('money'), /area/);
+  assert.equal(c.runArea({ area: 'app', origin: 'conflict' }), 'app');
+  assert.equal(c.runArea({ fixOf: 'r0' }), 'conflicts');
+  assert.equal(c.runArea({ origin: 'schedule-late' }), 'routine');
+  assert.equal(c.runArea({ origin: 'app', title: 'New screen' }), null);
+  assert.deepEqual([c.stepPurpose({ agent: 'lead' }), c.stepPurpose({ agent: 'manager' }, true), c.stepPurpose({ agent: 'generalist' })], ['lead', 'review', 'crew']);
+  // Weights follow the models' proportions: an output token weighs 5 inputs, a cache read a twentieth; Fable twice Opus.
+  assert.equal(c.weigh({ input: 100, output: 100, cacheRead: 1000, cacheWrite: 100 }, 'claude-opus-5-5'), 100 + 500 + 50 + 200);
+  assert.equal(c.weigh({ output: 10 }, 'claude-fable-5-2'), 100);
+  // The ledger: a call with nothing spent is left out; an untagged one is a short call; a month per file.
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cm-ledger-'));
+  try {
+    assert.equal(c.recordSpend(c.spendEntry({ result: {} }), dir), false);
+    const e = c.spendEntry({ result: { tokens: { input: 5, output: 7 }, context: { used: 900, window: 1000, compactions: 1 }, ok: true }, account: 'max', model: 'opus', at: '2026-11-30T10:00:00.000Z' });
+    assert.equal(e.purpose, 'short');
+    assert.ok(c.recordSpend(e, dir));
+    c.recordSpend(c.spendEntry({ spend: { purpose: 'crew', run: 'r1', step: 1, project: 'p' }, result: { tokens: { output: 1 } }, at: '2026-10-01T10:00:00.000Z' }), dir);
+    assert.deepEqual(c.readSpend({ since: Date.parse('2026-11-01'), dir }).map(x => x.purpose), ['short']);
+    // A run step the ledger has is not counted again from the run; one from before the ledger is.
+    const runs = [{ id: 'r1', project: 'p', area: 'app', steps: [{ agent: 'generalist', ended: '2026-10-01T10:00:00.000Z', tokens: { output: 9 } }, { agent: 'lead', ended: '2026-10-01T11:00:00.000Z', tokens: { output: 3 } }], review: { agent: 'manager', ended: '2026-10-01T12:00:00.000Z', tokens: { input: 4 } } }];
+    const all = c.spendSince(Date.parse('2026-09-30'), { runs, dir });
+    assert.deepEqual(all.map(x => [x.purpose, x.step, x.from ?? 'ledger']), [['crew', 1, 'ledger'], ['short', null, 'ledger'], ['lead', 2, 'run'], ['review', 3, 'run']]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // Shares and points: a window's reading goes to the calls on its account inside it, by weighted tokens.
+  const at = Date.parse('2026-11-30T12:00:00Z');
+  const call = (purpose, area, account, hoursAgo, output, extra = {}) => ({ purpose, area, project: 'p', agent: purpose, account, model: 'opus', at: new Date(at - hoursAgo * 3_600_000).toISOString(), tokens: { output }, ...extra });
+  const entries = [
+    call('crew', 'app', 'max', 1, 300), call('review', 'security', 'max', 2, 100), call('manager', null, 'team', 1, 100, { trigger: 'news', context: { used: 400_000 } }),
+    call('crew', 'app', 'max', 24 * 9, 1000), // before the period: not counted, but part of the week's window
+  ];
+  const samples = { max: { five_hour: [{ used: 0.4, resets: '2026-11-30T14:00:00Z' }], seven_day: [{ used: 0.5, resets: '2026-12-03T10:00:00Z' }] }, team: { five_hour: [{ used: 0.1, resets: '2026-11-30T14:00:00Z' }] } };
+  const r = c.consumption({ by: 'purpose', days: 7, at, entries, samples });
+  assert.deepEqual(r.rows.map(x => [x.key, x.share]), [['crew', 60], ['review', 20], ['manager', 20]]);
+  assert.deepEqual(r.rows[0].points.max, { five_hour: 30, seven_day: 37.5 });
+  assert.deepEqual(r.rows[2].points.team, { five_hour: 10, seven_day: 0 });
+  assert.deepEqual(r.answers.map(a => [a.trigger, a.calls, a.share, a.meanContext]), [['news', 1, 20, 400000]]);
+  const areas = c.consumption({ by: 'area', days: 7, at, entries, samples });
+  assert.deepEqual(areas.rows.map(x => x.key), ['app', 'security', 'none']);
+  assert.throws(() => c.consumption({ by: 'money', entries }), /Group by/);
+  // A ceiling per area, in points of an account's week: past it, an alert; no ceiling, none.
+  assert.deepEqual(c.overBudget(areas, { security: 10, app: 50 }), [{ area: 'security', account: 'max', points: 12.5, ceiling: 10 }]);
+  assert.deepEqual(c.overBudget(areas, {}), []);
+  const line = c.consumptionLine({ entries, samples, budget: { security: 10 }, at });
+  assert.match(line, /by purpose crew 60%, review 20%, manager 20%/);
+  assert.match(line, /ALERT: area security took 12.5 points/);
+  assert.doesNotMatch(c.consumptionLine({ entries, samples, at }), /ALERT/);
+  assert.match(c.consumptionTable(r, { max: 'Max' }), /Max: 5 h 30 pts, week 37.5 pts/);
+  // What woke the manager.
+  assert.equal(answerTrigger([{ from: 'chiefmate', text: 'n' }]), 'news');
+  assert.equal(answerTrigger([{ from: 'chiefmate' }, { from: 'agent' }]), 'agent');
+  assert.equal(answerTrigger([{ from: 'chiefmate' }, { text: 'hi' }]), 'owner');
+  // A step's line in its report.
+  const usage = c.stepUsageLine({ model: 'opus', tokens: { input: 1000, output: 2000, cacheRead: 90_000, cacheWrite: 9000 }, context: { used: 100_000, window: 1_000_000, compactions: 0 }, subagents: 0, costActivity: [{}, {}] });
+  assert.match(usage, /cache read 90k, cache written 9k \(90% of the context read from the cache\)/);
+  assert.match(usage, /context at the end 100k of 1.0M \(10%\); 0 compaction\(s\); 0 subagent\(s\); went on 1 time\(s\) after a stop/);
+  assert.equal(c.stepUsageLine({ tokens: {} }), null);
+});
