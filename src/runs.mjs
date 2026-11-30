@@ -580,8 +580,11 @@ export function pauseAbout(run, paused) {
 
 const usageLimits = { five_hour: 'pause_at_5h_window', seven_day: 'pause_at_plan_week' };
 
-/** The usage window at or over its limit with a reset ahead (the 5-hour one first), or undefined. */
-function blockingWindow(limits, usage, at = Date.now()) {
+/**
+ * The usage window at or over its limit with a reset ahead (the 5-hour one first), or undefined: once its reset is past,
+ * a reading not read again since holds nothing.
+ */
+export function blockingWindow(limits, usage, at = Date.now()) {
   return Object.keys(usageLimits).find(window => {
     const ceiling = limits[usageLimits[window]];
     const w = usage[window];

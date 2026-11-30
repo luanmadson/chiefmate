@@ -956,6 +956,13 @@ try {
     cli(['queue', 'hold', 'smoke-q1'], manager);
     expect(/smoke-q1\].*ON HOLD/.test(cli(['queue'])) && readJson(path.join(data, 'runs', 'smoke-q1.json')).onHold?.by === 'manager', 'a run was not held in the queue');
     expect((await (await fetch(`${base}/api/state`)).json()).queue.find(r => r.id === 'smoke-q1')?.onHold === true, 'the app is not told that a run is on hold');
+    // What else keeps a run waiting on purpose, for the watchdog (queueHold): its project waiting for a quarantined file,
+    // and the paused run of its project that keeps the working copy.
+    writeFileSync(path.join(data, 'quarantine.json'), JSON.stringify({ none: { project: 'none', file: path.join(data, 'gone.ps1'), state: 'missing', since: at(5) } }));
+    queuedRun('smoke-q0', 40, { status: 'paused', prepared: true, resumeFirst: true });
+    const waitsOnPurpose = (await (await fetch(`${base}/api/state`)).json()).queue.find(r => r.id === 'smoke-q2');
+    expect(waitsOnPurpose?.quarantine === true && waitsOnPurpose.copyWait === 'smoke-q0', `the state does not say a run waits for a quarantined file or for the run that keeps its working copy: ${JSON.stringify(waitsOnPurpose)}`);
+    for (const file of [path.join(data, 'quarantine.json'), path.join(data, 'runs', 'smoke-q0.json')]) rmSync(file, { force: true });
     cli(['queue', 'release', 'smoke-q1'], manager);
     expect(!readJson(path.join(data, 'runs', 'smoke-q1.json')).onHold, 'a held run was not released');
     cli(['edit', 'smoke-q1', '--instruction-append', 'Also check the footer.', '--title', 'Smoke edited', '--agent', 'designer', '--level', '2'], manager);
@@ -2743,6 +2750,15 @@ try {
   const job2 = { since: new Date().toISOString(), by: 'auto', stage: 'pausing', paused: [], interruptManager: false };
   update.updateInfo.installing = job2;
   expect((await update.install(job2, waited)) && calls.interrupt === 1 && !answering, "the update interrupted the manager without being asked, or did not wait for its answer");
+  // Work that doesn't pause in time (here at once, for the hour): the update gives up without installing, the work goes
+  // on by itself and the update is tried again later.
+  const late = { ...hooks, maxWaitMs: 30, pollMs: 5, pauseRuns: () => [], crewBusy: () => true, apply: async () => (calls.apply++, true) };
+  const job3 = { since: new Date().toISOString(), by: 'auto', stage: 'pausing', paused: [], interruptManager: false };
+  const [resumed, applied] = [calls.resume, calls.apply];
+  update.updateInfo.installing = job3;
+  expect(!(await update.install(job3, late)) && calls.resume === resumed + 1 && calls.apply === applied && !update.updating() && update.updateInfo.blocked === 'timeout',
+    `work that didn't pause in time kept the update holding the queue, or it installed anyway: ${JSON.stringify({ calls, blocked: update.updateInfo.blocked })}`);
+  update.updateInfo.blocked = null;
   update.updateInfo.installing = null;
   live.delete('smoke-pause-a');
   live.delete('smoke-pause-b');

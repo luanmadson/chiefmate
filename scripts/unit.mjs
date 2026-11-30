@@ -49,13 +49,13 @@ import { sendMail } from '../src/smtp.mjs';
 import { analystPrompt, analystTools, commandsInLog, decide, finalVerdict, githubRead, parseVerdict, protectedChanges, reviewIncident, sendsOut, watchView } from '../src/sentinel.mjs';
 import { startedAt } from '../src/machine.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
-import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
+import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, queueMarks, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
   changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { alarmTurn, askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn, whenStopped } from '../src/runs.mjs';
+import { alarmTurn, askedTool, blockingWindow, copyHolder, endLine, holdsCopy, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn, whenStopped } from '../src/runs.mjs';
 import {
   alarmLines, carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
@@ -979,6 +979,23 @@ test('a run waiting for a usage limit goes back to the queue once the limit is r
   assert.equal(cleared(0.7), true);
   assert.equal(cleared(undefined), true);
   assert.equal(limitWaitCleared({ status: 'waiting', note: 'Your account reached its limit in the middle of a step' }, {}, usage), false);
+});
+
+test('a run waiting for a usage limit goes on by itself at the reset, even when the usage was not read again since', () => {
+  const at = Date.parse('2026-11-29T21:00:00Z');
+  const resets = new Date(at + 3_600_000).toISOString();
+  const limits = { pause_at_5h_window: 0.9, pause_at_plan_week: 0.9 };
+  // The reading that paused it: the 5-hour window at its limit, reset in an hour.
+  const usage = { five_hour: { used: 0.95, resets }, seven_day: { used: 0.4, resets: new Date(at + 4 * 86_400_000).toISOString() } };
+  assert.equal(blockingWindow(limits, usage, at), 'five_hour');
+  // Past the reset, the same reading (the usage reader off, say) holds nothing, and no limit in the settings never did.
+  assert.equal(blockingWindow(limits, usage, at + 3_600_001), undefined);
+  assert.equal(blockingWindow({}, usage, at), undefined);
+  // The queue: waiting for its reset, it holds nothing of its project; at the reset it is the one that starts.
+  const waiting = { id: 'w1', project: 'demo', status: 'waiting', notBefore: resets, created: '2026-11-29T20:00:00Z' };
+  const next = { id: 'q1', project: 'demo', status: 'queued', created: '2026-11-29T20:30:00Z' };
+  assert.deepEqual(pickNext([waiting, next], [], 3, at).map(r => r.id), ['q1']);
+  assert.deepEqual(pickNext([waiting, next], [], 3, at + 3_600_001).map(r => r.id), ['w1']);
 });
 
 // ---------- A paused run's working copy: its work put aside, the copy kept, the branch up to date ----------
@@ -5060,6 +5077,28 @@ test("the watchdog's queue: a run the queue holds on purpose is never stuck (hel
   assert.deepEqual(stuck(state), []);
   const [found] = stuck({ ...state, queue: [...held, queued('q5', 'e')] });
   assert.ok(found?.level === 'stuck' && found.text.includes('[q5]') && !/\[q[1-4]\]/.test(found.text), JSON.stringify(found));
+});
+
+test("the watchdog's queue: a project waiting for a quarantined file, or a run waiting for the paused run that keeps its working copy, is not stuck", () => {
+  const at = Date.parse('2026-11-29T21:30:00Z');
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString() };
+  const base = { running: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  // What the server marks on each run of the queue (queueMarks): a run paused in the middle of its work keeps the copy
+  // of "demo" (waiting for the owner's session, say); "site" waits for a file the antivirus probably took.
+  const keeper = { id: 'r0', project: 'demo', status: 'paused', prepared: true, resumeFirst: true };
+  const runs = [keeper, { id: 'q1', project: 'demo', status: 'queued' }, { id: 'q2', project: 'site', status: 'queued' }, { id: 'q3', project: 'docs', status: 'queued' }];
+  const waits = { holders: copyHolders(runs), quarantined: project => project === 'site' };
+  const [q1, q2, q3] = runs.slice(1).map(r => ({ ...r, title: r.id, hold: null, onHold: false, ...queueMarks(r, null, waits) }));
+  assert.deepEqual([q1, q2, q3].map(r => [r.copyWait, r.quarantine]), [['r0', false], [null, true], [null, false]]);
+  assert.equal(queueMarks(keeper, null, waits).copyWait, null, 'the run that keeps the copy waits for no one');
+  assert.deepEqual([queueMarks(runs[1], null).copyWait, queueMarks(runs[1], null).quarantine], [null, false], 'with nothing given, nothing more holds a run');
+  assert.deepEqual([q1, q2, q3].map(r => queueHold(r, base)), ['copy', 'quarantine', null]);
+  // In the checks: those two are left out (the owner hears of the file apart; the run that keeps the copy goes first and
+  // is itself checked), and a run held by nothing beside them is still stuck, the only one named.
+  const stuck = queue => findProblems({ health: true, state: { ...base, queue }, memory: { free: 8, total: 16 }, seen, at }).filter(p => p.id === 'queue_stuck');
+  assert.deepEqual(stuck([q1, q2]), []);
+  const [found] = stuck([q1, q2, q3]);
+  assert.ok(found?.level === 'stuck' && found.text.includes('[q3]') && !/\[q[12]\]/.test(found.text), JSON.stringify(found));
 });
 
 test("Call engineering: one picture, from the SOS and from the notice alike: the checks, the state, the manager, the end of the log and the rescuer's last report", () => {

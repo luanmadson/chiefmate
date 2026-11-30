@@ -117,10 +117,11 @@ function release(job, h) {
  * session after the restart), and the turns of the live sessions in the app the same way (a turn of Codex is awaited:
  * it carries on by itself after the restart), waits for the manager's answer to end (or interrupts it, when the owner asked), then
  * fast-forwards, checks the new version and restarts. If the checks fail, it goes back to the version it had and the
- * paused work resumes the same way. h: the hooks (see startUpdates); exported, with them, for the smoke test.
+ * paused work resumes the same way. h: the hooks (see startUpdates); exported, with them, for the smoke test, where
+ * h.pollMs and h.maxWaitMs stand in for the pause between looks and the longest wait.
  */
 export async function install(job, h = hooks) {
-  const deadline = Date.now() + MAX_WAIT_MS;
+  const deadline = Date.now() + (h.maxWaitMs ?? MAX_WAIT_MS);
   job.sessions ??= [];
   const late = () => {
     if (Date.now() < deadline) return false;
