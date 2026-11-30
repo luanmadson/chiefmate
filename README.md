@@ -807,6 +807,7 @@ The queue, in **Operations** and in each project's **Tasks and history** tab, is
 - **Hold** keeps a run in its place without starting it, with the reason you give (optional), until you **Release it**. A held run has an amber edge, the mark **Held by you** (or **Held by the manager**) and its reason in one line; a run waiting for a **Do now** says which one. Behind it, the other runs go on as usual. The run on **Do now** can't be held while it lasts: **Release the others** first.
 - **Cancel** asks first; the run leaves the queue without running, its hold with it, and can be resumed from its page in the Log.
 - A run that **resumes first** (paused in the middle of its work, for an update or a restart) stays ahead of the others, as it keeps its project's working copy: it can't be moved or held, only canceled.
+- A run resumed with **Resume past the limit** (or the manager's `resume <id> --ignore-limits`) shows the mark **Past the limits**, with who allowed it and when, in the queue and then on the run going on. The pass is good once: the run starts even over its account's pause and the step it resumes runs, then the next step (and any later start, after an update or a restart) checks the limits again. A pass not used yet stays with the run through a restart; it ends with the run, and canceling the run drops it.
 
 From the app these are your commands (with your key, or through the remote access), never an agent's; the manager moves, holds and releases runs through the same controls, from its command line (`queue move`, `queue hold`, `queue release`). Each change is kept with who made it and the time (the queue's **Latest changes**, under the list; in `data/state.json`, `queue`). The manager sees the queue in its situation, in order, with what holds each run and why, the **Do now** and your latest changes, and is told never to undo them. These controls also refuse a request made as the manager when it would move a run you placed or held, or carry another past it, or release or cancel yours, and **Do now** is yours alone; the manager's older `cancel` command, for any run, is bound by its instructions only.
 
@@ -1039,7 +1040,7 @@ node src/cli.mjs terminal [<project>]         your free Claude Code in a window 
 node src/cli.mjs dev <project>                starts the project's development environment ("dev_start") in a window of
                                               its own (--dry-run shows what would run); dev stop <project> stops it
 node src/cli.mjs cancel <id>                  cancels a run
-node src/cli.mjs resume <id>                  resumes a run (--ignore-limits goes past the limits this one time)
+node src/cli.mjs resume <id>                  resumes a run (--ignore-limits: past the limits once, for the start and the step it resumes)
 node src/cli.mjs queue [list]                 the queue in the order it runs, numbered, with the runs on hold
 node src/cli.mjs queue move <run> --before <run> | --top
                                               reorders the queue (still one run per project at a time)
