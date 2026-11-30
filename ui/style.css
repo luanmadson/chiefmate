@@ -366,7 +366,31 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .account-card > .hint { margin-top: 4px; }
 .account-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 10px; }
 .account-head strong { color: var(--strong); font-weight: 600; }
-.account-head .button { margin-left: auto; }
+.account-head .button, .account-head .account-state { margin-left: auto; }
+/* Its state at a glance: a line on the left in its color when something is wrong or waits for the owner */
+.account-card[data-state="urgent"] { box-shadow: inset 2px 0 0 var(--urgent); }
+.account-card[data-state="error"] { box-shadow: inset 2px 0 0 var(--error); }
+.account-card[data-state="warn"] { box-shadow: inset 2px 0 0 var(--warn); }
+.account-card[data-state="accent"] { box-shadow: inset 2px 0 0 var(--accent); }
+/* What the state means; brass when it is the owner's to do (a sign-in only they can authorize) */
+.account-note { margin: -2px 0 10px; padding: 6px 10px; border-left: 2px solid var(--line-strong); background: var(--panel); font-size: 12.5px; line-height: 1.5; }
+.account-note[data-yours] { border-left-color: var(--accent); background: var(--accent-bg); color: var(--strong); }
+/* Its folder, who is signed in (and who should be), until when, and whether its crew waits */
+.account-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 2px 12px; margin: 0 0 10px; font-size: 12.5px; }
+.account-facts dt { color: var(--muted); }
+.account-facts dd { margin: 0; overflow-wrap: anywhere; }
+.account-facts dd[data-tone="warn"] { color: var(--warn); }
+.account-facts dd[data-tone="error"] { color: var(--error); }
+/* Its one action, the assisted sign-in: the whole card's width */
+.account-action { display: block; width: 100%; margin: 0 0 12px; padding: 10px 15px; font-size: 13px; }
+.account-elsewhere { margin: 0 0 12px; }
+.account-switches { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
+.account-switches summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.account-switches summary:hover, .account-switches summary:focus-visible { color: var(--accent); }
+.account-switches ul { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; font-size: 12.5px; line-height: 1.5; }
+@media (pointer: coarse) {
+  .account-switches summary { display: flex; align-items: center; min-height: 44px; }
+}
 
 /* Faces */
 .face { display: block; flex: none; }
@@ -557,6 +581,10 @@ textarea { resize: vertical; min-height: 64px; }
 .tag.do-now { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .tag.first { color: var(--muted); border-color: var(--line-strong); }
 .queue-why { display: block; margin-top: 2px; color: var(--warn); font-size: 12px; overflow-wrap: anywhere; }
+/* A run going past the limits this once (its pass): the tag and who allowed it, when, the one step it lets run */
+.tag.past-limits { color: var(--important); border-color: var(--important); background: var(--important-bg); }
+.past-limits-why { display: block; margin-top: 2px; color: var(--important); font-size: 12px; overflow-wrap: anywhere; }
+.past-limits-why::before { content: "▲ "; font-size: 9px; vertical-align: 1px; }
 .table.queue tr[data-held] .primary, .queued-run[data-held] .name { color: var(--muted); }
 .table.queue tr[data-held] td:first-child, .queued-run[data-held] { box-shadow: inset 2px 0 0 var(--warn); }
 .queued-run[data-held] { padding-left: 8px; }

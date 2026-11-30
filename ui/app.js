@@ -695,6 +695,17 @@ const liveDot = () => '<span class="live-dot" aria-hidden="true"></span>';
 /** A mission run missed while Chiefmate was off or on standby (src/schedule.mjs): "late, runs now", with when it was due. */
 const lateTag = r => (r?.due ? `<span class="tag late" title="${esc(t('Due at {when}', { when: shortDate(r.due) }))}">${esc(t('Late, runs now'))}</span>` : '');
 
+/** A run's pass past the limits in words: who allowed it, when, and the one step it lets run (src/queue.mjs, passMark). */
+function passText(p) {
+  const who = p.by === 'owner' ? t('Allowed by you') : p.by === 'manager' ? t('Allowed by the manager') : p.by === 'agent' ? t('Allowed by an agent') : t('Allowed before Chiefmate kept who');
+  const what = p.step ? t('only step {n} runs past the limits', { n: p.step }) : t('only the step it resumes runs past the limits');
+  return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
+}
+/** A run going past the limits this once: its tag, the facts in its title. */
+const passTag = r => (r?.pastLimits ? `<span class="tag past-limits" title="${esc(passText(r.pastLimits))}">${esc(t('Past the limits'))}</span>` : '');
+/** The same facts in a line of their own, for where a title can't be read (a phone). */
+const passLine = (r, tag = 'span') => (r?.pastLimits ? `<${tag} class="past-limits-why">${esc(passText(r.pastLimits))}</${tag}>` : '');
+
 /** The runs going on now, oldest first (runs of different projects go on at the same time). */
 const going = () => (online && state ? state.running ?? (state.current ? [state.current] : []) : []);
 const stepLine = a => t('{title}: {agent} (step {n} of {total})', { title: a.title, agent: a.agent ? agentName(a.agent, a.project) : t('preparing'), n: a.step ?? 1, total: a.steps.length });
@@ -1817,13 +1828,21 @@ function attnMark(list, label = '', count = false) {
   return `<span class="attn-mark" data-level="${level}" role="img" aria-label="${esc(text)}" title="${esc(text)}">${n > 1 || count ? n : ''}</span>`;
 }
 
+/** A notice's assisted sign-in of its account: in its own folder, or in a folder of its own for one on the terminal's. */
+function assistButton(i) {
+  const shared = (state.accounts ?? []).find(a => a.id === i.account)?.login?.folder === 'shared';
+  const label = shared ? t('Move to a folder of its own') : i.kind === 'login' && /signed_out$/.test(i.id) ? t('Sign in') : t('Renew the sign-in');
+  return `<button type="button" class="button small" data-account-assist="${esc(i.account)}"${shared ? ' data-move' : ''}>${esc(label)}</button>`;
+}
+
 /**
  * A notice: its level, what happened, where and when, and what to do (act, open, or mark as seen). "brief" (the band at
  * the top): a permission asked without its facts nor Allow, only the way to the page that shows them.
  */
 function attnNotice(i, brief = false) {
   const r = i.request;
-  const where = [r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? relative(i.at) : ''].filter(Boolean).join(' · ');
+  // an account's alarm or switch the manager handles (src/attention.mjs) says so: it comes after what needs the owner
+  const where = [i.manager ? t('The manager handles it') : '', r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? relative(i.at) : ''].filter(Boolean).join(' · ');
   const links = [
     r?.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '',
     r?.openError ? esc(r.openError) : '',
@@ -1844,9 +1863,10 @@ function attnNotice(i, brief = false) {
     : i.kind === 'manager-failing' && i.project ? `<button type="button" class="button small" data-call-engineering="${esc(i.project)}">${esc(t('Call engineering'))}</button>${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}`
     // an account's work waiting for its 5-hour window while a window reset would give it back (src/windowreset.mjs): use one now
     : i.kind === 'window-reset' && i.account ? `<button type="button" class="button small" data-window-reset-use="${esc(i.account)}">${esc(t('Use one window reset now'))}</button>`
-    // an account no one signed in to yet (src/claude.mjs): its sign-in window
-    : i.kind === 'login' && i.account && offered('account-login') ? `<button type="button" class="button small" data-account-login="${esc(i.account)}">${esc(t('Sign in'))}</button>${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
-    : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
+    // an account's sign-in to make or renew (src/claude.mjs), and one on the terminal's folder to move: its assisted
+    // sign-in (src/signin.mjs), on this computer
+    : (i.kind === 'login' || i.id.startsWith('account-shared:')) && i.account && offered('account-assist') ? `${assistButton(i)}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
+    : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(['account', 'account-switch'].includes(i.kind) ? t('See the account') : t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
   return `<div class="attn" data-level="${i.level}"${i.seen ? ' data-seen' : ''}>
       <span class="attn-level"><span class="attn-mark" data-level="${i.level}" aria-hidden="true"></span>${esc(i.seen ? t('Seen') : levelName(i.level))}</span>
       <div class="attn-text"><span class="attn-title">${esc(i.title)}</span> ${esc(i.text)}${brief ? '' : requestWhy(r)}${brief || !r?.run ? '' : requestReply(r.run, r, ' small')}${where || links.length ? `<span class="hint">${[esc(where), ...links].filter(Boolean).join(' · ')}</span>` : ''}${brief ? '' : permissionFacts(r?.explain, r?.id)}</div>
@@ -2642,8 +2662,16 @@ const holdTag = h => `<span class="tag held" title="${esc(holdWhy(h))}">${esc(h.
 const holdWhy = h => (h.doNow ? t('Waits for “{title}” to end (Do now)', { title: h.doNow.title })
   : h.reason ? t('Why: {reason}', { reason: h.reason }) : h.by === 'owner' ? t('No reason given') : t('Held by the manager, no reason given'));
 
-/** A run's marks in the queue: do now, held (by whom), resumes first. */
-const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}`;
+/** Why a run waits for its Claude account (src/identity.mjs, identityHold), in one line a phone shows too. */
+function accountHoldWhy(h) {
+  const account = (state.accounts ?? []).find(a => a.id === h.account)?.name ?? h.account;
+  return h.state === 'signing_in' ? t('Waits for your sign-in to {account} to be checked', { account })
+    : h.state === 'signed_out' ? t('No one is signed in to {account}: it waits for the sign-in', { account })
+      : t('The folder of {account} shows another account: it waits for the manager', { account });
+}
+
+/** A run's marks in the queue: do now, held (by whom), waiting for its account's sign-in, resumes first, past the limits. */
+const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.accountHold ? `<span class="tag held" title="${esc(t("Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it."))}">${esc(t('Waiting for its account'))}</span>` : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
 
 /**
  * A queued run's controls: up and down (within the list shown: prev and next, or the whole queue), Release when held,
@@ -2674,6 +2702,7 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
 function queueStart(r, expected) {
   const steer = state.steer?.projects.find(p => p.id === r.project)?.hold ?? null;
   if (r.hold) return r.hold.doNow ? t('after the “Do now” run') : r.hold.by === 'owner' ? t('when you release it') : t('when the manager releases it');
+  if (r.accountHold) return { signing_in: t('once the sign-in is checked'), signed_out: t('once someone signs in to it') }[r.accountHold.state] ?? t('when the manager confirms its account');
   if (steer) return { paused: t('when you resume its project'), all: t('when you resume the work'), focus: t('when the focus ends') }[steer];
   if (r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew) return `${shortDate(r.notBefore)} (${relative(r.notBefore)})`;
   return expected();
@@ -2727,12 +2756,12 @@ function drawQueue() {
     return room-- > 0 ? t('in a moment') : t('when a run ends');
   };
   // the run the server starts next (focus in src/queue.mjs): the first free one ready now, else the one that waits the least
-  const startable = list.filter(r => !steerHold(r.project) && !r.hold);
+  const startable = list.filter(r => !steerHold(r.project) && !r.hold && !r.accountHold);
   const soon = r => !r.notBefore || new Date(r.notBefore).getTime() <= Date.now() + skew;
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
-      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}</td>
+      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
     </tr>`);
@@ -2744,7 +2773,7 @@ function drawQueue() {
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -2906,10 +2935,11 @@ function liveCard(a, key) {
   return `<div class="panel live${online ? '' : ' stalled'}"${a.agent ? opensPanel(a.id) : ''}>
       ${face(working, look, 56, `${who}: ${t('Running')}`)}
       <div class="live-main">
-        <div class="live-label">${online ? liveDot() : ''}<span class="label">${esc(t('Running now'))}</span>${lateTag(a)}</div>
+        <div class="live-label">${online ? liveDot() : ''}<span class="label">${esc(t('Running now'))}</span>${lateTag(a)}${passTag(a)}</div>
         <div class="live-title" title="${esc(a.title)}">${esc(a.title)}</div>
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
+        ${passLine(a, 'div')}
       </div>
       <div class="live-clock"><span class="label">${esc(t('Elapsed'))}</span><strong>${ticking(a.started)}</strong></div>
       <div class="live-speech" id="${key}-speech"></div>
@@ -2960,7 +2990,7 @@ function drawRun(a) {
   if (block && block.dataset.level !== (a.needsYou ? 'urgent' : '')) block.dataset.level = a.needsYou ? 'urgent' : '';
   const statuses = a.steps.map(s => s.status);
   const working = a.agent ? member(a.agent, a.project) : null;
-  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status]), liveCard(a, k))) {
+  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits]), liveCard(a, k))) {
     delete signatures[`#${k}-last`];
     delete signatures[`#${k}-speech`];
   }
@@ -4124,6 +4154,67 @@ function windowResetHtml(a) {
       </div>`;
 }
 
+/** Who is signed in to a folder, in a few words: "a***@example.com · Example Team · team". */
+const whoText = id => (id ? [id.email, id.org, id.plan].filter(Boolean).join(' · ') : '');
+
+/**
+ * An account's state at a glance (who is signed in to its folder, src/identity.mjs, and its sign-in's end): its label
+ * and color, a line on what it means ("yours": what only the owner can do), and its action, the assisted sign-in
+ * (src/signin.mjs) in its own folder or, for one on the terminal's folder, in a folder of its own ("move").
+ */
+function accountState(a, list = []) {
+  const login = a.login ?? {};
+  const shared = login.folder === 'shared';
+  const assist = login.assist;
+  const w = login.warning;
+  const sign = label => ({ label: shared ? t('Move to a folder of its own and sign in') : label, move: shared });
+  if (assist?.status === 'waiting') {
+    const expected = whoText(assist.expect);
+    return {
+      label: t('Waiting for your sign-in'), kind: 'accent', yours: true, action: null,
+      note: expected ? t('Sign in with {expected} in the private window that opened on the computer, then click Authorize. Chiefmate checks it by itself.', { expected })
+        : t('Sign in with the account of {account} in the private window that opened on the computer, then click Authorize. Chiefmate checks it by itself.', { account: a.name }),
+    };
+  }
+  if (login.state === 'changed' || login.state === 'duplicate') {
+    const other = list.find(x => x.id === login.hold?.other)?.name ?? login.hold?.other ?? '';
+    return {
+      label: login.state === 'duplicate' && other ? t('The same account as {other}', { other }) : t('Another account signed in'), kind: 'urgent', action: sign(t('Sign in with the right account')),
+      note: t('Its folder shows another account than its own. Its crew waits; the manager checks it and asks for your sign-in if needed.'),
+    };
+  }
+  if (login.state === 'signed_out' || login.signedOut) {
+    return login.hold
+      ? { label: t('Signed out'), kind: 'error', yours: true, action: sign(t('Sign in')), note: t('No one is signed in to its folder any more, and its crew waits. Only you can sign it in again.') }
+      : { label: t('Not signed in yet'), kind: 'warn', yours: true, action: sign(t('Sign in')), note: t("No one signed in to this account yet: its projects don't run.") };
+  }
+  if (w?.step === 'expired') return { label: t('Sign-in expired'), kind: 'error', yours: true, action: sign(t('Renew the sign-in')), note: t('Its work stops until you sign in again. Only you can.') };
+  if (w) {
+    return {
+      label: w.step === '1d' ? t('Sign-in about to end') : t('Sign-in ending soon'), kind: w.step === '1d' ? 'urgent' : 'warn', yours: true, action: sign(t('Renew the sign-in')),
+      note: t('It ends {when} at the latest, maybe earlier. Renew it before then: only you can.', { when: shortDate(w.expires) }),
+    };
+  }
+  // the last assisted sign-in, for a day after it ended: checked, or the wrong account (nothing was switched)
+  const recent = assist && Date.now() - Date.parse(assist.ended ?? assist.since) < 24 * 3600_000 ? assist : null;
+  const lastSignIn = recent?.status === 'wrong' ? t('The last sign-in brought {who}, the wrong account: nothing was switched.', { who: whoText(recent.seen) || '—' })
+    : recent?.status === 'verified' ? t('Signed in and checked {when}.', { when: shortDate(recent.ended ?? recent.since) }) : '';
+  const note = [shared ? t('Signing in to another account in your terminal would replace it here too, until it has a folder of its own.') : '', lastSignIn].filter(Boolean).join(' ');
+  if (login.state === 'unknown') return { label: t('Not checked yet'), kind: 'neutral', note, action: shared ? sign('') : null };
+  return { label: t('All good'), kind: 'ok', note, action: shared ? sign('') : null };
+}
+
+/** A switch of the manager (src/switch.mjs) in the owner's words: what moved, from when, and the reason. */
+function accountSwitchText(s, list = []) {
+  const name = id => (id ? list.find(a => a.id === id)?.name ?? id : '—');
+  const facts = { from: name(s.from), to: name(s.to), project: s.project ? projectName(s.project) : '' };
+  const moved = s.what === 'manager' ? t("The manager's conversation goes from {from} to {to}", facts)
+    : s.what === 'sessions' ? (s.project ? t('New sessions of {project} go from {from} to {to}', facts) : t('New sessions go from {from} to {to}', facts))
+      : t('The project {project} goes from {from} to {to}', facts);
+  const when = { after_answer: ` (${t('once its answer ends')})`, next_step: ` (${t('from its next step')})` }[s.applies] ?? '';
+  return `${moved}${when}. ${s.by === 'owner' ? t('Your reason: {why}', { why: s.why }) : t("The manager's reason: {why}", { why: s.why })}`;
+}
+
 /**
  * The Claude accounts (src/accounts.mjs), side by side, when the settings list more than one: each with its 5-hour
  * window and week in colored bars, when each renews, what the session will leave unused, its mode (its own buttons),
@@ -4140,10 +4231,7 @@ function accountsPanel() {
     const mode = s.boost ? t('Spend all until {time}', { time: clockTime(s.boost.until) }) : s.configured?.mode === 'custom' ? t('Custom') : SESSION_MODES().find(m => m[0] === s.mode)?.[1] ?? s.mode;
     const spare = f ? t('About {left} of the window left unused at the renewal, at this pace.', { left: percent(f.left) }) : '';
     const login = a.login ?? {};
-    const signIn = (login.signedOut || login.warning) && offered('account-login')
-      ? `<button type="button" class="button small" data-account-login="${esc(a.id)}">${esc(login.signedOut ? t('Sign in') : t('Renew the sign-in'))}</button>`
-      : '';
-    const loginLine = login.signedOut ? t('Not signed in yet') : login.expires ? t('Signed in until {when}', { when: shortDate(login.expires) }) : login.checked ? t('Sign-in not read') : '';
+    const st = accountState(a, list);
     const resets = (state.plan?.resets ?? []).filter(g => g.available && g.account === a.id);
     // the reading of its usage page on claude.ai, on a browser profile of its own (src/usagepage.mjs), when it is on
     const reader = state.plan?.reader?.enabled ? (state.plan.readers ?? []).find(r => r.account === a.id) : null;
@@ -4152,8 +4240,23 @@ function accountsPanel() {
       : reader.status?.read_at ? `<div class="hint">${esc(t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }))}</div>` : '';
     const tabs = SESSION_MODES().map(([key, label, about]) =>
       `<button type="button" class="tab${key === s.configured?.mode ? ' active' : ''}" aria-pressed="${key === s.configured?.mode}" data-session-mode="${key}" data-account="${esc(a.id)}" title="${esc(about)}">${esc(label)}</button>`).join('');
-    return `<div class="account-card">
-      <div class="account-head"><strong>${esc(a.name)}</strong>${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="hint">${esc(loginLine)}</span>${signIn}</div>
+    // its folder, who is signed in (and who should be, when another one is), until when, and whether its crew waits
+    const facts = [
+      [t('Folder'), login.folder === 'shared' ? t('Shared with your terminal: the manager moves it to a folder of its own') : t('Its own'), login.folder === 'shared' ? 'warn' : ''],
+      [t('Signed in'), whoText(login.identity) || (login.state === 'unknown' ? t('Not read yet') : t('No one')), ''],
+      ...(['changed', 'duplicate'].includes(login.state) && login.pinned ? [[t('Expected'), whoText(login.pinned), '']] : []),
+      [t('Sign-in'), login.expires ? `${t('valid until {when}', { when: shortDate(login.expires) })} (${relative(login.expires)})` : '—', login.warning?.step === 'expired' ? 'error' : login.warning ? 'warn' : ''],
+      ...(login.hold ? [[t('Crew'), login.hold.state === 'signing_in' ? t('waits for the sign-in to be checked') : login.hold.state === 'signed_out' ? t('waits for the sign-in') : t('waits for the manager'), 'error']] : []),
+    ];
+    const action = st.action && offered('account-assist')
+      ? `<button type="button" class="button account-action" data-account-assist="${esc(a.id)}"${st.action.move ? ' data-move' : ''}>${esc(st.action.label)}</button>`
+      : st.action ? `<div class="hint account-elsewhere">${esc(t('To sign in, open the app on the computer where Chiefmate runs.'))}</div>` : '';
+    const switches = (state.accountSwitches ?? []).filter(s => s.from === a.id || s.to === a.id).slice(0, 5);
+    return `<div class="account-card" data-state="${esc(st.kind)}">
+      <div class="account-head"><strong>${esc(a.name)}</strong>${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="account-state">${stateHtml([st.label, st.kind])}</span></div>
+      ${st.note ? `<div class="account-note"${st.yours ? ' data-yours' : ''}>${esc(st.note)}</div>` : ''}
+      <dl class="account-facts">${facts.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? ` data-tone="${tone}"` : ''}>${esc(v)}</dd>`).join('')}</dl>
+      ${action}
       ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
@@ -4162,11 +4265,12 @@ function accountsPanel() {
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
       ${readLine}
       ${windowResetHtml(a)}
+      ${switches.length ? `<details class="account-switches" data-keep-open="account-switches-${esc(a.id)}"><summary>${esc(t('Latest switches ({count})', { count: switches.length }))}</summary><ul>${switches.map(s => `<li><span class="hint">${esc(shortDate(s.at))}</span> ${esc(accountSwitchText(s, list))}</li>`).join('')}</ul></details>` : ''}
     </div>`;
   };
   return `<div class="panel accounts-panel">
       <div class="label">${esc(t('Your Claude accounts'))}</div>
-      <p class="hint">${esc(t('Each project works only on its own account: one account running out holds only its projects. Which account a project uses is set in the settings ("account"), never changed by Chiefmate.'))}</p>
+      <p class="hint">${esc(t('Each project works only on its own account: one account running out holds only its projects. The manager switches a project to another account when needed, with a reason, and tells you.'))}</p>
       <div class="accounts">${list.map(card).join('')}</div>
     </div>`;
 }
@@ -4975,7 +5079,7 @@ function drawProjectRuns(id) {
   const all = online ? queueOrder() : [];
   const waiting = queue.map((r, i) => `<div class="project-run queued-run"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}>
       <span class="num queue-place" title="${esc(t('Place in the queue'))}">${all.indexOf(r) + 1}</span>
-      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}</div>
+      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}${r.accountHold ? `<div class="queue-why">${esc(accountHoldWhy(r.accountHold))}</div>` : ''}${passLine(r, 'div')}</div>
       <div class="queue-actions">${queueControls(r, { prev: queue[i - 1], next: queue[i + 1], list: all, key: 'project' })}</div>
     </div>`);
   const html = `<div class="panel">
@@ -4983,7 +5087,7 @@ function drawProjectRuns(id) {
       <div class="label" style="margin-top:16px">${esc(t('Queue'))}</div>${waiting.join('') || `<div class="hint">${esc(t('Nothing in the queue for this project.'))}</div>`}
     </div>`;
   const signature = [online, runs.map(a => [a.id, a.title, a.step, a.agent, a.status, a.doing, a.speech?.now, member(a.agent ?? 'manager', a.project).status]),
-    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow])];
+    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold])];
   if (draw('#project-runs', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -7111,7 +7215,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7372,10 +7476,12 @@ document.addEventListener('click', async event => {
       toast(on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
     } else if (target.dataset.autopilotMode) {
       await setAutopilotMode(target.dataset.autopilotMode);
-    } else if (target.dataset.accountLogin) {
-      // the sign-in window of a Claude account (cli.mjs account-login), on this computer
-      await api('/api/accounts', { login: target.dataset.accountLogin });
-      toast(t('A window opened to sign in to this account: follow it in the browser. The app notices the sign-in in a few minutes.'));
+    } else if (target.dataset.accountAssist) {
+      // the assisted sign-in of a Claude account (src/signin.mjs), on this computer: a private browser window, the
+      // account checked once signed in; one on the terminal's folder signs in to a folder of its own ("move")
+      const id = target.dataset.accountAssist;
+      await api('/api/accounts', { assist: id, ...(target.dataset.move !== undefined ? { move: true } : {}) });
+      toast(t('A sign-in window opened on this computer: sign in with the account of {account} in the private window and click Authorize. Chiefmate checks it by itself.', { account: (state.accounts ?? []).find(a => a.id === id)?.name ?? id }));
     } else if (target.dataset.sessionMode) {
       // the session's shortcuts fill both settings (src/spending.mjs), of one account when the button names it
       await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });

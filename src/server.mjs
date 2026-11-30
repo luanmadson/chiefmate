@@ -1,5 +1,5 @@
 // The app (http://localhost:4747) and the API it uses. It only answers this computer.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -13,8 +13,9 @@ import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests 
 import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
-import { findAccount } from './accounts.mjs';
-import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed } from './claude.mjs';
+import { accountHome, findAccount, sessionAccount } from './accounts.mjs';
+import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
+import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
@@ -43,7 +44,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
@@ -52,9 +53,11 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openSession, planSession, profileFor, removeQueued, resumeSession, sayToSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, removeQueued, resumeSession, sayToSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
+import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
+import { latestSwitches, switchAccount } from './switch.mjs';
 import { talkTo } from './talk.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
@@ -430,6 +433,8 @@ function buildState() {
   const running = going.map(({ l, run }) => ({
     ...summary(run), step: l.step, agent: l.agent, stepStarted: l.started, context: l.context, actions: l.actions.slice(-80), talking: !!l.talking,
     doing: doingNow(l),
+    // its pass past the limits while it lasts: who gave it, when, and the step it lets run (src/queue.mjs)
+    pastLimits: passMark(run),
     // The agent's speech bubble and the run's latest lines (src/speech.mjs).
     speech: speechView(run, liveSpeech(l)),
   }));
@@ -437,6 +442,8 @@ function buildState() {
   const queue = queueInTurn(runs);
   const control = queueControl(runs);
   const doNowInForce = control.doNow;
+  // the runs waiting for their account's sign-in (src/identity.mjs), by account
+  const holds = accountHolds(config);
   const conversation = readConversation();
   // The runs the app lists without a title and summary of their own (older ones) get them, one at a time.
   for (const r of [...queue, ...runs.slice(0, 30)]) if (needsBrief(r)) describeLater(r.id, r);
@@ -506,12 +513,14 @@ function buildState() {
     parallel: { max: maxParallel(config) },
     // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first; and the
     // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
-    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce) })),
+    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
     usage: { limits: config.limits ?? {}, account: usage, tools: toolsUsage(runs) },
     accounts,
+    // the manager's latest switches of an account (src/switch.mjs), newest first, for each account's card
+    accountSwitches: accounts.length > 1 ? latestSwitches(undefined, 10) : [],
     computer: machine,
     // The crew's browsers open (src/browsers.mjs): project, task, since when and whether the task still goes on.
     browsers: openBrowsers(config, latestProcesses()),
@@ -690,7 +699,8 @@ export function fromAfar(route, body) {
     case '/api/browser':
       return { body, refused: body.action === 'focus' };
     case '/api/accounts':
-      return { body, refused: !!body.login };
+      // a sign-in window, the app's or the manager's assisted one, opens only on this computer
+      return { body, refused: !!body.login || !!body.assist };
     default:
       return { body };
   }
@@ -764,13 +774,37 @@ const KEYLESS = {
   // An account's window reset of claude.ai (src/windowreset.mjs): what it would do, and the manager's use of one; the
   // automatic mode and its values are the owner's.
   '/api/window-reset': b => !!b.preview || (b.use === true && b.by === 'manager' && ['auto', 'at_window', 'below_week', 'min_minutes'].every(k => b[k] === undefined)),
-  // Reading an account's sign-in again (after "cli.mjs account-login" in a window); only reads.
-  '/api/accounts': b => !!b.check && !b.login,
+  // Reading an account's sign-in again (after "cli.mjs account-login" in a window), which only reads, and the check of
+  // an assisted sign-in that ended (src/signin.mjs: it pins only what its strict check allows); and the manager's
+  // confirmation of who is signed in to an account's folder (src/identity.mjs), its switch of an account (src/switch.mjs)
+  // and its assisted sign-in.
+  '/api/accounts': b => !b.login && (!!b.check || !!b.verify || (b.by === 'manager' && (!!b.confirm || !!b.use || !!b.assist))),
   '/api/watchdog': true,
   // Opening the app's window, and the trade of its pairing code for the key.
   '/api/owner/window': true,
   '/api/owner/pair': true,
 };
+
+/**
+ * What runs on Claude Code's folders now (folderUsers in src/signin.mjs): the crew's steps going on (each keeps the folder
+ * it started in), the live sessions open (theirs, or their account's for one from before) and the manager's answer.
+ */
+function foldersInUse(config) {
+  const steps = liveRuns().flatMap(l => stepsOf(activeRun(l.run) ?? {}).filter(s => s.status === 'running' && s.configDir).map(s => ({ run: l.run, title: l.title, configDir: s.configDir })));
+  const sessions = listSessions().filter(s => ['open', 'starting'].includes(s.status) && (s.tool ?? 'claude') === 'claude')
+    .map(s => ({ id: s.id, name: s.name, configDir: s.configDir ?? accountHome(sessionAccount(config, s), os.homedir()) }));
+  return { steps, sessions, manager: { responding: chat.responding, configDir: chat.configDir ?? null } };
+}
+
+/**
+ * The assisted sign-in's window on this computer (src/signin.mjs). In the smoke test, its command runs hidden instead,
+ * with the stand-in Claude Code: no window opens.
+ */
+function openSignInWindow(title, args) {
+  if (!process.env.CHIEFMATE_SMOKE) return openConsole(title, ROOT, args);
+  spawn(process.execPath, [path.join(ROOT, 'src', 'cli.mjs'), ...args], { cwd: ROOT, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
+  return 'hidden';
+}
 
 /** Whether a command (route and body) needs the owner's key on this computer. */
 export function ownerOnly(route, body = {}) {
@@ -784,9 +818,11 @@ export function startServer() {
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   checkClaude();
   setInterval(checkClaude, 10 * 60_000);
-  // Claude Code's sign-in: at the start, then once a day (hourly within the warning; checkLogin skips the rest).
+  // Claude Code's sign-in, and who is signed in to each account's folder (src/identity.mjs): at the start, every 10
+  // minutes, and at once when an account's sign-in file changes (watchSignIns; not in the smoke test's server).
   checkLogin({ force: true });
-  setInterval(checkLogin, 60 * 60_000).unref();
+  if (process.env.CHIEFMATE_SMOKE) setInterval(checkLogin, 60 * 60_000).unref();
+  else watchSignIns();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();
@@ -1137,8 +1173,12 @@ export function startServer() {
           const run = setRunLevel(body.run, body.level);
           return reply(res, 200, { run: run.id, title: run.title, level: run.level });
         }
-        case '/api/resume':
-          return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits) });
+        case '/api/resume': {
+          // Who gives a pass past the limits (src/queue.mjs): the owner (the app, the owner's terminal, the remote
+          // access), the manager (cli.mjs resume --ignore-limits) or another agent's command line.
+          const by = remote || isOwner(req.headers) ? 'owner' : body.by === 'manager' ? 'manager' : 'agent';
+          return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits, by) });
+        }
         case '/api/merge': {
           // Merges a finished run's work with the owner's authorization (src/merge.mjs): "preview" only shows it.
           if (body.preview) return reply(res, 200, await previewMerge(body.run));
@@ -1310,8 +1350,36 @@ export function startServer() {
           return reply(res, 200, spendingStatus(config, { account: findAccount(config, body.account) }));
         }
         case '/api/accounts': {
-          // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check").
+          // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check"),
+          // and the manager's (or the owner's) confirmation of who is signed in to its folder ("confirm", src/identity.mjs).
+          // And the manager's switch of an account ("use", src/switch.mjs), its assisted sign-in ("assist") and the check
+          // of one that ended ("verify", src/signin.mjs).
           const config = loadConfig();
+          const by = body.by === 'manager' && !isOwner(req.headers) && !remote ? 'manager' : 'owner';
+          if (body.use) {
+            const switched = switchAccount(body.use, { project: body.project || null, manager: !!body.manager, sessions: !!body.sessions }, {
+              why: body.why, by, config, signIns: logins, answering: chat.responding, running: !!body.project && !body.sessions && liveRuns().some(l => l.project === body.project),
+            });
+            nudgeQueue();
+            return reply(res, 200, { switched, accounts: loginStates(loadConfig()) });
+          }
+          if (body.assist) {
+            const assist = startAssist(body.assist, { email: body.email ?? null, expectPlan: body.expectPlan ?? null, move: !!body.move, dir: body.dir ?? null, place: body.place ?? 'private', by }, {
+              config, users: dir => folderUsers(dir, foldersInUse(config)), open: openSignInWindow,
+            });
+            return reply(res, 200, { assist, accounts: loginStates(config) });
+          }
+          if (body.verify) {
+            const verified = await verifyAssist(body.verify, { exited: body.exited ?? null }, { config, read: readStatusIn });
+            if (verified.status === 'verified') checkLogin({ only: verified.account, config: loadConfig() });
+            nudgeQueue();
+            return reply(res, 200, { verified, accounts: loginStates(loadConfig()) });
+          }
+          if (body.confirm) {
+            const confirmed = confirmIdentity(body.confirm, { by: body.by === 'manager' && !isOwner(req.headers) && !remote ? 'manager' : 'owner', config });
+            nudgeQueue();
+            return reply(res, 200, { confirmed, accounts: loginStates(config) });
+          }
           if (body.check) checkLogin({ only: findAccount(config, body.check).id, config });
           const opened = body.login ? openAccountLogin(config, body.login, { dryRun: !!body.dryRun }) : null;
           if (opened?.opened) for (const delay of [60_000, 180_000, 420_000, 900_000]) setTimeout(() => checkLogin({ only: opened.account }), delay).unref();

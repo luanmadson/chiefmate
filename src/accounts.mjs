@@ -2,7 +2,9 @@
 // so its sign-in, its conversations and its usage (the plan's 5-hour window and week) are its own. Each project stays on
 // one account ("projects.<id>.account"; without it, the default one), and so do the manager's conversation
 // ("manager_account") and each live session (its profile's "account", else its project's). Chiefmate never moves work
-// to another account when one runs out: which account a project uses is the owner's deliberate choice, in the settings.
+// to another account by itself when one runs out: moving a project, the manager's conversation or the new sessions is
+// the manager's to do when the work needs it, with a reason, the owner told (account-use, src/switch.mjs).
+import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { t } from './i18n.mjs';
@@ -23,23 +25,52 @@ function settings(config) {
 }
 
 /**
- * The accounts: [{ id, name, configDir (null: Claude Code's own, ~/.claude), default }]. From "accounts":
+ * The accounts: [{ id, name, configDir (null: Claude Code's own, ~/.claude), default, legacy }]. From "accounts":
  * [{ "id": "team", "name": "Team seat" }, { "id": "personal", "name": "Personal", "config_dir": "<folder>" }], the
  * default one named by "default_account" (else the first); an entry without a valid id, or with an id seen before, is
- * left out. With no list, one account: MAIN, on Claude Code's own configuration.
+ * left out. With no list, one account: MAIN, on Claude Code's own configuration. "legacy" marks the account whose
+ * records predate accounts (legacyAccount): the entry with "legacy": true (the move to a folder of its own writes it),
+ * else the first one on Claude Code's own configuration.
  */
 export function listAccounts(config) {
   const c = settings(config);
   const accounts = [];
+  let marked = null;
   for (const a of Array.isArray(c.accounts) ? c.accounts : []) {
     const id = String(a?.id ?? '').trim().toLowerCase();
     if (!ID.test(id) || accounts.some(x => x.id === id)) continue;
     const dir = typeof a.config_dir === 'string' && a.config_dir.trim() ? path.resolve(a.config_dir.trim()) : null;
     accounts.push({ id, name: String(a.name ?? '').trim() || id, configDir: dir });
+    if (a.legacy === true) marked ??= accounts.at(-1);
   }
   if (!accounts.length) accounts.push({ id: MAIN, name: t('Claude account'), configDir: null });
   const chosen = accounts.find(a => a.id === String(c.default_account ?? '').trim().toLowerCase()) ?? accounts[0];
-  return accounts.map(a => ({ ...a, default: a === chosen }));
+  const legacy = marked ?? accounts.find(a => !a.configDir) ?? null;
+  return accounts.map(a => ({ ...a, default: a === chosen, legacy: a === legacy }));
+}
+
+/**
+ * The account whose records predate accounts: its usage, spending samples and claude.ai reading stay in the data
+ * folder itself (accountData), the reading on the browser profile from before accounts; and the free resets, costs and
+ * queue waits recorded with no account, and the live sessions from before accounts, are its own. It is the one on
+ * Claude Code's own configuration, and it stays that account once it has a folder of its own (its entry's "legacy":
+ * true). With none (every account had its own folder from the start), the default one.
+ */
+export function legacyAccount(config) {
+  const list = listAccounts(config);
+  return list.find(a => a.legacy) ?? list.find(a => a.default);
+}
+
+/**
+ * The accounts of the "accounts" list on Claude Code's own folder (~/.claude, no "config_dir"): it is shared with the
+ * owner's terminal, so a sign-in there replaces the account with whichever signs in. They keep working, flagged (a
+ * notice, a line for the manager), until each gets a folder of its own. Settings with no list (one account, as before
+ * accounts) flag nothing.
+ */
+export function sharedAccounts(config) {
+  const c = settings(config);
+  const listed = new Set((Array.isArray(c.accounts) ? c.accounts : []).map(a => String(a?.id ?? '').trim().toLowerCase()));
+  return listAccounts(c).filter(a => !a.configDir && listed.has(a.id));
 }
 
 /** Whether the settings list more than one account (the app and the manager then name the account of each thing). */
@@ -60,12 +91,12 @@ export function findAccount(config, id) {
 
 /**
  * A live session's account (src/sessions.mjs): the one recorded when it opened; a session from before accounts ran
- * on Claude Code's own configuration, where its conversation is, so it stays there.
+ * on the account of that time (legacyAccount), where its conversation is, so it stays there.
  */
 export function sessionAccount(config, session) {
   const c = settings(config);
   if (session?.account) return findAccount(c, session.account);
-  return listAccounts(c).find(a => !a.configDir) ?? listAccounts(c).find(a => a.default);
+  return legacyAccount(c);
 }
 
 /**
@@ -104,12 +135,32 @@ export function accountEnv(account) {
 /** Where Claude Code keeps an account's conversations (the "projects" folder of its configuration). */
 export const accountHome = (account, home) => account?.configDir ?? path.join(home, '.claude');
 
+/** Whether two paths name the same folder (Windows' file names ignore case). */
+export function sameFolder(a, b) {
+  if (!a || !b) return false;
+  const [x, y] = [path.resolve(a), path.resolve(b)];
+  return process.platform === 'win32' ? x.toLowerCase() === y.toLowerCase() : x === y;
+}
+
+/**
+ * Every Claude Code configuration folder Chiefmate knows, where a conversation may be: Claude Code's own (~/.claude of
+ * the user folder home), where every account without a folder of its own ran, as did everything before accounts, and
+ * each account's own.
+ */
+export function knownHomes(config, home = os.homedir()) {
+  const homes = [];
+  for (const dir of [path.join(home, '.claude'), ...listAccounts(config).map(a => a.configDir)]) {
+    if (dir && !homes.some(h => sameFolder(h, dir))) homes.push(path.resolve(dir));
+  }
+  return homes;
+}
+
 /**
  * Where Chiefmate keeps what is an account's own (its usage, the spending's samples, the usage page's reading): the
- * data folder itself for Claude Code's own configuration (as before accounts, so nothing moves), else
- * data/accounts/<id>.
+ * data folder itself for the account whose records predate accounts (legacy, also once it has a folder of its own, so
+ * nothing moves), else data/accounts/<id>.
  */
-export const accountData = account => (account?.configDir || account?.missing ? path.join(DATA, 'accounts', account.id) : DATA);
+export const accountData = account => (account && !(account.legacy && !account.missing) ? path.join(DATA, 'accounts', account.id) : DATA);
 
 /** How the manager and the app name an account: its name, with its id when they differ. */
 export const accountLabel = account => (account ? (account.name && account.name !== account.id ? `${account.name} (${account.id})` : account.id) : '');

@@ -145,12 +145,15 @@ export function orphansIn(list, at = Date.now(), minAge = ORPHAN_MS) {
 
 /**
  * Why a Claude account starts no run now, on purpose, as the queue reads it (withinAccounts in src/queue.mjs, checkLimits
- * in src/runs.mjs), or null: "parallel" (its runs at once all going on), "five_hour" (its 5-hour window at the
+ * in src/runs.mjs), or null: "identity" (its runs wait for its sign-in: its "login.hold", src/identity.mjs),
+ * "parallel" (its runs at once all going on), "five_hour" (its 5-hour window at the
  * session's pause), "seven_day" (its week at its pause, or used up) or "waiting" (one of its runs already waits for a
  * limit). account: from the state's "accounts" (accountsStatus in src/spending.mjs); going: its runs going on; waits:
  * its runs waiting for a limit.
  */
 export function accountHold(account, { going = 0, waits = 0, at = Date.now() } = {}) {
+  // its folder showing another identity, the same as another account's or no one: its runs wait for the manager
+  if (account.login?.hold) return 'identity';
   if (going >= (account.session?.parallel ?? Infinity)) return 'parallel';
   const five = account.usage?.five_hour;
   const pause = account.session?.limit;

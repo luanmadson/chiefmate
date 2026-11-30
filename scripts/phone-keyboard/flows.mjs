@@ -280,6 +280,64 @@ export const FLOWS = {
       return { bar, keyboard: after.keyboard, focused: after.focused };
     },
   },
+  // Usage, Your Claude accounts (the accounts scene): each card in view in turn, then the latest switches unfolded.
+  // No keyboard: what is measured is what a finger can tap under 44 px.
+  'accounts-usage': {
+    scene: 'accounts',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page, model, afterReading, server }) {
+      await open(model === 'desktop' ? `http://127.0.0.1:${server.port}/#usage` : '#usage'); // the computer: as on it, with its sign-in buttons
+      await afterReading();
+      const cards = await page.eval("document.querySelectorAll('.account-card').length");
+      const small = [];
+      const shot = async (name, selector, block = 'start') => {
+        await page.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: ${JSON.stringify(block)} })`);
+        await sleep(300);
+        small.push(...(await measure({})).small);
+        await capture(name);
+      };
+      await shot('accounts', '.accounts-panel');
+      // a phone shows one card or two at a time: each in turn; the computer shows them side by side
+      if (model !== 'desktop') for (let i = 2; i <= cards; i++) await shot(`accounts-${i}`, `.account-card:nth-child(${i})`);
+      const folded = await page.eval("(() => { const d = document.querySelector('.account-card details'); if (!d) return false; d.open = true; return true; })()");
+      if (folded) await shot('accounts-switches', '.account-card details', model === 'desktop' ? 'center' : 'start');
+      // on the computer, the notices at the top, all of them ("+N others"), with their sign-in buttons
+      if (model === 'desktop') {
+        await page.eval("document.querySelector('[data-attn-more]')?.click()");
+        await sleep(500);
+        await capture('notices');
+      }
+      return { cards, switchesFolded: folded, small: [...new Set(small)] };
+    },
+  },
+  // Operations with the accounts scene: the notices waiting for the owner, the run going past the limits and the queue.
+  'accounts-operations': {
+    scene: 'accounts',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page, model, afterReading }) {
+      await open('#operations'); // through the stand-in, which shows the made-up run at work
+      await afterReading();
+      const small = [];
+      const shot = async (name, selector) => {
+        await page.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
+        await sleep(300);
+        small.push(...(await measure({})).small);
+        await capture(name);
+      };
+      await shot('operations', '#view-operations');
+      if (model !== 'desktop') await shot('operations-live', '.panel.live');
+      await shot('operations-queue', '#op-queue');
+      const marks = await page.eval("[...document.querySelectorAll('.tag.past-limits, .past-limits')].map(e => e.textContent.trim())");
+      // on a phone, the notices at the top, all of them ("+N others"): what needs the owner first, the accounts' among
+      // them (the computer's, with its sign-in buttons, in accounts-usage)
+      if (model === 'desktop') return { marks, small: [...new Set(small)] };
+      await page.eval("document.querySelector('[data-attn-more]')?.click()");
+      await sleep(500);
+      await page.eval("document.querySelector('.content')?.scrollTo?.(0, 0)");
+      await capture('notices');
+      return { marks, small: [...new Set(small)] };
+    },
+  },
   // A project's conversation with the agent in charge (its In charge tab).
   'project-charge': {
     scene: 'none',

@@ -8,6 +8,8 @@ export const ONLY_ON_PC = {
   'browser-focus': { route: '/api/browser', body: { action: 'focus' } },
   // A Claude account's sign-in window (Claude Code's own sign-in, in the browser of the computer).
   'account-login': { route: '/api/accounts', body: { login: 'main' } },
+  // Its assisted sign-in (src/signin.mjs): a private browser window on the computer, the account checked afterwards.
+  'account-assist': { route: '/api/accounts', body: { assist: 'main' } },
   // A file of your user folder: from afar, only found ("dryRun"), its path shown to copy.
   'file-open': { route: '/api/files/open', body: { path: 'Documents\\notes.md' } },
   // The owner's free terminal: a window on the computer, where the owner approves each of its actions.

@@ -6,9 +6,11 @@
 // Nothing is lost: the archive keeps the last ARCHIVE_MAX. In data/state.json: the seen marks ("attention_seen"), the
 // notices shown last time ("attention_shown") and the archive ("attention_archive").
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
-import { listAccounts, manyAccounts } from './accounts.mjs';
+import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
+import { identityNotices, twinNotices } from './identity.mjs';
+import { switchNotices } from './switch.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
@@ -48,7 +50,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
@@ -162,6 +164,27 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const tag = account ? `${account.id}:` : '';
     const level = ['3d', 'signed_out'].includes(w.step) ? 'important' : 'urgent';
     add({ id: `login:${tag}${w.expires ?? ''}:${w.step}`, level, kind: 'login', ...loginText(w, account), view: 'usage', seenable: level === 'important', ...(account ? { account: account.id } : {}) });
+  }
+  // Urgent: a Claude account's folder showing another identity, the same as another account's or no one signed in any
+  // more (src/identity.mjs): its crew waits until the manager confirms it or signs it in again.
+  // Also an account's assisted sign-in (src/signin.mjs): urgent while it waits for the owner or when the wrong account
+  // signed in; info once verified.
+  for (const n of identities ?? identityNotices(config)) {
+    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account, manager: !!n.manager });
+  }
+  // Important: two accounts showing identical usage readings (src/identity.mjs, twinNotices), a second net for when the
+  // identity read missed one account signed in to both folders. Only a warning, while it lasts; the manager checks.
+  for (const n of twins ?? twinNotices(config)) add({ ...n, kind: 'account', view: 'usage' });
+  // Info: the manager switched the account of a project, of its conversation or of the new sessions (src/switch.mjs).
+  for (const n of switches ?? switchNotices(config)) add({ ...n, level: 'info', kind: 'account-switch', view: 'usage', manager: true });
+  // Important: an account of the list on Claude Code's own folder, shared with the owner's terminal (src/accounts.mjs):
+  // it works, but a sign-in in the terminal replaces it. Until it gets a folder of its own.
+  for (const account of sharedAccounts(config)) {
+    add({
+      id: `account-shared:${account.id}`, level: 'important', kind: 'account', view: 'usage', account: account.id, manager: true,
+      title: t('The account {account} shares its folder with your terminal', { account: account.name }),
+      text: t("It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own."),
+    });
   }
   // The plan's free resets: urgent when one expires within a day, important within 3 days or when it's time to use one
   // (each against the week of its own Claude account, src/accounts.mjs).
@@ -304,9 +327,10 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets(active, runs, items), config);
   const rank = i => LEVELS.indexOf(i.level);
+  // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
   return active
     .map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }))
-    .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || String(b.at ?? '').localeCompare(String(a.at ?? '')));
+    .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || !!a.manager - !!b.manager || String(b.at ?? '').localeCompare(String(a.at ?? '')));
 }
 
 const compact = ({ id, level, kind, title, text, view, project, run, url, at }) => ({ id, level, kind, title, text, view, project, run, url: url ?? null, at });

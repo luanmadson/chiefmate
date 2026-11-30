@@ -15,13 +15,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountHome, sessionAccount } from './accounts.mjs';
+import { accountHome, knownHomes, sessionAccount } from './accounts.mjs';
 import { describeAction } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { chiefmateProject } from './gaps.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { refuseWhileLocked } from './lockdown.mjs';
-import { conversationFile } from './resume.mjs';
+import { conversationFile, newestConversation } from './resume.mjs';
 import { readRun } from './store.mjs';
 import { clip, DATA, languageName, now, readJson, ROOT, WORKSPACES } from './util.mjs';
 import { historyDigest, projectSections, saveWorkNote, tellManager } from './worknow.mjs';
@@ -226,10 +226,14 @@ const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL = /^(Bash|PowerShell)$/;
 const textOf = content => (typeof content === 'string' ? content : Array.isArray(content) ? content.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n') : '');
 
-/** Claude Code's saved conversation of a session in a window (src/resume.mjs, conversationFile), or null. */
-export function conversationOf(session, home = os.homedir()) {
+/**
+ * Claude Code's saved conversation of a session in a window (src/resume.mjs, conversationFile), or null: in the folder
+ * it ran in (recorded when it opened; else its account's), else the newest copy in another folder Chiefmate knows.
+ */
+export function conversationOf(session, home = os.homedir(), config = undefined) {
   if (session?.tool !== 'claude' || !session.toolSession) return null;
-  return conversationFile(accountHome(sessionAccount(undefined, session), home), session.toolSession);
+  const ranIn = session.configDir ?? accountHome(sessionAccount(config, session), home);
+  return conversationFile(ranIn, session.toolSession) ?? newestConversation(session.toolSession, knownHomes(config, home))?.file ?? null;
 }
 
 /**
@@ -348,7 +352,7 @@ export async function closeTerminal(id, { ask = null, config = loadConfig(), hom
   if (!session?.terminal || session.terminal.summarized || session.status !== 'ended') return null;
   sessions.updateTerminal(id, { summarized: now() });
   cached = null;
-  const file = conversationOf(session, home);
+  const file = conversationOf(session, home, config);
   const talk = file ? readConversation(file, session.cwd) : null;
   const quick = ask ?? (await import('./digest.mjs')).askQuick;
   const summary = talk ? await terminalSummary(config, session, talk, quick) : null;

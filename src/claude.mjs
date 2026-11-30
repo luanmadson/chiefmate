@@ -5,9 +5,22 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
+import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
+import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
+import { reportEvent } from './news.mjs';
 import { recordUsage } from './store.mjs';
 import { clip, now } from './util.mjs';
+
+/** The settings, or none when they can't be read now. */
+const settingsOf = config => {
+  if (config) return config;
+  try {
+    return loadConfig();
+  } catch {
+    return {};
+  }
+};
 
 /** The Claude Code executable: CHIEFMATE_CLAUDE, the one from the official installer, or whatever is on the PATH. */
 export function executable() {
@@ -41,7 +54,8 @@ function command() {
 export const claudeInfo = { found: null, version: null, checked: null };
 
 export function checkClaude() {
-  execFile(executable(), ['--version'], { timeout: 30_000, windowsHide: true, env: environment() }, (error, stdout) => {
+  const [file, first] = command();
+  execFile(file, [...first, '--version'], { timeout: 30_000, windowsHide: true, env: environment() }, (error, stdout) => {
     Object.assign(claudeInfo, {
       found: !error,
       version: error ? null : String(stdout).trim().split(/\s+/)[0] || null,
@@ -61,11 +75,15 @@ export const LOGIN_URGENT = DAY;
 export const LOGIN_RENEW = 'claude auth login';
 
 /**
- * Each account's sign-in (src/accounts.mjs), by account id: { expires, checked, error, signedOut }. Checked when
- * Chiefmate starts and once a day. "loginInfo" is the default account's, for older readers.
+ * Each account's sign-in (src/accounts.mjs), by account id: { expires, checked, error, signedOut }. Read when Chiefmate
+ * starts, every IDENTITY_MS, as soon as the account's sign-in file changes and before a step starts on it after such a
+ * change (who is signed in: src/identity.mjs). "loginInfo" is the default account's, for older readers.
  */
 export const logins = {};
 export const loginInfo = { expires: null, checked: null, error: null };
+// Who is signed in is read again this often at least, and the sign-in files looked at (their date only) this often.
+export const IDENTITY_MS = 10 * 60_000;
+export const WATCH_MS = 30_000;
 
 function parseStatus(text) {
   try {
@@ -105,33 +123,105 @@ export function loginRead(info, error, stdout, at = now()) {
   return { expires: expires ?? (error ? info.expires : null), checked: at, error: expires || !error ? null : error.message, signedOut };
 }
 
+// By account id: the sign-in file's stamp when it was last read (src/identity.mjs, signInStamp), and the reads going on.
+const stamps = new Map();
+const reading = new Map();
+// Whether this process watches the sign-in files (the server: watchSignIns).
+let watching = false;
+
 /**
- * Asks Claude Code when each account's sign-in expires (`claude auth status --json`, with the account's
- * CLAUDE_CONFIG_DIR; it reads only, nothing changes). "only": one account's id, asked now.
+ * Reads one account's sign-in now (`claude auth status --json`, with the account's CLAUDE_CONFIG_DIR; it reads only,
+ * nothing changes): its expiry, and who is signed in (noteIdentity in src/identity.mjs keeps only what it needs). One read
+ * per account at a time. Resolves with the account's facts once noted.
+ */
+export function readSignIn(account, { config } = {}) {
+  if (reading.has(account.id)) return reading.get(account.id);
+  const [file, first] = command();
+  const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
+  const read = new Promise(resolve => {
+    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment(accountEnv(account)) }, (error, stdout) => {
+      // the stamp after the read: a token Claude Code renewed while answering is no change to read again
+      stamps.set(account.id, signInStamp(account));
+      Object.assign(info, loginRead(info, error, stdout));
+      if (account.default) Object.assign(loginInfo, info);
+      try {
+        noteIdentity(account.id, identityRead(stdout), { config });
+        noteLoginWarnings(config);
+      } catch (e) {
+        console.error('Sign-in:', e.message);
+      }
+      resolve(info);
+    });
+  }).finally(() => reading.delete(account.id));
+  reading.set(account.id, read);
+  return read;
+}
+
+/**
+ * Asks Claude Code about each account's sign-in (readSignIn) when it is due: never read, its expiry's own pace
+ * (loginDue), or IDENTITY_MS since the last read. force: every account now; "only": one account's id, asked now.
  */
 export function checkLogin({ force = false, only = null, config } = {}) {
-  const [file, first] = command();
   const accounts = listAccounts(config);
   for (const account of accounts) {
     if (only && account.id !== only) continue;
     const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
-    if (!force && !only && !loginDue(info)) continue;
-    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment(accountEnv(account)) }, (error, stdout) => {
-      Object.assign(info, loginRead(info, error, stdout));
-      if (account.default) Object.assign(loginInfo, info);
-    });
+    const age = info.checked ? Date.now() - Date.parse(info.checked) : Infinity;
+    // due: never read, IDENTITY_MS since the last read, or its expiry's own pace; a failed read is tried again after 5 minutes
+    const due = age >= IDENTITY_MS - 5_000 || (loginDue(info) && (!info.error || age >= 5 * 60_000));
+    if (!force && !only && !due) continue;
+    readSignIn(account, { config }).catch(() => {});
   }
   // an account taken out of the settings takes its sign-in with it
   for (const id of Object.keys(logins)) if (!accounts.some(a => a.id === id)) delete logins[id];
 }
 
 /**
+ * In the server: every WATCH_MS, each account's sign-in file is looked at (its date and size, never what it holds) and
+ * the account read again at once when it changed (a sign-in, a sign-out, another account signed in), besides the reads
+ * that are due (checkLogin). So a change shows within a minute. every: 0 (tests) only reads again before each step.
+ */
+export function watchSignIns({ every = WATCH_MS } = {}) {
+  watching = true;
+  if (!every) return;
+  setInterval(() => {
+    try {
+      for (const account of listAccounts()) if (signInStamp(account) !== stamps.get(account.id)) readSignIn(account).catch(() => {});
+      checkLogin();
+    } catch (error) {
+      console.error('Sign-in:', error.message);
+    }
+  }, every).unref();
+}
+
+/**
+ * Before a step starts on an account: in the server, its sign-in is read again first when its file changed since the
+ * last read (at most 30 seconds); then why its runs wait, if they do (identityHold in src/identity.mjs), or null.
+ */
+export async function signInBeforeStep(account) {
+  if (!account || account.missing) return null;
+  if (watching && signInStamp(account) !== stamps.get(account.id)) await Promise.race([readSignIn(account), new Promise(resolve => setTimeout(resolve, 30_000).unref())]);
+  return identityHold(account);
+}
+
+/**
  * How to sign an account in: Claude Code's own sign-in for a Claude subscription ("auth login --claudeai", which opens
  * the browser), with the account's CLAUDE_CONFIG_DIR. Chiefmate never sees the password nor the credentials.
  */
-export function loginProcess(account) {
+export function loginProcess(account, { email = null, env = {} } = {}) {
   const [file, first] = command();
-  return { file, args: [...first, 'auth', 'login', '--claudeai'], env: environment(accountEnv(account)) };
+  return { file, args: [...first, 'auth', 'login', '--claudeai', ...(email ? ['--email', email] : [])], env: environment({ ...accountEnv(account), ...env }) };
+}
+
+/**
+ * Asks Claude Code who is signed in to a folder (`claude auth status --json` with CLAUDE_CONFIG_DIR; it only reads):
+ * resolves with its stdout, also when it ends with an error (signed out). For the assisted sign-in's check (src/signin.mjs).
+ */
+export function readStatusIn(dir) {
+  const [file, first] = command();
+  return new Promise(resolve => {
+    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment({ CLAUDE_CONFIG_DIR: dir }) }, (error, stdout) => resolve(String(stdout ?? '')));
+  });
 }
 
 /** The earliest end of a sign-in, LOGIN_EARLY before the expiry Claude Code reports. */
@@ -166,30 +256,73 @@ export function loginWarnings(config, at = Date.now(), infos = logins) {
   });
 }
 
-/** Each account's sign-in, for the app's Usage section: [{ id, name, default, configDir, expires, checked, signedOut, warning }]. */
-export function loginStates(config, at = Date.now(), infos = logins) {
+/**
+ * Each account's sign-in, for the app's Usage section and the command line: [{ id, name, default, legacy, configDir,
+ * expires, checked, signedOut, warning, folder, identity, pinned, state, since, hold, confirmed }], the last ones from
+ * identityView in src/identity.mjs (who is signed in, its state and the hold of its crew's runs).
+ */
+export function loginStates(config, at = Date.now(), infos = logins, store = identityStore) {
   const warnings = loginWarnings(config, at, infos);
   return listAccounts(config).map(a => {
     const info = infos[a.id] ?? (a.default ? loginInfo : {});
-    return { ...a, expires: info.expires ?? null, checked: info.checked ?? null, signedOut: !!info.signedOut, warning: warnings.find(w => w.account.id === a.id)?.warning ?? null };
+    return { ...a, expires: info.expires ?? null, checked: info.checked ?? null, signedOut: !!info.signedOut, warning: warnings.find(w => w.account.id === a.id)?.warning ?? null, ...identityView(a, store) };
   });
+}
+
+/**
+ * The manager's news when a warning of a sign-in's end starts (3 days before its earliest end, the day before, once
+ * expired: loginWarnings), once each for each account ("login_ending"; noted in its record of src/identity.mjs). The
+ * owner's notices keep their own ids (src/attention.mjs).
+ */
+export function noteLoginWarnings(config, { at = Date.now(), infos = logins, store = identityStore, report = reportEvent } = {}) {
+  const owner = settingsOf(config).owner || 'the owner';
+  for (const { account, warning: w } of loginWarnings(config, at, infos)) {
+    if (!['3d', '1d', 'expired'].includes(w.step)) continue;
+    const key = `${w.expires}:${w.step}`;
+    const record = store.read(account) ?? {};
+    if ((record.loginNews ?? []).includes(key)) continue;
+    report('login_ending', `Claude Code's sign-in to the Claude account ${accountLabel(account)} ${whenEnds(w)}: without it, the work on that account stops (the crew, and your conversation or the live sessions on it). ${renewText(account, { config, owner, plan: record.pin?.plan, now: w.step !== '3d' })}`, { config, urgent: w.step !== '3d' });
+    store.write(account, { ...record, loginNews: [...(record.loginNews ?? []), key].slice(-10) });
+  }
 }
 
 const whenEnds = w => (w.step === 'expired' ? `expired ${formatDateTime(w.expires)}` : `may end from ${formatDateTime(loginFrom(w.expires))} on, by ${formatDateTime(w.expires)} at the latest`);
 
+/** The manager's assisted sign-in of an account (src/signin.mjs); one on Claude Code's own folder is moved off it too. */
+export const assistCommand = (account, plan = null) => `node src/cli.mjs account-login ${account.id} --assist --expect-plan ${plan || '<plan>'}${account.configDir ? '' : ' --move'}`;
+
+/** Whether an account is in the settings' "accounts" (not the one an installation without that list runs on). */
+const listed = (config, account) => {
+  const list = settingsOf(config).accounts;
+  return Array.isArray(list) && list.some(a => String(a?.id ?? '').trim().toLowerCase() === account.id);
+};
+
+/**
+ * How the manager renews an account's sign-in: for an account of the list, it starts the assisted sign-in itself (with
+ * the move for one on Claude Code's own folder, which a sign-in in the owner's terminal would replace) and the owner
+ * only authorizes; with no list, Claude Code's own sign-in in a terminal, as before accounts. now: an urgent warning.
+ */
+function renewText(account, { config, owner = 'the owner', plan = null, now = false } = {}) {
+  if (!listed(config, account)) return `Only ${owner} can renew it, by running "${LOGIN_RENEW}" in a terminal; remind them${now ? ' now' : ''}.`;
+  const move = account.configDir ? '' : `, which also moves it off Claude Code's own folder (~/.claude, shared with ${owner}'s terminal: never have it signed in again there from a terminal)`;
+  return `Start the assisted sign-in${now ? ' now' : ''}: "${assistCommand(account, plan)}"${move}; ${owner} only signs in with the right account and authorizes in the private window it opens, and Chiefmate checks who signed in.`;
+}
+
 /** One line for the manager's situation while a warning lasts, else null; with several accounts, one per account warned. */
-export function loginLine(owner = 'the owner', info = loginInfo, at = Date.now(), { config, infos } = {}) {
+export function loginLine(owner = 'the owner', info = loginInfo, at = Date.now(), { config, infos, store = identityStore } = {}) {
   if (infos || manyAccounts(config)) {
     const lines = loginWarnings(config, at, infos ?? logins).map(({ account, warning: w }) => {
       const name = `the Claude account ${accountLabel(account)}`;
-      if (w.step === 'signed_out') return `No one is signed in to ${name} yet: its projects can't run until ${owner} signs in, with the account's Sign in button in the app's Usage section or "${loginCommand(account)}" in a terminal on this computer.`;
-      return `Claude Code's sign-in to ${name} ${whenEnds(w)}: without it, the work on that account stops. Only ${owner} can renew it, by running "${loginCommand(account)}" in a terminal; remind them${w.step === '3d' ? '' : ' now'}.`;
+      const renew = renewText(account, { config, owner, plan: store.read(account)?.pin?.plan, now: w.step !== '3d' });
+      if (w.step === 'signed_out') return `No one is signed in to ${name} yet: its projects can't run until it is signed in. ${renew}`;
+      return `Claude Code's sign-in to ${name} ${whenEnds(w)}: without it, the work on that account stops. ${renew}`;
     });
     return lines.length ? lines.join(' ') : null;
   }
   const w = loginWarning(info, at);
   if (!w) return null;
-  return `Claude Code's sign-in on this computer ${whenEnds(w)}: without it the crew and you stop. Only ${owner} can renew it, by running "${LOGIN_RENEW}" in a terminal; remind them${w.step === '3d' ? '' : ' now'}.`;
+  const account = listAccounts(config).find(a => a.default);
+  return `Claude Code's sign-in on this computer ${whenEnds(w)}: without it the crew and you stop. ${renewText(account, { config, owner, plan: account && listed(config, account) ? store.read(account)?.pin?.plan : null, now: w.step !== '3d' })}`;
 }
 
 /** The file a file tool writes (Write, Edit, MultiEdit, NotebookEdit), or null. */
@@ -337,8 +470,10 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * as the guard of a live session: see guard.mjs), env (more environment
  * variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
  * the agent waits for the owner: that time doesn't count against maxMinutes), session ({ id, resume }),
- * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, its usage recorded as
- * that account's; the manager's when not given; one missing from the settings never runs).
+ * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, the manager's when not
+ * given; one missing from the settings never runs). Its usage is recorded on the account actually signed in to that
+ * folder (usageAccount in src/identity.mjs: another account when the folder shows that one's identity, none when it
+ * shows an identity no account has); the "usage" event's "account" is that one's id, or null.
  *
  * Nothing of the user's own Claude Code configuration reaches the agent, by the owner's decision and with no option to
  * turn it on: no user settings, hooks, plugins or skills (--setting-sources project,local), no ~/.claude/CLAUDE.md or
@@ -354,6 +489,24 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * The result's "limit" ({ text, rejected }, else null): that warning (or a final result with its words that is not
  * the agent's own answer, which may quote it), or the account's usage refused during the call.
  */
+/** Whose usage a call on an account spends (usageAccount); the account itself when the settings can't be read now. */
+function spentOn(account) {
+  try {
+    return usageAccount(account, listAccounts(loadConfig()));
+  } catch {
+    return account;
+  }
+}
+
+/** After a reading: two accounts with identical readings tell the manager, once per pair (noteTwinReadings). */
+function twinCheck() {
+  try {
+    noteTwinReadings(loadConfig());
+  } catch (error) {
+    console.error('Identical readings:', error.message); // a warning never gets in the way of the call
+  }
+}
+
 export function runClaude(options) {
   const {
     dir, prompt, system, model, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0,
@@ -459,8 +612,13 @@ export function runClaude(options) {
       if (interrupting && !inFlight.size) stop(child);
     } else if (event.type === 'rate_limit_event') {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
-      recordUsage(event.rate_limit_info, account);
-      onEvent({ type: 'usage', info: event.rate_limit_info, account: account.id });
+      // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it
+      const spent = spentOn(account);
+      if (spent) {
+        recordUsage(event.rate_limit_info, spent);
+        twinCheck();
+      }
+      onEvent({ type: 'usage', info: event.rate_limit_info, account: spent?.id ?? null });
     } else if (event.type === 'result') {
       final = event;
       const models = event.modelUsage ?? {};

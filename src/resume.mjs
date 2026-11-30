@@ -4,10 +4,10 @@
 // resumption: what the previous attempt did, its commits and their files, what it left uncommitted, the checks it ran
 // and its conversation with the owner and the manager. The owner's answers to its calls always reach it, as decisions
 // already taken.
-import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountHome } from './accounts.mjs';
+import { accountHome, knownHomes, sameFolder } from './accounts.mjs';
 import { formatDateTime } from './i18n.mjs';
 import { clip, now } from './util.mjs';
 
@@ -26,29 +26,74 @@ export function conversationFile(home, session) {
   return null;
 }
 
+/** A session's saved conversation under a configuration folder (home): { file, home, at (when it was last written) }, or null. */
+function copyIn(home, session) {
+  const file = home ? conversationFile(home, session) : null;
+  if (!file) return null;
+  try {
+    return { file, home, at: statSync(file).mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/** The newest copy of a session's conversation among configuration folders (homes): { file, home, at }, or null. */
+export function newestConversation(session, homes = []) {
+  let best = null;
+  for (const home of homes) {
+    const copy = copyIn(home, session);
+    if (copy && (!best || copy.at > best.at)) best = copy;
+  }
+  return best;
+}
+
 /**
- * Brings a step's Claude Code conversation to the account it goes on with: each account keeps its conversations in its
- * own configuration folder, where --resume on another account would not find them. The conversation's file, and the
- * folder of its subagents' and tools' outputs beside it, are copied to the same place under the new account (home: the
- * user folder, where Claude Code's own configuration is). Returns "same" (both accounts share one configuration
- * folder), "carried", "there" (only the new account has it) or "missing".
+ * Brings a session's Claude Code conversation into a configuration folder (target), where --resume looks for it: each
+ * account keeps its conversations in its own folder. It comes from the folder it last ran in (from), when that copy is
+ * newer than the target's or the target has none; with none in either, from the newest copy among the other folders
+ * Chiefmate knows (others: ~/.claude and every account's own). Only that conversation's file and the folder of its
+ * subagents' and tools' outputs beside it are copied, the newer copy winning; nothing else in those folders is read.
+ * Returns { status: "there" (the target has the newest copy), "carried" or "missing", from (the folder it came from) }.
+ */
+export function bringConversation(session, target, { from = null, others = [] } = {}) {
+  const here = copyIn(target, session);
+  const last = from && !sameFolder(from, target) ? copyIn(from, session) : null;
+  let source = last && (!here || last.at > here.at) ? last : null;
+  if (!here && !last) source = newestConversation(session, others.filter(h => !sameFolder(h, target) && !(from && sameFolder(h, from))));
+  if (!source) return { status: here ? 'there' : 'missing', from: null };
+  try {
+    // an older copy of the target is replaced where it is; else the conversation goes under the same project's name
+    const place = here ? path.dirname(here.file) : path.join(target, 'projects', path.basename(path.dirname(source.file)));
+    mkdirSync(place, { recursive: true });
+    cpSync(source.file, path.join(place, `${session}.jsonl`));
+    const outputs = path.join(path.dirname(source.file), session);
+    if (existsSync(outputs)) cpSync(outputs, path.join(place, session), { recursive: true });
+    return { status: 'carried', from: source.home };
+  } catch {
+    return { status: here ? 'there' : 'missing', from: null };
+  }
+}
+
+/**
+ * Brings a session's conversation into its account's folder before it is resumed there (bringConversation): from the
+ * folder it last ran in (from: recorded when it started), else from the other folders Chiefmate knows (knownHomes).
+ * Returns bringConversation's answer with "home": the account's folder, where the session goes on.
+ */
+export function followConversation(session, account, { from = null, config, home = os.homedir() } = {}) {
+  const target = accountHome(account, home);
+  return { ...bringConversation(session, target, { from, others: knownHomes(config, home) }), home: target };
+}
+
+/**
+ * Brings a step's Claude Code conversation to the account it goes on with (bringConversation, from the folder of the
+ * account it ran on; home: the user folder, where Claude Code's own configuration is). Returns "same" (both accounts
+ * share one configuration folder), "carried", "there" (the new account has the newest copy) or "missing".
  */
 export function carryConversation(session, from, to, home = os.homedir()) {
   const source = accountHome(from, home);
   const target = accountHome(to, home);
-  if (path.resolve(source) === path.resolve(target)) return 'same';
-  const file = conversationFile(source, session);
-  if (!file) return conversationFile(target, session) ? 'there' : 'missing';
-  try {
-    const place = path.join(target, 'projects', path.basename(path.dirname(file)));
-    mkdirSync(place, { recursive: true });
-    cpSync(file, path.join(place, `${session}.jsonl`));
-    const outputs = path.join(path.dirname(file), session);
-    if (existsSync(outputs)) cpSync(outputs, path.join(place, session), { recursive: true });
-    return 'carried';
-  } catch {
-    return 'missing';
-  }
+  if (sameFolder(source, target)) return 'same';
+  return bringConversation(session, target, { from: source }).status;
 }
 
 const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit|Delete)$/;

@@ -1,14 +1,17 @@
 // The conversation with the manager: a Claude Code session that carries on from message to message.
 import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
-import { accountLabel, listAccounts, managerAccount, manyAccounts, projectAccount } from './accounts.mjs';
+import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
 import { limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
+import { identityLines } from './identity.mjs';
+import { switchLines } from './switch.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
@@ -24,7 +27,8 @@ import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
-import { focus, maxParallel, queued, queueManagerLines } from './queue.mjs';
+import { followConversation } from './resume.mjs';
+import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
@@ -52,7 +56,7 @@ const held = () => updating() || stopping();
  * with them).
  */
 export const chat = {
-  responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false,
+  responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, configDir: null,
 };
 
 // Above this share of the context window, the conversation is renewed with a summary as soon as the manager is free.
@@ -170,7 +174,18 @@ export function accountsLines(config = loadConfig()) {
     const roles = [a.default ? 'the default' : '', manager.id === a.id ? 'your conversation runs on it' : ''].filter(Boolean).join(', ');
     return `- ${accountLabel(a)}${roles ? ` (${roles})` : ''}: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}. Projects: ${projects.join(', ') || 'none'}.`;
   });
-  return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project is ${owner}'s choice, in the settings):`, ...lines];
+  return [`${owner}'s Claude accounts (each project runs only on its own; a full account holds only its projects, and work never moves to another account by itself: moving a project, your conversation or the new sessions is yours to do when the work needs it, with node src/cli.mjs account-use <account> --project <id> | --manager | --sessions --why "<reason>", ${owner} told by a short notice):`, ...lines];
+}
+
+/**
+ * The accounts of the list on Claude Code's own folder (src/accounts.mjs, sharedAccounts), in one line, or null: that
+ * folder is shared with the owner's terminal, so a sign-in there replaces the account.
+ */
+export function sharedLine(config = loadConfig()) {
+  const shared = sharedAccounts(config);
+  if (!shared.length) return null;
+  const owner = config.owner || 'the owner';
+  return `Shared folder: ${shared.map(a => `the Claude account ${accountLabel(a)}`).join(' and ')} ${shared.length > 1 ? 'run' : 'runs'} on Claude Code's own folder (~/.claude), the same one ${owner}'s terminal uses: a sign-in there (claude auth login, or /login in the terminal) replaces the account with whichever signs in, and its work then runs on that one. ${shared.length > 1 ? 'They keep' : 'It keeps'} working until moved to a folder of ${shared.length > 1 ? 'their' : 'its'} own.`;
 }
 
 /** A snapshot of the moment, sent along with each of your messages. */
@@ -184,9 +199,11 @@ export function situation(libraries = []) {
   lines.push(focusLine(config));
   lines.push(steerManagerLine(config));
   const going = liveRuns();
+  // a run going past the limits says so, with who allowed it (src/queue.mjs)
+  const pass = l => (passMark(activeRun(l.run)) ? `, ${passText(passMark(activeRun(l.run)), config.owner || 'the owner')}` : '');
   lines.push(
     going.length
-      ? `Running (${going.length} of at most ${maxParallel(config)} at once, one per project): ${going.map(l => `${l.title} (project ${l.project}, step ${l.step ?? '-'}: ${l.agent ?? 'preparing'}${doingNow(l) ? `, ${doingNow(l)}` : ''}), run ${l.run}`).join('; ')}.`
+      ? `Running (${going.length} of at most ${maxParallel(config)} at once, one per project): ${going.map(l => `${l.title} (project ${l.project}, step ${l.step ?? '-'}: ${l.agent ?? 'preparing'}${doingNow(l) ? `, ${doingNow(l)}` : ''}${pass(l)}), run ${l.run}`).join('; ')}.`
       : `Running: nothing (up to ${maxParallel(config)} runs of different projects go on at once).`,
   );
   const runs = listRuns();
@@ -206,6 +223,14 @@ export function situation(libraries = []) {
   const window = (w, name) => `${name} ${formatPercent(w?.used)}${w?.resets ? ` (resets ${formatDateTime(w.resets)})` : ''}`;
   if (manyAccounts(config)) lines.push(...accountsLines(config));
   else lines.push(`${config.owner}'s account: ${window(usage.five_hour, '5-hour window')}; ${window(usage.seven_day, 'plan week')}. Measured ${usage.updated ? formatDateTime(usage.updated) : 'never'}.`);
+  const shared = sharedLine(config);
+  if (shared) lines.push(shared);
+  // who is signed in to each account's folder, and an account whose crew waits for you to confirm it (src/identity.mjs)
+  const signedIn = identityLines(config);
+  if (signedIn) lines.push(signedIn);
+  // the latest switches of an account (src/switch.mjs: node src/cli.mjs account-use)
+  const switched = switchLines(config);
+  if (switched) lines.push(switched);
   // the spending modes the owner chose in Usage (src/spending.mjs, src/autopilot.mjs), and what will be left of the session
   lines.push(sessionLine(config, { usage, runs }));
   lines.push(weekLine(config));
@@ -899,9 +924,17 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     chat.context = state.manager.context ?? null;
 
     const model = manager.model ?? config.default_model;
-    // The manager's account (src/accounts.mjs): a conversation started on another account can't be carried on here.
+    // The manager's account (src/accounts.mjs), for the whole answer and its continuations: a conversation that ran on
+    // another account, or in the folder its account had before a move, is brought into this one's folder first
+    // (src/resume.mjs); one found nowhere starts afresh.
     const account = managerAccount(config);
-    if (state.manager.session && state.manager.account && state.manager.account !== account.id) delete state.manager.session;
+    const folder = account.missing ? null : accountHome(account, os.homedir());
+    chat.configDir = folder; // what runs on that folder, for the assisted sign-in (src/signin.mjs)
+    if (state.manager.session && folder) {
+      const before = state.manager.configDir ?? (state.manager.account ? accountHome(findAccount(config, state.manager.account), os.homedir()) : folder);
+      const brought = followConversation(state.manager.session, account, { from: before, config });
+      if (brought.status === 'missing' && !sameFolder(before, folder)) delete state.manager.session;
+    }
     const libraries = await chatLibraries(config);
     await processes(60_000).catch(() => {}); // the projects running on this computer, for the situation
     const snapshot = gather(libraries);
@@ -1033,6 +1066,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       if (!resumed && (r.ok || r.text)) delete state.manager.handoff; // the summary went into the new conversation
       state.manager.session = r.session;
       state.manager.account = account.id;
+      // the folder the conversation ran in: the next answer brings it from there when the account or its folder changed
+      if (folder) state.manager.configDir = folder;
       compacted = compactions;
       const before = resumed ? state.manager.context ?? {} : {};
       if (filled) {
@@ -1117,6 +1152,13 @@ async function renewIfFull() {
   if (!manager) return;
   Object.assign(chat, { responding: true, renewing: true, interrupting: false, partial: '', actions: [], since: now() });
   try {
+    // The renewal goes on with the conversation it closes: on the account its last answer ran on, in that account's
+    // folder now (brought there when it moved), never on another one mid-way. An account gone from the settings: the
+    // manager's.
+    const ranOn = state.manager.account ? findAccount(config, state.manager.account) : null;
+    const account = ranOn && !ranOn.missing ? ranOn : managerAccount(config);
+    if (!account.missing) followConversation(session, account, { from: state.manager.configDir ?? null, config });
+    chat.configDir = account.missing ? null : accountHome(account, os.homedir());
     const run = runClaude({
       dir: ROOT,
       prompt: HANDOFF_PROMPT,
@@ -1125,7 +1167,7 @@ async function renewIfFull() {
       effort: manager.chat_effort ?? manager.effort,
       tools: ['Read', 'Glob', 'Grep'],
       disallowed: [...CHAT_DISALLOWED, 'Bash', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'],
-      account: managerAccount(config),
+      account,
       attribution: config.attribution !== false,
       maxMinutes: 10,
       session: { id: session, resume: true },

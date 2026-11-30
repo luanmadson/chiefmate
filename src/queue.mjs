@@ -8,12 +8,13 @@
 // placed.
 import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitWaitCleared, live, liveRuns } from './runs.mjs';
+import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
 import { isLocked } from './lockdown.mjs';
-import { listAccounts, projectAccount } from './accounts.mjs';
+import { accountLabel, findAccount, legacyAccount, listAccounts, projectAccount } from './accounts.mjs';
+import { identityHold, identityText } from './identity.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
 import { checkQuarantine, quarantineHold } from './quarantine.mjs';
 import { holdReason, readSteer } from './steer.mjs';
@@ -135,12 +136,59 @@ export function holdOf(run, d) {
 }
 
 /**
- * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
- * and whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy).
+ * A run's pass past the limits while it lasts (limitPass in src/runs.mjs), for the app and the manager: { by ("owner",
+ * "manager", "agent", or null: given before who gave it was kept), at, step (the step it lets run, once that began) },
+ * else null.
  */
-export const queueMarks = (run, d) => ({
+export function passMark(run) {
+  const pass = limitPass(run);
+  return pass ? { by: pass.by ?? null, at: pass.at ?? null, step: pass.step ?? null } : null;
+}
+
+/**
+ * By account id, why its runs wait for its sign-in (identityHold in src/identity.mjs: another identity signed in to its
+ * folder, the same as another account's, or no one), or nothing: read once for the whole queue.
+ */
+export const accountHolds = (config = loadConfig()) => new Map(listAccounts(config).map(a => [a.id, identityHold(a)]).filter(([, h]) => h));
+
+/** Why a run waits for its project's Claude account's sign-in (accountHolds), or null. */
+export const accountHoldOf = (run, holds, config = loadConfig()) => holds?.get(projectAccount(config, run.project).id) ?? null;
+
+/**
+ * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
+ * whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy), its
+ * pass past the limits (pastLimits: passMark) and the hold of its account's sign-in (accountHold; holds: accountHolds).
+ */
+export const queueMarks = (run, d, holds = null, config = undefined) => ({
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
+  pastLimits: passMark(run), accountHold: holds ? accountHoldOf(run, holds, config) : null,
 });
+
+/** Why a run waits for its account's sign-in, for the manager (hold: identityHold). */
+export function accountHoldText(hold, config = loadConfig()) {
+  const name = id => accountLabel(findAccount(config, id));
+  const why = {
+    changed: `another identity is signed in to its folder (${identityText(hold.now)}, pinned ${identityText(hold.before)})`,
+    duplicate: `its folder shows the same identity as ${hold.other ? name(hold.other) : 'another account'}'s (${identityText(hold.now)})`,
+    signed_out: 'no one is signed in to its folder',
+    signing_in: 'an assisted sign-in is going on in its folder',
+  }[hold.state] ?? hold.state;
+  if (hold.state === 'signing_in') return `WAITS for its Claude account ${name(hold.account)}'s sign-in since ${formatDateTime(hold.since)}: ${why}; it starts once that sign-in is verified (or gives up after 45 minutes)`;
+  return `WAITS for its Claude account ${name(hold.account)}'s sign-in since ${formatDateTime(hold.since)}: ${why}; it starts once you confirm it (node src/cli.mjs accounts confirm ${hold.account}) or a verified sign-in comes in`;
+}
+
+/**
+ * A pass past the limits for the manager, in a few words (pass: passMark): who gave it and when, and how far it goes.
+ * owner: the owner's name.
+ */
+export function passText(pass, owner = t('the owner')) {
+  if (!pass) return '';
+  const who = { owner, manager: 'you', agent: 'an agent' }[pass.by] ?? 'someone (given before Chiefmate kept who)';
+  const when = pass.at ? ` (${formatDateTime(pass.at)})` : '';
+  return pass.step
+    ? `step ${pass.step} runs past the limits, as ${who} allowed${when}; the next step checks them again`
+    : `resumed past the limits by ${who}${when}: it starts even over its account's pause, and only the step it resumes runs past them`;
+}
 
 /** The queue's controls for the app: the "Do now" in force and the latest changes, newest first. */
 export function queueControl(runs = listRuns()) {
@@ -305,14 +353,16 @@ function changeText(c, owner) {
  * The manager's lines about the queue: its order, with what holds each run and why, the owner's "Do now", and the
  * latest changes, the owner's being theirs to keep.
  */
-export function queueManagerLines(config = loadConfig(), runs = listRuns(), at = Date.now()) {
+export function queueManagerLines(config = loadConfig(), runs = listRuns(), at = Date.now(), holds = accountHolds(config)) {
   const owner = ownerName(config);
   const d = activeDoNow(runs);
   const entry = (r, i) => {
     const h = holdOf(r, d);
     const hold = !h ? '' : h.doNow ? `, waits for ${owner}'s "Do now"` : `, ON HOLD by ${h.by === 'owner' ? owner : 'you'}${h.reason ? ` (why: ${h.reason})` : ''} until released`;
     const placed = r.movedBy === 'owner' ? `, placed here by ${owner}` : '';
-    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${placed}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
+    const pass = passMark(r) ? `, ${passText(passMark(r), owner)}` : '';
+    const signIn = accountHoldOf(r, holds, config) ? `, ${accountHoldText(accountHoldOf(r, holds, config), config)}` : '';
+    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
   };
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
@@ -429,12 +479,14 @@ export function focus(config = loadConfig()) {
   if (running.length) return { ...running[0], others: running.slice(1) };
   // a run of a project the owner's focus holds (src/steer.mjs) is never next: it waits for the focus to end; nor one
   // that waits for a paused run of its project (copyHolders), nor one held in the queue or by the owner's "Do now", nor
-  // one of a project waiting for a quarantined file or for the owner's free terminal (src/terminal.mjs)
+  // one of a project waiting for a quarantined file, for the owner's free terminal (src/terminal.mjs) or for its
+  // account's sign-in (src/identity.mjs)
   const steer = readSteer();
   const runs = listRuns();
   const holders = copyHolders(runs);
   const d = activeDoNow(runs);
-  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project));
+  const holds = accountHolds(config);
+  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config));
   const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs))[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
   if (!next) return null;
   const agent = stepsOf(next).find(s => s.status === 'pending')?.agent ?? null;
@@ -462,8 +514,8 @@ function tick() {
   if (waiting.length) {
     // the session's pause (src/spending.mjs) in place of the 5-hour limit: a boost or a new mode counts at once; each
     // run against its own project's account (src/accounts.mjs)
-    // a wait recorded before accounts was made on Claude Code's own configuration
-    const legacy = (listAccounts(config).find(a => !a.configDir) ?? listAccounts(config).find(a => a.default)).id;
+    // a wait recorded before accounts was made on the account of that time (legacyAccount)
+    const legacy = legacyAccount(config).id;
     for (const run of waiting) {
       const account = projectAccount(config, run.project);
       if (!limitWaitCleared(run, effectiveLimits(config, undefined, undefined, account), readUsage(account), account, legacy)) continue;
@@ -478,10 +530,12 @@ function tick() {
   // The owner's focus (src/steer.mjs): a paused project, or one out of the focus, starts nothing; its runs wait in order.
   // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
   // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
-  // (src/terminal.mjs), until it closes or the owner lets the crew go on.
+  // (src/terminal.mjs), until it closes or the owner lets the crew go on; nor a run whose account's folder shows another
+  // identity, the same as another account's or no one signed in (src/identity.mjs), until the manager confirms it.
   const steer = readSteer();
+  const holds = accountHolds(config);
   // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
   for (const next of withinAccounts(picked, going, config).slice(0, free)) {
     starting.add(next.id);
     // Each run goes on by itself; the queue looks again as soon as one ends.
@@ -539,8 +593,10 @@ export function cancel(id) {
   if (!run) throw new Error(t('Run not found.'));
   if (cancelLive(id, t('canceled by you'))) return 'canceling';
   if (['queued', 'waiting', 'paused'].includes(run.status)) {
-    // a hold ends with the run: resumed later, it waits for its turn again
+    // a hold ends with the run: resumed later, it waits for its turn again; so does a pass past the limits
     delete run.onHold;
+    delete run.limitPass;
+    delete run.ignoreLimits;
     Object.assign(run, { status: 'canceled', ended: now(), note: t('canceled before it finished') });
     saveRun(run);
     return 'canceled';
@@ -548,14 +604,22 @@ export function cancel(id) {
   return run.status;
 }
 
-/** Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time. */
-export function resume(id, ignoreLimits = false) {
+/**
+ * Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time: it starts over
+ * them and the step it resumes runs, then the next step checks them again (limitPass in src/runs.mjs). by: who gave
+ * that pass, "owner", "manager" or "agent" (another agent's command line), kept with when. A pass not used yet stays.
+ */
+export function resume(id, ignoreLimits = false, by = 'owner') {
   const run = readRun(id);
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(id) || !['paused', 'waiting', 'failed', 'canceled'].includes(run.status)) return run.status;
   // Steps skipped after a team lead's failed planning come back too: the plan is made again.
   for (const step of stepsOf(run)) if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
-  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null, ignoreLimits: ignoreLimits || run.ignoreLimits || false });
+  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null });
+  if (ignoreLimits) {
+    run.limitPass = { by: ['owner', 'manager'].includes(by) ? by : 'agent', at: now(), step: null };
+    delete run.ignoreLimits;
+  }
   saveRun(run);
   nudgeQueue();
   return 'queued';

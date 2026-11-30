@@ -1,6 +1,7 @@
 // Made-up data for the phone check: three projects, two calls from the crew (a request to act and a question with
-// options), a run's live feed, a live session and a conversation with the manager. Nothing of the owner's.
-import { randomBytes } from 'node:crypto';
+// options), a run's live feed, a live session and a conversation with the manager; and, for the accounts scene, four
+// made-up Claude accounts with their sign-ins, switches and runs past the limits. Nothing of the owner's.
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -21,20 +22,111 @@ export const LONG_CALL = `Preciso que você confirme três coisas no painel da t
 
 Se for mais fácil, cole aqui o texto da tela de condições do painel e eu ajusto o checkout a partir dele. Enquanto isso, sigo com os testes do cálculo e deixo o frete grátis desligado no ambiente de teste, para ninguém ver um valor errado.`;
 
-/** The settings of the temporary Chiefmate: made-up owner and projects, the interface in Brazilian Portuguese. */
-export const config = port => ({
+/**
+ * The settings of the temporary Chiefmate: made-up owner and projects, the interface in Brazilian Portuguese. The
+ * "accounts" scene adds four made-up Claude accounts (homes: their folders, under the temporary data).
+ */
+export const config = (port, scene = null, homes = '') => ({
   owner: 'Ana',
   language: 'pt-BR',
   port,
   default_model: 'claude-opus-5-5',
   projects: {
-    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.' },
-    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.' },
-    manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.' },
+    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', ...(scene === 'accounts' ? { account: 'team' } : {}) },
+    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', ...(scene === 'accounts' ? { account: 'max' } : {}) },
+    manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}) },
   },
   missions: [],
   limits: {},
+  ...(scene === 'accounts' ? {
+    default_account: 'team',
+    accounts: [
+      { id: 'team', name: 'Team' }, // on Claude Code's own folder, shared with the terminal
+      { id: 'max', name: 'Max', config_dir: path.join(homes, '.claude-max') },
+      { id: 'estudos', name: 'Estudos', config_dir: path.join(homes, '.claude-estudos') },
+      { id: 'consultoria', name: 'Consultoria', config_dir: path.join(homes, '.claude-consultoria') },
+    ],
+  } : {}),
 });
+
+// ---------- The accounts scene: who is signed in to each made-up account's folder ----------
+
+const DAY = 24 * 3600_000;
+const later = ms => new Date(Date.now() + ms).toISOString();
+const status = (email, orgId, orgName, plan, days) => ({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: later(days * DAY) });
+const IDS = {
+  team: status('ana@example.com', 'org-team', 'Example Team', 'team', 40),
+  max: status('ana.costa@example.net', 'org-max', 'Example Max', 'max', 5), // its sign-in ends within the warning
+  estudos: status('ana@example.org', 'org-estudos', 'Example Estudos', 'pro', 20),
+  consultoria: status('ana@consultoria.example', 'org-consultoria', 'Example Consultoria', 'pro', 20),
+};
+const fp = s => createHash('sha256').update(`${s.orgId}\n${s.email.toLowerCase()}`).digest('hex').slice(0, 32);
+const shown = s => ({ fingerprint: fp(s), email: `${s.email[0]}***${s.email.slice(s.email.indexOf('@'))}`, org: s.orgName, plan: s.subscriptionType, tier: s.planTier });
+
+/**
+ * A stand-in for Claude Code (CHIEFMATE_CLAUDE): "auth status --json" answers with the who.json of the folder in
+ * CLAUDE_CONFIG_DIR (Claude Code's own folder when unset), or "no one signed in". Nothing else runs.
+ */
+export function seedAccounts(data, homes) {
+  const own = path.join(homes, '.claude');
+  // The incident: the terminal signed in to the Max account on Claude Code's own folder, the Team account's.
+  write(path.join(own, 'who.json'), IDS.max);
+  write(path.join(homes, '.claude-max', 'who.json'), IDS.max);
+  write(path.join(homes, '.claude-estudos', 'who.json'), IDS.estudos);
+  mkdirSync(path.join(homes, '.claude-consultoria'), { recursive: true }); // signed out
+  const stand = path.join(data, 'stand-in-claude.mjs');
+  write(stand, [
+    "import { existsSync, readFileSync } from 'node:fs';",
+    "import path from 'node:path';",
+    `const home = process.env.CLAUDE_CONFIG_DIR || ${JSON.stringify(own)};`,
+    "const who = path.join(home, 'who.json');",
+    "if (process.argv[2] === 'auth' && process.argv[3] === 'status') {",
+    "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
+    "  process.stdout.write(readFileSync(who, 'utf8'));",
+    "}",
+  ].join('\n'));
+  // Each account's record (src/identity.mjs): the Team pinned to its own account; Estudos in an assisted sign-in
+  // waiting for the owner; Consultoria pinned, and now no one signed in. Max is pinned at its first read.
+  const pin = s => ({ ...shown(s), at: ago(3 * 24 * 60), by: 'first' });
+  write(path.join(data, 'claude-identity.json'), { pin: pin(IDS.team) }); // the Team keeps the records from before accounts
+  write(path.join(data, 'accounts', 'estudos', 'claude-identity.json'), {
+    pin: pin(IDS.estudos), seen: { ...shown(IDS.estudos), at: ago(60) }, checked: ago(60), signedIn: true,
+    assist: { status: 'waiting', since: ago(4), by: 'manager', dir: path.join(homes, '.claude-estudos'), fresh: false, move: false, place: 'private', expect: { email: 'a***@example.org', emailHash: null, plan: 'pro' } },
+  });
+  write(path.join(data, 'accounts', 'consultoria', 'claude-identity.json'), { pin: pin(IDS.consultoria), seen: { ...shown(IDS.consultoria), at: ago(600) }, checked: ago(600), signedIn: true });
+  // The manager's latest switches (src/switch.mjs).
+  write(path.join(data, 'accounts', 'switches.json'), [
+    { at: ago(26 * 60), by: 'manager', what: 'project', project: 'manual', from: 'max', to: 'consultoria', why: 'O manual é trabalho da consultoria: roda na conta dela.', applies: 'now' },
+    { at: ago(95), by: 'manager', what: 'project', project: 'blog', from: 'team', to: 'max', why: 'A semana da Team está no fim; o blog segue na Max até sexta.', applies: 'next_step' },
+    { at: ago(20), by: 'manager', what: 'sessions', project: null, from: 'team', to: 'max', why: 'A pasta da Team mostra a conta da Max: as sessões novas abrem na Max até a Team voltar.', applies: 'now' },
+  ]);
+  // Each account's usage, as Claude Code reports it.
+  const usage = (five, week, fiveH, weekD) => ({ five_hour: { used: five, resets: later(fiveH * 3600_000), status: 'allowed' }, seven_day: { used: week, resets: later(weekD * DAY), status: 'allowed' }, updated: ago(3) });
+  write(path.join(data, 'usage.json'), usage(0.18, 0.71, 3.5, 1.2));
+  write(path.join(data, 'accounts', 'max', 'usage.json'), usage(0.42, 0.37, 2, 4));
+  write(path.join(data, 'accounts', 'estudos', 'usage.json'), usage(0.05, 0.12, 4.5, 6));
+  write(path.join(data, 'accounts', 'consultoria', 'usage.json'), usage(0, 0.22, 5, 3));
+  return stand;
+}
+
+/**
+ * The accounts scene's runs: a run of the blog going on past the limits (the owner's pass; the proxy shows it at work),
+ * one of the blog waiting with the manager's pass, and runs of the Team and the Consultoria waiting for their accounts.
+ * The queued ones wait for a time ahead, so the temporary Chiefmate starts none.
+ */
+export function seedAccountRuns(data) {
+  const runs = path.join(data, 'runs');
+  const run = (id, project, agent, title, status, extra = {}) => write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project, title, summary: title, created: ago(50), status, origin: 'app', branch: `chiefmate/${id}`,
+    steps: [{ agent, status: status === 'running' ? 'running' : 'pending', instruction: title }, { agent: 'lead', status: 'pending', instruction: 'Revisão' }], requests: [], talk: [], ...extra,
+  });
+  const going = '2026-11-30-0805-generalist';
+  run(going, 'blog', 'generalist', 'Página de receitas de Natal', 'running', { started: ago(25), limitPass: { by: 'owner', at: ago(26), step: 1 } });
+  run('2026-11-30-0810-designer', 'blog', 'designer', 'Fotos das receitas no celular', 'queued', { notBefore: later(2 * 3600_000), limitPass: { by: 'manager', at: ago(12), step: null } });
+  run('2026-11-30-0815-generalist', 'loja', 'generalist', 'Cupom de primeira compra', 'queued', { notBefore: later(3 * 3600_000) });
+  run('2026-11-30-0820-generalist', 'manual', 'generalist', 'Revisão das páginas de troca', 'queued', { notBefore: later(3 * 3600_000) });
+  return { going };
+}
 
 /** What exists before the server starts: the manager's conversation and the live sessions. */
 export function seedBase(data) {

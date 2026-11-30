@@ -26,6 +26,7 @@ import { computer, formatBytes, processes, refreshProcesses } from './machine.mj
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
+import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
 import { isLocked, ownerKeyFile, refuseWhileLocked, secretsFolder } from './lockdown.mjs';
 import { updating } from './update.mjs';
@@ -333,7 +334,7 @@ export function openConsole(name, cwd, args, onError = error => console.error(er
     return 'terminal';
   }
   const quote = s => `'${String(s).replaceAll("'", "''")}'`;
-  const command = `$Host.UI.RawUI.WindowTitle = ${quote(title)}; & ${quote(process.execPath)} ${quote(cli)} ${args.join(' ')}`;
+  const command = `$Host.UI.RawUI.WindowTitle = ${quote(title)}; & ${quote(process.execPath)} ${quote(cli)} ${args.map(quote).join(' ')}`;
   // "start" gives PowerShell a console window of its own. The line is written as cmd.exe reads it (no double quotes inside).
   spawn('cmd.exe', [`/d /c start "" powershell.exe -NoLogo -NoProfile -Command "${command}"`], { ...options, windowsHide: true, windowsVerbatimArguments: true }).once('error', onError).unref();
   return 'powershell';
@@ -434,17 +435,22 @@ export async function runSession(id) {
   const config = loadConfig();
   const tool = session.command?.command ? session.command : toolCommand(session.tool);
   let prompt = null;
-  // Opened again after the computer restarted: Claude Code carries on its conversation when it was saved.
-  const resume = !!session.reopened && savedConversation(session);
+  // Claude Code on the session's account, in that account's folder now (src/accounts.mjs); the window keeps that folder
+  // until it closes (configDir), and Chiefmate reads its conversation there.
+  const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
+  const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
+  // Opened again after the computer restarted: Claude Code carries on its conversation when it was saved, brought into
+  // the account's folder first when it is elsewhere (the account moved to a folder of its own meanwhile).
+  const resume = !!session.reopened && (folder ? followConversation(session.toolSession, account, { from: session.configDir ?? null, config }).status !== 'missing' : savedConversation(session));
   if (session.firstMessage && !resume) {
     const text = readFileSync(promptFile(id), 'utf8').trim();
     prompt = text.length <= MAX_PROMPT_ARG ? text : `Read the file ${promptFile(id)} whole and follow it: it opens this session.`;
   }
-  saveSession({ ...session, status: 'open', pid: process.pid, opened: now() });
+  saveSession({ ...session, status: 'open', pid: process.pid, opened: now(), ...(folder ? { configDir: folder } : {}) });
   console.log(`Chiefmate: ${session.name} (${session.tool}) in ${session.cwd}\n`);
   process.on('SIGINT', () => {}); // Ctrl+C belongs to the agent
   // Claude Code on the session's account (src/accounts.mjs): its CLAUDE_CONFIG_DIR, never another account in its place.
-  const env = session.tool === 'claude' ? environment({ ...sessionEnv(id), ...accountEnv(sessionAccount(config, session)) }) : codexEnvironment(sessionEnv(id));
+  const env = session.tool === 'claude' ? environment({ ...sessionEnv(id), ...accountEnv(account) }) : codexEnvironment(sessionEnv(id));
   const child = spawn(tool.command, [...tool.prefix, ...sessionArgs(session, config, prompt, browserServers(config, sessionMcp(config, session).servers, sessionBrowser(session)), { resume })], {
     cwd: session.cwd, stdio: 'inherit', env,
   });
@@ -467,11 +473,11 @@ export async function runSession(id) {
 }
 
 /**
- * Whether Claude Code saved the conversation of a session in a window (its file under the projects folder of its
- * account's configuration, ~/.claude or the account's CLAUDE_CONFIG_DIR, whatever folder name Claude Code gave it), so
- * it can be carried on.
+ * Whether Claude Code saved the conversation of a session in a window (its file under the projects folder of the
+ * configuration it ran in: the folder recorded when it opened, else its account's, ~/.claude or the account's
+ * CLAUDE_CONFIG_DIR, whatever folder name Claude Code gave it), so it can be carried on.
  */
-export function savedConversation(session, home = accountHome(sessionAccount(undefined, session), os.homedir())) {
+export function savedConversation(session, home = session.configDir ?? accountHome(sessionAccount(undefined, session), os.homedir())) {
   if (session.tool !== 'claude' || !/^[\w-]+$/.test(session.toolSession ?? '')) return false;
   const projects = path.join(home, 'projects');
   try {
@@ -735,7 +741,10 @@ export function deliverSession(id) {
   }
   if (session.paused && !items.length) note(id, t('The agent carries on after the update of Chiefmate.'));
   const prompt = turnText(config, session, items);
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null });
+  // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
+  const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
+  const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
@@ -772,13 +781,19 @@ export function deliverSession(id) {
   // One call of Claude Code; when its session is not where the turn count says (see SESSION_EXISTS), once more the other way.
   const claudeTurn = (resume, retried = false) => {
     if (charge?.error) throw new Error(charge.error);
+    // A conversation that goes on is brought into that folder first when it is elsewhere: the folder of the previous
+    // turn (the account moved to a folder of its own meanwhile), or another Chiefmate knows (src/resume.mjs).
+    if (resume && folder && !retried) {
+      const brought = followConversation(session.toolSession, account, { from: session.configDir ?? null, config });
+      if (brought.status === 'carried') note(id, t('The conversation was brought into the folder of the Claude account {account}, from {from}.', { account: account.name, from: brought.from }));
+    }
     const run = runClaude({
       dir: session.cwd, prompt: withNews(charge && !resume ? charge.requests : '', changes),
       system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
       tools: charge ? charge.tools : [...APP_TOOLS, ...mcp.tools, ...(session.allowed ?? []).filter(r => !ASK_FIRST.includes(r))],
       disallowed: [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r) && !(granted && r === PUSH))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())], mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
       addDirs: charge?.addDirs ?? [], hooks: guardHooks({ log: guardLog(id), allowed: charge ? [] : session.allowed ?? [], who: 'session', noMain: !!session.work, ...mainCard }),
-      attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: sessionAccount(config, session),
+      attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
     });
     Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: () => run.interrupt() });

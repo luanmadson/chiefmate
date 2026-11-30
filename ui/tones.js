@@ -13,7 +13,7 @@ export const MARKS = { report: 'report', alarm: 'alarm', failure: 'failure', 'ne
 /** Each event's kind: every one of NEWS_EVENTS (src/news.mjs), and an agent's message. */
 export const EVENT_TONES = {
   back: 'report', autopilot_report: 'report',
-  lockdown: 'alarm', security_warning: 'alarm', memory_alert: 'alarm',
+  lockdown: 'alarm', security_warning: 'alarm', memory_alert: 'alarm', account_identity: 'alarm', login_ending: 'needs', account_signin: 'info', account_twins: 'needs',
   run_failed: 'failure', merge_failed: 'failure', conflict: 'failure', update_blocked: 'failure', watchdog: 'failure',
   needs_you: 'needs', pr_ready: 'needs', run_parked: 'needs', quarantine: 'needs',
   run_finished: 'done', merged: 'done', update_installed: 'done',

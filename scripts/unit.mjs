@@ -47,15 +47,16 @@ import { sendMail } from '../src/smtp.mjs';
 import { analystPrompt, commandsInLog, decide, githubRead, parseVerdict, protectedChanges, reviewIncident, sendsOut } from '../src/sentinel.mjs';
 import { startedAt } from '../src/machine.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
-import { copyHolders, heldByDoNow, holdOf, lastRan, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
+import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
   changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
-  carryConversation, checkLines, conversationFile, conversationLines, markTold, readAttempt, recapLines, resumeSection, unheardAnswers, untoldTalk, workLines,
+  bringConversation, carryConversation, checkLines, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
+  unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -157,6 +158,9 @@ test('project costs keep recurring expenses by currency and reject invalid entri
   assert.deepEqual(listExpenses(dir), [monthly]);
   assert.equal(ownerOnly('/api/costs'), true);
   assert.equal(ownerOnly('/api/costs/expense', { action: 'add', by: 'manager' }), true);
+  // the manager's switch and assisted sign-in go without the key; anyone else's need it; the check of one only reads
+  for (const body of [{ use: 'max', by: 'manager' }, { assist: 'team', by: 'manager' }, { verify: 'team' }]) assert.equal(ownerOnly('/api/accounts', body), false, JSON.stringify(body));
+  for (const body of [{ use: 'max' }, { assist: 'team', by: 'owner' }, { assist: 'team', login: 'team', by: 'manager' }]) assert.equal(ownerOnly('/api/accounts', body), true, JSON.stringify(body));
 });
 
 // A project's working copy, its clone, a library, a folder outside every root and Chiefmate's own data folder.
@@ -934,6 +938,48 @@ test("a paused step's conversation goes with it to another Claude account, or sa
   assert.equal(conversationFile(b.configDir, '../old'), null);
 });
 
+test("a conversation follows its account's folder: from where it last ran, else the newest copy Chiefmate knows, and nothing else moves", async () => {
+  const { knownHomes } = await import('../src/accounts.mjs');
+  const home = mkdtempSync(path.join(temp, 'follow-home-'));
+  const [own, before, other] = ['claude-team', '.claude', 'claude-max'].map(name => path.join(home, name));
+  const save = (dir, session, text, at) => {
+    const file = path.join(dir, 'projects', 'C--work', `${session}.jsonl`);
+    write(file, text);
+    utimesSync(file, at / 1000, at / 1000);
+    return file;
+  };
+  const read = (dir, session) => readFileSync(path.join(dir, 'projects', 'C--work', `${session}.jsonl`), 'utf8');
+  // the account moved from Claude Code's own folder to its own: the conversation, its outputs and nothing else come along
+  save(before, 's1', 'old folder\n', Date.now() - 60_000);
+  write(path.join(before, 'projects', 'C--work', 's1', 'subagents', 'a.jsonl'), 'sub');
+  write(path.join(before, 'projects', 'C--work', 'unrelated.jsonl'), 'not this one');
+  write(path.join(before, 'settings.json'), '{}');
+  assert.deepEqual(bringConversation('s1', own, { from: before }), { status: 'carried', from: before });
+  assert.equal(read(own, 's1'), 'old folder\n');
+  assert.ok(existsSync(path.join(own, 'projects', 'C--work', 's1', 'subagents', 'a.jsonl')));
+  assert.ok(!existsSync(path.join(own, 'projects', 'C--work', 'unrelated.jsonl')) && !existsSync(path.join(own, 'settings.json')), 'more than that conversation was copied');
+  // the newer copy wins: the target's newer copy stays; an older one is replaced where it is
+  save(own, 's1', 'went on here\n', Date.now());
+  assert.equal(bringConversation('s1', own, { from: before }).status, 'there');
+  assert.equal(read(own, 's1'), 'went on here\n');
+  save(before, 's1', 'went on there\n', Date.now() + 60_000);
+  assert.equal(bringConversation('s1', own, { from: before }).status, 'carried');
+  assert.equal(read(own, 's1'), 'went on there\n');
+  // with no copy where it last ran nor in the target: the newest among the other folders
+  save(before, 's2', 'older\n', Date.now() - 120_000);
+  save(other, 's2', 'newer\n', Date.now() - 1_000);
+  assert.deepEqual(bringConversation('s2', own, { others: [before, other, own] }), { status: 'carried', from: other });
+  assert.equal(read(own, 's2'), 'newer\n');
+  assert.equal(newestConversation('s2', [before, other]).home, other);
+  assert.deepEqual(bringConversation('nowhere', own, { from: before, others: [other] }), { status: 'missing', from: null });
+  // the folders Chiefmate knows: Claude Code's own and each account's, once each; followConversation brings it to the account's
+  const config = { accounts: [{ id: 'team', config_dir: own, legacy: true }, { id: 'max', config_dir: other }, { id: 'again', config_dir: other.toUpperCase() }] };
+  assert.deepEqual(knownHomes(config, home).map(h => path.basename(h)), windows ? ['.claude', 'claude-team', 'claude-max'] : ['.claude', 'claude-team', 'claude-max', 'CLAUDE-MAX']);
+  save(before, 's3', 'before the move\n', Date.now());
+  const followed = followConversation('s3', { id: 'team', configDir: own }, { config, home });
+  assert.deepEqual([followed.status, followed.from, followed.home], ['carried', before, own]);
+});
+
 test('the first message of a new session for a step that ran before, and the turn of one resumed in its session', () => {
   const seen = readAttempt(null);
   const section = resumeSection({
@@ -978,6 +1024,41 @@ test('a run waiting for a usage limit goes back to the queue once the limit is r
   assert.equal(cleared(0.7), true);
   assert.equal(cleared(undefined), true);
   assert.equal(limitWaitCleared({ status: 'waiting', note: 'Your account reached its limit in the middle of a step' }, {}, usage), false);
+});
+
+test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {
+  const at = '2026-11-29T11:26:00.000Z';
+  assert.equal(limitPass({}), null);
+  assert.equal(passMark({ status: 'queued' }), null);
+  assert.deepEqual(limitPass({ ignoreLimits: true }), { by: null, at: null, step: null });
+  assert.deepEqual(passMark({ limitPass: { by: 'owner', at, step: null } }), { by: 'owner', at, step: null });
+  // the record wins over the old flag
+  assert.deepEqual(passMark({ ignoreLimits: true, limitPass: { by: 'manager', at, step: 2 } }), { by: 'manager', at, step: 2 });
+  const waiting = passText({ by: 'owner', at, step: null }, 'Ana');
+  assert.match(waiting, /resumed past the limits by Ana/);
+  assert.ok(waiting.includes(formatDateTime(at)) && /only the step it resumes/.test(waiting));
+  assert.match(passText({ by: 'manager', at, step: 3 }), /^step 3 runs past the limits, as you allowed .*the next step checks them again$/);
+  assert.match(passText({ by: null, at: null, step: null }), /before Chiefmate kept who/);
+  assert.equal(passText(null), '');
+});
+
+test("a run's next step goes on the project's account in the latest settings, the run's own when they can't be read", () => {
+  const started = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'max') }], projects: { app: { account: 'team' } } };
+  const run = { project: 'app' };
+  // switched meanwhile (account-use --project app max)
+  const switched = { ...started, projects: { app: { account: 'max' } } };
+  const now = stepAccount(run, started, () => switched);
+  assert.equal(now.account.id, 'max');
+  assert.equal(now.account.configDir, path.join(temp, 'max'));
+  assert.equal(now.config, switched);
+  // moved meanwhile (account-login team --assist --move): the same account, its new folder
+  const moved = { ...started, accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'team'), legacy: true }, started.accounts[1]] };
+  assert.equal(stepAccount(run, started, () => moved).account.configDir, path.join(temp, 'team'));
+  // a file being edited: the settings the run started with
+  const fallback = stepAccount(run, started, () => { throw new Error('half written'); });
+  assert.equal(fallback.account.id, 'team');
+  assert.equal(fallback.account.configDir, null);
+  assert.equal(fallback.config, started);
 });
 
 // ---------- A paused run's working copy: its work put aside, the copy kept, the branch up to date ----------
@@ -2812,6 +2893,8 @@ test('from afar, what opens on the computer is refused and not offered, and the 
   }
   // What doesn't open anything goes on as it is.
   assert.deepEqual(fromAfar('/api/browser', { action: 'close', pid: 1 }), { body: { action: 'close', pid: 1 }, refused: false });
+  // the assisted sign-in's window opens only on this computer; a switch may come from afar
+  assert.deepEqual([fromAfar('/api/accounts', { assist: 'team', by: 'manager' }).refused, fromAfar('/api/accounts', { use: 'max', by: 'manager' }).refused], [true, false]);
   assert.deepEqual(fromAfar('/api/project/dev', { action: 'stop' }).body, { action: 'stop' });
   assert.deepEqual(fromAfar('/api/task', { x: 1 }), { body: { x: 1 } });
 });
@@ -3267,9 +3350,11 @@ test("Claude Code's sign-in: only its expiry is read, warned 3 days before its e
   assert.ok(strong.title && strong.text.includes(LOGIN_RENEW) && !strong.text.includes('example.com'));
   assert.notEqual(loginText(loginWarning(info, at(5))).title, strong.title, 'the day before the earliest end reads as the others');
   assert.equal(loginText(null), null);
-  assert.equal(loginLine('the owner', info, at(7)), null);
-  assert.ok(loginLine('the owner', info, at(5)).includes(LOGIN_RENEW));
-  assert.ok(loginLine('the owner', info, at(0.5)).endsWith('remind them now.'));
+  // an installation without an accounts list: Claude Code's own sign-in, in a terminal, as before accounts
+  const bare = { config: {} };
+  assert.equal(loginLine('the owner', info, at(7), bare), null);
+  assert.ok(loginLine('the owner', info, at(5), bare).includes(LOGIN_RENEW));
+  assert.ok(loginLine('the owner', info, at(0.5), bare).endsWith('remind them now.'));
 });
 
 // ---------- Calling the owner outside the app (src/escalation.mjs): Telegram simulated, e-mail on a local server ----------
@@ -4136,6 +4221,41 @@ test('Claude accounts: the list, the default, each project and session on its ow
   assert.equal(sessionAccount(config, {}).id, 'team');
 });
 
+test("Claude accounts: the records from before accounts stay the legacy account's, also once it has a folder of its own", async () => {
+  const { accountData, legacyAccount, listAccounts, sessionAccount, sharedAccounts } = await import('../src/accounts.mjs');
+  const { planResets } = await import('../src/plan.mjs');
+  const { profileOf, readerAccount } = await import('../src/usagepage.mjs');
+  const { sharedLine } = await import('../src/manager.mjs');
+  const { DATA } = await import('../src/util.mjs');
+  const dir = id => path.join(temp, `claude-${id}`);
+  const resets = [{ kind: 'full', expires: '2099-01-01T00:00:00.000Z', used: false }];
+  const before = { owner: 'Ana', default_account: 'max', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: dir('max') }], plan_resets: resets };
+  // the move gives the Team seat a folder of its own and marks its entry: nothing of Chiefmate's moves
+  const moved = { ...before, accounts: [{ id: 'team', name: 'Team', config_dir: dir('team'), legacy: true }, before.accounts[1]] };
+  for (const config of [before, moved]) {
+    const [team, max] = listAccounts(config);
+    assert.deepEqual([team.legacy, max.legacy, legacyAccount(config).id], [true, false, 'team']);
+    assert.equal(accountData(team), DATA, "the usage, spending and claude.ai reading of the legacy account stay where they were");
+    assert.equal(accountData(max), path.join(DATA, 'accounts', 'max'));
+    // only the path of the reading's browser profile is worked out: the folder itself is never touched
+    assert.deepEqual([profileOf(team), profileOf(max)], [path.join(DATA, 'browser-profile'), path.join(DATA, 'accounts', 'max', 'browser-profile')]);
+    assert.equal(readerAccount(config).id, 'team');
+    assert.equal(sessionAccount(config, {}).id, 'team', 'a live session from before accounts stays on the legacy account');
+    assert.equal(planResets(config)[0].account, 'team', 'a free reset recorded with no account is the legacy account\'s');
+  }
+  // the shared folder is flagged until the move, and for the manager in one line
+  assert.deepEqual(sharedAccounts(before).map(a => a.id), ['team']);
+  assert.match(sharedLine(before), /Team \(team\) runs on Claude Code's own folder \(~\/\.claude\), the same one Ana's terminal uses: a sign-in there .*replaces the account/);
+  assert.deepEqual([sharedAccounts(moved), sharedLine(moved)], [[], null]);
+  assert.deepEqual(sharedAccounts({}), [], 'one account with no list, as before accounts, is not flagged');
+  // every account with a folder from the start: none is legacy, the records with no account go to the default one,
+  // and each keeps its own data folder
+  const own = { default_account: 'b', accounts: [{ id: 'a', config_dir: dir('a') }, { id: 'b', config_dir: dir('b') }] };
+  assert.deepEqual([listAccounts(own).some(a => a.legacy), legacyAccount(own).id, accountData(listAccounts(own)[1])], [false, 'b', path.join(DATA, 'accounts', 'b')]);
+  // with no list, the one account is Claude Code's own and the legacy one; an account missing from the settings is never
+  assert.deepEqual([listAccounts({})[0].legacy, accountData({ id: 'gone', missing: true, legacy: true })], [true, path.join(DATA, 'accounts', 'gone')]);
+});
+
 test('Claude accounts: a limit holds only its own account, and each account has its own session and runs at once', async () => {
   const { withinAccounts } = await import('../src/queue.mjs');
   const { listAccounts } = await import('../src/accounts.mjs');
@@ -4194,13 +4314,465 @@ test("Claude accounts: each account's sign-in is warned on its own, a new one as
   const infos = { team: { expires: '2026-12-05T12:00:00.000Z', checked: 'x' }, max: { expires: null, checked: 'x', signedOut: true } };
   const warned = loginWarnings(config, at, infos);
   assert.deepEqual(warned.map(w => [w.account.id, w.warning.step]), [['team', '1d'], ['max', 'signed_out']]);
-  const line = loginLine('the owner', undefined, at, { config, infos });
-  assert.ok(line.includes('node src/cli.mjs account-login max') && line.includes(LOGIN_RENEW) && line.includes('Team'));
+  // the manager starts the assisted sign-in itself (the move for the account on Claude Code's own folder); never Claude Code's own sign-in in a terminal
+  const line = loginLine('the owner', undefined, at, { config, infos, store: memoryStore() });
+  assert.ok(line.includes('node src/cli.mjs account-login max --assist --expect-plan <plan>"') && line.includes('account-login team --assist --expect-plan <plan> --move') && line.includes('only signs in') && !line.includes(LOGIN_RENEW), line);
   const text = loginText({ step: 'signed_out' }, warned[1].account);
   assert.ok(text.title.includes('Max') && text.text.includes('account-login max'));
   // Claude Code's own configuration is never "signed out" here: its expiry warns, as before accounts
   assert.deepEqual(loginWarnings(config, at, { team: { signedOut: true, expires: null } }), []);
   assert.equal(loginRead({}, Object.assign(new Error('x'), { code: 1 }), JSON.stringify({ loggedIn: false, loginExpiresAt: null }), 'now').signedOut, true);
+});
+
+// ---------- Who is signed in to each account's folder (src/identity.mjs), with made-up identities ----------
+
+/** "claude auth status --json" as Claude Code 2.1 answers for a claude.ai sign-in, made up. */
+const authStatus = (email, orgId, orgName, plan) => JSON.stringify({
+  loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', email, orgId, orgName, subscriptionType: plan, planTier: `${plan}_tier`,
+  configDirectory: path.join(temp, 'made-up'), loginExpiresAt: '2026-12-20T12:00:00.000Z',
+});
+const memoryStore = () => {
+  const records = {};
+  return { records, read: a => structuredClone(records[a.id] ?? {}), write: (a, r) => (records[a.id] = structuredClone(r)) };
+};
+
+test('who is signed in: only a fingerprint, the plan, the organization and a masked e-mail are kept; a failed read is no answer', async () => {
+  const { fingerprint, identityRead, maskEmail } = await import('../src/identity.mjs');
+  const read = identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team'));
+  assert.deepEqual(read, { ok: true, signedIn: true, identity: { fingerprint: fingerprint('org-team-1', 'ana@example.com'), email: 'a***@example.com', org: 'Example Team', plan: 'team', tier: 'team_tier' } });
+  assert.ok(!JSON.stringify(read).includes('ana@example.com') && !JSON.stringify(read).includes('org-team-1'), 'the e-mail or the organization id was kept');
+  assert.equal(fingerprint('org-team-1', ' Ana@Example.com '), fingerprint('org-team-1', 'ana@example.com'));
+  assert.notEqual(fingerprint('org-team-1', 'ana@example.com'), fingerprint('org-other', 'ana@example.com'));
+  assert.deepEqual(identityRead(JSON.stringify({ loggedIn: false })), { ok: true, signedIn: false });
+  for (const bad of ['', 'not json', '[]', JSON.stringify({ loggedIn: true }), JSON.stringify({ loggedIn: true, email: 'ana@example.com' })]) assert.deepEqual(identityRead(bad), { ok: false }, bad);
+  assert.deepEqual([maskEmail('ana@example.com'), maskEmail('x'), maskEmail('')], ['a***@example.com', 'x***', '']);
+});
+
+test("who is signed in: the first identity is pinned; a change, the same identity as another account or a sign-out holds the crew, told once, until confirmed", async () => {
+  const { confirmIdentity, identityHold, identityLines, identityNews, identityNotices, identityRead, identityView, noteIdentity } = await import('../src/identity.mjs');
+  const { accountHoldText, queueMarks } = await import('../src/queue.mjs');
+  const { accountHold } = await import('../src/watch.mjs');
+  const config = { owner: 'Ana', default_account: 'max', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'claude-max-id') }], projects: { site: { account: 'team' } } };
+  const store = memoryStore();
+  const told = [];
+  const o = { config, store, tell: (account, event) => told.push([account.id, event.kind]) };
+  const max = identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max'));
+  const team = identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team'));
+  const [teamAccount, maxAccount] = [{ id: 'team', name: 'Team', configDir: null }, { id: 'max', name: 'Max', configDir: path.join(temp, 'claude-max-id') }];
+  const hold = id => identityHold(id === 'team' ? teamAccount : maxAccount, store);
+
+  // the first reading after the update: both folders on one identity; the one on Claude Code's own folder waits
+  noteIdentity('max', max, o);
+  noteIdentity('team', max, o);
+  assert.deepEqual([store.records.max.pin?.email, store.records.team.pin, hold('team')?.state, hold('team')?.other, hold('max')], ['l***@example.com', undefined, 'duplicate', 'max', null]);
+  assert.deepEqual(told, [['team', 'duplicate']]);
+  noteIdentity('team', max, o);
+  noteIdentity('team', { ok: false }, o);
+  assert.equal(told.length, 1, 'the same event was told twice, or a failed read changed it');
+  // the queue's hold line, the app's mark and the watchdog's reading of it
+  const holds = new Map([['team', hold('team')]]);
+  assert.equal(queueMarks({ id: 'r1', project: 'site' }, null, holds, config).accountHold.state, 'duplicate');
+  assert.match(accountHoldText(hold('team'), config), /^WAITS for its Claude account Team \(team\)'s sign-in .*the same identity as Max \(max\)'s .*accounts confirm team/);
+  assert.equal(accountHold({ login: { hold: hold('team') } }), 'identity');
+  const notice = identityNotices(config, store);
+  assert.deepEqual(notice.map(n => n.account), ['team']);
+  assert.ok(notice[0].title.includes('Team') && notice[0].text.includes('l***@example.com') && notice[0].text.includes('Max'));
+  assert.ok(identityLines(config, store).includes('DUPLICATE since'));
+
+  // signed in to its own account: pinned, and the hold ends by itself
+  noteIdentity('team', team, o);
+  assert.deepEqual([store.records.team.pin?.email, hold('team'), identityView(teamAccount, store).folder, identityView(maxAccount, store).folder], ['a***@example.com', null, 'shared', 'own']);
+  // a sign-in in the terminal replaces it: changed, the same as Max's
+  noteIdentity('team', max, o);
+  assert.deepEqual([hold('team')?.state, hold('team')?.before.email, hold('team')?.now.email, hold('team')?.other], ['changed', 'a***@example.com', 'l***@example.com', 'max']);
+  assert.deepEqual(told.at(-1), ['team', 'changed']);
+  const news = identityNews(teamAccount, store.records.team.event, { config, accounts: [teamAccount, maxAccount] });
+  assert.ok(news.includes('accounts confirm team') && news.includes("Never confirm an identity you can't explain") && news.includes('a***@example.com') && !news.includes('ana@example.com'));
+  assert.ok(!news.includes('YOUR OWN'), "another account's news said it was the manager's own");
+  // the manager's own account: said plainly, with the way out first, before the sign-in or the move
+  const ownNews = identityNews(teamAccount, store.records.team.event, { config: { ...config, manager_account: 'team' }, accounts: [teamAccount, maxAccount] });
+  const out = ownNews.indexOf('node src/cli.mjs account-use max --manager --why "<reason>"');
+  assert.ok(ownNews.includes('YOUR OWN account') && ownNews.includes("Chiefmate's short calls") && out > 0 && out < ownNews.indexOf('What to do') && ownNews.indexOf('What to do') < ownNews.indexOf('account-login team --assist --move'), ownNews);
+  // the manager confirms it: pinned, recorded, the crew goes on
+  const confirmed = confirmIdentity('team', { ...o, by: 'manager' });
+  assert.deepEqual([confirmed.event, confirmed.pinned.email, hold('team'), store.records.team.confirmations.at(-1).before.email, store.records.team.confirmations.at(-1).by], ['changed', 'l***@example.com', null, 'a***@example.com', 'manager']);
+  assert.throws(() => confirmIdentity('nobody', o), /Unknown Claude account/);
+  // signed out: held and told; nothing to confirm then; signed in again with its pin, it goes on
+  noteIdentity('team', identityRead(JSON.stringify({ loggedIn: false })), o);
+  assert.deepEqual([hold('team')?.state, told.at(-1)], ['signed_out', ['team', 'signed_out']]);
+  assert.throws(() => confirmIdentity('team', o), /nothing to confirm/);
+  noteIdentity('team', max, o);
+  assert.equal(hold('team'), null);
+  // a folder no one ever signed in to waits too, with no alarm: its own notice asks for the sign-in
+  const fresh = { ...config, accounts: [...config.accounts, { id: 'new', name: 'New', config_dir: path.join(temp, 'claude-new') }] };
+  const before = told.length;
+  noteIdentity('new', identityRead(JSON.stringify({ loggedIn: false })), { ...o, config: fresh });
+  assert.deepEqual([identityHold({ id: 'new' }, store)?.state, told.length - before, identityNotices(fresh, store).length], ['signed_out', 1, 0]);
+});
+
+test("who is signed in: each warning of a sign-in's end reaches the manager once, as it starts; the app gets each account's folder and identity", async () => {
+  const { loginStates, noteLoginWarnings } = await import('../src/claude.mjs');
+  const { identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'claude-max-w') }] };
+  const store = memoryStore();
+  const reported = [];
+  const report = (kind, text, options) => reported.push({ kind, text, urgent: options.urgent });
+  const expires = '2026-12-10T12:00:00.000Z';
+  const infos = { team: { expires, checked: 'x' }, max: { expires: '2027-02-01T00:00:00.000Z', checked: 'x' } };
+  const at = days => Date.parse(expires) - days * 86400_000;
+  noteLoginWarnings(config, { at: at(5), infos, store, report });
+  noteLoginWarnings(config, { at: at(4.5), infos, store, report });
+  assert.deepEqual(reported.map(r => [r.kind, r.urgent]), [['login_ending', false]], 'the 3-day warning did not reach the manager once');
+  // the manager starts the assisted sign-in, with the move off the shared folder; Ana only authorizes
+  assert.ok(reported[0].text.includes('Team (team)') && reported[0].text.includes('Ana only signs in') && reported[0].text.includes('node src/cli.mjs account-login team --assist --expect-plan <plan> --move') && !reported[0].text.includes('claude auth login'), reported[0].text);
+  noteLoginWarnings(config, { at: at(3.5), infos, store, report });
+  noteLoginWarnings(config, { at: at(-1), infos, store, report });
+  assert.deepEqual(reported.map(r => r.urgent), [false, true, true], 'the day before and the expiry were not told, once each');
+  noteIdentity('max', identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max')), { config, store, tell: () => {} });
+  const states = loginStates(config, at(5), infos, store);
+  assert.deepEqual(states.map(s => [s.id, s.folder, s.state, s.identity?.email ?? null, s.hold]), [['team', 'shared', 'unknown', null, null], ['max', 'own', 'ok', 'l***@example.com', null]]);
+  assert.equal(states[0].warning.step, '3d', 'the sign-in warning is still there for the app');
+});
+
+test("who is signed in: the account on Claude Code's own folder read first is not pinned with the identity of an account not read yet", async () => {
+  const { identityHold, identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const config = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'first-max') }] };
+  const store = memoryStore();
+  const o = { config, store, tell: () => {} };
+  const max = identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max'));
+  // Chiefmate starts and the shared folder answers first: it shows Max's account, left there by the terminal
+  noteIdentity('team', max, o);
+  assert.equal(store.records.team.pin, undefined, "the shared folder took the identity of an account not read yet");
+  noteIdentity('max', max, o);
+  assert.deepEqual([store.records.max.pin?.email, store.records.team.pin, identityHold({ id: 'team' }, store)?.state, identityHold({ id: 'max' }, store)], ['l***@example.com', undefined, 'duplicate', null]);
+  // alone, with every other account read, it is pinned as before
+  const solo = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'first-max-2') }] };
+  const other = memoryStore();
+  noteIdentity('max', max, { config: solo, store: other, tell: () => {} });
+  noteIdentity('team', identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team')), { config: solo, store: other, tell: () => {} });
+  assert.equal(other.records.team.pin?.email, 'a***@example.com');
+});
+
+test('usage is recorded on the account actually signed in to the folder, or on none when no account shows that identity', async () => {
+  const { identityRead, noteIdentity, usageAccount } = await import('../src/identity.mjs');
+  const { listAccounts } = await import('../src/accounts.mjs');
+  const config = { accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'usage-team') }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'usage-max') }] };
+  const accounts = listAccounts(config);
+  const [team, max] = accounts;
+  const store = memoryStore();
+  const o = { config, store, tell: () => {} };
+  const whose = account => usageAccount(account, accounts, store)?.id ?? null;
+  const ana = identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team'));
+  const luca = identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max'));
+  // never read: its own; each folder on its own identity: its own
+  assert.equal(whose(team), 'team');
+  noteIdentity('max', luca, o);
+  noteIdentity('team', ana, o);
+  assert.deepEqual([whose(team), whose(max)], ['team', 'max']);
+  // a sign-in of Max in Team's folder: changed, the same as Max's, so Max's usage
+  noteIdentity('team', luca, o);
+  assert.equal(store.records.team.event.kind, 'changed');
+  assert.equal(whose(team), 'max');
+  // a failed read changes nothing
+  noteIdentity('team', { ok: false }, o);
+  assert.equal(whose(team), 'max');
+  // an identity no account has: kept nowhere
+  noteIdentity('team', identityRead(authStatus('rui@example.com', 'org-x', 'Example Other', 'pro')), o);
+  assert.equal(whose(team), null);
+  // the duplicate of the incident: the shared folder not pinned yet, showing Max's pinned identity
+  const shared = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'usage-max-2') }] };
+  const dup = memoryStore();
+  noteIdentity('max', luca, { config: shared, store: dup, tell: () => {} });
+  noteIdentity('team', luca, { config: shared, store: dup, tell: () => {} });
+  const both = listAccounts(shared);
+  assert.equal(dup.records.team.event.kind, 'duplicate');
+  assert.deepEqual(both.map(a => usageAccount(a, both, dup)?.id), ['max', 'max']);
+});
+
+test('two accounts with identical readings: an important notice and the manager told once per pair; false alarms stay silent; it ends by itself', async () => {
+  const { noteTwinReadings, twinNotices, twinReadings } = await import('../src/identity.mjs');
+  const { attentionItems } = await import('../src/attention.mjs');
+  const at = '2026-11-30T12:00:00.000Z';
+  const reading = (five, fiveAt, week, weekAt) => ({ updated: at, five_hour: { used: five, resets: fiveAt, status: 'allowed' }, seven_day: { used: week, resets: weekAt, status: 'allowed' } });
+  const [team, max, pro] = [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max' }, { id: 'pro', name: 'Pro' }];
+  const twin = reading(0.42, '2026-11-30T15:00:00.000Z', 0.61, '2026-12-03T09:00:00.000Z');
+  // false alarms: both at 0% with no renewal, the same 5 hours with another week, another week's renewal, a single account, a week already over
+  assert.deepEqual(twinReadings([{ account: team, usage: reading(0, null, 0, null) }, { account: max, usage: reading(0, null, 0, null) }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }, { account: max, usage: reading(0.42, '2026-11-30T15:00:00.000Z', 0.3, '2026-12-03T09:00:00.000Z') }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }, { account: max, usage: reading(0.42, '2026-11-30T15:00:00.000Z', 0.61, '2026-12-05T09:00:00.000Z') }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }], at), []);
+  assert.deepEqual(twinReadings([{ account: team, usage: twin }, { account: max, usage: twin }], '2026-12-04T00:00:00.000Z'), []);
+  // all at zero with renewals known: still silent
+  const zero = reading(0, '2026-11-30T15:00:00.000Z', 0, '2026-12-03T09:00:00.000Z');
+  assert.deepEqual(twinReadings([{ account: team, usage: zero }, { account: max, usage: zero }], at), []);
+  // identical: one pair, once
+  const pairs = twinReadings([{ account: team, usage: twin }, { account: max, usage: twin }, { account: pro, usage: reading(0.1, '2026-11-30T16:00:00.000Z', 0.2, '2026-12-04T09:00:00.000Z') }], at);
+  assert.deepEqual(pairs.map(p => p.accounts.map(a => a.id)), [['team', 'max']]);
+  // the notice and the news, from the latest readings
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'twins-team') }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'twins-max') }] };
+  const readings = { team: twin, max: twin };
+  const read = account => readings[account.id];
+  const told = [];
+  let keys = [];
+  const o = { read, at, report: (kind, text) => told.push({ kind, text }), store: { read: () => keys, write: k => (keys = k) } };
+  const notices = twinNotices(config, { read, at });
+  assert.deepEqual(notices.map(n => [n.id, n.level, n.manager]), [['twins:max+team', 'important', true]]);
+  assert.match(notices[0].title, /Team and Max show the same usage/);
+  const item = attentionItems({ config, identities: [], switches: [], twins: notices, logins: [] }).find(i => i.id === 'twins:max+team');
+  assert.deepEqual([item?.kind, item?.view], ['account', 'usage']);
+  noteTwinReadings(config, o);
+  noteTwinReadings(config, o);
+  assert.deepEqual(told.map(n => n.kind), ['account_twins'], 'the pair was not told, or told twice while it lasts');
+  assert.ok(told[0].text.includes('node src/cli.mjs accounts') && told[0].text.includes('Team (team)') && told[0].text.includes('only a warning'));
+  // the readings differ: the notice ends by itself and the pair is forgotten; back again, it is told again
+  readings.max = reading(0.5, '2026-11-30T15:00:00.000Z', 0.61, '2026-12-03T09:00:00.000Z');
+  assert.deepEqual(twinNotices(config, { read, at }), []);
+  noteTwinReadings(config, o);
+  assert.deepEqual(keys, []);
+  readings.max = twin;
+  noteTwinReadings(config, o);
+  assert.equal(told.length, 2);
+});
+
+// ---------- The manager's switch of an account (src/switch.mjs) and assisted sign-in (src/signin.mjs) ----------
+
+/** A list kept in memory, as the switches' store. */
+const listStore = () => {
+  const list = [];
+  return { list, read: () => structuredClone(list), write: l => list.splice(0, list.length, ...structuredClone(l)) };
+};
+
+test('account switch: the manager moves a project, its own conversation or the new sessions, with a reason; recorded, told, refused when the account cannot take the work', async () => {
+  const { latestSwitches, switchAccount, switchLines, switchNotices } = await import('../src/switch.mjs');
+  const { identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const config = {
+    owner: 'Ana', default_account: 'team', projects: { site: { name: 'Site' } },
+    accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'sw-team') }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'sw-max') }, { id: 'off', name: 'Off', config_dir: path.join(temp, 'sw-off') }],
+  };
+  const identities = memoryStore();
+  const quiet = { config, store: identities, tell: () => {} };
+  noteIdentity('team', identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team')), quiet);
+  noteIdentity('max', identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max')), quiet);
+  noteIdentity('off', identityRead(JSON.stringify({ loggedIn: false })), quiet);
+  const store = listStore();
+  let saved = null;
+  const at = '2026-11-30T10:00:00.000Z';
+  const o = { config, save: c => (saved = c), store, identities, at };
+
+  // a project whose step is going on: it ends on Team, the next step runs on Max
+  const first = switchAccount('max', { project: 'site' }, { ...o, why: "Team's week is nearly over", running: true });
+  assert.deepEqual([saved.projects.site.account, first.from, first.to, first.applies, first.by, first.what], ['max', 'team', 'max', 'next_step', 'manager', 'project']);
+  assert.equal(config.projects.site.account, undefined, 'the settings given were changed in place');
+  // the manager's own account, switched during its answer: once that answer and its continuations end
+  const own = switchAccount('max', { manager: true }, { ...o, why: 'Team is held', answering: true });
+  assert.deepEqual([saved.manager_account, own.applies], ['max', 'after_answer']);
+  // the new sessions, all of them and a project's
+  switchAccount('max', { sessions: true }, { ...o, why: 'New sessions on Max' });
+  assert.equal(saved.sessions_account, 'max');
+  switchAccount('max', { sessions: true, project: 'site' }, { ...o, why: "Site's sessions on Max" });
+  assert.equal(saved.projects.site.sessions_account, 'max');
+  assert.equal(store.list.length, 4);
+
+  // refused, and nothing recorded: no reason, an account missing, signed out, already the one in use, held, one thing at a time
+  saved = null;
+  assert.throws(() => switchAccount('max', { project: 'site' }, o), /Say why/);
+  assert.throws(() => switchAccount('ghost', { project: 'site' }, { ...o, why: 'x' }), /not in the settings/);
+  assert.throws(() => switchAccount('off', { project: 'site' }, { ...o, why: 'x' }), /No one is signed in/);
+  assert.throws(() => switchAccount('max', { project: 'site' }, { ...o, why: 'x', signIns: { max: { signedOut: true } } }), /No one is signed in/);
+  assert.throws(() => switchAccount('team', { project: 'site' }, { ...o, why: 'x' }), /already runs on Team/);
+  assert.throws(() => switchAccount('max', {}, { ...o, why: 'x' }), /Switch one thing/);
+  assert.throws(() => switchAccount('max', { project: 'nope' }, { ...o, why: 'x' }), /Unknown project/);
+  noteIdentity('max', identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team')), quiet);
+  assert.throws(() => switchAccount('max', { manager: true }, { ...o, why: 'x' }), /held for who is signed in/);
+  assert.deepEqual([saved, store.list.length], [null, 4], 'a refused switch changed the settings or was recorded');
+
+  // the owner's short notice (info, for a day), the manager's line and the latest first
+  const notices = switchNotices(config, store, Date.parse(at) + 3600_000);
+  assert.equal(notices.length, 4);
+  assert.ok(notices[0].text.includes("Team's week is nearly over") && notices[0].text.includes('Site') && notices[0].text.includes('from its next step'));
+  assert.equal(switchNotices(config, store, Date.parse(at) + 2 * 86400_000).length, 0, 'a switch notice stayed past a day');
+  assert.equal(latestSwitches(store)[0].why, "Site's sessions on Max");
+  assert.ok(switchLines(config, store).includes('you moved your conversation from team to max, once that answer ended (Team is held)'));
+});
+
+test('assisted sign-in: where it goes, refused in a folder in use, the crew held while it waits in place, the owner told in one line what to do', async () => {
+  const { folderUsers, signInFolder, startAssist } = await import('../src/signin.mjs');
+  const { identityHold, identityNotices, identityView } = await import('../src/identity.mjs');
+  const { listAccounts } = await import('../src/accounts.mjs');
+  const { accountHoldText } = await import('../src/queue.mjs');
+  const home = path.join(temp, 'assist-home');
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(home, '.claude-max') }], projects: {} };
+  const [team, max] = listAccounts(config);
+  // Claude Code's own folder is never signed in to: the move goes to a fresh folder
+  assert.throws(() => signInFolder(config, team, {}, home), /shared with the owner's terminal/);
+  assert.deepEqual(signInFolder(config, team, { move: true }, home), { dir: path.join(home, '.claude-team'), fresh: true });
+  assert.throws(() => signInFolder(config, team, { dir: path.join(home, '.claude') }, home), /Claude Code's own folder/);
+  assert.throws(() => signInFolder(config, team, { dir: max.configDir }, home), /another Claude account's folder/);
+  assert.throws(() => signInFolder(config, max, { move: true, dir: max.configDir }, home), /already the folder/);
+  assert.deepEqual(signInFolder(config, max, {}, home), { dir: max.configDir, fresh: false });
+  // what runs on a folder: a step, a live session, the manager's answer
+  const users = folderUsers(max.configDir, {
+    steps: [{ run: 'r1', title: 'Fix', configDir: max.configDir }, { run: 'r2', configDir: path.join(home, 'other') }],
+    sessions: [{ id: 's1', name: 'Mine', configDir: max.configDir }], manager: { responding: true, configDir: max.configDir },
+  });
+  assert.deepEqual(users, ['the step of run r1 (Fix)', 'the live session Mine', "the manager's answer"]);
+  assert.deepEqual(folderUsers(max.configDir, { manager: { responding: false, configDir: max.configDir } }), []);
+
+  const store = memoryStore();
+  const opened = [];
+  const told = [];
+  const at = '2026-11-30T10:00:00.000Z';
+  const o = { config, store, home, at, open: (title, args) => (opened.push(args), 'terminal'), tell: (a, v) => told.push(v.status) };
+  assert.throws(() => startAssist('max', {}, { ...o, users: () => ['the step of run r1'] }), /Not now: the step of run r1 runs on .*--dir <folder>/);
+  assert.equal(opened.length, 0, 'a window opened over a folder in use');
+  // free: the window opens, the crew waits, the e-mail only masked and hashed
+  const r = startAssist('max', { email: 'luca@example.com', expectPlan: 'Max' }, o);
+  assert.deepEqual([r.fresh, r.expect], [false, { email: 'l***@example.com', plan: 'max' }]);
+  assert.deepEqual(opened[0], ['account-login', 'max', '--assist-window', '--dir', max.configDir, '--place', 'private', '--email', 'luca@example.com']);
+  assert.ok(!JSON.stringify(store.records).includes('luca@example.com'), 'the e-mail was kept');
+  assert.equal(identityHold(max, store, at)?.state, 'signing_in');
+  assert.match(accountHoldText(identityHold(max, store, at), config), /an assisted sign-in is going on in its folder; it starts once that sign-in is verified/);
+  assert.equal(identityHold(max, store, '2026-11-30T11:00:00.000Z'), null, 'a sign-in given up still holds the crew');
+  assert.equal(identityView(max, store, at).state, 'signing_in');
+  const card = identityNotices(config, store, at).find(n => n.id.startsWith('assist:'));
+  assert.deepEqual([card.level, told], ['urgent', ['waiting']]);
+  assert.ok(card.title.includes('Max') && card.text.includes('l***@example.com') && card.text.includes('plan max') && card.text.includes('Authorize'));
+  assert.equal(identityView(max, store, '2026-11-30T11:00:00.000Z').assist.status, 'expired');
+  // a fresh folder doesn't hold the crew: its own folder is not touched
+  startAssist('team', { move: true }, o);
+  assert.equal(identityHold(team, store, at), null);
+  assert.throws(() => startAssist('max', { email: 'nope' }, o), /Not an e-mail/);
+  assert.throws(() => startAssist('ghost', {}, o), /Unknown Claude account/);
+  assert.throws(() => startAssist('max', { place: 'usual' }, o), /private window/);
+});
+
+test('assisted sign-in: the right account is pinned and the hold lifted; the wrong plan, e-mail or the same account as another changes nothing', async () => {
+  const { startAssist, verifyAssist } = await import('../src/signin.mjs');
+  const { identityHold, identityNotices, identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const { listAccounts } = await import('../src/accounts.mjs');
+  const home = path.join(temp, 'verify-home');
+  const [dirT, dirM] = [path.join(home, '.claude-team'), path.join(home, '.claude-max')];
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team', config_dir: dirT }, { id: 'max', name: 'Max', config_dir: dirM }], projects: {} };
+  const [team] = listAccounts(config);
+  const store = memoryStore();
+  const reads = {};
+  const news = [];
+  const at = '2026-11-30T10:00:00.000Z';
+  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? JSON.stringify({ loggedIn: false })), tell: (a, out) => news.push(out.status), save: () => assert.fail('the settings changed for a sign-in in place') };
+  const start = options => startAssist('team', options, { ...o, open: () => 'terminal', tell: () => {} });
+  const max = authStatus('luca@example.com', 'org-max', 'Example Max', 'max');
+  const ana = authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team');
+  noteIdentity('max', identityRead(max), { config, store, tell: () => {} });
+
+  start({ expectPlan: 'team' });
+  // no one signed in yet: it still waits; nothing told
+  assert.equal((await verifyAssist('team', {}, o)).status, 'waiting');
+  // the owner signed in with Max's account: refused, never pinned, the folder held as "changed"
+  reads[dirT] = max;
+  const wrong = await verifyAssist('team', { exited: 0 }, o);
+  assert.equal(wrong.status, 'wrong');
+  assert.ok(wrong.reasons.includes("the same identity as the account Max (max)'s") && wrong.reasons.includes('plan max, not team'), wrong.reasons.join('; '));
+  assert.deepEqual([store.records.team.pin, identityHold(team, store, at)?.state, news], [undefined, 'changed', ['wrong']]);
+  // started again and signed in with its own account: pinned as verified, the hold lifted, the owner's info notice
+  start({ expectPlan: 'team', email: 'ana@example.com' });
+  reads[dirT] = ana;
+  const right = await verifyAssist('team', { exited: 0 }, o);
+  assert.deepEqual([right.status, store.records.team.pin.by, store.records.team.pin.email, identityHold(team, store, at), store.records.team.refused, news.at(-1)], ['verified', 'verified', 'a***@example.com', null, undefined, 'verified']);
+  const done = identityNotices(config, store, at).find(n => n.id.startsWith('assist:'));
+  assert.equal(done.level, 'info');
+  assert.equal((await verifyAssist('team', { exited: 0 }, o)).status, 'verified', 'a sign-in checked twice');
+  // a renewal with another e-mail than the one expected: refused, the pin kept
+  start({ email: 'bia@example.com' });
+  const other = await verifyAssist('team', { exited: 0 }, o);
+  assert.deepEqual([other.status, other.reasons, store.records.team.pin.email], ['wrong', ['another e-mail than b***@example.com'], 'a***@example.com']);
+  // the window closed with no one signed in: it failed, and nothing changed
+  start({});
+  reads[dirT] = JSON.stringify({ loggedIn: false });
+  assert.deepEqual([(await verifyAssist('team', { exited: 1 }, o)).status, store.records.team.pin.email], ['failed', 'a***@example.com']);
+  assert.ok(!JSON.stringify(store.records).includes('ana@example.com'), 'an e-mail was kept');
+});
+
+test("assisted sign-in: the move points the account on Claude Code's own folder at a fresh one only once verified, its data, history and the user's setup kept", async () => {
+  const { startAssist, verifyAssist } = await import('../src/signin.mjs');
+  const { identityHold, identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const { accountData, legacyAccount, listAccounts } = await import('../src/accounts.mjs');
+  const home = path.join(temp, 'move-home');
+  const own = path.join(home, '.claude');
+  mkdirSync(path.join(own, 'agents'), { recursive: true });
+  mkdirSync(path.join(own, 'projects', 'demo'), { recursive: true });
+  writeFileSync(path.join(own, 'settings.json'), '{"model":"opus"}');
+  writeFileSync(path.join(own, 'CLAUDE.md'), '# My notes');
+  writeFileSync(path.join(own, 'agents', 'helper.md'), 'helper');
+  writeFileSync(path.join(own, 'projects', 'demo', 'conv.jsonl'), '{}');
+  writeFileSync(path.join(own, '.credentials.json'), '{"made":"up"}');
+  writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ theme: 'dark', hasCompletedOnboarding: true, mcpServers: { notes: { command: 'notes' } }, oauthAccount: { emailAddress: 'ana@example.com' }, projects: { 'C:/work/site': { hasTrustDialogAccepted: true, history: ['x'] } } }));
+  const config = { owner: 'Ana', accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(home, '.claude-max') }], projects: { site: { account: 'team' } } };
+  const [team] = listAccounts(config);
+  assert.equal(team.legacy, true);
+  const store = memoryStore();
+  let saved = null;
+  const reads = {};
+  const at = '2026-11-30T10:00:00.000Z';
+  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? ''), tell: () => {}, save: c => (saved = c) };
+  const max = authStatus('luca@example.com', 'org-max', 'Example Max', 'max');
+  noteIdentity('max', identityRead(max), { config, store, tell: () => {} });
+  noteIdentity('team', identityRead(max), { config, store, tell: () => {} });
+  assert.equal(identityHold(team, store, at)?.state, 'duplicate', 'the incident: both folders on one account');
+
+  const fresh = path.join(home, '.claude-team');
+  const start = () => startAssist('team', { move: true, expectPlan: 'team' }, { ...o, open: () => 'terminal', tell: () => {} });
+  assert.equal(start().dir, fresh);
+  assert.ok(existsSync(fresh));
+  // until verified, nothing changes: the wrong account in the fresh folder leaves the settings as they were
+  reads[fresh] = max;
+  assert.equal((await verifyAssist('team', { exited: 0 }, o)).status, 'wrong');
+  assert.equal(saved, null);
+  assert.equal(identityHold(team, store, at)?.state, 'duplicate');
+  // the right one: the account points at the fresh folder, still the one whose records predate accounts
+  start();
+  reads[fresh] = authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team');
+  const out = await verifyAssist('team', { exited: 0 }, o);
+  assert.equal(out.status, 'verified');
+  assert.deepEqual(saved.accounts[0], { id: 'team', name: 'Team', config_dir: fresh, legacy: true });
+  const moved = listAccounts(saved)[0];
+  assert.deepEqual([moved.configDir, moved.legacy, legacyAccount(saved).id, accountData(moved) === accountData(team)], [fresh, true, 'team', true]);
+  assert.equal(identityHold(team, store, at), null, 'the duplicate still holds the crew');
+  // the user's own setup came along; never the sign-in, the conversations or the rest of .claude.json
+  assert.deepEqual(out.carried, ['settings.json', 'CLAUDE.md', 'agents', 'theme', 'hasCompletedOnboarding', 'mcpServers', 'trust of 1 folder(s)']);
+  assert.equal(readFileSync(path.join(fresh, 'CLAUDE.md'), 'utf8'), '# My notes');
+  assert.ok(!existsSync(path.join(fresh, '.credentials.json')) && !existsSync(path.join(fresh, 'projects')));
+  const global = JSON.parse(readFileSync(path.join(fresh, '.claude.json'), 'utf8'));
+  assert.deepEqual([global.theme, global.projects['C:/work/site'], global.oauthAccount], ['dark', { hasTrustDialogAccepted: true }, undefined]);
+  // a pointed account's old folder is a known place to bring conversations from
+  const { knownHomes } = await import('../src/accounts.mjs');
+  assert.ok(knownHomes(saved, home).some(h => h === own) && knownHomes(saved, home).some(h => h === fresh));
+});
+
+test("assisted sign-in: Claude Code's BROWSER gets the page whole through the .cmd, opened only in a private window", async () => {
+  const { BROWSER_SCRIPT, openSignInPage, privateWindow, signInEnv } = await import('../src/signin.mjs');
+  const url = 'https://claude.com/cai/oauth/authorize?code=true&client_id=made-up&redirect_uri=http%3A%2F%2Flocalhost%3A5%2Fcallback&state=a!b&login_hint=ana%40example.com';
+  const started = [];
+  const start = (exe, args) => started.push([exe, args]);
+  const edge = path.join('C:', 'Edge', 'msedge.exe');
+  assert.equal(openSignInPage(url, { browser: edge, start, record: '' }), 'private');
+  assert.deepEqual(started, [[edge, ['--inprivate', '--new-window', url]]]);
+  assert.deepEqual(privateWindow(path.join('C:', 'Chrome', 'chrome.exe')).args, ['--incognito', '--new-window']);
+  assert.equal(privateWindow(path.join('C:', 'Other', 'firefox.exe')), null);
+  assert.throws(() => openSignInPage(url, { browser: null, start, record: '' }), /No Microsoft Edge or Google Chrome/);
+  for (const bad of ['https://claude.ai.example.com/login', 'http://claude.ai/oauth', 'file:///C:/x']) assert.throws(() => openSignInPage(bad, { browser: edge, start, record: '' }), /Not a Claude sign-in page/, bad);
+  assert.throws(() => openSignInPage('not an address', { browser: edge, start, record: '' }), /Not an address/);
+  const profiled = [];
+  assert.equal(openSignInPage(url, { place: 'profile', browser: edge, start, profile: u => profiled.push(u), record: '' }), 'profile');
+  assert.deepEqual([profiled, started.length], [[url], 1]);
+  const env = signInEnv(path.join(temp, 'fresh-folder'), { account: 'team' });
+  assert.deepEqual([env.BROWSER, env.CHIEFMATE_NODE, env.CLAUDE_CONFIG_DIR, env.CHIEFMATE_SIGNIN_PLACE, env.CHIEFMATE_SIGNIN_ACCOUNT], [BROWSER_SCRIPT, process.execPath, path.join(temp, 'fresh-folder'), 'private', 'team']);
+  if (process.platform !== 'win32') return;
+  // as Claude Code calls it on Windows (its process library quotes for cmd.exe, as cross-spawn does): the page whole
+  const meta = /([()\][%!^"`<>&|;, *?])/g;
+  const quoted = `"${url}"`.replace(meta, '^$1');
+  const record = path.join(temp, 'signin-record.txt');
+  execFileSync('cmd.exe', ['/d', '/s', '/c', `"${BROWSER_SCRIPT.replace(meta, '^$1')} ${quoted}"`], { windowsVerbatimArguments: true, windowsHide: true, env: { ...process.env, ...env, CHIEFMATE_SIGNIN_RECORD: record } });
+  assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), { url, place: 'private' });
 });
 
 test('Claude accounts: each free reset is of its own account; one recorded before accounts is of the first configuration', async () => {

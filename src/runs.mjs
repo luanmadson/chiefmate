@@ -5,10 +5,10 @@ import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
-import { accountHome, projectAccount, sessionAccount } from './accounts.mjs';
+import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
-import { contextWindow, runClaude } from './claude.mjs';
+import { contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
 import { currentEffort, effortChangeLine, runEffortChanges } from './effort.mjs';
@@ -28,7 +28,7 @@ import { notify } from './notify.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+  bringConversation, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -486,8 +486,12 @@ function pausedNote(why) {
   if (why === 'focus') return t('Paused at a safe point by your focus. It resumes by itself when its project is free again.');
   if (why === 'stop') return t('Paused at a safe point because Chiefmate was shut down. It resumes by itself at the next start.');
   if (why === 'reboot') return t('Paused at a safe point because the computer is restarting. It resumes by itself, first in the queue, once Chiefmate is back.');
+  if (why === 'account') return accountNote();
   return t('Paused for an update of Chiefmate. It resumes by itself as soon as the update is over.');
 }
+
+/** A run waiting for its Claude account's sign-in (src/identity.mjs), in the owner's words. */
+const accountNote = () => t("Waits for its Claude account: its folder shows another account, the same as another one's, or no one signed in. It goes on by itself once the manager confirms it or signs it in again.");
 
 /**
  * Whether a run keeps its project's working copy while it is not going on: paused (or back in the queue) in the middle
@@ -580,22 +584,61 @@ function limitNote(window, percent, lang) {
 }
 
 /**
- * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
- * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
- * If the settings can't be read now (a file being edited), the limits the run started with.
+ * The pass past the limits a run was resumed with ("Resume past the limit" in the app, the manager's "resume
+ * --ignore-limits"): { by: "owner" | "manager" | null (a run saved with the old flag, "ignoreLimits"), at, step (the
+ * step it let run, from that step's start) }, else null. It lets the run start and the step it resumes run over the
+ * limits, once: the next step and any later start check them again. A pass not used yet stays on the record, so a
+ * restart keeps it; one used before a restart is over.
  */
-function checkLimits(run, config) {
-  if (run.ignoreLimits) return null;
-  let limits;
+export function limitPass(run) {
+  if (run?.limitPass) return run.limitPass;
+  return run?.ignoreLimits ? { by: null, at: null, step: null } : null;
+}
+
+/** The step a pass lets run begins: from now on the pass is in use, and it ends with the step (endPass). */
+function usePass(run, index) {
+  const pass = limitPass(run);
+  if (!pass || pass.step) return;
+  run.limitPass = { ...pass, step: index + 1 };
+  delete run.ignoreLimits;
+}
+
+/** After the step a pass let run: the pass is over. One not used yet (the step never began) stays. */
+function endPass(run) {
+  if (!limitPass(run)?.step) return;
+  delete run.limitPass;
+  delete run.ignoreLimits;
+  saveRun(run);
+}
+
+/**
+ * The Claude account a run's next step goes on, and the settings it was read from: its project's in the latest
+ * settings, so a switch (account-use) or a move (account-login --move) made while the run goes on counts from the next
+ * step; the settings the run started with when the file can't be read now. A step going on keeps the account and folder
+ * it started with (step.account, step.configDir) until it ends.
+ */
+export function stepAccount(run, config, load = loadConfig) {
   let latest = config;
   try {
-    latest = loadConfig();
+    latest = load();
   } catch {
     // the settings the run started with
   }
+  return { account: projectAccount(latest, run.project), config: latest };
+}
+
+/**
+ * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
+ * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
+ * If the settings can't be read now (a file being edited), the limits the run started with. A pass not used yet
+ * (limitPass) lets the run through.
+ */
+function checkLimits(run, config) {
+  const pass = limitPass(run);
+  if (pass && !pass.step) return null;
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
-  const account = projectAccount(latest, run.project);
-  limits = effectiveLimits(latest, undefined, undefined, account);
+  const { account, config: latest } = stepAccount(run, config);
+  const limits = effectiveLimits(latest, undefined, undefined, account);
   const usage = readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
@@ -994,11 +1037,17 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const found = finalReview && noTrace(project) ? await traces(dir, base).catch(() => []) : [];
   const choice = stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
-  // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own).
+  // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
+  // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
   const prior = step.attempt ?? null;
-  const ranOn = step.tool === 'claude' ? sessionAccount(config, { account: step.account }) : null;
-  // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it.
-  const cutIn = !step.paused && !prior?.retry && ranOn && step.session && conversationFile(accountHome(ranOn, os.homedir()), step.session) ? step.session : null;
+  // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
+  const { account, config: latest } = stepAccount(run, config);
+  const ranOn = step.tool === 'claude' ? sessionAccount(latest, { account: step.account }) : null;
+  const ranIn = ranOn ? step.configDir ?? accountHome(ranOn, os.homedir()) : null;
+  // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it,
+  // there or in another folder Chiefmate knows (its account was moved to a folder of its own meanwhile).
+  const kept = id => !!conversationFile(ranIn, id) || !!newestConversation(id, knownHomes(latest, os.homedir()));
+  const cutIn = !step.paused && !prior?.retry && ranIn && step.session && kept(step.session) ? step.session : null;
   // A tool chosen for the task but not signed in here: the step runs on Claude Code (the member's own tool asks for the sign-in).
   // A step paused for an update (or cut off in its kept session) resumes on the tool it ran on.
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
@@ -1038,12 +1087,14 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // A step paused (for an update, the account's limit...) resumes its own session, with its clock and its counts; so
   // does one cut off, in the session Claude Code kept (stopped: why, when it failed or was canceled, then resumed).
   const paused = step.paused ?? (cutIn ? { session: cutIn, why: 'cut', stopped: prior?.stopped ?? null } : null);
-  // The Claude account it runs on (src/accounts.mjs): its project's, now. A session on another account (the owner moved
-  // the project, or it ran before accounts) has its conversation brought there; when that fails, the step goes on in a
-  // new session told what it did.
-  const account = projectAccount(config, run.project);
-  const carried = paused && tool === 'claude' && ranOn && ranOn.id !== account.id && !account.missing ? carryConversation(paused.session, ranOn, account) : null;
-  const notCarried = carried === 'missing';
+  // The Claude account it runs on (src/accounts.mjs): its project's, now, in that account's folder now (home). A
+  // session on another account (the owner moved the project, or it ran before accounts) or in the folder its account
+  // had before a move has its conversation brought there, the newer copy winning; when the conversation had to move and
+  // that fails, the step goes on in a new session told what it did.
+  const home = account.missing ? null : accountHome(account, os.homedir());
+  const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(latest, os.homedir()) }) : null;
+  const moved = !!brought && !!ranIn && !sameFolder(ranIn, home);
+  const notCarried = moved && brought.status === 'missing';
   const resumable = !!paused && !notCarried;
   // A step that ran before and goes on in a new session is told what it did: one from before that record ran before
   // when its log holds something; one whose record was dropped (a review redone) starts afresh.
@@ -1056,12 +1107,20 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Told once: a later resume finds, and tells, an operation of its own.
   delete step.gitRecovery;
   delete step.freshBase;
-  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id } : {}) });
+  // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
+  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
+  // a pass past the limits lets this step run, and only this one
+  usePass(run, index);
   Object.assign(l, {
     step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
   });
-  if (carried === 'carried') logAction(l, { type: 'action', text: t("The step goes on with the Claude account {account}: its conversation was brought from {from}", { account: account.name, from: ranOn.name }) });
+  if (brought?.status === 'carried') {
+    const from = ranOn && ranOn.id !== account.id && sameFolder(brought.from, ranIn) ? ranOn.name : brought.from;
+    logAction(l, { type: 'action', text: ranOn && ranOn.id !== account.id
+      ? t("The step goes on with the Claude account {account}: its conversation was brought from {from}", { account: account.name, from })
+      : t("The step's conversation was brought into the folder of the Claude account {account}, from {from}", { account: account.name, from }) });
+  }
   if (notCarried) logAction(l, { type: 'action', text: t("The step's conversation could not be brought to the Claude account {account}: it goes on in a new session, told what it did", { account: account.name }) });
   // The bubble opens with who asked for the task (src/speech.mjs).
   const asked = paused ? null : askedBy(run, step);
@@ -1534,6 +1593,8 @@ export async function execute(run) {
   delete run.limitWait;
   // Parked until the owner answered (src/needs.mjs): its step knows the request (step.paused.request).
   delete run.parked;
+  // A pass past the limits used before a restart is over: this start checks the limits (limitPass).
+  if (limitPass(run)?.step) delete run.limitPass;
   saveRun(run);
 
   // Paused for an update of Chiefmate: back to the front of the queue, to resume as soon as the update is over. Always
@@ -1588,6 +1649,14 @@ export async function execute(run) {
 
   try {
     if (!project) throw new Error(t('Unknown project: {id}', { id: run.project }));
+    // Who is signed in to its account's folder, read again first when its sign-in file changed (src/identity.mjs):
+    // another identity, the same as another account's or no one, and the run waits in the queue, its working copy
+    // untouched, until the manager confirms it.
+    if (await signInBeforeStep(stepAccount(run, config).account)) {
+      Object.assign(run, { status: 'queued', note: accountNote(), ...(run.prepared ? { resumeFirst: true } : {}) });
+      saveRun(run);
+      return;
+    }
     // Over the limits already: wait before touching the working copy.
     const early = checkLimits(run, config);
     if (early) return wait(early.waitUntil, early.note, early.limitWait);
@@ -1717,6 +1786,12 @@ export async function execute(run) {
         }
         log(t('The manager reviews the work after all: {why}', { why: escalationText(run.lead.escalated.why) }));
       }
+      // Before each step, its account's sign-in (as at the start), the account read from the latest settings: the run
+      // goes back to the queue at a safe point.
+      if (await signInBeforeStep(stepAccount(run, config).account)) {
+        l.pauseRequest = 'account';
+        return await pauseForUpdate();
+      }
       const limit = checkLimits(run, config);
       if (limit) return wait(limit.waitUntil, limit.note, limit.limitWait);
       // A lead's review starting afresh: the final one in a level 1 run (delegated review), else a first review.
@@ -1724,10 +1799,12 @@ export async function execute(run) {
       // What the final review commits tells whether it had to correct the crew's work (the tools' quality, src/tools.mjs).
       const reviewFrom = finalReview ? await headCommit(dir).catch(() => null) : null;
       const { waitUntil, paused } = await runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview });
+      // the step a pass past the limits let run is over, whatever its end: the next one checks the limits
+      endPass(run);
       if (reviewFrom && step.status === 'done') step.commits = await commitSubjects(dir, reviewFrom).catch(() => []);
       if (paused && !l.cancelRequest) return await pauseForUpdate();
       // the account it ran out on (src/accounts.mjs): only that account's reset, or the project moved to another account, ends the wait
-      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? projectAccount(config, run.project).id });
+      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? stepAccount(run, config).account.id });
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     const planning = run.steps.find(s => s.agent === LEAD && s.role === 'plan');
@@ -1840,6 +1917,13 @@ export async function execute(run) {
     closeAfterRun();
     // A step cut off by an error leaves its browser's files: they go when the run is over.
     if (['done', 'failed', 'canceled'].includes(run.status)) dropBrowserOutput(run.id);
+    // A pass past the limits lasts that resumption only: a run that ended with one (no step left to run, or a step
+    // that failed) leaves it behind, and a resume gives its own.
+    if (['done', 'failed', 'canceled'].includes(run.status) && limitPass(run)) {
+      delete run.limitPass;
+      delete run.ignoreLimits;
+      saveRun(run);
+    }
     // Each crew step due (stepDue: in a failed run only the one that failed), once (a step redone by retry again, as a
     // new attempt): how it did, for its agent's record (src/agents.mjs) and the manager's choice of tools (cli.mjs tools).
     if (['done', 'failed'].includes(run.status)) {
