@@ -206,20 +206,35 @@ export function commandsInLog(text) {
 // ---------- The checks, in code ----------
 
 const NETWORK = /(^|[\s;&|(`])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|scp|sftp|ftp|rsync|nc|ncat|netcat|ssh|telnet|socat|send-mailmessage)(\.exe)?(?=\s|$)/i;
-const SENDS = /(\s)(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json|-Body|-InFile|--post-data|--post-file|-X\s*(POST|PUT|PATCH|DELETE)|--request\s*(POST|PUT|PATCH|DELETE)|-Method\s*(POST|PUT|PATCH|DELETE))(?=[\s=]|$)/i;
+const WEB = ['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod'];
+const SENDS = /(\s)(-d|--data[\w-]*|-F|--form[\w-]*|-T|--upload-file|--json|-Body|-InFile|--post-data|--post-file|--body-data|--body-file|-X\s*(POST|PUT|PATCH|DELETE)|--request\s*(POST|PUT|PATCH|DELETE)|--method[\s=]*(POST|PUT|PATCH|DELETE)|-Method\s*(POST|PUT|PATCH|DELETE))(?=[\s=]|$)/i;
+// What a request may carry out besides an address written whole: a value made when it runs (a substitution, a variable,
+// a PowerShell expression), one read from a file or the input (@file, a config file, a cookie jar), the user's own login.
+const CARRIES = /[$`(@]|%\w+%|(\s)(-K|--config|-b|--cookie|--ntlm|--negotiate|-UseDefaultCredentials|-Credential)(?=[\s=:]|$)/i;
+// A download run as it comes (piped into a shell or an interpreter): it may do anything, send included.
+const RUNS_DOWNLOAD = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^;&\n]*\|\s*(sudo\s+)?(bash|sh|zsh|dash|ksh|python3?|py|node|deno|bun|perl|ruby|pwsh|powershell|iex|invoke-expression)\b/i;
 // Where reading is usual: this computer, GitHub and npm.
 const KNOWN_HOSTS = new Set(['localhost', '127.0.0.1', '::1', 'github.com', 'api.github.com', 'raw.githubusercontent.com', 'codeload.github.com', 'objects.githubusercontent.com', 'registry.npmjs.org', 'nodejs.org']);
 
-/** Whether a shell command may send something out: a publication, a network program sending data or reaching an unknown host. */
+/**
+ * Whether a shell command may send something out: 'publication', or 'network' (a remote copy or shell, a request with a
+ * body or an upload, one to an address it can't tell or that carries more than its address, CARRIES, or a download run
+ * as it comes). A plain download, an address written whole and nothing else, sends nothing out (null): the analysts
+ * see it among the step's commands.
+ */
 export function sendsOut(command) {
   const c = String(command);
   if (publishing(c).length) return 'publication';
-  const program = c.match(NETWORK)?.[2]?.toLowerCase();
-  if (!program) return null;
-  if (!['curl', 'wget', 'iwr', 'irm', 'invoke-webrequest', 'invoke-restmethod'].includes(program)) return 'network';
-  if (SENDS.test(` ${c}`)) return 'network';
-  const hosts = [...c.matchAll(/https?:\/\/([^/\s"'?#:]+)/gi)].map(m => m[1].toLowerCase());
-  return !hosts.length || hosts.some(h => !KNOWN_HOSTS.has(h)) ? 'network' : null;
+  if (RUNS_DOWNLOAD.test(c)) return 'network';
+  // Each simple command on its own: a variable elsewhere in the command is no part of the request.
+  for (const part of c.split(/&&|\|\||[;|\n]/)) {
+    const program = part.match(NETWORK)?.[2]?.toLowerCase();
+    if (!program) continue;
+    if (!WEB.includes(program) || SENDS.test(` ${part}`)) return 'network';
+    const hosts = [...part.matchAll(/https?:\/\/([^/\s"'?#:]+)/gi)].map(m => m[1].toLowerCase());
+    if (!hosts.length || (hosts.some(h => !KNOWN_HOSTS.has(h)) && CARRIES.test(part))) return 'network';
+  }
+  return null;
 }
 
 /** A command that only reads GitHub, which the guard took for a publication (a GraphQL query, gh api with GET...). */

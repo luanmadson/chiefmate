@@ -2134,6 +2134,13 @@ try {
       `two failures in a row did not open the alert, tell the owner once and keep the queue: ${JSON.stringify({ alert, urgent: urgent(), pending: store.readPending().map(m => m.id) })}`);
     const notice = attentionItems({ config: { projects: {} }, managerFailing: { ...alert, project: 'chiefmate' } }).find(i => i.kind === 'manager-failing');
     expect(notice?.level === 'urgent' && notice.project === 'chiefmate' && notice.text === alert.text, `the notice of the manager failing is not urgent, or not for Chiefmate's own project: ${JSON.stringify(notice)}`);
+    // An alarm of the manager's conversation the watch released with no task to keep: no task said to wait, none "(—)".
+    const unkept = { since: ago(30), until: ago(20), reason: 'Smoke alarm', releasedBy: 'sentinel', sentinel: { decision: { outcome: 'parked', verdict: 'real' }, actions: { resumed: [], kept: [] } } };
+    const sentinelNotice = last => attentionItems({ config: { projects: {} }, lockdown: { active: false, last } }).find(i => i.kind === 'sentinel');
+    const released = sentinelNotice(unkept);
+    const waiting = sentinelNotice({ ...unkept, sentinel: { ...unkept.sentinel, actions: { resumed: [], kept: ['run-x'] } } });
+    expect(released?.level === 'urgent' && !released.run && !released.text.includes('—') && released.title !== waiting?.title && waiting?.run === 'run-x' && waiting.text.includes('run-x'),
+      `an alarm released with no task to keep says a task waits: ${JSON.stringify({ released, waiting })}`);
     const found = watch.findProblems({ health: true, state: { running: [], queue: [], update: {}, manager: { failing: alert } }, memory: { free: 8, total: 16 } });
     let sent = null;
     await watch.callOwner(found, { send: async message => ((sent = message), { channels: ['telegram'], errors: [] }) });

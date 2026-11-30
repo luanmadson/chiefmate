@@ -1192,18 +1192,30 @@ function lockdownSummaryHtml(l) {
     ${escalationSummaryHtml(l.escalation)}
     ${notes ? `<div class="label">${esc(t('Your notes'))}</div><ul class="lockdown-evidence">${notes}</ul>` : ''}
     <p class="muted">${esc(l.contained
-      ? t('Resume: the task goes on, told why it stopped and how it ended. Discard: it stays canceled (you may still resume it on its page). Either way, its project goes on.')
+      ? sessionsOnly(l.contained) ? t('Release: the session goes on, told why it stopped and how it ended.')
+        : t('Resume: the task goes on, told why it stopped and how it ended. Discard: it stays canceled (you may still resume it on its page). Either way, its project goes on.')
       : l.by === 'auto' ? t('After the release, the work it stopped as a precaution goes on; the task behind the alarm stays canceled until you resume it.')
         : t('After the release, the queue goes on. The runs it stopped stay canceled until you resume them.'))}</p>`;
 }
 
+/** Whether a containment holds only live sessions: released, they go on, and there is no task to discard. */
+function sessionsOnly(c) {
+  return !(c?.runs ?? []).length;
+}
+
 // The owner's decision on what an alarm's containment stopped: resume it (released, it goes on, told why), discard it
-// (released, it stays canceled), keep it stopped, or only send a note. On this computer only, as the lockdown's release.
+// (released, it stays canceled), or keep it stopped (with a note, the note goes). On this computer only, as the
+// lockdown's release. A live session's: release it (it goes on) or keep it stopped.
 document.addEventListener('click', event => {
   if (!event.target.closest('[data-alarm-review]')) return;
   const l = state?.lockdown;
   if (!l?.contained) return;
   const dialog = $('#alarm-dialog');
+  const only = sessionsOnly(l.contained);
+  // The page's fixed texts are translated once, at the start: these follow what the alarm holds.
+  $('#alarm-resume').textContent = only ? t('Release: the session goes on') : t('Resume the task');
+  $('#alarm-reviewed').nextElementSibling.textContent = only ? t('I reviewed the command and want the session to go on.') : t('I reviewed the command and want the task to go on.');
+  dialog.querySelector('[value="discard"]').hidden = only;
   $('#alarm-summary').innerHTML = `<p><strong>${esc(t('Stopped: {what}', { what: containedWhat(l.contained) }))}</strong></p>${lockdownSummaryHtml(l)}`;
   $('#alarm-reviewed').checked = false;
   $('#alarm-resume').disabled = true;
@@ -1215,7 +1227,7 @@ document.addEventListener('click', event => {
     try {
       if (dialog.returnValue === 'resume' && $('#alarm-reviewed').checked) {
         await api('/api/lockdown', { action: 'release', confirm: true, note, parked: 'resume' });
-        toast(t('Alarm released: the task goes on.'));
+        toast(only ? t('Alarm released: the session goes on.') : t('Alarm released: the task goes on.'));
       } else if (dialog.returnValue === 'discard') {
         await api('/api/lockdown', { action: 'release', confirm: true, note, parked: 'keep' });
         toast(t('Alarm released: the task stays canceled, and its project goes on.'));

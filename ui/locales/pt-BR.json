@@ -3030,5 +3030,11 @@
   "I reviewed the command and want the task to go on.": "Revisei o comando e quero que a tarefa continue.",
   "Keep it stopped": "Manter parada",
   "Discard: leave it canceled": "Descartar: deixar cancelada",
-  "Resume the task": "Retomar a tarefa"
+  "Resume the task": "Retomar a tarefa",
+  "Release: the session goes on": "Liberar: a sessão segue",
+  "I reviewed the command and want the session to go on.": "Revisei o comando e quero que a sessão continue.",
+  "Release: the session goes on, told why it stopped and how it ended.": "Liberar: a sessão segue, avisada do motivo da parada e do desfecho.",
+  "Alarm released: the session goes on.": "Alarme liberado: a sessão segue.",
+  "Alarm released, not cleared as a false alarm": "Alarme liberado, sem ser dado como falso",
+  "{reason}. The emergency watch found no sign of harm and released the lockdown, with no task to keep stopped; the command stays refused. See its report in Operations.": "{reason}. O plantão de emergência não achou sinal de dano e desligou o modo emergência; não havia tarefa a deixar parada, e o comando continua recusado. Veja o relatório em Operação."
 }

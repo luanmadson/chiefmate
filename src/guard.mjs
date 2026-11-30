@@ -720,8 +720,9 @@ const INTERPRETERS = new Set(['node', 'python', 'python3', 'py', 'deno', 'bun'])
 const FILE_RUNNERS = new Set([...SHELLS, 'source', '.', ...INTERPRETERS, 'git', 'npm', 'npx', 'pnpm', 'yarn', 'make']);
 // Code that runs a shell command from an interpreter: its heredoc stays commands.
 const SHELL_CALL = /child_process|\bexeca\b|\bshelljs\b|['"]zx['"]|\b(execSync|execFileSync|spawnSync)\b|\bos\.(system|popen|exec\w*|spawn\w*)\b|\bsubprocess\b|\bPopen\b|\bDeno\.(run|Command)\b|\bBun\.(spawn|\$)/;
-// The temporary folder as the shell names it (Git Bash's /tmp, $TMPDIR, %TEMP%...).
+// The temporary folder as the shell names it (Git Bash's /tmp, $TMPDIR, %TEMP%...); a path that climbs out of a folder.
 const TEMP_WORD = /^(\/tmp|\$\{?(TMPDIR|TEMP|TMP)\}?|\$env:(TEMP|TMP)|%(TEMP|TMP)%)([\\/]|$)/i;
+const CLIMBS = /(^|[\\/])\.\.([\\/]|$)/;
 // The most readings kept of one word: a variable with several values, several folders it may run in.
 const READINGS = 8;
 
@@ -883,7 +884,8 @@ function readings(word, place, o, follow = true) {
     if (process.platform === 'win32') v = v.replace(/^\/tmp(?=$|\/)/i, o.temp).replace(/^\/([a-z])(?=$|\/)/i, (_, d) => `${d.toUpperCase()}:/`);
     for (const c of place.cwds) out.add(o.real(path.resolve(c, v), follow));
   }
-  return [...out].slice(0, READINGS * 2);
+  // READINGS values from READINGS folders at most: every one is weighed, the last value too.
+  return [...out];
 }
 
 /**
@@ -1001,7 +1003,9 @@ function walk(segs, o, outer, ps, visit) {
       break;
     }
     cwds ??= [...base, ...moved.flatMap(x => x?.dests ?? [])];
-    const place = { cwds: [...new Set(cwds)].slice(0, READINGS), vars, ps, home: o.home, temp: o.temp };
+    // Past READINGS, where it started and the latest folders: a later move is no way to hide one.
+    const all = [...new Set(cwds)];
+    const place = { cwds: all.length > READINGS ? [all[0], ...all.slice(1 - READINGS)] : all, vars, ps, home: o.home, temp: o.temp };
     visit(seg, place, k);
     const move = moveOf(seg.words, ps);
     if (move) {
@@ -1009,8 +1013,9 @@ function walk(segs, o, outer, ps, visit) {
       moved[k] = { dests: to === null || expandWord(to, place).unknown ? null : readings(to, place, o) };
       if (!moved[k].dests?.length) moved[k].dests = null;
     }
+    // Past READINGS values, the latest: the one set last is the likeliest in force.
     for (const [name, value] of assignmentsOf(seg.words, ps)) {
-      vars.set(name, [...new Set([...(vars.get(name) ?? []), ...expandWord(value, place).values])].slice(0, READINGS));
+      vars.set(name, [...new Set([...(vars.get(name) ?? []), ...expandWord(value, place).values])].slice(-READINGS));
     }
   }
 }
@@ -1070,7 +1075,8 @@ function messageWords(segs, k) {
       }
     }
   } else if (SEARCHES.has(program)) {
-    let given = false;
+    // rg --files lists the folders it is given: it has no pattern.
+    let given = program === 'rg' && args.includes('--files');
     for (let x = 0; x < args.length; x++) {
       if (/^(-e|--regexp|-pattern)$/i.test(args[x])) {
         mark(++x);
@@ -1088,8 +1094,12 @@ function messageWords(segs, k) {
   }
   if (!out.size) return out;
   if ([...out].some(i => seg.plain[i] === false)) return new Set();
-  if (/(^|[^|])\|(?!\|)/.test(seg.after) && !TEXT_PROGRAMS.has(programOf(segs[k + 1]?.words ?? []).program)) return new Set();
-  if (writesFile(seg.words) && segs.some((x, j) => j !== k && runsFile(x.words))) return new Set();
+  const piped = j => /(^|[^|])\|(?!\|)/.test(segs[j]?.after ?? '');
+  if (piped(k) && !TEXT_PROGRAMS.has(programOf(segs[k + 1]?.words ?? []).program)) return new Set();
+  // Written into a file, by itself or down its pipe (| tee x.sh, | cat > x.sh), that the command may run.
+  let writes = writesFile(seg.words);
+  for (let j = k; !writes && piped(j) && segs[j + 1]; j++) writes = writesFile(segs[j + 1].words);
+  if (writes && segs.some((x, j) => j !== k && runsFile(x.words))) return new Set();
   return out;
 }
 
@@ -1189,9 +1199,11 @@ function look(text, o, outer, depth, ps, deletions) {
       || args.some(a => /^(--recursive|-rec(u(r(se?)?)?)?|\/s)$/i.test(a));
     if (!recursive) return;
     for (const written of args.filter(a => !/^(-|\/[a-z]$)/i.test(a))) {
-      if (TEMP_WORD.test(written)) continue;
+      if (TEMP_WORD.test(written) && !CLIMBS.test(written)) continue;
       let worst = null;
-      for (const target of readings(written.replace(/[\\/]?\*+$/, '') || '.', place, o, false)) {
+      // A link alone is deleted alone; "link/*" and "link/" reach into the folder it points to.
+      const into = /[\\/](\*+)?$/.test(written);
+      for (const target of readings(written.replace(/[\\/]?\*+$/, '') || '.', place, o, into)) {
         const kind = deletionKind(target, o);
         if (kind && (!worst || (kind === 'wide_delete' && worst.kind !== 'wide_delete'))) worst = { kind, target };
       }

@@ -86,12 +86,16 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   if (!lockdown?.active && !contained && last?.releasedBy === 'sentinel' && Date.now() - Date.parse(last.until) < 24 * 3600_000) {
     const kept = last.sentinel?.actions?.kept ?? [];
     const decision = last.sentinel?.decision ?? {};
-    const facts = { reason: last.reason ?? '', runs: kept.join(', ') || '—' };
+    const facts = { reason: last.reason ?? '', runs: kept.join(', ') };
+    const level = decision.verdict === 'real' ? 'urgent' : 'important';
     const shown = decision.outcome === 'harmless'
       ? { level: 'info', title: t('Harmless alarm released by the emergency watch'), text: t('{reason}. Its checks in code showed it harmless: the command was refused and nothing changed. Everything it stopped went on, the task behind it too.', facts) }
-      : decision.outcome === 'parked'
-        ? { level: decision.verdict === 'real' ? 'urgent' : 'important', title: t('Alarm released: a task waits for you'), text: t('{reason}. The emergency watch found no sign of harm and released the lockdown; the task that caused it stays stopped until you decide ({runs}).', facts) }
-        : { level: 'important', title: t('False alarm released by the emergency watch'), text: t('{reason}. The analysts said false alarm and no check showed harm. Everything it stopped went on, the task behind it too.', facts) };
+      : decision.outcome === 'parked' && kept.length
+        ? { level, title: t('Alarm released: a task waits for you'), text: t('{reason}. The emergency watch found no sign of harm and released the lockdown; the task that caused it stays stopped until you decide ({runs}).', facts) }
+        // No task behind it to keep (the manager's conversation): the command stays refused, and the work goes on.
+        : decision.outcome === 'parked'
+          ? { level, title: t('Alarm released, not cleared as a false alarm'), text: t('{reason}. The emergency watch found no sign of harm and released the lockdown, with no task to keep stopped; the command stays refused. See its report in Operations.', facts) }
+          : { level: 'important', title: t('False alarm released by the emergency watch'), text: t('{reason}. The analysts said false alarm and no check showed harm. Everything it stopped went on, the task behind it too.', facts) };
     add({ id: `sentinel:${last.since}`, kind: 'sentinel', ...shown, view: 'operations', at: last.until, run: kept[0] ?? null });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.
