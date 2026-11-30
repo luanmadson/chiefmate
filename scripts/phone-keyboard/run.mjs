@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
-import { config, LONG_CALL, seedBase, seedRuns } from './seed.mjs';
+import { config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedRuns } from './seed.mjs';
 import { FLOWS } from './flows.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -37,6 +37,7 @@ for (const s of screens) if (!FLOWS[s]) throw new Error(`Unknown screen ${s}: ${
 const APP = path.join(WORK, 'app');
 const DATA = path.join(WORK, 'data');
 const PROFILE = path.join(WORK, 'profile');
+const HOMES = path.join(DATA, 'homes'); // the made-up accounts' folders (the accounts scene)
 const freePort = () => new Promise(resolve => {
   const s = net.createServer().listen(0, '127.0.0.1', () => {
     const { port } = s.address();
@@ -45,12 +46,12 @@ const freePort = () => new Promise(resolve => {
 });
 
 // The app as it is in the working copy, copied fresh: the server, the crew and the interface.
-function copyApp(port) {
+function copyApp(port, scene) {
   rmSync(APP, { recursive: true, force: true });
   for (const part of ['src', 'agents', 'ui']) cpSync(path.join(FROM, part), path.join(APP, part), { recursive: true });
   cpSync(path.join(FROM, 'package.json'), path.join(APP, 'package.json'));
   mkdirSync(path.join(APP, 'config'), { recursive: true });
-  writeFileSync(path.join(APP, 'config', 'chiefmate.json'), JSON.stringify(config(port), null, 2));
+  writeFileSync(path.join(APP, 'config', 'chiefmate.json'), JSON.stringify(config(port, scene, HOMES), null, 2));
 }
 
 let server = null;
@@ -58,11 +59,13 @@ async function startServer(scene) {
   await stopServer();
   proxy?.forget();
   const port = await freePort();
-  copyApp(port);
+  copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
   seedBase(DATA);
+  // the accounts scene: a stand-in Claude Code that only says who is signed in to each made-up folder
+  const stand = scene === 'accounts' ? seedAccounts(DATA, HOMES) : null;
   const env = {
-    ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: path.join(DATA, 'no-claude.exe'),
+    ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: stand ?? path.join(DATA, 'no-claude.exe'),
     CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '',
   };
   const child = spawn(process.execPath, [path.join(APP, 'src', 'cli.mjs'), 'server'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -80,14 +83,14 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = scene === 'none' ? null : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces'));
+  const runs = scene === 'none' ? null : scene === 'accounts' ? seedAccountRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces'));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
     if (!r.ok) throw new Error(`The long call was refused: ${await r.text()}`);
     runs.long = await r.json();
   }
-  server = { child, port, runs };
+  server = { child, port, runs, scene };
   return server;
 }
 async function stopServer() {
@@ -151,7 +154,8 @@ async function open(page, hash) {
   if (page.model === 'android') await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height, deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
   await page.send('Page.navigate', { url: 'about:blank' });
   await sleep(100);
-  await page.send('Page.navigate', { url: hash.startsWith('/') ? `${page.base}${hash}` : `${page.base}/?v=${++page.n}${hash}` });
+  // a full address opens the app as it is on the computer (the accounts' flows on the computer: its sign-in buttons)
+  await page.send('Page.navigate', { url: hash.startsWith('http') ? hash : hash.startsWith('/') ? `${page.base}${hash}` : `${page.base}/?v=${++page.n}${hash}` });
   for (let i = 0; i < 100; i++) {
     await sleep(100);
     const ready = await page.eval("/Chiefmate \\d/.test(document.querySelector('#version')?.textContent ?? '') && document.visibilityState").catch(() => false);
@@ -270,6 +274,18 @@ async function capture(page, file) {
 }
 
 // ---------- The run ----------
+// The accounts scene's run going on: the made-up run is no process of the temporary Chiefmate, so the state shows it
+// at work here, with its pass past the limits as the server gives it (passMark in src/queue.mjs).
+function patchState(state) {
+  if (server?.scene !== 'accounts' || !server.runs?.going) return;
+  const id = server.runs.going;
+  if ((state.running ?? []).some(r => r.id === id)) return;
+  const run = JSON.parse(readFileSync(path.join(DATA, 'runs', `${id}.json`), 'utf8'));
+  state.running = [...(state.running ?? []), {
+    ...run, step: 1, agent: run.steps[0].agent, stepStarted: run.started, context: null, actions: [], talking: false, doing: 'Escrevendo a página de receitas',
+    pastLimits: { by: run.limitPass.by, at: run.limitPass.at, step: run.limitPass.step }, speech: null,
+  }];
+}
 let proxy = null;
 let browser = null;
 const results = [];
@@ -285,7 +301,7 @@ process.on('SIGINT', () => stop().then(() => process.exit(130)));
 try {
   const proxyPort = await freePort();
   const base = `http://phone.test:${proxyPort}`;
-  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA });
+  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA, patchState });
   browser = await launch({ profile: PROFILE, args: [`--host-resolver-rules=MAP phone.test 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${base}`] });
   painter = await newPage(browser.cdp);
   for (const screen of screens) {

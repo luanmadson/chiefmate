@@ -6,7 +6,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-export function startProxy({ port, target, data }) {
+export function startProxy({ port, target, data, patchState = null }) {
   const sent = new Map(); // run → the owner's messages written in its panel
   const key = () => {
     try {
@@ -37,7 +37,9 @@ export function startProxy({ port, target, data }) {
       if (req.method === 'POST' && key()) headers['x-chiefmate-owner'] = key();
       const out = http.request({ host: '127.0.0.1', port: to, method: req.method, path: req.url, headers }, upstream => {
         const feed = url.pathname.match(/^\/api\/run\/([^/]+)\/feed$/);
-        if (!feed || upstream.statusCode !== 200) {
+        // the state, changed by the scene (patchState): a made-up run shown at work, for one
+        const state = url.pathname === '/api/state' && patchState;
+        if ((!feed && !state) || upstream.statusCode !== 200) {
           res.writeHead(upstream.statusCode, upstream.headers);
           return upstream.pipe(res);
         }
@@ -45,8 +47,11 @@ export function startProxy({ port, target, data }) {
         upstream.on('data', c => parts.push(c));
         upstream.on('end', () => {
           const f = JSON.parse(Buffer.concat(parts).toString());
-          Object.assign(f, { live: true, talking: true, stepStatus: 'running', doing: f.doing ?? 'Rodando os testes do frete' });
-          f.talk = [...(f.talk ?? []), ...(sent.get(decodeURIComponent(feed[1])) ?? [])];
+          if (state) patchState(f);
+          else {
+            Object.assign(f, { live: true, talking: true, stepStatus: 'running', doing: f.doing ?? 'Rodando os testes do frete' });
+            f.talk = [...(f.talk ?? []), ...(sent.get(decodeURIComponent(feed[1])) ?? [])];
+          }
           const text = JSON.stringify(f);
           const { 'content-length': _, ...rest } = upstream.headers;
           res.writeHead(200, { ...rest, 'content-length': Buffer.byteLength(text) });
