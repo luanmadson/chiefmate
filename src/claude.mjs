@@ -54,7 +54,8 @@ function command() {
 export const claudeInfo = { found: null, version: null, checked: null };
 
 export function checkClaude() {
-  execFile(executable(), ['--version'], { timeout: 30_000, windowsHide: true, env: environment() }, (error, stdout) => {
+  const [file, first] = command();
+  execFile(file, [...first, '--version'], { timeout: 30_000, windowsHide: true, env: environment() }, (error, stdout) => {
     Object.assign(claudeInfo, {
       found: !error,
       version: error ? null : String(stdout).trim().split(/\s+/)[0] || null,

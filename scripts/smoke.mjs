@@ -1649,6 +1649,140 @@ try {
   }
 }
 
+// The manager's switch of an account and its assisted sign-in, end to end (src/switch.mjs, src/signin.mjs): a copy's own
+// server, with a made-up user folder (USERPROFILE) whose ~/.claude shows the Max account (the incident) and a stand-in
+// for Claude Code whose "auth login" calls BROWSER as Claude Code does on Windows (through cmd.exe, the address quoted)
+// and then signs the folder in. "account-use" switches a project and records it, and refuses a held account;
+// "account-login --assist --move" opens the window (hidden here), the page reaches the BROWSER whole and is only recorded,
+// Chiefmate checks who signed in, and only then the account points at its fresh folder, kept as the one whose records
+// predate accounts, with the user's setup carried. No window, no browser, nothing in the real user folder.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-assist-'));
+  let server = null;
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json', 'scripts/signin-browser.cmd']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const home = path.join(fixture, 'home');
+    const own = path.join(home, '.claude');
+    const maxHome = path.join(home, '.claude-max');
+    const fresh = path.join(home, '.claude-team');
+    const status = (email, orgId, orgName, plan) => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: '2027-01-15T12:00:00.000Z' });
+    const luca = status('luca@example.com', 'org-max', 'Example Max', 'max');
+    for (const dir of [own, maxHome]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'who.json'), luca);
+      writeFileSync(path.join(dir, '.credentials.json'), 'made-up');
+    }
+    writeFileSync(path.join(own, 'CLAUDE.md'), '# Made-up notes');
+    writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ theme: 'dark', hasCompletedOnboarding: true }));
+    const next = path.join(fixture, 'next-who.json'); // who signs in through the stand-in's "auth login"
+    writeFileSync(next, status('ana@example.com', 'org-team', 'Example Team', 'team'));
+    const record = path.join(fixture, 'browser-record.txt');
+    const page = 'https://claude.com/cai/oauth/authorize?code=true&client_id=made-up&redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback&login_hint=ana%40example.com';
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      `const home = process.env.CLAUDE_CONFIG_DIR || ${JSON.stringify(own)};`,
+      "if (args[0] === 'auth' && args[1] === 'status') {",
+      "  const who = path.join(home, 'who.json');",
+      "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
+      "  process.stdout.write(readFileSync(who, 'utf8')); process.exit(0);",
+      "}",
+      "if (args[0] === 'auth' && args[1] === 'login') {",
+      // as Claude Code's process library calls a .cmd on Windows: through cmd.exe, each part quoted and its specials escaped
+      "  const meta = /([()\\][%!^\"`<>&|;, *?])/g;",
+      `  const url = ${JSON.stringify(page)};`,
+      "  if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/s', '/c', `\"${process.env.BROWSER.replace(meta, '^$1')} ${`\"${url}\"`.replace(meta, '^$1')}\"`], { windowsVerbatimArguments: true, windowsHide: true, stdio: 'ignore' });",
+      `  writeFileSync(path.join(home, 'who.json'), readFileSync(${JSON.stringify(next)}, 'utf8'));`,
+      "  writeFileSync(path.join(home, '.credentials.json'), 'made-up, new');",
+      "  console.log('Login successful.'); process.exit(0);",
+      "}",
+      "process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 }) + '\\n');",
+    ].join('\n'));
+    mkdirSync(path.join(fixture, 'config'), { recursive: true });
+    const settingsFile = path.join(fixture, 'config', 'chiefmate.json');
+    writeFileSync(settingsFile, JSON.stringify({
+      owner: 'Ana', language: 'en', quick_model: false, default_account: 'team', manager_account: 'team',
+      accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: maxHome }],
+      projects: { demo: { name: 'Demo', repository: 'https://example.com/demo.git', account: 'team' } },
+    }));
+    const net = await import('node:net');
+    const free = await new Promise((resolve, reject) => {
+      const probe = net.createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+        const { port: p } = probe.address();
+        probe.close(() => resolve(p));
+      });
+    });
+    const env = {
+      ...process.env, USERPROFILE: home, HOME: home, CHIEFMATE_PORT: String(free), CHIEFMATE_SMOKE: '1', CHIEFMATE_DATA: path.join(fixture, 'records'),
+      CHIEFMATE_CLAUDE: fake, CHIEFMATE_SIGNIN_RECORD: record, CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '',
+    };
+    server = spawn(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'server'], { cwd: fixture, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let said = '';
+    server.stdout.on('data', d => (said += d));
+    server.stderr.on('data', d => (said += d));
+    const cli = (args, extra = { CHIEFMATE_MANAGER: '1' }) => {
+      try {
+        return { ok: true, out: execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), ...args], { cwd: fixture, env: { ...env, ...extra }, stdio: 'pipe', windowsHide: true, encoding: 'utf8' }) };
+      } catch (error) {
+        return { ok: false, out: `${error.stdout ?? ''}${error.stderr ?? ''}` };
+      }
+    };
+    const until = async (check, tries = 150) => {
+      for (let i = 0; i < tries; i++) {
+        const value = await check();
+        if (value) return value;
+        await delay(200);
+      }
+      return null;
+    };
+    const up = await until(() => fetch(`http://127.0.0.1:${free}/api/health`, { headers: { host: `localhost:${free}` } }).then(r => r.ok).catch(() => false));
+    if (!up) throw new Error(`the copy's server did not start: ${said.slice(-2500)}`);
+    // the first reading: Team's folder (~/.claude) shows Max's account, so Team waits
+    const held = await until(() => (cli(['accounts']).out.match(/^Team \(team\)[\s\S]*?DUPLICATE/m) ? true : null));
+    expect(held, `the Team account on the shared folder showing Max's account was not held: ${cli(['accounts']).out}`);
+
+    // the manager's switch: the project moves to Max, recorded; a held account is refused
+    const moved = cli(['account-use', 'max', '--project', 'demo', '--why', "Team's folder shows another account"]);
+    const settings = () => JSON.parse(readFileSync(settingsFile, 'utf8'));
+    const switches = path.join(fixture, 'records', 'accounts', 'switches.json');
+    expect(moved.ok && moved.out.includes('Switched:') && settings().projects.demo.account === 'max' && existsSync(switches) && JSON.parse(readFileSync(switches, 'utf8'))[0]?.why === "Team's folder shows another account"
+      && cli(['accounts']).out.includes('Latest switches'),
+    `the manager's switch was not written, recorded or listed: ${moved.out}`);
+    const refused = cli(['account-use', 'team', '--sessions', '--why', 'back to Team']);
+    expect(!refused.ok && refused.out.includes('held for who is signed in') && !settings().sessions_account, `a switch to a held account went through: ${refused.out}`);
+    const noReason = cli(['account-use', 'max', '--manager']);
+    expect(!noReason.ok && noReason.out.includes('Say why'), `a switch without a reason went through: ${noReason.out}`);
+
+    // the move with the assisted sign-in: nothing changes until the sign-in is checked
+    const started = cli(['account-login', 'team', '--assist', '--move', '--dir', fresh, '--expect-plan', 'team', '--email', 'ana@example.com']);
+    expect(started.ok && started.out.includes('A sign-in window opened') && started.out.includes('a***@example.com'), `the assisted sign-in did not start: ${started.out}`);
+    const pointed = await until(() => settings().accounts.find(a => a.id === 'team')?.config_dir ?? null);
+    const team = settings().accounts.find(a => a.id === 'team');
+    expect(pointed && team.legacy === true && path.resolve(team.config_dir) === path.resolve(fresh), `the account was not pointed at its fresh folder once verified, kept as the legacy one: ${JSON.stringify(team)}`);
+    const recorded = existsSync(record) ? readFileSync(record, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+    expect(process.platform !== 'win32' || (recorded.length === 1 && recorded[0].url === page && recorded[0].place === 'private'),
+      `the sign-in page did not reach the BROWSER whole, or was not kept to a private window: ${JSON.stringify(recorded)}`);
+    expect(existsSync(path.join(fresh, 'CLAUDE.md')) && JSON.parse(readFileSync(path.join(fresh, '.claude.json'), 'utf8')).theme === 'dark' && readFileSync(path.join(own, 'who.json'), 'utf8') === luca,
+      "the user's setup was not carried into the fresh folder, or the shared folder was touched");
+    const after = await until(() => {
+      const out = cli(['accounts']).out;
+      return /^Team \(team\)[^\n]*its own folder[\s\S]*?signed in: a\*\*\*@example\.com, Example Team, plan team; fine/m.test(out) && !/^Team[\s\S]*?HELD/m.test(out.split('Max (max)')[0]) ? out : null;
+    }, 50);
+    expect(after && after.includes('assisted sign-in verified'), `the verified sign-in did not lift the hold or show in the listing: ${cli(['accounts']).out}`);
+    const kept = readFileSync(path.join(fixture, 'records', 'claude-identity.json'), 'utf8');
+    expect(!kept.includes('ana@example.com') && !kept.includes('org-team'), 'the e-mail or the organization id was kept');
+  } catch (error) {
+    failures.push(`the manager's switch and assisted sign-in: ${error.message}`);
+  } finally {
+    server?.kill();
+    await delay(500);
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // The manager's conversation follows its account (src/manager.mjs, src/resume.mjs): a new "manager_account" brings the
 // conversation into that account's folder instead of starting afresh, and so does the account's move to a folder of its
 // own; the next answer goes on in the same session there. In a copy, with a stand-in for Claude Code that keeps each

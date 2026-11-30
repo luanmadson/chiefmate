@@ -123,7 +123,13 @@ export function judge(accounts, records, at = now()) {
       continue;
     }
     // Not pinned yet: an identity no other account has is this one's; one another account pinned is that one's; with
-    // neither pinned, the account on its own folder keeps it against one on Claude Code's own folder.
+    // neither pinned, the account on its own folder keeps it against one on Claude Code's own folder. One on Claude
+    // Code's own folder is pinned only once every other account was read: read first, it would take the identity a
+    // sign-in in the terminal left there from the account it belongs to.
+    if (!a.configDir && !partners.length && accounts.some(b => b.id !== a.id && !records[b.id]?.checked && records[b.id]?.signedIn === undefined)) {
+      verdicts.set(a.id, { state: 'ok' });
+      continue;
+    }
     const keeps = partners.every(b => records[b.id]?.pin?.fingerprint !== fp && !!a.configDir && !b.configDir);
     verdicts.set(a.id, keeps ? { state: 'ok', pin: true } : { state: 'duplicate', other: partners[0].id });
   }

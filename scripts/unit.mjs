@@ -4401,6 +4401,25 @@ test("who is signed in: each warning of a sign-in's end reaches the manager once
   assert.equal(states[0].warning.step, '3d', 'the sign-in warning is still there for the app');
 });
 
+test("who is signed in: the account on Claude Code's own folder read first is not pinned with the identity of an account not read yet", async () => {
+  const { identityHold, identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const config = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'first-max') }] };
+  const store = memoryStore();
+  const o = { config, store, tell: () => {} };
+  const max = identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max'));
+  // Chiefmate starts and the shared folder answers first: it shows Max's account, left there by the terminal
+  noteIdentity('team', max, o);
+  assert.equal(store.records.team.pin, undefined, "the shared folder took the identity of an account not read yet");
+  noteIdentity('max', max, o);
+  assert.deepEqual([store.records.max.pin?.email, store.records.team.pin, identityHold({ id: 'team' }, store)?.state, identityHold({ id: 'max' }, store)], ['l***@example.com', undefined, 'duplicate', null]);
+  // alone, with every other account read, it is pinned as before
+  const solo = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'first-max-2') }] };
+  const other = memoryStore();
+  noteIdentity('max', max, { config: solo, store: other, tell: () => {} });
+  noteIdentity('team', identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team')), { config: solo, store: other, tell: () => {} });
+  assert.equal(other.records.team.pin?.email, 'a***@example.com');
+});
+
 // ---------- The manager's switch of an account (src/switch.mjs) and assisted sign-in (src/signin.mjs) ----------
 
 /** A list kept in memory, as the switches' store. */
