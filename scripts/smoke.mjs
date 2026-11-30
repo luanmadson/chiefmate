@@ -1649,6 +1649,89 @@ try {
   }
 }
 
+// The manager's switch reaches a run going on from its next step (src/runs.mjs, stepAccount): a run of two steps on the
+// Team account, its project switched to the Max account (account-use --project) while step 1 runs; step 1 ends on Team
+// in Team's folder, step 2 is recorded with, and runs in, Max's.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-switch-run-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+    const homes = { team: path.join(fixture, 'claude-team'), max: path.join(fixture, 'claude-max') };
+    const status = (email, orgId, orgName, plan) => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: '2027-01-15T12:00:00.000Z' });
+    for (const [home, who] of [[homes.team, status('ana@example.com', 'org-team', 'Example Team', 'team')], [homes.max, status('luca@example.com', 'org-max', 'Example Max', 'max')]]) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, 'who.json'), who);
+      writeFileSync(path.join(home, '.credentials.json'), 'made-up');
+    }
+    // the first step's call waits for "go" (the switch made meanwhile); every call notes the folder it ran in
+    const first = path.join(fixture, 'first');
+    const go = path.join(fixture, 'go');
+    const ran = path.join(fixture, 'ran-in.txt');
+    writeFileSync(first, '');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "if (args[0] === 'auth') {",
+      "  process.stdout.write(readFileSync(path.join(home, 'who.json'), 'utf8')); process.exit(0);",
+      "}",
+      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', async () => {",
+      `  appendFileSync(${JSON.stringify(ran)}, home + '\\n');`,
+      `  if (existsSync(${JSON.stringify(first)})) { rmSync(${JSON.stringify(first)}); for (let i = 0; i < 200 && !existsSync(${JSON.stringify(go)}); i++) await new Promise(r => setTimeout(r, 50)); }`,
+      "  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 }) + '\\n');",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { readSignIn } = await load('claude');
+    const { listAccounts } = await load('accounts');
+    const { readRun, saveRun } = await load('store');
+    const { nudgeQueue, startQueue } = await load('queue');
+    const { switchAccount } = await load('switch');
+    saveConfig({
+      quick_model: false, max_parallel: 2, owner: 'Ana', default_account: 'max', limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
+      accounts: [{ id: 'team', name: 'Team', config_dir: homes.team, legacy: true }, { id: 'max', name: 'Max', config_dir: homes.max }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'team' } },
+    });
+    for (const account of listAccounts()) await readSignIn(account);
+    startQueue({ timer: false });
+    saveRun({ id: 'switch-run', kind: 'task', project: 'demo', title: 'switch-run', created: new Date().toISOString(), status: 'queued', branch: 'switch-run', steps: [1, 2].map(() => ({ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' })) });
+    const settled = async want => {
+      for (let i = 0; i < 300 && !want(readRun('switch-run')); i++) await delay(100);
+      return readRun('switch-run');
+    };
+    nudgeQueue();
+    await settled(r => r.steps[0].status === 'running' && !existsSync(first));
+    const record = switchAccount('max', { project: 'demo' }, { why: "Team's week near its end", running: true });
+    writeFileSync(go, '');
+    const done = await settled(r => ['done', 'failed'].includes(r.status));
+    const [one, two] = done.steps;
+    const folders = readFileSync(ran, 'utf8').trim().split('\n').map(f => path.resolve(f));
+    expect(record.applies === 'next_step' && done.status === 'done'
+      && one.account === 'team' && path.resolve(one.configDir) === path.resolve(homes.team)
+      && two.account === 'max' && path.resolve(two.configDir) === path.resolve(homes.max)
+      && folders.join() === [homes.team, homes.max].map(f => path.resolve(f)).join(),
+    `a switch made during a run did not reach its next step: ${JSON.stringify({ applies: record.applies, status: done.status, result: done.result, steps: done.steps.map(s => [s.account, s.configDir]), folders })}`);
+  } catch (error) {
+    failures.push(`a switch during a run reaches its next step: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // The manager's switch of an account and its assisted sign-in, end to end (src/switch.mjs, src/signin.mjs): a copy's own
 // server, with a made-up user folder (USERPROFILE) whose ~/.claude shows the Max account (the incident) and a stand-in
 // for Claude Code whose "auth login" calls BROWSER as Claude Code does on Windows (through cmd.exe, the address quoted)

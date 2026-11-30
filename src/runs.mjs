@@ -612,6 +612,22 @@ function endPass(run) {
 }
 
 /**
+ * The Claude account a run's next step goes on, and the settings it was read from: its project's in the latest
+ * settings, so a switch (account-use) or a move (account-login --move) made while the run goes on counts from the next
+ * step; the settings the run started with when the file can't be read now. A step going on keeps the account and folder
+ * it started with (step.account, step.configDir) until it ends.
+ */
+export function stepAccount(run, config, load = loadConfig) {
+  let latest = config;
+  try {
+    latest = load();
+  } catch {
+    // the settings the run started with
+  }
+  return { account: projectAccount(latest, run.project), config: latest };
+}
+
+/**
  * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
  * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
  * If the settings can't be read now (a file being edited), the limits the run started with. A pass not used yet
@@ -620,16 +636,9 @@ function endPass(run) {
 function checkLimits(run, config) {
   const pass = limitPass(run);
   if (pass && !pass.step) return null;
-  let limits;
-  let latest = config;
-  try {
-    latest = loadConfig();
-  } catch {
-    // the settings the run started with
-  }
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
-  const account = projectAccount(latest, run.project);
-  limits = effectiveLimits(latest, undefined, undefined, account);
+  const { account, config: latest } = stepAccount(run, config);
+  const limits = effectiveLimits(latest, undefined, undefined, account);
   const usage = readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
@@ -1031,11 +1040,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
   // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
   const prior = step.attempt ?? null;
-  const ranOn = step.tool === 'claude' ? sessionAccount(config, { account: step.account }) : null;
+  // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
+  const { account, config: latest } = stepAccount(run, config);
+  const ranOn = step.tool === 'claude' ? sessionAccount(latest, { account: step.account }) : null;
   const ranIn = ranOn ? step.configDir ?? accountHome(ranOn, os.homedir()) : null;
   // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it,
   // there or in another folder Chiefmate knows (its account was moved to a folder of its own meanwhile).
-  const kept = id => !!conversationFile(ranIn, id) || !!newestConversation(id, knownHomes(config, os.homedir()));
+  const kept = id => !!conversationFile(ranIn, id) || !!newestConversation(id, knownHomes(latest, os.homedir()));
   const cutIn = !step.paused && !prior?.retry && ranIn && step.session && kept(step.session) ? step.session : null;
   // A tool chosen for the task but not signed in here: the step runs on Claude Code (the member's own tool asks for the sign-in).
   // A step paused for an update (or cut off in its kept session) resumes on the tool it ran on.
@@ -1080,9 +1091,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // session on another account (the owner moved the project, or it ran before accounts) or in the folder its account
   // had before a move has its conversation brought there, the newer copy winning; when the conversation had to move and
   // that fails, the step goes on in a new session told what it did.
-  const account = projectAccount(config, run.project);
   const home = account.missing ? null : accountHome(account, os.homedir());
-  const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(config, os.homedir()) }) : null;
+  const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(latest, os.homedir()) }) : null;
   const moved = !!brought && !!ranIn && !sameFolder(ranIn, home);
   const notCarried = moved && brought.status === 'missing';
   const resumable = !!paused && !notCarried;
@@ -1642,7 +1652,7 @@ export async function execute(run) {
     // Who is signed in to its account's folder, read again first when its sign-in file changed (src/identity.mjs):
     // another identity, the same as another account's or no one, and the run waits in the queue, its working copy
     // untouched, until the manager confirms it.
-    if (await signInBeforeStep(projectAccount(config, run.project))) {
+    if (await signInBeforeStep(stepAccount(run, config).account)) {
       Object.assign(run, { status: 'queued', note: accountNote(), ...(run.prepared ? { resumeFirst: true } : {}) });
       saveRun(run);
       return;
@@ -1776,8 +1786,9 @@ export async function execute(run) {
         }
         log(t('The manager reviews the work after all: {why}', { why: escalationText(run.lead.escalated.why) }));
       }
-      // Before each step, its account's sign-in (as at the start): the run goes back to the queue at a safe point.
-      if (await signInBeforeStep(projectAccount(config, run.project))) {
+      // Before each step, its account's sign-in (as at the start), the account read from the latest settings: the run
+      // goes back to the queue at a safe point.
+      if (await signInBeforeStep(stepAccount(run, config).account)) {
         l.pauseRequest = 'account';
         return await pauseForUpdate();
       }
@@ -1793,7 +1804,7 @@ export async function execute(run) {
       if (reviewFrom && step.status === 'done') step.commits = await commitSubjects(dir, reviewFrom).catch(() => []);
       if (paused && !l.cancelRequest) return await pauseForUpdate();
       // the account it ran out on (src/accounts.mjs): only that account's reset, or the project moved to another account, ends the wait
-      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? projectAccount(config, run.project).id });
+      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? stepAccount(run, config).account.id });
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     const planning = run.steps.find(s => s.agent === LEAD && s.role === 'plan');

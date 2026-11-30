@@ -53,7 +53,7 @@ import {
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
   unheardAnswers, untoldTalk, workLines,
@@ -1040,6 +1040,25 @@ test('a pass past the limits says who gave it and when, how far it goes, and the
   assert.match(passText({ by: 'manager', at, step: 3 }), /^step 3 runs past the limits, as you allowed .*the next step checks them again$/);
   assert.match(passText({ by: null, at: null, step: null }), /before Chiefmate kept who/);
   assert.equal(passText(null), '');
+});
+
+test("a run's next step goes on the project's account in the latest settings, the run's own when they can't be read", () => {
+  const started = { accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'max') }], projects: { app: { account: 'team' } } };
+  const run = { project: 'app' };
+  // switched meanwhile (account-use --project app max)
+  const switched = { ...started, projects: { app: { account: 'max' } } };
+  const now = stepAccount(run, started, () => switched);
+  assert.equal(now.account.id, 'max');
+  assert.equal(now.account.configDir, path.join(temp, 'max'));
+  assert.equal(now.config, switched);
+  // moved meanwhile (account-login team --assist --move): the same account, its new folder
+  const moved = { ...started, accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'team'), legacy: true }, started.accounts[1]] };
+  assert.equal(stepAccount(run, started, () => moved).account.configDir, path.join(temp, 'team'));
+  // a file being edited: the settings the run started with
+  const fallback = stepAccount(run, started, () => { throw new Error('half written'); });
+  assert.equal(fallback.account.id, 'team');
+  assert.equal(fallback.account.configDir, null);
+  assert.equal(fallback.config, started);
 });
 
 // ---------- A paused run's working copy: its work put aside, the copy kept, the branch up to date ----------
