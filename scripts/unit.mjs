@@ -33,6 +33,10 @@ import {
 import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { startedAt } from '../src/machine.mjs';
+import {
+  buildIndex, codePath, countsOf, deliveryKey, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead, metaFile, oneLine, pickDeliveries, readableName, runCandidates,
+  studyFolders, tableSummary, withStatus,
+} from '../src/deliveries.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
@@ -52,7 +56,7 @@ import {
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
-import { clipLines, parseLevel, ROOT } from '../src/util.mjs';
+import { clipLines, parseLevel, readJson, ROOT } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, commitsSince, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, pendingChanges, projectLibraries,
   pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
@@ -74,7 +78,7 @@ import {
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { devLog, startDev } from '../src/projects.mjs';
-import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
+import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
 import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
@@ -525,6 +529,183 @@ test("a run's files: what its branch created or changed, never a protected one",
   assert.deepEqual(found.ref, { run: run.id, file: 'designs/one.png' });
   for (const file of ['.env.production', 'gone.md', '../old.txt', 'C:/x.txt']) {
     await assert.rejects(viewFile('raw', { run: run.id, file }, { config: runConfig, readRun }), e => e.code === 403 || e.code === 404, `${file} was read`);
+  }
+});
+
+// ---------- Deliveries (src/deliveries.mjs) ----------
+
+test("deliveries: a run's candidates, added before changed, meta and code files left out", () => {
+  const files = [
+    { file: 'README.md', status: 'M' }, { file: 'CHANGELOG.md', status: 'A' }, { file: 'docs/AGENTS.md', status: 'A' }, { file: 'CLAUDE.md', status: 'M' },
+    { file: 'src/notes.md', status: 'A' }, { file: 'node_modules/x/readme.md', status: 'A' }, { file: '.github/report.md', status: 'A' }, { file: 'app.js', status: 'A' },
+    { file: 'docs/playbook.md', status: 'M' }, { file: 'gone.md', status: 'D' }, { file: 'reports/gains.csv', status: 'A' }, { file: 'reports/gains.md', status: 'A' },
+    { file: 'reports/scan.pdf', status: 'A' }, { file: 'docs/README.md', status: 'A' }, { file: 'secrets/plan.md', status: 'A' },
+  ].map(f => ({ ...f, kind: kindOf(path.posix.basename(f.file)) }));
+  const candidates = runCandidates(files);
+  assert.deepEqual(candidates.map(c => `${c.status} ${c.file}`), ['M docs/playbook.md', 'A reports/gains.csv', 'A reports/gains.md', 'A reports/scan.pdf', 'A docs/README.md']);
+  // The added markdown leads, the run's other deliveries come with it; the playbook, only changed, is no delivery.
+  const picked = pickDeliveries(candidates);
+  assert.equal(picked.main.file, 'docs/README.md');
+  assert.deepEqual(pickDeliveries(candidates.filter(c => c.file !== 'docs/README.md')).main.file, 'reports/gains.md');
+  assert.deepEqual(picked.companions.map(c => c.file), ['reports/gains.md', 'reports/gains.csv', 'reports/scan.pdf']);
+  const changed = candidates.filter(c => c.status === 'M');
+  assert.equal(pickDeliveries(changed), null);
+  assert.equal(pickDeliveries(changed, { known: f => f === 'docs/playbook.md' }).main.file, 'docs/playbook.md');
+  assert.equal(pickDeliveries(changed, { inFolder: folderTest(['docs']) }).main.file, 'docs/playbook.md');
+  assert.ok(metaFile('LICENSE') && metaFile('readme.txt') && metaFile('sub/CLAUDE.md') && !metaFile('sub/README.md'));
+  assert.ok(codePath('tests/x.md') && codePath('.tmp/a.md') && !codePath('docs/x.md') && !codePath('x.md'));
+});
+
+test('deliveries: study folders, with * within one segment and nothing outside the copy', () => {
+  assert.deepEqual(studyFolders({ deliveries: { folders: ['tasks', 'Docs*/research/', './notes', '../up', 'a/../b', 'C:/x', '**/x', '', 7, 'a\\b'] } }), ['tasks', 'Docs*/research', 'notes', 'a/b']);
+  assert.deepEqual(studyFolders({}), []);
+  const inside = folderTest(['tasks', 'Docs*/research']);
+  assert.ok(inside('tasks/a.md') && inside('tasks/deep/b.csv') && inside('DocsTeam/research/c.md') && inside('Docs/research/c.md'));
+  assert.ok(!inside('tasks.md') && !inside('other/tasks/a.md') && !inside('DocsTeam/x/research/c.md') && !inside('DocsTeam/research'));
+  const base = path.join(temp, 'deliveries-globs');
+  for (const f of ['DocsTeam/research/a.md', 'DocsTeam/research/sub/b.csv', 'DocsTeam/research/sub/c.js', 'DocsTeam/research/.hidden/d.md', 'DocsTeam/research/node_modules/e.md',
+    'DocsTeam/research/1/2/3/4/5/deep.md', 'DocsTeam/research/secret/f.md', 'DocsOld/research/g.pdf', 'DocsOld/other/h.md', 'Notes/research/i.md']) write(path.join(base, f));
+  const found = expandFolder(base, 'Docs*/research').map(d => path.relative(base, d).split(path.sep).join('/')).sort();
+  assert.deepEqual(found, ['DocsOld/research', 'DocsTeam/research']);
+  assert.deepEqual(folderFiles(path.join(base, 'DocsTeam', 'research'), base), ['DocsTeam/research/a.md', 'DocsTeam/research/sub/b.csv']);
+  assert.equal(folderFiles(path.join(base, 'DocsTeam', 'research'), base, 1).length, 1);
+});
+
+test("deliveries: a markdown's title and one-line summary, a table's rows and columns, a readable name", () => {
+  const facts = markdownFacts('---\ntitle: x\n---\n<!-- note\nmore -->\n# Gains **and** savings #\n\n![chart](a.png)\n\n| a | b |\n|---|---|\n\nA made-up record of [gains](x.md) and `savings`\nover the year.\n\nSecond paragraph.');
+  assert.deepEqual(facts, { title: 'Gains and savings', summary: 'A made-up record of gains and savings over the year.' });
+  assert.deepEqual(markdownFacts('Study of tea\n============\n\n- first item\n- second'), { title: 'Study of tea', summary: 'first item; second' });
+  assert.deepEqual(markdownFacts('```\n# not a title\n```\nPlain text only.'), { title: null, summary: 'Plain text only.' });
+  const long = markdownFacts(`# T\n\n${'word '.repeat(60)}`).summary;
+  assert.ok(long.length <= 140 && long.endsWith('…'), long);
+  assert.equal(oneLine('short'), 'short');
+  assert.equal(readableName('reports/gains-and_savings.md'), 'Gains and savings');
+  assert.equal(readableName('report-2026-03-01.csv'), 'Report 2026-03-01');
+  assert.equal(tableSummary([['Date', 'Item', 'Value'], ['01/03/2026', 'Tea', '12,50'], ['02/03/2026', 'Bus', '-4,40']], 3), '2 row(s) and 3 column(s): Date, Item, Value');
+  assert.match(tableSummary([['a', 'b', 'c', 'd', 'e']], 1), /: a, b, c, d, …$/);
+  assert.equal(fileFacts('x.csv', 'table', Buffer.from('Name;Value\nTea;1\n')).summary, '1 row(s) and 2 column(s): Name, Value');
+});
+
+test('deliveries: the index from runs and study folders, new -> read -> changed -> new, nothing written in the project', async () => {
+  const repo = path.join(temp, 'deliveries-clone');
+  const dataDir = path.join(temp, 'deliveries-data');
+  const git = (args, env = {}) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: repo, windowsHide: true, encoding: 'utf8', env: { ...process.env, ...env } }).trim();
+  write(path.join(repo, 'README.md'), '# Demo');
+  write(path.join(repo, 'docs', 'playbook.md'), '# Playbook');
+  write(path.join(repo, 'tasks', 'old-study.md'), '# Old study\n\nWritten before any run.');
+  write(path.join(repo, 'tasks', 'data.csv'), 'a,b\n1,2\n');
+  write(path.join(repo, 'DocsTeam', 'research', 'inner', 'deep.md'), 'No heading here.');
+  git(['init', '-q', '-b', 'main']);
+  git(['add', '-A']);
+  git(['commit', '-qm', 'base']);
+  write(path.join(repo, 'reports', 'gains.md'), '# Gains and savings\n\nA made-up record of what was saved.');
+  write(path.join(repo, 'reports', 'gains.csv'), 'Date;Value\n01/03/2026;12,50\n');
+  write(path.join(repo, 'README.md'), '# Demo, changed');
+  git(['add', '-A']);
+  git(['commit', '-qm', 'run a']);
+  git(['branch', 'run-a']);
+  git(['checkout', '-qb', 'run-d']);
+  write(path.join(repo, 'notes', 'only-branch.md'), '# Only on the branch\n\nNot merged yet.');
+  git(['add', '-A']);
+  git(['commit', '-qm', 'run d']);
+  git(['checkout', '-q', 'main']);
+  const hour = 3600e3;
+  const at = h => new Date(Date.now() - h * hour).toISOString();
+  const steps = (...agents) => agents.map(([agent, role]) => ({ agent, status: 'done', ...(role ? { role } : {}) }));
+  const runs = [
+    { id: 'r-c', project: 'demo9', status: 'done', discarded: { at: at(1) }, branch: 'run-c', created: at(2), ended: at(1), steps: steps(['generalist']) },
+    { id: 'r-d', project: 'demo9', status: 'done', branch: 'run-d', title: 'Branch run', created: at(3), ended: at(2), steps: steps(['generalist']) },
+    { id: 'r-b', project: 'demo9', status: 'done', branch: 'run-b', created: at(4), ended: at(3), steps: steps(['lead', 'plan'], ['designer'], ['manager']) },
+    { id: 'r-x', project: 'demo9', status: 'failed', branch: 'run-x', created: at(4), ended: at(4), steps: [] },
+    { id: 'r-a', project: 'demo9', status: 'done', branch: 'run-a', title: 'Gains', summary: 'The run summary.', created: at(6), ended: at(5), steps: steps(['lead', 'plan'], ['generalist'], ['designer'], ['lead', 'review']) },
+  ];
+  const changes = {
+    'r-a': [['A', 'reports/gains.md'], ['A', 'reports/gains.csv'], ['M', 'README.md'], ['A', 'src/notes.md']],
+    'r-b': [['M', 'docs/playbook.md'], ['M', 'tasks/data.csv']],
+    'r-c': [['A', 'discarded.md']],
+    'r-d': [['A', 'notes/only-branch.md']],
+  };
+  const asked = [];
+  const filesOf = async run => {
+    asked.push(run.id);
+    return { available: true, dir: repo, branch: run.branch, files: (changes[run.id] ?? []).map(([status, file]) => ({ status, file, kind: kindOf(path.posix.basename(file)) })) };
+  };
+  const config = { projects: { demo9: { name: 'Demo nine', local_clone: repo, main_branch: 'main', deliveries: { folders: ['tasks', 'Docs*/research'] } } } };
+  const nameOf = (project, id) => ({ generalist: 'Max', designer: 'Ana', lead: 'Sam' })[id] ?? id;
+  const options = { config, runs, data: dataDir, workspaces: path.join(temp, 'deliveries-workspaces'), filesOf, nameOf };
+  // What is under the project's folder (its .git too): nothing of it may change while the index is built or read.
+  const snapshot = () => {
+    const list = [];
+    const walk = dir => {
+      for (const d of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, d.name);
+        if (d.isDirectory()) walk(full);
+        else list.push(`${path.relative(repo, full)} ${statSync(full).size} ${statSync(full).mtimeMs}`);
+      }
+    };
+    walk(repo);
+    return list.sort();
+  };
+  const before = snapshot();
+  const index = await buildIndex(options);
+  const byPath = Object.fromEntries(index.entries.map(e => [e.path, e]));
+  assert.deepEqual(Object.keys(byPath).sort(), ['DocsTeam/research/inner/deep.md', 'notes/only-branch.md', 'reports/gains.md', 'tasks/data.csv', 'tasks/old-study.md']);
+  const gains = byPath['reports/gains.md'];
+  assert.equal(gains.title, 'Gains and savings');
+  assert.equal(gains.summary, 'A made-up record of what was saved.');
+  assert.deepEqual(gains.by, ['Max', 'Ana']);
+  assert.equal(gains.run, 'r-a');
+  assert.equal(gains.kind, 'markdown');
+  assert.equal(gains.ref.path, realpathSync(path.join(repo, 'reports', 'gains.md')));
+  assert.deepEqual(gains.companions.map(c => [c.path, c.kind, c.ref.path]), [['reports/gains.csv', 'table', realpathSync(path.join(repo, 'reports', 'gains.csv'))]]);
+  assert.equal(gains.key, deliveryKey('demo9', 'reports/gains.md'));
+  assert.ok(Date.parse(gains.date) >= Date.parse(runs[4].ended));
+  // A study folder's file changed by a run keeps the run's facts; one no run delivered has no one.
+  assert.deepEqual([byPath['tasks/data.csv'].run, byPath['tasks/data.csv'].by, byPath['tasks/data.csv'].summary], ['r-b', ['Ana'], '1 row(s) and 2 column(s): a, b']);
+  assert.deepEqual([byPath['tasks/old-study.md'].run, byPath['tasks/old-study.md'].by, byPath['tasks/old-study.md'].source], [null, [], 'folder']);
+  assert.deepEqual([byPath['DocsTeam/research/inner/deep.md'].title, byPath['DocsTeam/research/inner/deep.md'].summary], ['Deep', 'No heading here.']);
+  // Only on the run's branch: opened from it.
+  assert.deepEqual(byPath['notes/only-branch.md'].ref, { run: 'r-d', file: 'notes/only-branch.md' });
+  assert.equal(byPath['notes/only-branch.md'].title, 'Only on the branch');
+  assert.equal(byPath['notes/only-branch.md'].date, runs[1].ended);
+  // Each done run picked once, kept in Chiefmate's data; never a discarded or failed one.
+  const store = JSON.parse(readFileSync(path.join(dataDir, 'deliveries.json'), 'utf8'));
+  assert.deepEqual(Object.keys(store.runs).sort(), ['r-a', 'r-b', 'r-d']);
+  const picks = asked.length;
+  await buildIndex(options);
+  assert.deepEqual(asked.slice(picks), ['r-d'], 'a done run was picked again'); // only its branch looked at, for the file it alone has
+  // New until opened, read after, new again once it changes.
+  const status = (idx, key) => withStatus(idx, readJson(path.join(dataDir, 'deliveries.json'), {}).read ?? {}).find(e => e.key === key).status;
+  assert.equal(status(index, gains.key), 'new');
+  assert.equal(countsOf(index.entries, {}).new, 5);
+  assert.equal(markRead(index.entries, { keys: [gains.key, 'ffffffffffffffff'] }, { data: dataDir }).marked, 1);
+  assert.equal(status(index, gains.key), 'read');
+  assert.deepEqual(countsOf(index.entries, readJson(path.join(dataDir, 'deliveries.json'), {}).read), { total: 5, new: 4, projects: { demo9: { total: 5, new: 4 } } });
+  assert.deepEqual(snapshot(), before, 'the index or the read state wrote in the project');
+  write(path.join(repo, 'reports', 'gains.md'), '# Gains and savings\n\nUpdated.');
+  git(['commit', '-qam', 'later'], { GIT_COMMITTER_DATE: `${Math.floor((Date.now() + hour) / 1000)} +0000` });
+  const changed = snapshot();
+  const again = await buildIndex(options);
+  assert.equal(status(again, gains.key), 'new');
+  assert.equal(again.entries.find(e => e.key === gains.key).summary, 'Updated.');
+  assert.equal(markRead(again.entries, { project: 'demo9', all: true }, { data: dataDir }).marked, 5);
+  assert.equal(countsOf(again.entries, readJson(path.join(dataDir, 'deliveries.json'), {}).read).new, 0);
+  assert.deepEqual(snapshot(), changed, 'the index or the read state wrote in the project');
+  // Without saving (the command line with the server off), nothing is written in Chiefmate's data either.
+  const quiet = path.join(temp, 'deliveries-quiet');
+  await buildIndex({ ...options, data: quiet, save: false });
+  assert.equal(existsSync(quiet), false);
+});
+
+test('deliveries: the read route is the owner\'s, its keys and project checked', () => {
+  assert.equal(ownerOnly('/api/deliveries/read', { keys: ['0123456789abcdef'] }), true);
+  const projects = { demo9: {} };
+  assert.deepEqual(deliveriesReadBody({ keys: ['0123456789abcdef', '0123456789abcdef'] }, projects), { keys: ['0123456789abcdef'] });
+  assert.deepEqual(deliveriesReadBody({ all: true, project: 'demo9' }, projects), { all: true, project: 'demo9' });
+  assert.deepEqual(deliveriesReadBody({ all: true }, projects), { all: true, project: null });
+  for (const body of [{ all: true, project: 'other' }, { keys: [] }, { keys: ['../x'] }, { keys: 'abc' }, {}, { keys: Array(501).fill('0123456789abcdef') }]) {
+    assert.ok(deliveriesReadBody(body, projects).error, JSON.stringify(body).slice(0, 60));
   }
 });
 

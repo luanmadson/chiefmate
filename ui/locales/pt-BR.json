@@ -1472,6 +1472,8 @@
   "This file is outside the folders the viewer may open.": "Este arquivo está fora das pastas que o visualizador pode abrir.",
   "This file is protected: the viewer never opens it.": "Este arquivo é protegido: o visualizador nunca o abre.",
   "File not found.": "Arquivo não encontrado.",
+  "{rows} row(s) and {columns} column(s): {names}": "{rows} linha(s) e {columns} coluna(s): {names}",
+  "Give the deliveries to mark: \"keys\", or \"all\" with a project.": "Indique as entregas a marcar: \"keys\", ou \"all\" com um projeto.",
   "This is not a folder.": "Isto não é uma pasta.",
   "This is a folder.": "Isto é uma pasta.",
   "This file is too large to open here ({size} MB; at most {max} MB).": "Este arquivo é grande demais para abrir aqui ({size} MB; no máximo {max} MB).",

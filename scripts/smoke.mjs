@@ -689,6 +689,20 @@ try {
     expect((await fetch(`${base}/api/files/run/smoke-feed`)).ok, "a run's files did not answer");
     expect((await fetch(`${base}/api/files/run/..%2Fsmoke-feed`)).status === 404, "a run's files answered a made-up id");
 
+    // The deliveries (src/deliveries.mjs): listed with no key, from the phone too; refused to another site; marking them
+    // read is the owner's, with its keys checked.
+    const deliveryList = await fetch(`${base}/api/deliveries`);
+    const deliveryView = await deliveryList.json();
+    expect(deliveryList.status === 200 && Array.isArray(deliveryView.entries) && typeof deliveryView.counts?.new === 'number' && Array.isArray(deliveryView.projects)
+      && deliveryList.headers.get('cache-control') === 'no-store', `the deliveries did not answer: ${deliveryList.status} ${JSON.stringify(deliveryView).slice(0, 200)}`);
+    expect((await fetch(`${base}/api/deliveries?project=no-such-project`)).status === 404, 'the deliveries answered a made-up project');
+    expect((await ask(port, '/api/deliveries', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, 'the deliveries answered another site');
+    expect((await ask(remote.port, '/api/deliveries', tailnet)).status === 200, 'the deliveries refused the remote access with an allowed login');
+    expect((await keyless('/api/deliveries/read', { all: true })).status === 403, 'deliveries were marked read without the owner\'s key');
+    expect((await post('/api/deliveries/read', { keys: ['../x'] })).status === 400, 'deliveries were marked read with a made-up key');
+    const allRead = await post('/api/deliveries/read', { all: true });
+    expect(allRead.status === 200 && (await allRead.json()).counts?.new === 0, 'marking every delivery read did not answer');
+
     // The watchdog: its news for the manager (never delivered here) and a look that changes nothing.
     expect((await post('/api/watchdog', { text: 'smoke' })).status === 200, "the watchdog's news was refused");
     const cli = (args, env = {}) => execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), ...args], { env: { ...process.env, CHIEFMATE_PORT: String(port), ...env }, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
