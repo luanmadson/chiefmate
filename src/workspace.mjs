@@ -240,16 +240,31 @@ export async function libraryFileCommit(dir, file, branch = 'main') {
 
 export const createBranch = (dir, branch) => git(dir, 'checkout', '-B', branch);
 
+/** The Git operation under way in a git folder (rebase, merge, cherry-pick or revert), or undefined. */
+const operationIn = gitDir => [
+  ['rebase', ['rebase-merge', 'rebase-apply']],
+  ['merge', ['MERGE_HEAD']],
+  ['cherry-pick', ['CHERRY_PICK_HEAD']],
+  ['revert', ['REVERT_HEAD']],
+].find(([, markers]) => markers.some(marker => existsSync(path.join(gitDir, marker))))?.[0];
+
+/**
+ * A Git operation left halfway in a working copy: { operation (null for conflicts with none, a stash pop say), files
+ * still in conflict }, or null when there is none.
+ */
+export async function gitHalfway(dir) {
+  const operation = operationIn(await git(dir, 'rev-parse', '--absolute-git-dir')) ?? null;
+  // The index's unmerged entries ("<mode> <object> <stage>\t<path>"): git's warnings, mixed in the output, never match.
+  const unmerged = await git(dir, 'ls-files', '--unmerged');
+  const files = [...new Set(unmerged.split(/\r?\n/).map(line => line.match(/^\d{6} [0-9a-f]+ [123]\t(.+)$/)?.[1]).filter(Boolean))];
+  return operation || files.length ? { operation, files } : null;
+}
+
 /** Returns a working copy to its run branch, recovering any Git operation left by an interrupted step. */
 export async function checkoutBranch(dir, branch, onRecovery = () => {}) {
   if (!existsSync(path.join(dir, '.git'))) throw new Error(t('No Git working copy found at "{path}".', { path: dir }));
   const gitDir = await git(dir, 'rev-parse', '--absolute-git-dir');
-  const operation = [
-    ['rebase', ['rebase-merge', 'rebase-apply']],
-    ['merge', ['MERGE_HEAD']],
-    ['cherry-pick', ['CHERRY_PICK_HEAD']],
-    ['revert', ['REVERT_HEAD']],
-  ].find(([, markers]) => markers.some(marker => existsSync(path.join(gitDir, marker))))?.[0];
+  const operation = operationIn(gitDir);
   if (operation) {
     try {
       const sequenceHead = path.join(gitDir, 'sequencer', 'head');
@@ -316,10 +331,12 @@ export async function keepOutOfGit(dir, lines = LOCAL_EXCLUDES) {
 
 /**
  * If the agent left changes without committing, Chiefmate commits them on its behalf, never Playwright's folder (not
- * even what the agent staged there). Whether it committed.
+ * even what the agent staged there). Whether it committed. Never in the middle of a Git operation or with files in
+ * conflict (gitHalfway): its commit would conclude the merge, conflict markers and all.
  */
 export async function commitPending(dir, message) {
   if (!(await git(dir, 'status', '--porcelain'))) return false;
+  if (await gitHalfway(dir)) return false;
   await git(dir, 'add', '-A', '--', '.', `:(exclude,glob)${NEVER_COMMITTED}`);
   await git(dir, 'reset', '-q', '--', `:(glob)${NEVER_COMMITTED}`);
   if ((await run('git', ['diff', '--cached', '--quiet'], dir)).code === 0) return false;

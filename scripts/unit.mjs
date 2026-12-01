@@ -4968,3 +4968,98 @@ test("a session in the installation's folder offers the restart and the way back
   assert.ok(!sessionPrompt(config, profile, { dir: temp, copy: false }).text.includes('running installation'), 'another folder');
   assert.ok(!sessionPrompt(config, { ...profile, terminal: {} }, { dir: ROOT, copy: false }).text.includes('running installation'), 'the free terminal says it among its rules');
 });
+
+test('a pause in the middle of a merge commits nothing, keeps the copy and tells the step the conflicts as they are now', async () => {
+  const { gitHalfway } = await import('../src/workspace.mjs');
+  const { halfwayNote, keepHalfway } = await import('../src/runs.mjs');
+  const { dir, git } = conflictingRun();
+  const before = git('rev-parse', 'HEAD');
+  assert.throws(() => git('merge', 'main'));
+  write(path.join(dir, 'notes.md'), 'Work in progress\n');
+  // The automatic commit of a pause would conclude the merge with the conflict markers: it is refused.
+  assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  assert.equal(git('rev-parse', 'HEAD'), before);
+  assert.ok(existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  assert.deepEqual(await gitHalfway(dir), { operation: 'merge', files: ['doc.md'] });
+  // The run keeps the copy as it is while it waits (no other run of the project prepares it), the paused step marked.
+  const run = { prepared: true, status: 'waiting' };
+  const step = { paused: { why: 'limit' } };
+  const lines = [];
+  assert.equal(await keepHalfway(run, dir, step, text => lines.push(text)), true);
+  assert.deepEqual(run.halfway.files, ['doc.md']);
+  assert.equal(step.paused.halfway, true);
+  assert.equal(holdsCopy(run), true);
+  assert.equal(holdsCopy({ prepared: true, status: 'waiting' }), false);
+  assert.match(lines[0], /merge.*1 file\(s\) in conflict.*nothing was committed/);
+  const note = halfwayNote(await gitHalfway(dir));
+  assert.match(note, /in the middle of a git merge/);
+  assert.match(note, /Files still in conflict now: doc\.md\./);
+  assert.match(note, /then git commit\) or abort it \(git merge --abort\)/);
+  // The resumed turn after the limit never claims the work was committed.
+  const turn = updatedTurn([], { owner: 'The owner' }, 'limit', note, '', [], { halfway: true });
+  assert.doesNotMatch(turn, /committed on your branch/);
+  assert.match(turn, /committed nothing and kept the working copy as you left it/);
+  assert.match(turn, /Files still in conflict now: doc\.md/);
+  assert.match(updatedTurn([], { owner: 'The owner' }, 'limit'), /committed on your branch/);
+  assert.doesNotMatch(updatedTurn([], { owner: 'The owner' }, 'park', '', '', [], { halfway: true }), /was committed on your branch/);
+  // Resolved but not concluded: still no automatic commit, and the step is told no file is in conflict.
+  write(path.join(dir, 'doc.md'), 'Run and main\n');
+  git('add', '--', 'doc.md');
+  assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  assert.match(halfwayNote(await gitHalfway(dir)), /No file is in conflict now, but the operation is not concluded/);
+  // Concluded by the step: the run forgets it, and the automatic commit works again.
+  git('commit', '-q', '--no-edit');
+  assert.equal(await keepHalfway(run, dir, null), false);
+  assert.equal(run.halfway, undefined);
+  assert.equal(await commitPending(dir, 'Chiefmate: work'), true);
+  assert.equal(await gitHalfway(dir), null);
+});
+
+test('a rebase or a conflict with no operation left halfway is told with its own way out', async () => {
+  const { gitHalfway } = await import('../src/workspace.mjs');
+  const { halfwayNote } = await import('../src/runs.mjs');
+  const { dir, git } = conflictingRun();
+  assert.throws(() => git('rebase', '--merge', 'main'));
+  const rebase = await gitHalfway(dir);
+  assert.equal(rebase.operation, 'rebase');
+  assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  assert.match(halfwayNote(rebase), /git rebase --continue\) or abort it \(git rebase --abort\)/);
+  const loose = halfwayNote({ operation: null, files: ['a.md', 'b.md'] });
+  assert.match(loose, /in the middle of a git operation/);
+  assert.match(loose, /Files still in conflict now: a\.md, b\.md\./);
+  assert.doesNotMatch(loose, /--abort/);
+  assert.equal(halfwayNote(null), '');
+});
+
+test('a pause stops the programs a step left running in the background, and the resumed step hears it', async () => {
+  const { startedSince, stopLeftovers, stillRunning } = await import('../src/machine.mjs');
+  const { stoppedProgramsNote } = await import('../src/runs.mjs');
+  const at = Date.parse('2026-12-01T10:00:00Z');
+  const iso = ms => new Date(ms).toISOString();
+  const list = [
+    { pid: 10, parent: 1, name: 'claude.exe', cmd: 'claude -p', started: iso(at - 600_000) },
+    { pid: 11, parent: 10, name: 'node.exe', cmd: 'node playwright-mcp', started: iso(at - 590_000) },
+    { pid: 12, parent: 11, name: 'chrome.exe', cmd: 'chrome', started: iso(at + 1000) }, // the MCP server's browser
+    { pid: 20, parent: 10, name: 'bash.exe', cmd: 'bash -c "npm run dev"', started: iso(at + 500) },
+    { pid: 21, parent: 20, name: 'node.exe', cmd: 'node server.js', started: iso(at + 900) },
+    { pid: 30, parent: 99, name: 'node.exe', cmd: 'node other.js', started: iso(at + 900) }, // not the step's
+  ];
+  const found = startedSince(10, at - 2000, list);
+  assert.deepEqual(found.map(p => p.pid).sort(), [20, 21]);
+  // The bash went away and Windows gave its id to another program: only the server, still the same one, is stopped.
+  const now = [list[0], { ...list[3], started: iso(at + 50_000) }, list[4]];
+  assert.deepEqual(stillRunning(found, now).map(p => p.pid), [21]);
+  const killed = [];
+  const stopped = await stopLeftovers(found, { read: async () => now, kill: pid => killed.push(pid) });
+  assert.deepEqual(killed, [21]);
+  assert.deepEqual(stopped.map(p => p.name), ['node.exe']);
+  // With both alive, only the top one is stopped (its tree goes with it).
+  killed.length = 0;
+  await stopLeftovers(found, { read: async () => list, kill: pid => killed.push(pid) });
+  assert.deepEqual(killed, [20]);
+  assert.deepEqual(await stopLeftovers([], { read: async () => assert.fail('nothing to read') }), []);
+  const note = stoppedProgramsNote([{ name: 'node.exe', command: 'node server.js' }]);
+  assert.match(note, /stopped the programs this step had left running in the background \(node server\.js\)/);
+  assert.match(note, /Start them again if you still need them/);
+  assert.equal(stoppedProgramsNote(undefined), '');
+});
