@@ -24,6 +24,7 @@ import { conversationFile, newestConversation } from './resume.mjs';
 import { readRun } from './store.mjs';
 import { clip, DATA, languageName, now, readJson, ROOT, WORKSPACES } from './util.mjs';
 import { historyDigest, projectSections, saveWorkNote, tellManager } from './worknow.mjs';
+import { installationNote } from './update.mjs';
 import { noTrace } from './workspace.mjs';
 
 const OPEN = ['starting', 'open'];
@@ -90,7 +91,7 @@ ${where.chiefmate ? `Chiefmate's installation folder, the copy of Chiefmate that
     ...(project && noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     `Personal data (names, e-mail addresses, paths with the user folder, keys and passwords, ${owner}'s own notes) never goes into a public repository.`,
     ...(project?.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    ...(where.chiefmate ? [`This folder is the running installation: a tracked file changed here and left uncommitted blocks Chiefmate's automatic update. Change nothing here: work in a separate copy (a git worktree, such as ${path.join(WORKSPACES, '.work', 'chiefmate-terminal')}) and end with a commit and a pull request; commit on the main branch here only if ${owner} tells you to.`] : []),
+    ...(where.chiefmate ? [`This folder is the running installation: a tracked file changed here and left uncommitted blocks Chiefmate's automatic update. Change nothing here: work in a separate copy (a git worktree, such as ${path.join(WORKSPACES, '.work', 'chiefmate-terminal')}) and end with a commit and a pull request; commit on the main branch here only if ${owner} tells you to.`, installationNote(owner)] : []),
     "Chiefmate's owner key, its secrets folder and the browser profile of its claude.ai reading are out of reach of your file tools: leave them alone.",
   ];
   parts.push(`## The rules that always hold\n${rules.map(r => `- ${r}`).join('\n')}`);

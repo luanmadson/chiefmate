@@ -29,7 +29,7 @@ import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
 import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
-import { updating } from './update.mjs';
+import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
@@ -171,6 +171,12 @@ export function sessionFolder(config, profile) {
   throw new Error(t('Session "{name}" needs "project", "library_folder" or "cwd".', { name: profile.name }));
 }
 
+/** Whether a folder is Chiefmate's installation itself (the copy that runs). */
+export const isInstallation = (dir, root = ROOT) => {
+  const norm = d => path.resolve(String(d ?? '')).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? norm(dir).toLowerCase() === norm(root).toLowerCase() : norm(dir) === norm(root);
+};
+
 /**
  * The first message: a short header and the blocks of the prompt builder the profile names, variables filled in. An
  * automatic profile always has one: the header, the project's sentence "about" it and the blocks found.
@@ -192,6 +198,8 @@ export function sessionPrompt(config, profile, folder) {
   const project = profile.auto ? config.projects?.[profile.project] : null;
   if (project) lines.push(`Project: ${project.name ?? profile.project}${project.site ? ` (${project.site})` : ''}. ${project.about ?? ''}`.trim());
   if (folder.copy) lines.push("This folder is Chiefmate's read-only copy of a library: it is reset from GitHub, so anything changed here is lost. Read it; write only where the owner tells you.");
+  // The free terminal says it among its rules (src/terminal.mjs).
+  if (!profile.terminal && isInstallation(folder.dir)) lines.push(installationNote(config.owner || 'the owner'));
   if (built?.text) lines.push('', built.text);
   return { text: lines.join('\n'), blocks: built?.blocks ?? [], details: built?.details ?? [], missing: built?.missing ?? [], unresolved: built?.unresolved ?? [], blocksGiven: !!built || !!project };
 }

@@ -37,7 +37,7 @@ import { talkSituation } from './talk.mjs';
 import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { denyRules } from './access.mjs';
-import { updateInfo, updating } from './update.mjs';
+import { offMainText, updateInfo, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { sessionLine } from './spending.mjs';
 import { projectCosts } from './costs.mjs';
@@ -203,7 +203,7 @@ export function situation(libraries = []) {
   const usage = readUsage();
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const lines = [`Now: ${formatDateTime(new Date())} (${zone}). Reply in ${languageName(config.language || 'en')}.`];
-  lines.push(`Chiefmate ${VERSION}${updateInfo.waiting ? `; an approved update with ${updateInfo.waiting} change(s) is waiting to be installed${updateInfo.installing ? ` (being installed now: ${updateInfo.installing.stage})` : updateInfo.blocked ? ` (blocked: ${updateInfo.blocked})` : ''}` : ''}. Updates: "${updateInfo.mode}" mode${updateInfo.mode === 'pause' ? ' (the work going on pauses at a safe point and resumes after the restart)' : ' (installed once the crew and you are free)'}.`);
+  lines.push(`Chiefmate ${VERSION}${updateInfo.waiting ? `; an approved update with ${updateInfo.waiting} change(s) is waiting to be installed${updateInfo.installing ? ` (being installed now: ${updateInfo.installing.stage})` : updateInfo.blocked ? ` (blocked: ${updateInfo.blocked})` : ''}` : ''}. Updates: "${updateInfo.mode}" mode${updateInfo.mode === 'pause' ? ' (the work going on pauses at a safe point and resumes after the restart)' : ' (installed once the crew and you are free)'}.${updateInfo.offMain ? ` ${offMainText(updateInfo.offMain)}` : ''}`);
   lines.push(focusLine(config));
   lines.push(steerManagerLine(config));
   const going = liveRuns();

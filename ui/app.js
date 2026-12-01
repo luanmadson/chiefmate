@@ -2295,7 +2295,11 @@ function drawBridge() {
   else if (account.status === 'allowed_warning') accountLine = t('Account: close to the limit');
   const update = state?.update ?? {};
   let updateLine = online ? t('Chiefmate {version}, up to date', { version: state.version }) : '';
-  if (online && update.waiting && update.blocked === 'changes') updateLine = t('Update waiting: files were changed by hand here');
+  // Out of the main branch: the approved updates don't come in until it goes back (src/update.mjs).
+  if (online && update.offMain) updateLine = update.offMain.gone
+    ? t('Updates stopped: Chiefmate is on the branch {branch}, which is not on GitHub', update.offMain)
+    : t('Updates stopped: Chiefmate is on the branch {branch}, not on {main}', update.offMain);
+  else if (online && update.waiting && update.blocked === 'changes') updateLine = t('Update waiting: files were changed by hand here');
   else if (online && update.waiting && update.blocked === 'checks') updateLine = t('Update not installed: the new version failed its checks');
   else if (online && update.waiting && update.blocked === 'merge') updateLine = t("Update waiting: this installation's branch has commits of its own");
   else if (online && update.waiting && update.mode === 'wait') updateLine = t('Update approved: it installs when the crew is free');

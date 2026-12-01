@@ -21,9 +21,9 @@ import { run } from './workspace.mjs';
  * ("changes", "merge", "checks" or "timeout"); installing: the update going on now ({ since, by: "owner" or "auto",
  * stage: "pausing", "manager" or "installing", paused: the runs paused for it, sessions: the live sessions paused for
  * it, waitingFor: the runs it still waits for, while pausing ({ run, title, project, doing }), interruptManager }),
- * else null.
+ * else null. offMain: the installation out of the main branch (see offMain), else null.
  */
-export const updateInfo = { checked: null, waiting: 0, blocked: null, mode: 'pause', installing: null };
+export const updateInfo = { checked: null, waiting: 0, blocked: null, mode: 'pause', installing: null, offMain: null };
 
 /** "auto_update_mode": "pause" (the default) or "wait". */
 export const updateMode = (config = loadConfig()) => (config.auto_update_mode === 'wait' ? 'wait' : 'pause');
@@ -43,15 +43,70 @@ let hooks = null;
 let failedTarget = null;
 let checking = null;
 
+/**
+ * The installation out of the main branch, or null: { branch ("HEAD" when on no branch), main, gone (the branch is not
+ * on GitHub, so nothing comes in: the update stopped), behindMain (approved changes on main not installed) }.
+ */
+export function offMain({ branch, main = 'main', onGitHub = false, behindMain = 0 }) {
+  if (branch === main) return null;
+  return { branch: branch || 'HEAD', main, gone: !onGitHub, behindMain };
+}
+
+/** What the manager is told of an installation out of the main branch (off: see offMain). */
+export function offMainText(off) {
+  const missing = off.behindMain ? ` ${off.behindMain} approved change(s) on ${off.main} are not installed.` : '';
+  const where = off.gone
+    ? `Chiefmate's installation is on the local branch "${off.branch}", which does not exist on GitHub, so its automatic update stopped.`
+    : `Chiefmate's installation is on the branch "${off.branch}", not on ${off.main}: it installs only what reaches "${off.branch}" on GitHub.`;
+  return `${where}${missing} Its server also runs the code it loaded at its start: a change made in that folder takes effect only after a restart. Once that branch's work is merged, the installation has to go back to ${off.main} (git switch ${off.main}) for the updates to come in again; ask the owner if no one is on it.`;
+}
+
+/** What the owner's notification and the app say of it. */
+export const offMainOwnerText = off => (off.gone
+  ? t('Chiefmate is on the branch {branch}, which is not on GitHub: the automatic update stopped until it goes back to {main}.', off)
+  : t('Chiefmate is on the branch {branch}, not on {main}: the approved changes are not installed until it goes back to {main}.', off));
+
+// What was last told of the installation out of the main branch: told again when it changes (another branch, or
+// approved changes now waiting on main).
+let offMainTold = null;
+
+function tellOffMain(off) {
+  const key = off ? `${off.branch}|${off.gone}|${off.behindMain > 0}` : null;
+  if (key === offMainTold) return;
+  offMainTold = key;
+  if (!off) return;
+  notify(t('Updates stopped'), offMainOwnerText(off));
+  reportEvent('update_blocked', offMainText(off));
+}
+
+/**
+ * Where a clone stands against its origin, after a fetch: { branch, main (origin's default, "main" when unknown),
+ * onGitHub, behind (changes of origin's branch not in it), target (origin's branch), behindMain }. Null when the fetch fails.
+ */
+export async function branchState(dir = ROOT) {
+  const g = (...args) => run('git', args, dir, { maxMinutes: 5 });
+  // --prune: a branch deleted on GitHub (after its merge) is seen as gone.
+  if ((await g('fetch', 'origin', '--quiet', '--prune')).code !== 0) return null;
+  const branch = (await g('rev-parse', '--abbrev-ref', 'HEAD')).output.trim();
+  const head = await g('symbolic-ref', '--short', 'refs/remotes/origin/HEAD');
+  const main = (head.code === 0 && head.output.trim().replace(/^origin\//, '')) || 'main';
+  // A branch that never reached GitHub (or was deleted there) has nothing to install.
+  const onGitHub = branch !== 'HEAD' && (await g('rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`)).code === 0;
+  const behind = onGitHub ? Number((await g('rev-list', '--count', `HEAD..origin/${branch}`)).output.trim()) || 0 : 0;
+  const target = onGitHub ? (await g('rev-parse', `origin/${branch}`)).output.trim() : null;
+  const behindMain = branch === main ? behind : Number((await g('rev-list', '--count', `HEAD..origin/${main}`)).output.trim()) || 0;
+  return { branch, main, onGitHub, behind, target, behindMain };
+}
+
 /** What GitHub has: the branch, how many approved changes are not installed and the last of them. Null when unknown. */
 async function look() {
   if (!existsSync(path.join(ROOT, '.git'))) return null;
-  if ((await git('fetch', 'origin', '--quiet')).code !== 0) return null;
-  const branch = (await git('rev-parse', '--abbrev-ref', 'HEAD')).output.trim();
-  const behind = Number((await git('rev-list', '--count', `HEAD..origin/${branch}`)).output.trim()) || 0;
-  const target = (await git('rev-parse', `origin/${branch}`)).output.trim();
-  Object.assign(updateInfo, { checked: now(), waiting: behind });
+  const found = await branchState();
+  if (!found) return null;
+  const { branch, behind, target } = found;
+  Object.assign(updateInfo, { checked: now(), waiting: behind, offMain: offMain(found) });
   if (!behind) Object.assign(updateInfo, { blocked: null });
+  tellOffMain(updateInfo.offMain);
   return { branch, behind, target };
 }
 
@@ -222,6 +277,7 @@ export async function updateNow({ interruptManager = false } = {}) {
   if (updateInfo.installing) return updateNow({ interruptManager });
   if (stopping()) throw new Error(t('Chiefmate is shutting down: the update goes in at the next start.'));
   const found = await look();
+  if (!found?.behind && updateInfo.offMain) throw new Error(offMainOwnerText(updateInfo.offMain));
   if (!found?.behind) throw new Error(t('No approved update is waiting: Chiefmate is up to date.'));
   if (!(await installable(found))) {
     throw new Error(updateInfo.blocked === 'changes'
@@ -231,6 +287,12 @@ export async function updateNow({ interruptManager = false } = {}) {
   begin('owner', !!interruptManager, found);
   return { ...updateInfo };
 }
+
+/**
+ * For a live session or a free terminal working in the installation's folder: a change there takes effect only after
+ * a restart, and a branch of its own keeps the automatic update out until the installation goes back to main.
+ */
+export const installationNote = (owner = 'the owner', main = 'main') => `This folder is Chiefmate's running installation: its server runs the code it loaded when it started, and its automatic update follows the installation's branch on GitHub. If Chiefmate's code is changed here: a branch of its own (one that never reaches GitHub, say) stops the automatic update, so only with ${owner}'s say-so; at the end, offer ${owner} to restart Chiefmate so the change takes effect ("Stop Chiefmate" in the app's power mark, then the Chiefmate shortcut); and once the change is merged on GitHub, remind ${owner} to bring the installation back to ${main} (\`git switch ${main}\`, then \`git pull\`), or the approved updates stay out.`;
 
 /** Looks for an approved update now, without waiting for the next check (after a merge, for instance). */
 export async function checkNow() {

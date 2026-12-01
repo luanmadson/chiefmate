@@ -4486,6 +4486,7 @@ test("the free terminal's first message: who it is, where, the rules that always
   for (const piece of [
     "Chiefmate's installation folder, the copy of Chiefmate that is running", '`node C:/chiefmate/src/cli.mjs status`', 'server.log',
     "blocks Chiefmate's automatic update", 'end with a commit and a pull request', 'commit on the main branch here only if Sam tells you to',
+    'offer Sam to restart Chiefmate', 'remind Sam to bring the installation back to main',
   ]) assert.ok(own.includes(piece), piece);
   assert.ok(!own.includes('carries no trace'));
   // No project for Chiefmate in the settings: the installation still, with no project's sections nor crew to wait.
@@ -4897,4 +4898,73 @@ test('the conversation renews near 250k tokens, or at 75% of a smaller window (i
   assert.equal(renewShare(1_000_000, { manager_renew_tokens: '400k' }), 0.4);
   assert.equal(renewShare(1_000_000, { manager_renew_tokens: 'off' }), 0.75);
   assert.equal(renewShare(undefined, {}), 0.75, 'no window measured yet');
+});
+
+test('the installation out of main: a branch not on GitHub stops the update and is told; main back is quiet (item 291)', async () => {
+  const { branchState, offMain, offMainOwnerText, offMainText } = await import('../src/update.mjs');
+  const { attentionItems } = await import('../src/attention.mjs');
+  const base = path.join(temp, 'off-main');
+  const bare = path.join(base, 'origin.git');
+  const seedDir = path.join(base, 'seed');
+  const installation = path.join(base, 'installation');
+  mkdirSync(base, { recursive: true });
+  gitIn(base, 'init', '-q', '--bare', '-b', 'main', bare);
+  gitIn(base, 'clone', '-q', bare, seedDir);
+  gitIn(seedDir, 'checkout', '-q', '-b', 'main');
+  write(path.join(seedDir, 'a.md'), '# A');
+  gitIn(seedDir, 'add', '-A');
+  gitIn(seedDir, 'commit', '-qm', 'first');
+  gitIn(seedDir, 'push', '-q', 'origin', 'main');
+  gitIn(base, 'clone', '-q', bare, installation);
+  // On main: nothing to tell.
+  let found = await branchState(installation);
+  assert.deepEqual([found.branch, found.main, found.onGitHub, found.behind], ['main', 'main', true, 0]);
+  assert.equal(offMain(found), null);
+  // A fix committed on a local branch, and a merge on main meanwhile: the old check saw zero changes and stayed quiet.
+  gitIn(installation, 'checkout', '-q', '-b', 'fix/queue');
+  write(path.join(installation, 'b.md'), '# B');
+  gitIn(installation, 'add', '-A');
+  gitIn(installation, 'commit', '-qm', 'local fix');
+  write(path.join(seedDir, 'c.md'), '# C');
+  gitIn(seedDir, 'add', '-A');
+  gitIn(seedDir, 'commit', '-qm', 'merged');
+  gitIn(seedDir, 'push', '-q', 'origin', 'main');
+  found = await branchState(installation);
+  assert.deepEqual([found.branch, found.onGitHub, found.behind, found.target, found.behindMain], ['fix/queue', false, 0, null, 1]);
+  const off = offMain(found);
+  assert.deepEqual(off, { branch: 'fix/queue', main: 'main', gone: true, behindMain: 1 });
+  const told = offMainText(off);
+  for (const piece of ['local branch "fix/queue", which does not exist on GitHub, so its automatic update stopped', '1 approved change(s) on main are not installed', 'only after a restart', 'git switch main']) assert.ok(told.includes(piece), piece);
+  assert.match(offMainOwnerText(off), /fix\/queue.*not on GitHub.*goes back to main/);
+  // The app: an important notice under the manager.
+  const item = attentionItems({ config: { owner: 'Ana' }, identities: [], switches: [], twins: [], logins: [], update: { offMain: off } }).find(i => i.id === 'update:branch:fix/queue');
+  assert.deepEqual([item?.level, item?.view, item?.title], ['important', 'manager', 'Updates stopped']);
+  // The branch pushed: it follows that branch on GitHub, and still says main's changes stay out.
+  gitIn(installation, 'push', '-q', 'origin', 'fix/queue');
+  found = await branchState(installation);
+  assert.deepEqual(offMain(found), { branch: 'fix/queue', main: 'main', gone: false, behindMain: 1 });
+  assert.match(offMainText(offMain(found)), /on the branch "fix\/queue", not on main: it installs only what reaches "fix\/queue"/);
+  // Deleted on GitHub after its merge: gone again.
+  gitIn(seedDir, 'push', '-q', 'origin', '--delete', 'fix/queue');
+  assert.equal(offMain(await branchState(installation)).gone, true);
+  // On no branch at all.
+  gitIn(installation, 'checkout', '-q', '--detach');
+  assert.deepEqual(offMain(await branchState(installation)), { branch: 'HEAD', main: 'main', gone: true, behindMain: 1 });
+  // Back on main: quiet, and the merged change is waiting to be installed.
+  gitIn(installation, 'checkout', '-q', 'main');
+  found = await branchState(installation);
+  assert.deepEqual([offMain(found), found.behind], [null, 1]);
+  assert.equal(attentionItems({ config: { owner: 'Ana' }, identities: [], switches: [], twins: [], logins: [], update: { offMain: null } }).some(i => i.id.startsWith('update:branch')), false);
+});
+
+test("a session in the installation's folder offers the restart and the way back to main (item 291)", async () => {
+  const { isInstallation, sessionPrompt } = await import('../src/sessions.mjs');
+  assert.ok(isInstallation(ROOT) && isInstallation(`${ROOT}${path.sep}`) && !isInstallation(temp));
+  if (windows) assert.ok(isInstallation(ROOT.toUpperCase()));
+  const config = { owner: 'Ana', language: 'en', projects: { chiefmate: { name: 'Chiefmate' } } };
+  const profile = { name: 'Chiefmate', project: 'chiefmate', prompt_blocks: [], auto: true };
+  const here = sessionPrompt(config, profile, { dir: ROOT, copy: false }).text;
+  for (const piece of ["This folder is Chiefmate's running installation", 'only with Ana', 'offer Ana to restart Chiefmate', 'remind Ana to bring the installation back to main (`git switch main`, then `git pull`)']) assert.ok(here.includes(piece), piece);
+  assert.ok(!sessionPrompt(config, profile, { dir: temp, copy: false }).text.includes('running installation'), 'another folder');
+  assert.ok(!sessionPrompt(config, { ...profile, terminal: {} }, { dir: ROOT, copy: false }).text.includes('running installation'), 'the free terminal says it among its rules');
 });
