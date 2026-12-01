@@ -13,12 +13,14 @@
 //                                      // (in charge, Work now), else null; since: its latest activity
 //     crew: [{ run, title, agent, step, steps }],   // the runs going on (agent null while a step is being prepared)
 //     queued,                          // how many runs of it wait in the queue
-//     needs: { count, kinds: { <kind>: n }, urgent, doNow, items: [{ kind, id, title, at, urgent }] },
+//     needs: { count, kinds: { <kind>: n }, urgent, doNow, items: [{ kind, id, title, at, urgent, item }] },
+//                                      // item: the planning board item the need is about, or null
 //     hold,                            // 'paused' (by the owner), 'focus' (out of the focus), 'all' (everything paused) or null
 //     lastActivity,                    // ISO time of the latest of its sessions, runs and needs, or null
 //   }],
 //   other: needs,                      // what waits for the owner with no project of the settings
 //   total,                             // every need: the projects' and other's counts added up
+//   board,                             // the needs about a board item (Planning's "N wait for you in Needs you")
 // }
 //
 // needs' kinds and how the counts relate to the app's counters: "merge", "decision", "question", "push" and "cleanup"
@@ -55,14 +57,14 @@ export function projectPulse(state) {
   // What waits for the owner, each with its project (null: none of the settings).
   const all = [
     ...(state.decisions ?? []).filter(countedCard).map(c => ({
-      project: c.project, kind: CARD_KINDS.includes(c.kind) ? c.kind : 'decision', id: c.id, title: c.title, at: c.at ?? null,
+      project: c.project, kind: CARD_KINDS.includes(c.kind) ? c.kind : 'decision', id: c.id, title: c.title, at: c.at ?? null, item: c.item ?? null,
       urgent: c.level === 'urgent', doNow: c.kind === 'decision' && recommend.get(c.item) === 'now',
     })),
     ...(state.needs ?? []).filter(n => (n.run ? !n.deferred : !!n.session)).map(n => ({
-      project: n.project, kind: n.run ? 'call' : 'permission', id: `${n.run ?? n.session}:${n.id}`, title: n.title, at: n.at ?? null, urgent: true, doNow: false,
+      project: n.project, kind: n.run ? 'call' : 'permission', id: `${n.run ?? n.session}:${n.id}`, title: n.title, at: n.at ?? null, item: null, urgent: true, doNow: false,
     })),
     ...items.filter(i => i.status === 'waiting_owner' && !carded.has(i.id)).map(i => ({
-      project: i.project, kind: 'board', id: `plan:${i.id}`, title: i.title, at: i.updated ?? null, urgent: false, doNow: false,
+      project: i.project, kind: 'board', id: `plan:${i.id}`, title: i.title, at: i.updated ?? null, item: i.id, urgent: false, doNow: false,
     })),
   ].map(n => ({ ...n, project: known.has(n.project) ? n.project : null }));
   const needsOf = id => {
@@ -71,7 +73,7 @@ export function projectPulse(state) {
     for (const n of list) kinds[n.kind] = (kinds[n.kind] ?? 0) + 1;
     return {
       count: list.length, kinds, urgent: list.some(n => n.urgent), doNow: list.some(n => n.doNow),
-      items: list.map(({ kind, id: key, title, at, urgent }) => ({ kind, id: key, title, at, urgent })),
+      items: list.map(({ kind, id: key, title, at, urgent, item }) => ({ kind, id: key, title, at, urgent, item })),
     };
   };
   const holds = new Map((state.steer?.projects ?? []).map(p => [p.id, p.hold ?? null]));
@@ -108,7 +110,8 @@ export function projectPulse(state) {
   const order = new Map(list.map((p, i) => [p.id, i]));
   list.sort((a, b) => (b.lastActivity ?? '').localeCompare(a.lastActivity ?? '') || order.get(a.id) - order.get(b.id));
   const other = needsOf(null);
-  return { projects: list, other, total: list.reduce((n, p) => n + p.needs.count, other.count) };
+  const board = all.filter(n => n.item != null).length;
+  return { projects: list, other, total: list.reduce((n, p) => n + p.needs.count, other.count), board };
 }
 
 export { STATES as PULSE_STATES };

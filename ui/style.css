@@ -1878,7 +1878,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .progress-usage:empty { display: none; }
 .needs-calls { margin: 0 0 12px; }
 .plan-needs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0; color: var(--strong); }
-.plan-order { margin-top: 10px; }
+.plan-needs + .plan-order { margin-top: 10px; }
 .plan-order summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
 .plan-order .plan-decision { cursor: grab; }
 

@@ -5801,7 +5801,6 @@ const planItemsNow = () => state?.planning?.items ?? [];
 const CLOSED_ITEMS = ['done', 'discarded'];
 const openItem = i => !i.archived && !CLOSED_ITEMS.includes(i.status);
 const byRank = (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.id - b.id;
-const waitingItems = () => planItemsNow().filter(i => !i.archived && i.status === 'waiting_owner');
 // The manager's triaged proposals, in the owner's order: what the owner decides with "Do", "Later" or "Discard".
 const decisionItems = () => planItemsNow().filter(i => !i.archived && i.status === 'triaged').sort(byRank);
 const approvedItems = () => planItemsNow().filter(i => !i.archived && i.status === 'approved').sort(byRank);
@@ -5885,11 +5884,10 @@ function visibleItems() {
 function drawPlanning(force = false) {
   if (!state?.planning) return;
   const items = planItemsNow();
-  const waiting = waitingItems();
   const deciding = decisionItems();
   const approved = approvedItems();
-  // The board's items waiting for you (a proposal to decide, an item waiting for your action): counted in Needs you.
-  const needs = waiting.length + deciding.length;
+  // The board's items waiting for you, counted as Needs you counts them (the pulse: not level 1, "not now" or on hold).
+  const needs = (online ? state.pulse?.board : null) ?? needsItems().filter(n => n.item != null).length;
 
   // The proposals in your order, which you can drag; each is decided by its card in Needs you.
   const decision = i => `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
@@ -5909,9 +5907,10 @@ function drawPlanning(force = false) {
       <p class="hint">${esc(t('Drag to change the order: once approved, they run one at a time per project, in this order.'))}</p>
       <ol>${deciding.map(decision).join('')}</ol></details>`
     : '';
-  const decisions = needs
-    ? `<div class="panel plan-decisions"><p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>${order}</div>`
+  const line = needs
+    ? `<p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
     : '';
+  const decisions = line || order ? `<div class="panel plan-decisions">${line}${order}</div>` : '';
   const turn = approved.length
     ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">#${i.id}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';

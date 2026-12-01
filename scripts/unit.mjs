@@ -5036,7 +5036,7 @@ test("each project's pulse: what waits for the owner adds up to the Decisions co
   const pulse = projectPulse(state);
   const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
   // the docs' card to decide counts; level 1, "not now" and on hold don't (as in the Decisions counter)
-  assert.deepEqual(by.docs.needs, { count: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false }] });
+  assert.deepEqual(by.docs.needs, { count: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, item: 1 }] });
   assert.deepEqual(by.shop.needs.kinds, { call: 1 });
   assert.equal(by.shop.needs.urgent, true);
   assert.equal(by.shop.state, 'needs_owner', 'a call outranks the crew at work');
@@ -5048,6 +5048,36 @@ test("each project's pulse: what waits for the owner adds up to the Decisions co
   const calls = state.needs.filter(n => n.run && !n.deferred).length;
   assert.equal(pulse.total, decisionsCounter + calls + 1 + 1, "Decisions + calls + the board item with no card + the session's request");
   assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count, pulse.other.count));
+  assert.equal(pulse.board, 2, 'the board item with no card and the docs proposal (not the calls, the question or the request)');
+});
+
+test("each project's pulse: Planning's count of board items waiting in Needs you follows Needs you's rule", async () => {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const at = '2026-12-01T10:00:00.000Z';
+  const card = (id, item, change = {}) => ({ id, kind: 'decision', project: 'site', item, title: `Item ${item}`, at, approval: 2, seen: false, ...change });
+  const pulse = projectPulse({
+    projects: [{ id: 'site', name: 'Site' }],
+    decisions: [
+      card('decide:10', 10), // a proposal to decide: counted
+      card('plan:11:pr', 11, { kind: 'merge' }), // the merge card of an item waiting for the owner: counted
+      card('decide:12', 12, { approval: 1 }), // level 1, the manager settles it: not counted
+      card('decide:13', 13, { seen: true }), // "not now": not counted
+      card('plan:14:pr', 14, { kind: 'merge', hold: { kind: 'conflict' } }), // on hold: not counted
+      card('question:1', null, { kind: 'question' }), // no board item: Needs you only
+    ],
+    needs: [{ id: 'q1', run: 'r1', project: 'site', title: 'A call', at }],
+    planning: { items: [
+      { id: 10, project: 'site', status: 'triaged' }, { id: 11, project: 'site', status: 'waiting_owner' },
+      { id: 12, project: 'site', status: 'triaged' }, { id: 13, project: 'site', status: 'triaged' },
+      { id: 14, project: 'site', status: 'waiting_owner' },
+      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: a board need, counted
+      { id: 16, project: 'site', status: 'triaged' }, // no card at all: nothing to decide in Needs you
+    ] },
+  });
+  const needs = pulse.projects[0].needs;
+  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null], ['plan:15', 15]]);
+  assert.equal(pulse.board, 3);
+  assert.equal(pulse.total, 5);
 });
 
 test("each project's pulse: whose turn it is in a live session", async () => {
