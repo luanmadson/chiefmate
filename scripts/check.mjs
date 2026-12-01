@@ -46,7 +46,7 @@ function main() {
   }
   const decode = s => s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
   const page = readFileSync(path.join(root, 'ui', 'index.html'), 'utf8');
-  for (const m of page.matchAll(/data-t(?:-placeholder|-title|-label)?="([^"]*)"/g)) texts.add(decode(m[1]));
+  for (const m of page.matchAll(/data-t(?:-placeholder|-title|-label|-short)?="([^"]*)"/g)) texts.add(decode(m[1]));
   for (const file of readdirSync(path.join(root, 'agents')).filter(f => f.endsWith('.md'))) {
     const header = readFileSync(path.join(root, 'agents', file), 'utf8').split(/\r?\n---\r?\n/)[0];
     for (const m of header.matchAll(/^(?:name|title|role):\s*(.+)$/gm)) texts.add(m[1].trim().replace(/^["']|["']$/g, ''));

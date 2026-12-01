@@ -20,6 +20,7 @@ import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLe
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
+import { projectPulse } from './pulse.mjs';
 import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
@@ -495,7 +496,7 @@ function buildState() {
   const failing = managerFailing();
   const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
-  return {
+  const state = {
     now: now(),
     version: VERSION,
     started: STARTED,
@@ -597,6 +598,9 @@ function buildState() {
     // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
     deliveries: deliveryCounts(),
   };
+  // Each project's pulse, read from the state above (src/pulse.mjs): the project tabs and Operations' cards.
+  state.pulse = projectPulse(state);
+  return state;
 }
 
 function validLimits(body) {

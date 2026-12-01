@@ -1,4 +1,4 @@
-// The owner's focus (the Focus panel at the top of Operations, "node src/cli.mjs focus"): which projects may start new
+// The owner's focus (the Focus panel at the top of In progress, "node src/cli.mjs focus"): which projects may start new
 // work. Three modes: "free" (the default: every project), "focus" (only the chosen projects; the others wait, and their
 // missions run once after the focus) and "paused-all" (none). A project may also be paused alone, in any mode.
 // The queue, the schedule, the autopilot and the board's approved items obey it (holdReason); the owner's live sessions,

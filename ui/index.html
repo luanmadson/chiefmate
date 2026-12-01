@@ -18,13 +18,14 @@
         <div class="brand"><img src="/icon-32.png" alt="" width="18" height="18"><span>CHIEFMATE</span></div>
         <div id="focus" class="focus" aria-live="polite"></div>
         <div class="titlebar-right">
-          <select id="project-jump" class="project-jump" aria-label="Go to a project's page" data-t-label="Go to a project's page"></select>
           <span id="power" class="power" hidden></span>
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
           <div id="presence" class="presence"></div>
           <span id="clock" class="clock"></span>
         </div>
       </div>
+      <!-- One tab per project with its pulse (src/pulse.mjs): what is open first, the latest activity first (drawProjectStrip in ui/app.js) -->
+      <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden></nav>
       <div id="away-notice" class="away-notice" hidden>
         <label id="away-pace-label" for="away-pace"></label>
         <select id="away-pace">
@@ -38,8 +39,8 @@
 
     <nav class="nav" aria-label="Sections" data-t-label="Sections">
       <a href="#manager" data-view="manager"><span data-t="Conversation">Conversation</span><span class="counter" id="counter-manager"></span></a>
-      <a href="#decisions" data-view="decisions"><span data-t="Decisions">Decisions</span><span class="counter" id="counter-decisions"></span></a>
-      <a href="#operations" data-view="operations"><span data-t="Operations">Operations</span><span class="counter" id="counter-operations"></span></a>
+      <a href="#decisions" data-view="decisions"><span data-t="Needs you" data-t-short="For you" data-short="For you">Needs you</span><span class="counter" id="counter-decisions"></span></a>
+      <a href="#operations" data-view="operations"><span data-t="In progress" data-t-short="Ongoing" data-short="Ongoing">In progress</span><span class="counter" id="counter-operations"></span></a>
       <a href="#planning" data-view="planning" class="nav-extra"><span data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span></a>
       <a href="#projects" data-view="projects"><span data-t="Projects">Projects</span><span class="counter" id="counter-projects"></span></a>
       <a href="#deliveries" data-view="deliveries"><span data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span></a>
@@ -92,8 +93,8 @@
       <section class="view" id="view-decisions">
         <div class="view-header">
           <div>
-            <h1 data-t="Decisions">Decisions</h1>
-            <p data-t="What waits for your yes or no. Each card says what it is and what the manager recommends; the rest is under Details.">What waits for your yes or no. Each card says what it is and what the manager recommends; the rest is under Details.</p>
+            <h1 data-t="Needs you">Needs you</h1>
+            <p data-t="Everything that waits for you, in one place and the most urgent first: deliveries to approve, proposals, questions, calls and requests.">Everything that waits for you, in one place and the most urgent first: deliveries to approve, proposals, questions, calls and requests.</p>
           </div>
         </div>
         <section id="decisions" class="decisions" aria-live="polite"></section>
@@ -102,8 +103,9 @@
       <section class="view" id="view-operations">
         <div class="view-header">
           <div>
-            <h1 data-t="Operations">Operations</h1>
-            <p data-t="What the crew is doing right now, step by step, and what is in the queue.">What the crew is doing right now, step by step, and what is in the queue.</p>
+            <h1 data-t="In progress">In progress</h1>
+            <p data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</p>
+            <p id="progress-usage" class="progress-usage"></p>
           </div>
         </div>
         <!-- The owner's focus (src/steer.mjs): which projects may work, each project's state and control -->
@@ -121,7 +123,7 @@
         <div class="view-header">
           <div>
             <h1 data-t="Planning">Planning</h1>
-            <p data-t="What is to be done in each project, by priority. The crew proposes, the manager triages and you decide; an item linked to a run follows it on its own.">What is to be done in each project, by priority. The crew proposes, the manager triages and you decide; an item linked to a run follows it on its own.</p>
+            <p data-t="Each project's board, by priority. The crew proposes, the manager triages and you decide in Needs you; an item linked to a run follows it on its own.">Each project's board, by priority. The crew proposes, the manager triages and you decide in Needs you; an item linked to a run follows it on its own.</p>
           </div>
         </div>
         <div id="planning-waiting"></div>

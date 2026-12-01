@@ -1055,8 +1055,72 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 [data-agent-run] { cursor: pointer; }
 .crew-card[data-agent-run]:hover, .team-member[data-agent-run]:hover { background: var(--hover); }
 
-/* A project's page, and the way to it: the selector at the top and the projects' names elsewhere */
-.project-jump { width: auto; max-width: 200px; margin: 0; padding: 4px 8px; font-size: 12px; background: var(--bg); }
+/* The project tabs (drawProjectStrip in ui/app.js): one per project under the title bar, what is open first. Each says its
+   state in a word and a mark, colored by the state (never the color alone): the owner's turn and what waits for the owner
+   in brass, an agent or the crew at work in green with a soft pulse, the queue in blue, a pause in amber, idle in gray.
+   What waits for the owner is a steady brass top line and a solid count; the current project, a white line below. */
+.pstrip { display: flex; align-items: stretch; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+.pstrip[hidden] { display: none; }
+.pstrip-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: stretch; overflow-x: auto; scrollbar-width: thin; scroll-snap-type: x proximity; overscroll-behavior-x: contain; }
+.pstrip-tabs::-webkit-scrollbar { height: 4px; }
+.ptab {
+  position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 4px 14px 4px 12px; scroll-snap-align: start;
+  color: var(--muted); border-right: 1px solid var(--line); border-top: 2px solid transparent; border-bottom: 2px solid transparent;
+}
+.ptab:hover { background: var(--hover); text-decoration: none; color: var(--text); }
+.ptab:focus-visible, .pstrip-all:focus-visible { outline: 1px solid var(--accent); outline-offset: -3px; }
+.ptab-mark { flex: none; color: var(--faint); }
+.ptab-text { display: grid; min-width: 0; line-height: 1.25; }
+.ptab-name { color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
+.ptab-state { font-size: 11px; white-space: nowrap; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.ptab-count { flex: none; min-width: 20px; padding: 0 5px; font: 700 11.5px/18px var(--mono); text-align: center; color: var(--on-accent); background: var(--accent); }
+.ptab-count[data-urgent] { background: var(--urgent); }
+/* the states: the mark and the word */
+.ptab[data-mark="yours"] .ptab-mark, .ptab[data-state="owner_live"] .ptab-state { color: var(--accent); }
+.ptab[data-mark="working"] .ptab-mark, .ptab[data-state="agent_working"] .ptab-state { color: var(--ok); }
+.ptab[data-mark="needs"] .ptab-mark { color: var(--accent); }
+.ptab[data-state="queued"] .ptab-mark, .ptab[data-state="queued"] .ptab-state { color: var(--info); }
+.ptab[data-state="paused"] .ptab-mark, .ptab[data-state="paused"] .ptab-state { color: var(--warn); }
+.ptab[data-state="idle"] .ptab-name { color: var(--muted); font-weight: 400; }
+/* something waits for the owner: a steady, strong highlight (no animation) */
+.ptab[data-state="needs_owner"] { background: var(--accent-bg); border-top-color: var(--accent); }
+.ptab[data-state="needs_owner"] .ptab-state { color: var(--accent); font-weight: 600; }
+.ptab[data-state="needs_owner"][data-urgent] { background: var(--urgent-bg); border-top-color: var(--urgent); }
+.ptab[data-state="needs_owner"][data-urgent] .ptab-state, .ptab[data-urgent][data-mark="needs"] .ptab-mark { color: var(--urgent); }
+/* an agent at work: the mark breathes softly */
+.ptab[data-mark="working"] .ptab-mark { animation: ptab-breathe 1.8s ease-in-out infinite; }
+@keyframes ptab-breathe { 50% { opacity: 0.3; } }
+@media (prefers-reduced-motion: reduce) { .ptab[data-mark="working"] .ptab-mark { animation: none; } }
+/* the project on screen */
+.ptab[aria-current="page"] { background: var(--raised); border-bottom-color: var(--strong); }
+.ptab[aria-current="page"] .ptab-name { color: var(--strong); }
+.ptab[aria-current="page"][data-state="needs_owner"] { background: var(--accent-bg); }
+/* between what is open and the rest */
+.pstrip-sep { flex: none; width: 10px; border-right: 1px solid var(--line-strong); }
+.pstrip-all { flex: none; display: flex; align-items: center; padding: 0 14px; font-size: 12px; color: var(--muted); border-left: 1px solid var(--line-strong); white-space: nowrap; }
+.pstrip-all:hover { color: var(--text); background: var(--hover); text-decoration: none; }
+.pstrip-all[aria-current="page"] { color: var(--strong); background: var(--raised); }
+.pstrip-all .short { display: none; }
+@media (max-width: 600px) {
+  /* a strip that scrolls sideways, each tab 48 px high, 8 px apart, so a tap near one never opens its neighbour */
+  .pstrip { padding: 4px 0 4px max(8px, env(safe-area-inset-left)); gap: 8px; }
+  .pstrip-tabs { gap: 8px; scrollbar-width: none; }
+  .pstrip-tabs::-webkit-scrollbar { display: none; }
+  .ptab { min-height: 48px; min-width: 88px; padding: 4px 10px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
+  .ptab[data-state="needs_owner"] { border-top-color: var(--accent); }
+  .ptab[data-state="needs_owner"][data-urgent] { border-top-color: var(--urgent); }
+  .ptab[aria-current="page"] { border-bottom-color: var(--strong); }
+  .ptab-name { max-width: 16ch; }
+  .ptab-state { max-width: 18ch; }
+  .pstrip-sep { display: none; }
+  .pstrip-all { min-height: 48px; padding: 0 12px; margin-right: max(8px, env(safe-area-inset-right)); border: 1px solid var(--line); }
+  .pstrip-all .long { display: none; }
+  .pstrip-all .short { display: inline; }
+  /* while typing, the keyboard needs the room */
+  html.typing .pstrip { display: none; }
+}
+
+/* A project's page, and the way to it: the tabs at the top and the projects' names elsewhere */
 .project-link { color: inherit; }
 .project-link:hover { color: var(--accent); text-decoration: underline; }
 /* The page's top: the name, one line of status, the three main actions and the "More" menu */
@@ -1326,7 +1390,6 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .brand span, .clock { display: none; }
   .focus { margin: 0; padding-left: 10px; }
   .titlebar-right { gap: 10px; }
-  .project-jump { max-width: 120px; }
   .nav a { padding: 10px 14px; }
   .view { padding: 14px 12px 24px; }
   .view-header, .mission-top, .project-head-top { flex-wrap: wrap; align-items: flex-start; }
@@ -1359,18 +1422,20 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decision-history > .hint { padding: 8px 12px; }
   .statusbar { overflow-x: auto; padding: 0 12px; }
   .statusbar .group { flex: none; overflow: visible; }
-  /* The board: each item is a card; title on top, then project, priority, status, links and buttons */
+  /* The board: each item is a card; the number, then its title and summary on the whole width, then its project,
+     priority and status (one per line, not squeezed), its links, and the buttons below */
   .plan-table { display: block; overflow: visible; }
   .plan-table thead { display: none; }
   .plan-table tbody { display: block; }
-  .plan-table .plan-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 10px 8px; border-bottom: 1px solid var(--line); }
-  .plan-table .plan-row td { display: block; padding: 0; border: 0; background: transparent; box-shadow: none; }
-  .plan-table .plan-row td:first-child { width: auto; box-shadow: none; }
-  .plan-table .plan-row td:nth-child(2) { flex: 1 1 calc(100% - 60px); min-width: 0; }
-  .plan-table .plan-row td.row-actions { flex: 1 1 auto; }
-  .plan-table .plan-row.plan-triaged, .plan-table .plan-row.plan-waiting_owner { background: var(--important-bg); box-shadow: inset 2px 0 0 var(--important); }
-  .plan-table .plan-row.editing { background: var(--raised); }
-  .plan-table .plan-row.editing td:nth-child(2) { flex-basis: 100%; }
+  .table.plan-table > tbody > tr.plan-row { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px 4px; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+  .table.plan-table > tbody > tr.plan-row > td { display: block; grid-column: 2; padding: 0; border: 0; background: transparent; box-shadow: none; }
+  .table.plan-table > tbody > tr.plan-row > td:first-child { grid-column: 1; grid-row: 1; width: auto; box-shadow: none; }
+  .table.plan-table > tbody > tr.plan-row > td:empty { display: none; }
+  .table.plan-table > tbody > tr.plan-row .inline-select { width: 100%; }
+  .table.plan-table > tbody > tr.plan-row .plan-actions { justify-content: flex-start; gap: 8px; }
+  .table.plan-table > tbody > tr.plan-row.plan-triaged, .table.plan-table > tbody > tr.plan-row.plan-waiting_owner { background: var(--important-bg); box-shadow: inset 2px 0 0 var(--important); }
+  .table.plan-table > tbody > tr.plan-row.editing { background: var(--raised); }
+  .table.plan-table > tbody > tr.plan-row.editing td:nth-child(2) { flex-basis: 100%; }
 }
 
 /* The project radar: a plain summary, the potential x effort chart, then the cards, highest potential first. */
@@ -1448,7 +1513,6 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   }
   .titlebar { height: auto; min-height: calc(48px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
   .titlebar-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
-  .project-jump { display: none; }
   .away { min-width: 44px; justify-content: center; }
   .away-notice { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
   .away-notice select { font-size: 16px; }
@@ -1461,7 +1525,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .statusbar.offline .group { flex: 1 1 auto; min-width: 0; }
   .statusbar.offline .state { white-space: normal; }
 
-  /* The bottom bar: Conversation, Decisions, Operations, Projects, Deliveries and More, each 56 px high, the marks on a line of their own */
+  /* The bottom bar: Conversation, Needs you, In progress, Projects, Deliveries and More, each 56 px high, the marks on a line of their own */
   .nav { flex-wrap: wrap; overflow: visible; border-bottom: 0; border-top: 1px solid var(--line-strong); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .nav > a, .nav-more {
     flex: 1 1 0; min-width: 0; height: 56px; padding: 7px 2px 0; display: grid; grid-template: 22px 18px / 1fr auto auto 1fr; align-content: start; align-items: center; overflow: hidden; justify-items: center; gap: 2px 4px;
@@ -1623,6 +1687,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* Headers: the title only (the bottom bar already says where you are); the description is for wider screens */
   .view-header { margin-bottom: 12px; padding-bottom: 10px; align-items: center; }
   .view-header p, #view-session .view-header { display: none; }
+  /* Except the three sections people move between: their one sentence says what each is for */
+  :is(#view-decisions, #view-operations, #view-planning) .view-header p { display: block; font-size: 13px; }
+  :is(#view-decisions, #view-operations, #view-planning) .view-header { align-items: flex-start; }
   .view-header h1, .project-head h1 { font-size: 18px; }
   .section-title { margin: 22px 0 10px; }
   .panel { padding: 14px; }
@@ -1824,6 +1891,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .steer-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; min-width: 0; padding: 12px 14px; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--line-strong); }
 .steer-card[data-state="working"] { border-left-color: var(--ok); }
 .steer-card[data-state="queued"] { border-left-color: var(--info); }
+.steer-card[data-state="live"] { border-left-color: var(--accent); }
 .steer-card[data-state="paused"] { border-left-color: var(--warn); }
 .steer-card[data-state="waiting"] { border-left-style: dashed; border-left-color: var(--muted); }
 .steer-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; }
@@ -1881,3 +1949,29 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .cost-chart span { flex: 1; min-height: 1px; background: var(--accent-bg); border-top: 1px solid var(--accent); }
 .cost-chart span.current { background: var(--accent); }
 #costs-form { margin-top: 0.6rem; }
+
+/* The sections' helpers: In progress's line of usage, Needs you's line about the calls, Planning's way to Needs you */
+.progress-usage { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+.progress-usage:empty { display: none; }
+.needs-calls { margin: 0 0 12px; }
+.plan-needs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0; color: var(--strong); }
+.plan-needs + .plan-order { margin-top: 10px; }
+.plan-order summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.plan-order .plan-decision { cursor: grab; }
+
+/* Phones: the title bar's buttons are 44 px targets with no box (a light bar), 10 px apart; the focus' mark keeps its
+   square, as the app's other marks */
+@media (max-width: 600px) {
+  .titlebar .power-chip, .titlebar .away { min-height: 44px; min-width: 44px; justify-content: center; padding: 0 8px; border-color: transparent; }
+  .titlebar .power-chip:has(.state-warn), .titlebar .power-chip:has(.state-error) { border-color: transparent; }
+  .titlebar .steer-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; border: 0; }
+  .titlebar .steer-chip::before { content: ""; flex: none; width: 7px; height: 7px; background: currentColor; }
+  /* only the mark is a target there: the line beside it is hidden, so a tap near it opens nothing else */
+  .focus:has(.steer-chip) { pointer-events: none; }
+  .focus:has(.steer-chip) .steer-chip { pointer-events: auto; }
+  /* the bottom bar's long names in a short form (data-short, ui/i18n.js); the whole name stays the one read aloud */
+  .nav > a > span[data-short] { font-size: 0; }
+  .nav > a > span[data-short]::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 11.5px; }
+}
+.steer-needs { justify-self: start; font-size: 12.5px; font-weight: 600; }
+@media (pointer: coarse) { .steer-needs { display: inline-flex; align-items: center; min-height: 44px; } }

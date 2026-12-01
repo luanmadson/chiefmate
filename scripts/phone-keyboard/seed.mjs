@@ -32,7 +32,7 @@ export const config = (port, scene = null, homes = '') => ({
   language: 'pt-BR',
   port,
   default_model: 'claude-opus-5-5',
-  projects: {
+  projects: scene === 'projects' ? PROJECTS : {
     loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', ...(scene === 'accounts' ? { account: 'team' } : {}), ...clone(scene, homes, 'loja') },
     blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', ...(scene === 'accounts' ? { account: 'max' } : {}), ...clone(scene, homes, 'blog') },
     manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}), ...clone(scene, homes, 'manual') },
@@ -277,8 +277,58 @@ export function seedAccountRuns(data) {
   return { going };
 }
 
+// ---------- The projects scene: one made-up project in each state a project tab shows ----------
+
+const project = (name, about) => ({ name, repository: `https://example.com/${name.toLowerCase().replace(/\W+/g, '-')}.git`, main_branch: 'main', about });
+const PROJECTS = {
+  site: project('Site da empresa', 'Site institucional.'), // a live session, the agent's turn (the proxy shows it at work)
+  mobile: project('App do celular', 'Aplicativo dos clientes.'), // a live session, the owner's turn
+  shop: project('Loja virtual', 'Loja de roupas.'), // a crew run going on (the proxy shows it at work)
+  docs: project('Central de ajuda', 'Ajuda ao cliente.'), // a board item waiting for the owner's decision
+  notes: project('Notas de campo', 'Caderno de visitas.'), // a run in the queue
+  blog: project('Blog de receitas', 'Receitas da semana.'), // paused by the owner
+  lab: project('Laboratório de dados', 'Painéis internos.'), // idle
+};
+
+/** The projects scene before the server starts: two live sessions, the board's item to decide and the pause. */
+export function seedProjects(data) {
+  const session = (id, record, history) => {
+    write(path.join(data, 'sessions', `${id}.json`), { id, tool: 'claude', mode: 'app', status: 'open', created: ago(30), started: ago(30), turns: history.filter(h => h.kind === 'owner').length, toolSession: '00000000-0000-4000-8000-000000000001', lastTurn: { at: history.at(-1).at }, ...record });
+    write(path.join(data, 'sessions', `${id}.jsonl`), history.map(h => JSON.stringify(h)).join('\n') + '\n');
+  };
+  session('site-menu', { name: 'Menu do site', project: 'site', cwd: 'D:/site' }, [
+    { at: ago(3), kind: 'owner', text: 'Deixe o menu do topo fixo ao rolar a página.', first: true },
+  ]);
+  session('mobile-login', { name: 'Tela de entrada do app', project: 'mobile', cwd: 'D:/mobile' }, [
+    { at: ago(12), kind: 'owner', text: 'Por que a tela de entrada pisca ao abrir?', first: true },
+    { at: ago(10), kind: 'say', text: 'A tela pisca porque o tema é lido depois do primeiro desenho. Posso ler o tema antes: quer que eu faça?' },
+  ]);
+  write(path.join(data, 'plan.json'), {
+    next: 3,
+    items: [
+      { id: 1, project: 'docs', title: 'Busca nas perguntas frequentes', description: 'Uma caixa de busca no topo da central de ajuda.', priority: 'high', status: 'triaged', agent: 'generalist', level: 2, recommend: 'now', recommend_note: 'É o pedido mais comum dos clientes.', created: ago(300), updated: ago(40), triaged_at: ago(40) },
+      { id: 2, project: 'lab', title: 'Painel de vendas por região', description: 'Um painel novo para o time comercial.', priority: 'low', status: 'todo', agent: 'generalist', created: ago(2000), updated: ago(2000) },
+    ],
+  });
+  write(path.join(data, 'state.json'), { schedule: {}, reminders_sent: {}, manager: {}, steer: { mode: 'free', only: [], paused: ['blog'], since: ago(90), by: 'owner', until: null, previous: null, changes: [] } });
+}
+
+/** The projects scene's runs, written after the server started: the shop's run going on and the notes' run queued. */
+export function seedProjectRuns(data) {
+  const runs = path.join(data, 'runs');
+  const run = (id, project, agent, title, status, extra = {}) => write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project, title, summary: title, created: ago(40), status, origin: 'app', branch: `chiefmate/${id}`,
+    steps: [{ agent, status: status === 'running' ? 'running' : 'pending', instruction: title, ...(status === 'running' ? { started: ago(18) } : {}) }], requests: [], talk: [], ...extra,
+  });
+  const going = '2026-12-01-0900-designer';
+  run(going, 'shop', 'designer', 'Fotos da coleção nova', 'running', { started: ago(18) });
+  // a time ahead: the temporary Chiefmate starts none
+  run('2026-12-01-0910-generalist', 'notes', 'generalist', 'Exportar as notas em PDF', 'queued', { notBefore: new Date(Date.now() + 3 * 3600_000).toISOString() });
+  return { going, session: 'site-menu' };
+}
+
 /** What exists before the server starts: the manager's conversation and the live sessions. */
-export function seedBase(data) {
+export function seedBase(data, { charge = true } = {}) {
   // The temporary owner's key, made now so the stand-in can carry it from the first command (src/owner.mjs).
   write(path.join(data, 'security', 'owner-key'), `${randomBytes(32).toString('base64url')}
 `);
@@ -298,7 +348,7 @@ export function seedBase(data) {
     { at: ago(20), kind: 'owner', text: 'Sim, compare para Curitiba.' },
     { at: ago(19), kind: 'say', text: 'Com frete para Curitiba, a **Caixa Verde** sai mais barata (R$ 455 por mil). A EcoPack só compensa acima de 5 mil unidades.' },
   ]);
-  session('loja-encarregado', { name: 'Encarregado da Loja virtual', project: 'loja', charge: true }, [
+  if (charge) session('loja-encarregado', { name: 'Encarregado da Loja virtual', project: 'loja', charge: true }, [
     { at: ago(35), kind: 'owner', text: 'Como está a fila da loja?', first: true },
     { at: ago(34), kind: 'say', text: 'Uma tarefa em andamento (frete no checkout) e duas na fila: fotos da coleção nova e o cupom de primeira compra.' },
   ]);
