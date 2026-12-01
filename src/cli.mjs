@@ -266,6 +266,11 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 for the manager, in its conversation only: marks a call done on what the
                                                 owner told it (their words, as written to the manager), recorded in the
                                                 request, the step's log and the run's conversation
+  node src/cli.mjs calls done <run> <request> --resolved "<what you did or decided>" --as data|action|choice [--level 1]
+                                                for the manager: settles a call itself when it asks for data the manager
+                                                has, an action the manager did, or a level 1 choice within the run (a
+                                                level 2 or 3 call stays with the owner); recorded as settled by the
+                                                manager, and the call leaves the owner's call bar
   node src/cli.mjs calls park <run> [<request>]  parks a run that waits for the owner: its step pauses at a safe point
                                                 with its work committed, its project's next run takes the turn, and it
                                                 resumes first once the owner answers
@@ -454,6 +459,7 @@ async function needsYou() {
       if (s.answer && s.note) console.log(`The owner answered you from the app:\n${s.answer}\n\nAnd wrote:\n${s.note}\n\nTake the answer into account and go on.`);
       else if (s.note) console.log(`The owner answered you from the app${s.question ? ' in their own words (none of the options)' : ''}:\n${s.note}\n\nTake the answer into account and go on.`);
       else if (s.answer) console.log(`The owner answered you from the app:\n${s.answer}\n\nTake the answer into account and go on.`);
+      else if (s.resolved) console.log(`Done: the manager settled your request itself, without the owner: ${s.resolved.what}. Take it into account and go on.`);
       else if (s.ownerSaid) console.log(`Done: the owner told the manager in their conversation: "${s.ownerSaid}". Take it into account and go on.`);
       else console.log(s.by === 'check' ? 'Done: the check succeeded.' : 'Done: the owner says they did it. Go on.');
       return;
@@ -1791,7 +1797,7 @@ async function main() {
     case 'calls': {
       // The owner's open calls, for the manager (src/needs.mjs). Never from a step: a step asks with needs-you.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step of a run never answers or parks the calls to the owner: ask with needs-you.');
-      const [action = 'list', run, request] = rest.filter((x, i) => !x.startsWith('--') && rest[i - 1] !== '--owner-said');
+      const [action = 'list', run, request] = rest.filter((x, i) => !x.startsWith('--') && !['--owner-said', '--resolved', '--as', '--level'].includes(rest[i - 1]));
       if (action === 'list') {
         const { calls } = await api('/api/calls', { action: 'list' });
         if (!calls.length) console.log('No open call to the owner.');
@@ -1802,7 +1808,14 @@ async function main() {
       if (!run) throw new Error('Which run? node src/cli.mjs calls done|park <run> [<request>]');
       if (action === 'done') {
         if (!process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager, in its conversation, marks a call done on the owner\'s word. You can click "I did it" in the app.');
-        if (!request || !option('--owner-said')) throw new Error('node src/cli.mjs calls done <run> <request> --owner-said "<the owner\'s words, as written to you>"');
+        const usage = 'node src/cli.mjs calls done <run> <request> --owner-said "<the owner\'s words, as written to you>" | --resolved "<what you did or decided>" --as data|action|choice [--level 1]';
+        if (!request || !option('--owner-said') === !option('--resolved')) throw new Error(usage);
+        if (option('--resolved')) {
+          // Settled by the manager itself: data it has, an action it did, a level 1 choice within the run (src/needs.mjs).
+          const settled = await api('/api/calls', { action: 'done', run, id: request, resolved: option('--resolved'), as: option('--as'), level: option('--level'), by: 'manager' });
+          console.log(`Call ${settled.id} of run ${settled.run} settled by you (${settled.resolved.as}): "${settled.resolved.what}". It left the owner's call bar; tell the owner in one line.`);
+          return;
+        }
         const done = await api('/api/calls', { action: 'done', run, id: request, ownerSaid: option('--owner-said'), by: 'manager' });
         console.log(`Call ${done.id} of run ${done.run} marked done on the owner's word: "${done.ownerSaid}".`);
         return;
@@ -1812,7 +1825,7 @@ async function main() {
         console.log(parked.already ? `Run ${parked.run} is already parked.` : `Run ${parked.run} parks at a safe point, waiting for the owner (call ${parked.request}); its project's next run takes the turn, and it resumes first once the owner answers.`);
         return;
       }
-      throw new Error('node src/cli.mjs calls [done <run> <request> --owner-said "..." | park <run> [<request>]]');
+      throw new Error('node src/cli.mjs calls [done <run> <request> --owner-said "..." | done <run> <request> --resolved "..." --as data|action|choice [--level 1] | park <run> [<request>]]');
     }
     case 'quarantine': {
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER && rest[0] === 'release') throw new Error('A step of a run never lifts a hold: the owner restores the file.');

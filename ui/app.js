@@ -3672,7 +3672,8 @@ async function refreshDetail(force = false) {
         : q.status === 'open' ? [t('Waiting for your action'), 'warn'] : [t('Done'), 'ok'];
       // Parked while it waited, or marked done by the manager on the owner's words in the conversation.
       const parked = q.status === 'open' && r.parked?.request === q.id ? ` · ${esc(t('Parked: it resumes first once you answer'))}` : '';
-      const done = q.ownerSaid ? ` · ${esc(t('Marked done by the manager on your words: "{words}"', { words: q.ownerSaid }))}`
+      const done = q.resolved ? ` · ${esc(t('Settled by the manager: {what}', { what: q.resolved.what }))}`
+        : q.ownerSaid ? ` · ${esc(t('Marked done by the manager on your words: "{words}"', { words: q.ownerSaid }))}`
         : q.answer || q.note ? ` · ${esc(t('Your answer: {answer}', { answer: [q.answer, q.note].filter(Boolean).join(' — ') }))}` : '';
       return `<div>${stateHtml(status)} ${esc(q.what)}${q.url ? ` · <a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : ''}${parked}${q.status === 'open' ? `${requestWhy(q)} ${requestButtons(r.id, q, ' small')}${requestReply(r.id, q, ' small')}` : done}</div>`;
     }).join('')}</div>`

@@ -2922,6 +2922,9 @@ try {
   expect(!text({ step: run.review, project: config.projects.p, finalReview: true }).includes('Corrections:'), 'the final review asked for corrections before any crew step ran');
   // Every crew step goes to its agent's record (src/agents.mjs): the review says what it fixed, member by member.
   const twoSteps = { ...run, steps: [{ agent: 'generalist', status: 'done', tool: 'claude' }, { agent: 'designer', status: 'done', tool: 'claude' }] };
+  // A level 1 choice within the task goes to the manager (or the lead) with chat say, not to the owner (defect 83).
+  const rules = text({ step: run.steps[0], project: config.projects.p, finalReview: false });
+  expect(/A level 1 choice within your task[^\n]*not Owner's to make: ask it first of the manager with `[^`]* chat say "[^\n]*not with needs-you/.test(rules), "a crew step is not told to ask a level 1 choice of the manager before the owner");
   const both = text({ run: twoSteps, step: run.review, project: config.projects.p, finalReview: true, previous: twoSteps.steps });
   expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work');
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('~~~agent-memory') && !both.includes('~~~agent-memory'),
@@ -5775,7 +5778,7 @@ try {
   process.env.CHIEFMATE_SMOKE = '1';
   const load = name => import(pathToFileURL(path.join(root, 'src', `${name}.mjs`)).href);
   try {
-    const { askOwner, callOnDuty, confirmByOwnerWords, deferRequest, finishRequest, openCalls, parkRun, parkWaitingWhileAway, pollRequest, setOnCall } = await load('needs');
+    const { askOwner, callOnDuty, confirmByOwnerWords, deferRequest, finishRequest, openCalls, parkRun, parkWaitingWhileAway, pollRequest, setOnCall, settleByManager } = await load('needs');
     const { live } = await load('runs');
     const { listRuns, readRun, saveRun } = await load('store');
     const { focus, queued } = await load('queue');
@@ -5821,6 +5824,25 @@ try {
     } catch (error) {
       expect(/Only the manager/.test(String(error.stderr ?? error.message)), `calls done outside the manager failed for another reason: ${error.stderr ?? error.message}`);
     }
+    // The manager settles a call itself (data it has, a level 1 choice): it leaves the owner's call bar, and the step,
+    // the call, the step's log, the run's conversation and the record say so; a level 2 question stays the owner's.
+    const toSettle = going('smoke-settle', 'settle-sample');
+    const asked = await askOwner({ run: toSettle.run.id, step: 1, what: 'Which port does the sample app use?', wait: true });
+    const settled = settleByManager(toSettle.run.id, asked.id, { what: 'Port 4321, from the project settings', as: 'data' });
+    const polledSettled = pollRequest(toSettle.run.id, asked.id);
+    expect(settled.status === 'done' && settled.by === 'manager' && settled.resolved?.as === 'data' && polledSettled.resolved?.what === 'Port 4321, from the project settings'
+      && !openCalls().some(c => c.id === asked.id), `the call the manager settled is not closed as its own, or is still in the owner's call bar: ${JSON.stringify(settled)}`);
+    const settledRun = readRun(toSettle.run.id);
+    expect(settledRun.talk?.some(m => m.who === 'manager' && m.via === 'manager' && m.request === asked.id && /Settled by the manager: Port 4321/.test(m.text))
+      && toSettle.l.actions.some(a => /The manager settled "Which port[^"]*" itself: Port 4321/.test(a.text ?? '')), "the settled call is not in the run's conversation or the step's log");
+    const settledEntry = (await load('store')).readDecisionLog().findLast(e => e.ref === `${toSettle.run.id}:${asked.id}`);
+    expect(settledEntry?.by === 'manager' && /Settled by the manager: Port 4321/.test(settledEntry.answer ?? ''), `the settled call is not on record as the manager's: ${JSON.stringify(settledEntry)}`);
+    const choice = await askOwner({ run: toSettle.run.id, step: 1, what: 'Publish the page now or keep it private?', options: 'Publish|Keep private' });
+    expect(await Promise.resolve().then(() => settleByManager(toSettle.run.id, choice.id, { what: 'Publish', as: 'choice', level: 2 })).then(() => false, e => /level 2 call stays with the owner/.test(e.message))
+      && readRun(toSettle.run.id).requests.find(r => r.id === choice.id)?.status === 'open' && openCalls().some(c => c.id === choice.id), 'a level 2 question was settled by the manager, or left the call bar');
+    const small = settleByManager(toSettle.run.id, choice.id, { what: 'Keep private: the task only drafts it', as: 'choice', level: '1' });
+    expect(small.status === 'done' && small.resolved?.level === 1 && !openCalls().some(c => c.id === choice.id), 'a level 1 choice within the run was not settled by the manager');
+    live.delete(toSettle.run.id);
     // Away mode: a call older than "park_after_minutes" parks its run by itself; a newer one doesn't.
     const away = going('smoke-away', 'away-sample');
     const fresh = going('smoke-fresh', 'fresh-sample');
@@ -5920,7 +5942,7 @@ try {
     deferRequest(parking.run.id, parkingCall.id);
     expect(parking.l.pauseRequest === 'park' && parking.l.holdWhile?.() === false, 'a call left for later while its run parked kept the run held');
     live.delete(parking.run.id);
-    for (const id of ['smoke-park', 'smoke-park-next', 'smoke-away', 'smoke-fresh', 'smoke-ends', 'smoke-parked-later', 'smoke-parking-later'])saveRun(Object.assign(readRun(id), { status: 'canceled', ended: new Date().toISOString() }));
+    for (const id of ['smoke-park', 'smoke-park-next', 'smoke-away', 'smoke-fresh', 'smoke-ends', 'smoke-parked-later', 'smoke-parking-later', 'smoke-settle'])saveRun(Object.assign(readRun(id), { status: 'canceled', ended: new Date().toISOString() }));
 
     // A file the antivirus probably took: the project's queue waits, the notice carries the steps, it goes on once the file is back.
     const { checkQuarantine, holdForQuarantine, quarantineHold, releaseQuarantine } = await load('quarantine');

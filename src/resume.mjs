@@ -285,7 +285,12 @@ export function decisionLines(requests, owner = 'the owner') {
   if (!requests?.length) return [];
   return [
     `Decisions ${owner} already took on your calls (needs-you): they stand, so follow them and don't ask again.`,
-    ...requests.map(r => `- You asked${r.at ? ` (${formatDateTime(r.at)})` : ''}: "${clip(oneLine(r.what), 300)}"${r.options?.length ? ` [${r.options.join(' | ')}]` : ''}. ${owner} answered${r.done ? ` (${formatDateTime(r.done)})` : ''}: ${answerText(r)}.`),
+    ...requests.map(r => {
+      const when = r.done ? ` (${formatDateTime(r.done)})` : '';
+      // Settled by the manager itself (src/needs.mjs, settleByManager): it stands as well.
+      const answered = r.resolved ? `The manager settled it itself, without ${owner}${when}: "${clip(r.resolved.what, 600)}"` : `${owner} answered${when}: ${answerText(r)}`;
+      return `- You asked${r.at ? ` (${formatDateTime(r.at)})` : ''}: "${clip(oneLine(r.what), 300)}"${r.options?.length ? ` [${r.options.join(' | ')}]` : ''}. ${answered}.`;
+    }),
   ];
 }
 
