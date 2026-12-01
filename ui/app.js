@@ -2397,10 +2397,21 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
 function queueStart(r, expected) {
   const steer = state.steer?.projects.find(p => p.id === r.project)?.hold ?? null;
   if (r.hold) return r.hold.doNow ? t('after the “Do now” run') : r.hold.by === 'owner' ? t('when you release it') : t('when the manager releases it');
+  if (r.waitsForCopy) return t('after the paused run of its project');
   if (r.accountHold) return { signing_in: t('once the sign-in is checked'), signed_out: t('once someone signs in to it') }[r.accountHold.state] ?? t('when the manager confirms its account');
   if (steer) return { paused: t('when you resume its project'), all: t('when you resume the work'), focus: t('when the focus ends') }[steer];
   if (r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew) return `${shortDate(r.notBefore)} (${relative(r.notBefore)})`;
   return expected();
+}
+
+/** Why the "Do now" run can't start yet (src/queue.mjs, doNowBlock) and what lets it start, in one sentence; the others go on. */
+function doNowBlocked(d) {
+  const b = d.blocked;
+  const account = id => (state.accounts ?? []).find(a => a.id === id)?.name ?? id;
+  if (b.why === 'copy') return t('it can’t start yet: “{title}” is paused and keeps the working copy of {project}. It starts once that run resumes and ends; the other runs go on meanwhile.', { title: b.title ?? b.run, project: projectName(d.project) });
+  if (b.why === 'limit') return t('it can’t start yet: its Claude account is at its usage limit until {time}. It starts then by itself; the other runs go on meanwhile.', { time: shortDate(b.until) });
+  if (b.why === 'sign_in') return t('it can’t start yet: the Claude account {account} waits for a sign-in. It starts once the sign-in is checked; the other runs go on meanwhile.', { account: account(b.account) });
+  return t('it can’t start yet: your free terminal is open on {project}. It starts once you close it or let the crew go on; the other runs go on meanwhile.', { project: projectName(d.project) });
 }
 
 /** The owner's "Do now" in force: which run goes first, which wait, and the button that lets them go now. */
@@ -2408,8 +2419,9 @@ function doNowBand() {
   const d = state.queueControl?.doNow;
   if (!d) return '';
   const waits = d.scope === 'all' ? t('every other run waits until it ends') : t('the other runs of {project} wait until it ends', { project: projectName(d.project) });
+  const text = d.blocked ? doNowBlocked(d) : `${waits}, ${t('then they go on by themselves.')}`;
   return `<div class="do-now-band" role="status"><span class="tag do-now">${esc(t('Do now'))}</span>
-    <span class="do-now-text"><strong>${esc(d.title)}</strong> · ${esc(projectName(d.project))}: ${esc(waits)}, ${esc(t('then they go on by themselves.'))}</span>
+    <span class="do-now-text"><strong>${esc(d.title)}</strong> · ${esc(projectName(d.project))}: ${esc(text)}</span>
     <button type="button" class="button secondary small" data-queue="do-now-end">${esc(t('Release the others'))}</button></div>`;
 }
 
@@ -2468,7 +2480,7 @@ function drawQueue() {
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 

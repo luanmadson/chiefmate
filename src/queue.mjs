@@ -121,7 +121,43 @@ export function activeDoNow(runs = listRuns(), d = queueState().doNow) {
 export function heldByDoNow(run, d) {
   if (!d || run.id === d.run) return false;
   if (run.project === d.project) return !holdsCopy(run);
-  return d.scope === 'all';
+  // a "Do now" run that can't start now (doNowBlock) holds no other project's run meanwhile
+  return d.scope === 'all' && !d.blocked;
+}
+
+/**
+ * Why the run of the owner's "Do now" can't start now, so it holds no other project's run meanwhile (heldByDoNow), or
+ * null: { why: "copy", run, title } (another run of its project, paused in the middle of its work, keeps the working
+ * copy), { why: "limit", until } (it waits for its account's usage limit), { why: "sign_in", account } (it waits for
+ * its account's sign-in: accountHoldOf) or { why: "session" } (the owner's free terminal is open on its project).
+ * runs: the records read; holds: accountHolds; terminal: terminalHold (a stand-in in the tests).
+ */
+export function doNowBlock(run, { runs = listRuns(), holds = new Map(), config = loadConfig(), at = Date.now(), terminal = terminalHold } = {}) {
+  if (!run || runEnded(run) || ['running', 'paused'].includes(run.status)) return null;
+  const holder = holdsCopy(run) ? null : runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r));
+  if (holder) return { why: 'copy', run: holder.id, title: holder.title };
+  if (run.status === 'waiting' && run.limitWait && run.notBefore && Date.parse(run.notBefore) > at) return { why: 'limit', until: run.notBefore };
+  const hold = accountHoldOf(run, holds, config);
+  if (hold) return { why: 'sign_in', account: hold.account };
+  if (terminal(run.project)) return { why: 'session' };
+  return null;
+}
+
+/** The owner's "Do now" in force (activeDoNow) with what keeps its run from starting now ("blocked": doNowBlock), or null. */
+export function doNowNow(runs = listRuns(), d = queueState().doNow, { holds, config = loadConfig(), at = Date.now() } = {}) {
+  const active = activeDoNow(runs, d);
+  if (!active) return null;
+  const blocked = doNowBlock(runs.find(r => r.id === active.run), { runs, holds: holds ?? accountHolds(config), config, at });
+  return blocked ? { ...active, blocked } : active;
+}
+
+/** Why a "Do now" run can't start now (doNowBlock), for the manager. */
+export function doNowBlockText(b, config = loadConfig()) {
+  if (!b) return '';
+  if (b.why === 'copy') return `it can't start yet: "${b.title}" [${b.run}] of its project is paused and keeps the working copy; it starts once that run resumes and ends`;
+  if (b.why === 'limit') return `it can't start yet: its account is at its usage limit until ${formatDateTime(b.until)}`;
+  if (b.why === 'sign_in') return `it can't start yet: its account ${accountLabel(findAccount(config, b.account))} waits for a sign-in`;
+  return `it can't start yet: ${ownerName(config)}'s free terminal is open on its project`;
 }
 
 /**
@@ -156,11 +192,13 @@ export const accountHoldOf = (run, holds, config = loadConfig()) => holds?.get(p
 /**
  * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
  * whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy), its
- * pass past the limits (pastLimits: passMark) and the hold of its account's sign-in (accountHold; holds: accountHolds).
+ * pass past the limits (pastLimits: passMark), the hold of its account's sign-in (accountHold; holds: accountHolds) and
+ * the paused run of its project whose working copy it waits for (waitsForCopy: its id; holders: copyHolders).
  */
-export const queueMarks = (run, d, holds = null, config = undefined) => ({
+export const queueMarks = (run, d, holds = null, config = undefined, holders = null) => ({
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
   pastLimits: passMark(run), accountHold: holds ? accountHoldOf(run, holds, config) : null,
+  waitsForCopy: holders && waitsForCopy(run, holders) ? [...holders.get(run.project)][0] : null,
 });
 
 /** Why a run waits for its account's sign-in, for the manager (hold: identityHold). */
@@ -192,7 +230,7 @@ export function passText(pass, owner = t('the owner')) {
 /** The queue's controls for the app: the "Do now" in force and the latest changes, newest first. */
 export function queueControl(runs = listRuns()) {
   const q = queueState();
-  return { doNow: activeDoNow(runs, q.doNow), changes: q.changes.slice(-10).reverse() };
+  return { doNow: doNowNow(runs, q.doNow), changes: q.changes.slice(-10).reverse() };
 }
 
 /** A run of the queue, for changing it: refused when it is not there, or already starting. */
@@ -354,7 +392,7 @@ function changeText(c, owner) {
  */
 export function queueManagerLines(config = loadConfig(), runs = listRuns(), at = Date.now(), holds = accountHolds(config)) {
   const owner = ownerName(config);
-  const d = activeDoNow(runs);
+  const d = doNowNow(runs, undefined, { holds, config });
   const entry = (r, i) => {
     const h = holdOf(r, d);
     const hold = !h ? '' : h.doNow ? `, waits for ${owner}'s "Do now"` : `, ON HOLD by ${h.by === 'owner' ? owner : 'you'}${h.reason ? ` (why: ${h.reason})` : ''} until released`;
@@ -366,7 +404,7 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
   const lines = [queue.length ? `Queue, in the order the turns go (one run per project at a time): ${queue.map(entry).join('; ')}.` : 'Queue: empty.'];
-  if (d) lines.push(`${owner}'s "Do now": "${d.title}" [${d.run}] goes first, and until it ends ${d.scope === 'all' ? 'no other run starts' : `no other run of ${d.project} starts`}; then the others go on by themselves.`);
+  if (d) lines.push(`${owner}'s "Do now": "${d.title}" [${d.run}] goes first, and until it ends ${d.scope === 'all' ? 'no other run starts' : `no other run of ${d.project} starts`}; then the others go on by themselves.${d.blocked ? ` Now ${doNowBlockText(d.blocked, config)}, so the other projects' runs go on meanwhile.` : ''}`);
   const recent = queueState().changes.filter(c => at - Date.parse(c.at) < 24 * 3600_000).slice(-8);
   if (recent.some(c => c.by === 'owner')) {
     lines.push(`Changes to the queue in the last 24 hours: ${recent.map(c => changeText(c, owner)).join('; ')}. ${owner}'s changes (order, holds, "Do now", cancellations) are theirs: never undo them (move, release, hold again, cancel or queue again against them) unless ${owner} asks.`);
@@ -483,8 +521,8 @@ export function focus(config = loadConfig()) {
   const steer = readSteer();
   const runs = listRuns();
   const holders = copyHolders(runs);
-  const d = activeDoNow(runs);
   const holds = accountHolds(config);
+  const d = doNowNow(runs, undefined, { holds, config });
   const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config));
   const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs))[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
   if (!next) return null;
@@ -507,7 +545,7 @@ function tick() {
   const config = loadConfig();
   const runs = listRuns();
   // The owner's "Do now" ends with its run: the others go on by themselves.
-  const doing = settleDoNow(runs);
+  const settled = settleDoNow(runs);
   const queue = queued(runs).filter(r => !live.has(r.id) && !starting.has(r.id));
   const waiting = queue.filter(run => run.status === 'waiting' && !ready(run));
   if (waiting.length) {
@@ -533,6 +571,8 @@ function tick() {
   // identity, the same as another account's or no one signed in (src/identity.mjs), until the manager confirms it.
   const steer = readSteer();
   const holds = accountHolds(config);
+  // a "Do now" run that can't start now holds no other project's run (doNowBlock)
+  const doing = settled ? doNowNow(runs, settled, { holds, config }) : null;
   // every candidate in turn, then each account's room (withinAccounts) and the total
   const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
   for (const next of withinAccounts(picked, going, config).slice(0, free)) {
