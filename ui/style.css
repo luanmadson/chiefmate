@@ -1520,6 +1520,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .statusbar { height: 28px; }
   .statusbar:not(.offline) .sb-run, .statusbar .sb-desk, .statusbar .sb-long, .statusbar:has(.sb-spare) :is(.sb-five, .sb-week) { display: none; }
   .statusbar .sb-short { display: inline; }
+  /* With several accounts, each one's window and week stay; the spare mark gives way (the Usage section has it) */
+  .statusbar:has(.sb-account) .sb-spare { display: none; }
+  .statusbar .group:has(.sb-account) { gap: 10px; }
   /* A lost connection is said whole, on two lines if needed, instead of scrolling sideways */
   .statusbar.offline { height: auto; min-height: 28px; padding-block: 4px; white-space: normal; overflow: hidden; }
   .statusbar.offline .group { flex: 1 1 auto; min-width: 0; }
@@ -1975,3 +1978,43 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 }
 .steer-needs { justify-self: start; font-size: 12.5px; font-weight: 600; }
 @media (pointer: coarse) { .steer-needs { display: inline-flex; align-items: center; min-height: 44px; } }
+
+/* Each project's share of the plan in the period chosen: a bar per project, largest first; touch one for its detail */
+#plan-usage { margin-bottom: 1rem; }
+#plan-usage .plan-periods { margin-bottom: 10px; }
+.plan-custom { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; margin-bottom: 10px; }
+.plan-custom[hidden] { display: none; }
+.plan-custom label { display: grid; gap: 3px; font-size: 12px; color: var(--muted); }
+.plan-account { padding-block: 0.4rem 0.6rem; }
+.plan-account + .plan-account { border-top: 1px solid var(--line); }
+.plan-account h3 { margin: 0.3rem 0; font-size: 14px; color: var(--strong); }
+.plan-total { margin: 0 0 6px; }
+.plan-total strong { color: var(--strong); font-size: 15px; }
+.plan-total .muted { color: var(--muted); }
+.plan-stack { display: flex; gap: 2px; height: 10px; margin: 0 0 10px; background: var(--raised); border-radius: 4px; overflow: hidden; }
+.plan-stack span { min-width: 2px; }
+.plan-stack .outside { background: repeating-linear-gradient(135deg, var(--line-strong) 0 3px, transparent 3px 6px); }
+.plan-bars { list-style: none; padding: 0; margin: 0; }
+.plan-bar { display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr 4.2rem; align-items: center; gap: 10px; width: 100%; min-height: 36px; padding: 4px 6px; background: none; border: 0; border-radius: 4px; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.plan-bar:hover { background: var(--hover); }
+.plan-bar:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.plan-name { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.plan-name i { flex: none; width: 9px; height: 9px; border-radius: 50%; }
+.plan-track { height: 12px; background: var(--raised); border-radius: 0 4px 4px 0; }
+.plan-track span { display: block; height: 100%; border-radius: 0 4px 4px 0; }
+.plan-value { text-align: right; color: var(--strong); }
+.plan-detail { margin: 4px 6px 12px; padding: 10px 12px; background: var(--raised); border-radius: 4px; }
+.plan-detail .label { margin: 0 0 6px; }
+.plan-evolution { display: flex; align-items: flex-end; gap: 2px; height: 64px; border-bottom: 1px solid var(--line-strong); }
+.plan-evolution span { flex: 1; border-radius: 3px 3px 0 0; }
+.plan-axis { display: flex; justify-content: space-between; margin: 3px 0 10px; font-size: 11px; color: var(--muted); }
+.plan-parts { list-style: none; padding: 0; margin: 0; }
+.plan-parts li { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border-bottom: 1px solid var(--line); }
+.plan-notes { margin: 8px 0 0; padding-left: 1.1rem; }
+@media (max-width: 600px) {
+  /* On a phone the name goes above its bar */
+  .plan-bar { grid-template-columns: 1fr 3.6rem; grid-template-areas: "name value" "track track"; gap: 4px 8px; padding-block: 6px; }
+  .plan-name { grid-area: name; }
+  .plan-track { grid-area: track; }
+  .plan-value { grid-area: value; }
+}

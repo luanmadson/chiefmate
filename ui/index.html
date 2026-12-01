@@ -353,6 +353,23 @@
         <div id="spending" class="panel form"></div>
         <section id="project-costs" class="panel form" aria-labelledby="project-costs-title">
           <h2 id="project-costs-title" data-t="Project costs">Project costs</h2>
+          <div id="plan-usage">
+            <div class="tabs plan-periods" role="group" aria-label="Period" data-t-label="Period">
+              <button type="button" class="tab" data-plan-period="window" data-t="5-hour window">5-hour window</button>
+              <button type="button" class="tab active" aria-pressed="true" data-plan-period="week" data-t="This plan week">This plan week</button>
+              <button type="button" class="tab" data-plan-period="lastweek" data-t="Last plan week">Last plan week</button>
+              <button type="button" class="tab" data-plan-period="7d" data-t="Last 7 days">Last 7 days</button>
+              <button type="button" class="tab" data-plan-period="month" data-t="This month">This month</button>
+              <button type="button" class="tab" data-plan-period="custom" data-t="Other dates">Other dates</button>
+            </div>
+            <form id="plan-custom" class="plan-custom" hidden>
+              <label><span data-t="First day">First day</span><input name="from" type="date" required></label>
+              <label><span data-t="Last day">Last day</span><input name="to" type="date" required></label>
+              <button type="submit" class="button secondary small" data-t="Show">Show</button>
+            </form>
+            <p id="plan-usage-status" class="hint" role="status"></p>
+            <div id="plan-usage-body"></div>
+          </div>
           <p id="costs-status" class="hint" role="status"></p>
           <div id="costs-summary"></div>
           <details id="costs-entry" hidden>

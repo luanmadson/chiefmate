@@ -689,6 +689,17 @@ function limitNote(window, percent, lang) {
 }
 
 /**
+ * Why a step waits for a limit (limitNote); a new step held by the 5-hour window's start share (held, below the pause)
+ * also says that share and the pause, so a wait at 72% makes sense.
+ */
+export function limitWaitNote(window, used, held, pause) {
+  const note = limitNote(window, formatPercent(used));
+  return window === 'five_hour' && held && pause && held < pause
+    ? `${note}: ${t('no new step starts from {start}; the crew pauses at {pause}', { start: formatPercent(held), pause: formatPercent(pause) })}`
+    : note;
+}
+
+/**
  * The pass past the limits a run was resumed with ("Resume past the limit" in the app, the manager's "resume
  * --ignore-limits"): { by: "owner" | "manager" | null (a run saved with the old flag, "ignoreLimits"), at, step (the
  * step it let run, from that step's start) }, else null. It lets the run start and the step it resumes run over the
@@ -754,12 +765,13 @@ function checkLimits(run, config, step) {
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
   const { account, config: latest } = stepAccount(run, config);
   const fresh = !goesOn(step);
-  const limits = stepLimits(effectiveLimits(latest, undefined, undefined, account), fresh);
+  const all = effectiveLimits(latest, undefined, undefined, account);
+  const limits = stepLimits(all, fresh);
   const usage = readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
   const w = usage[window];
-  const note = limitNote(window, formatPercent(w.used));
+  const note = limitWaitNote(window, w.used, limits.pause_at_5h_window, all.pause_at_5h_window);
   return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id, ...(fresh ? { fresh: true } : {}) } };
 }
 
