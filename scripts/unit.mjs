@@ -4735,6 +4735,12 @@ test('a digest of routine news asks for one short notice (item 382)', () => {
   assert.match(newsMessage('Owner', events, false, away), /routine events, gathered for a digest/);
   assert.doesNotMatch(newsMessage('Owner', [...events, { kind: 'run_failed', text: 'Broke.', at: '2026-11-30T12:06:00Z' }], false, away), /gathered for a digest/);
   assert.doesNotMatch(newsMessage('Owner', events, true, away), /gathered for a digest/, "with the owner's message, it is answered with it");
+  const plain = newsMessage('Owner', events, false, away);
+  assert.doesNotMatch(plain, /triage|merges/, 'no proposals or pull requests: nothing to act on');
+  const withPr = newsMessage('Owner', [...events, { kind: 'pr_ready', text: 'Level 1 reviewed.', at: '2026-11-30T12:07:00Z', digest: true }], false, away);
+  assert.match(withPr, /nothing here is urgent/);
+  assert.match(withPr, /digest alone, except the merges the team lead's verdict leaves to you./, 'a level 1 pull request is for the manager to merge');
+  assert.doesNotMatch(withPr, /none asks for action/);
 });
 
 test('a notice gets only what changed in the situation; the whole one after a new session or a compaction (item 383)', () => {
