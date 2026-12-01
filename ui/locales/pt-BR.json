@@ -2791,5 +2791,7 @@
   "This month": "Este mês",
   "Other dates": "Outras datas",
   "First day": "Primeiro dia",
-  "Last day": "Último dia"
+  "Last day": "Último dia",
+  "no new step starts from {start}; the crew pauses at {pause}": "nenhuma etapa nova começa a partir de {start}; a equipe pausa em {pause}",
+  "No new step starts from {start} of the window; a step going on goes on up to the pause at {pause}.": "Nenhuma etapa nova começa a partir de {start} da janela; a etapa em andamento segue até a pausa em {pause}."
 }

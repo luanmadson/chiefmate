@@ -3848,6 +3848,7 @@ function accountsPanel() {
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
       <div class="hint">${esc(t('{mode}: {count} run(s) at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
+      ${startLine(s)}
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
       ${readLine}
@@ -3951,6 +3952,11 @@ function sessionSentence(sp) {
   return own ? own[2] : t('Custom: {count} run(s) at a time, {pause}.', { count: s.parallel, pause: pause(s.pause) });
 }
 
+/** From what share no new step starts (src/spending.mjs, startShare), when below the pause: why a run waits at 72%. */
+const startLine = s => (s?.start != null && s.limit != null && s.start < s.limit
+  ? `<div class="hint">${esc(t('No new step starts from {start} of the window; a step going on goes on up to the pause at {pause}.', { start: percent(s.start), pause: percent(s.limit) }))}</div>`
+  : '');
+
 /** What will be left of the session when it renews, roughly (src/spending.mjs, forecast). */
 function sessionEstimate(f, week) {
   if (!f) return t('The estimate of what will be left comes once the session is measured (every run reports it).');
@@ -3988,6 +3994,7 @@ function drawSpending() {
         </select></label>
       </div>
       <p class="autopilot-now">${esc(sessionSentence(sp))}${s.boost ? ` <button type="button" class="button secondary small" data-session-boost="off">${esc(t('End now'))}</button>` : ''}</p>
+      ${startLine(s)}
       <p class="hint">${esc(sessionEstimate(sp.forecast, sp.week_holds))}</p>
       ${sp.offer ? `<p class="hint state-warn">${esc(t('Little time is left and much of the session would go unused.'))}</p>
       <div class="actions left"><button type="button" class="button small" data-session-boost="on">${esc(t('Spend all until {time}', { time: clockTime(sp.offer.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss>${esc(t('Not now'))}</button></div>` : ''}
@@ -6479,14 +6486,20 @@ function paintPlanUsage() {
     || `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`;
 }
 
+let planAgain = false;
 async function drawPlanUsage() {
-  if (planLoading) return;
+  // a period chosen while a load goes on is loaded right after it
+  if (planLoading) {
+    planAgain = true;
+    return;
+  }
   planLoading = true;
+  planAgain = false;
   const status = $('#plan-usage-status');
   try {
     const data = await api('/api/plan-usage', { period: planPeriod, ...(planPeriod === 'custom' ? planCustom : {}) });
     status.textContent = '';
-    const signature = JSON.stringify(data.accounts) + planPeriod;
+    const signature = JSON.stringify(data.accounts) + data.period;
     if (signature !== planSignature) {
       planData = data;
       planSignature = signature;
@@ -6496,6 +6509,7 @@ async function drawPlanUsage() {
     status.textContent = error.message;
   } finally {
     planLoading = false;
+    if (planAgain) drawPlanUsage();
   }
 }
 

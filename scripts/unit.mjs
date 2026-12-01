@@ -40,7 +40,7 @@ import {
 } from '../src/spending.mjs';
 import { DIGEST_MINUTES, digestMs, HELD_WHILE_AWAY, isRoutine, NEWS_EVENTS, newsDue, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
   sessionEnd, unheardAnswers, untoldTalk, workLines,
@@ -1046,6 +1046,10 @@ test('no new step starts from the start share, below the pause; a step that goes
   const wait = { status: 'waiting', notBefore: resets, limitWait: { window: 'five_hour', ceiling: 0.7, account: 'max', fresh: true } };
   assert.equal(limitWaitCleared(wait, limits, usage, max), false);
   assert.equal(limitWaitCleared(wait, { ...limits, start_at_5h_window: 0.8 }, usage, max), true);
+  // its note says the start share and the pause (item 386); a step held at the pause itself, or by the week, only its share
+  assert.match(limitWaitNote('five_hour', 0.72, 0.7, 0.85), /72%: .*70%.*85%/);
+  assert.doesNotMatch(limitWaitNote('five_hour', 0.86, 0.85, 0.85), /:/);
+  assert.doesNotMatch(limitWaitNote('seven_day', 0.92, 0.7, 0.85), /:/);
   // the watch reads an account at its start share as held on purpose, not as a queue stuck
   const { accountHold } = await import('../src/watch.mjs');
   assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage }), 'five_hour');
