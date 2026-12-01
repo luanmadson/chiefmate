@@ -25,6 +25,7 @@ import {
 } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
+import { refreshProcesses, startedSince, stopLeftovers, SUPPORTED as PROCESSES_READABLE } from './machine.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
@@ -40,7 +41,7 @@ import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.m
 import {
   advanceClone, baseBranch, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
-  runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
+  gitHalfway, runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
 
 /**
@@ -522,9 +523,85 @@ const accountNote = () => t("Waits for its Claude account: its folder shows anot
  * Whether a run keeps its project's working copy while it is not going on: paused (or back in the queue) in the middle
  * of its work, or with its uncommitted work put aside (run.shelf). No other run of the project prepares the copy then.
  * A run parked while it waits for the owner (src/needs.mjs) leaves the copy to the project's next run once its work is
- * committed on its branch (run.parked.committed); it resumes after any run that keeps the copy.
+ * committed on its branch (run.parked.committed); it resumes after any run that keeps the copy. One stopped in the
+ * middle of a Git operation (run.halfway) keeps the copy as it is, the operation and its conflicts with it.
  */
-export const holdsCopy = run => !!run?.prepared && ['queued', 'waiting', 'paused'].includes(run.status) && !!(run.shelf || (run.resumeFirst && !run.parked?.committed));
+export const holdsCopy = run => !!run?.prepared && ['queued', 'waiting', 'paused'].includes(run.status) && !!(run.shelf || run.halfway || (run.resumeFirst && !run.parked?.committed));
+
+/** The Git operation a stopped step left in the copy, in the logbook's words ({ operation, files }, see gitHalfway). */
+export const halfwayLine = half => t('A Git {operation} is under way in the working copy ({count} file(s) in conflict): nothing was committed and the copy stays as it is until the run resumes.', {
+  operation: half.operation ?? t('operation'), count: half.files.length,
+});
+
+/**
+ * What a step starting (or resuming) on a copy in the middle of a Git operation is told, the conflicts as they are now.
+ * lead: a team lead, which may not change files, sends the run back to the crew to finish it.
+ */
+export function halfwayNote(half, { lead = false } = {}) {
+  if (!half) return '';
+  const op = half.operation ? `a git ${half.operation}` : 'a git operation';
+  const files = half.files.length
+    ? `Files still in conflict now: ${half.files.slice(0, 30).join(', ')}${half.files.length > 30 ? ` and ${half.files.length - 30} more` : ''}.`
+    : 'No file is in conflict now, but the operation is not concluded.';
+  const finish = half.operation === 'merge' ? 'git commit' : half.operation ? `git ${half.operation} --continue` : 'git commit';
+  const abort = half.operation ? ` or abort it (git ${half.operation} --abort)` : '';
+  const opening = `The working copy is in the middle of ${op}, left unfinished when work on this run last stopped: Chiefmate neither committed nor aborted it. ${files}`;
+  if (lead) return `${opening} You may not change files, so do not finish or abort it yourself: the crew must finish it (resolve each conflict, git add the files, then ${finish}). Send the run back to the crew with that fix; until it is done, the run cannot be delivered.`;
+  return `${opening} Before anything else, finish it (resolve each conflict, git add the files, then ${finish})${abort}. Never commit a file that still has conflict markers.`;
+}
+
+/**
+ * The end of a team lead's step: what it changed in the copy is dropped (discard, see discardSince), unless the step
+ * started in the middle of a Git operation the crew left (startedHalfway): the copy then stays as the crew left it, the
+ * operation kept on the run (keep, see keepHalfway). Whether files were dropped.
+ */
+export async function endLeadStep({ run, dir, before, startedHalfway, log = () => {}, discard = discardSince, keep = keepHalfway }) {
+  if (startedHalfway) {
+    log(t('The team lead reviewed a working copy in the middle of a Git {operation}: the copy stays as the crew left it, for the crew to finish.', { operation: startedHalfway.operation ?? t('operation') }));
+    await keep(run, dir, null);
+    return false;
+  }
+  const dropped = await discard(dir, before);
+  if (dropped) log(t('The team lead changed files, which it may not do: the changes were dropped'));
+  return dropped;
+}
+
+/**
+ * Why a run whose steps are over cannot be delivered: its copy still in the middle of a Git operation (half, see
+ * gitHalfway), which the branch would go out without, while the checks read the files as they are. '' when it can.
+ */
+export function halfwayDelivery(half) {
+  if (!half) return '';
+  const operation = half.operation ?? t('operation');
+  return half.files.length
+    ? t('Not delivered: the working copy is still in the middle of a Git {operation}, with {count} file(s) in conflict ({files}). The branch would go out without it. Retry the last step so it finishes the operation.', {
+      operation, count: half.files.length, files: clip(half.files.join(', '), 300),
+    })
+    : t('Not delivered: the working copy is still in the middle of a Git {operation} that was not concluded (no file in conflict). The branch would go out without it. Retry the last step so it finishes the operation.', { operation });
+}
+
+/**
+ * Notes on the run (run.halfway) a Git operation left halfway in the copy as work stops (see gitHalfway), on the paused
+ * step too, or forgets one that is over. Whether there is one.
+ */
+export async function keepHalfway(run, dir, pausedStep = null, log = () => {}) {
+  const half = await gitHalfway(dir).catch(() => null);
+  if (!half) {
+    delete run.halfway;
+    return false;
+  }
+  run.halfway = { ...half, at: now() };
+  if (pausedStep?.paused) pausedStep.paused.halfway = true;
+  log(halfwayLine(half));
+  return true;
+}
+
+/** What a resumed step is told of the programs it had left running in the background, stopped at the pause. */
+export function stoppedProgramsNote(list) {
+  if (!list?.length) return '';
+  const names = list.slice(0, 5).map(p => p.command || p.name).join('; ');
+  return `During the pause Chiefmate stopped the programs this step had left running in the background (${names}${list.length > 5 ? `; and ${list.length - 5} more` : ''}), so they would not keep running on the owner's computer meanwhile. Start them again if you still need them.`;
+}
 
 /** The other run of the same project that keeps the working copy (see holdsCopy), or null. */
 export const copyHolder = (run, runs = listRuns()) => runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r)) ?? null;
@@ -544,16 +621,18 @@ export function branchNote(fresh, base) {
  * notes: the lines on what the step holds now (the owner's answers it had not heard, its work in the working copy).
  * why "limit": the account's usage ran out in the middle of a call; "cut": the step stopped with no pause at all.
  */
-export function updatedTurn(messages, config = loadConfig(), why = 'update', gitRecovery = '', about = '', notes = []) {
+export function updatedTurn(messages, config = loadConfig(), why = 'update', gitRecovery = '', about = '', notes = [], { halfway = false } = {}) {
   const owner = config.owner || 'The owner';
+  // Stopped in the middle of a Git operation: nothing was committed, and the copy was kept as it was (halfwayNote).
+  const kept = 'Your work was in the middle of a git operation, so Chiefmate committed nothing and kept the working copy as you left it.';
   const lines = [
-    why === 'park' ? `Chiefmate parked your run while it waited for ${owner}, so another run of this project could use its turn. Your uncommitted work was committed on your branch before that, and this session now resumes. ${about}`.trim()
+    why === 'park' ? `Chiefmate parked your run while it waited for ${owner}, so another run of this project could use its turn. ${halfway ? kept : 'Your uncommitted work was committed on your branch before that.'} This session now resumes. ${about}`.trim()
       : why === 'quarantine' ? `A file you wrote vanished or could not be read right after you wrote it, most likely quarantined by the antivirus${about ? ` (${about})` : ''}. Your work was paused until it could be read again, and this session now resumes. Check that the file is intact (write it again if it is not) before you go on.`
       : why === 'update' ? 'Chiefmate was updated while you were working: your work was paused at a safe point so the new version could be installed, and this session now resumes.'
       : why === 'owner' ? `${owner} paused your work at a safe point to work on this project themselves, and this session now resumes. They may have changed the project meanwhile: check what changed on the main branch before you go on.`
       : why === 'focus' ? 'Your project was paused by its owner (or another project was put in focus) while you were working: your work was paused at a safe point, and this session now resumes.'
       : why === 'reboot' ? 'The computer was restarted while you were working: your work was paused at a safe point first, and this session now resumes. Programs started from this step (a development server, a watcher) did not survive the restart: start them again if you need them.'
-      : why === 'limit' ? "The usage limit of the Claude account ran out in the middle of your work, cutting the call that was going on. Chiefmate waited until the account could be used again, and this session now resumes. Whatever you had left uncommitted then, Chiefmate committed on your branch (see your work below), so another run of this project could use the working copy meanwhile."
+      : why === 'limit' ? `The usage limit of the Claude account ran out in the middle of your work, cutting the call that was going on. Chiefmate waited until the account could be used again, and this session now resumes. ${halfway ? kept : 'Whatever you had left uncommitted then, Chiefmate committed on your branch (see your work below), so another run of this project could use the working copy meanwhile.'}`
       : why === 'cut' ? `${about ? `Your previous attempt at this step stopped before it finished: ${about.replace(/[.\s]+$/, '')}. The run was resumed, and this session now goes on with it.` : 'Your work stopped in the middle, with no pause at a safe point (a crash, a power cut, or Chiefmate ended), and this session now resumes.'} Programs started from this step (a development server, a watcher) did not survive: start them again if you need them.`
       : `Chiefmate was ${why === 'standby' ? 'put on standby' : 'shut down'} by its owner while you were working: your work was paused at a safe point, and this session now resumes.`,
     gitRecovery || (why === 'park' || why === 'limit'
@@ -1117,7 +1196,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const op = step.gitRecovery;
   const gitRecovery = op ? `Chiefmate found an unfinished git ${op} in the working copy and aborted it before checking out the run branch: the commits are as they were, but what that ${op} had not committed yet is gone. Check the working copy (git status, git log) and redo the ${op} if it is still needed.` : '';
   const freshNote = branchNote(step.freshBase, base);
-  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, freshNote].filter(Boolean).join('\n\n');
+  // A Git operation left halfway when work last stopped (run.halfway, or a step before this one): told with the
+  // conflicts as they are now (a team lead, to send it back to the crew); and so are the programs a pause stopped.
+  const half = await gitHalfway(dir).catch(() => null);
+  const halfNote = halfwayNote(half, { lead: !!agent.lead });
+  const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
+  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, halfNote, programsNote, freshNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
@@ -1203,6 +1287,28 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const writes = [];
   const commands = [];
   let seq = 0;
+  // What its background commands started (a development server, a watcher), read a few seconds after each one under
+  // the agent's process: a pause stops what is still running (stopPrograms), so nothing runs on meanwhile.
+  const programs = new Map();
+  const readings = [];
+  const notePrograms = at => {
+    // The agent's id, even once it ended: what it started still names it as its parent.
+    const root = l.pid;
+    if (!root) return;
+    readings.push(new Promise(resolve => setTimeout(resolve, 5000).unref()).then(async () => {
+      for (const p of startedSince(root, at - 2000, (await refreshProcesses()).list)) programs.set(`${p.pid}@${p.started}`, p);
+    }).catch(() => {}));
+  };
+  const stopPrograms = async () => {
+    await Promise.allSettled(readings);
+    const stopped = await stopLeftovers([...programs.values()]).catch(() => []);
+    programs.clear();
+    if (!stopped.length) return null;
+    logAction(l, { type: 'action', text: t('Stopped {count} program(s) the step had left running in the background, so they do not run on during the pause: {list}', {
+      count: stopped.length, list: clip(stopped.map(p => p.name).join(', '), 200),
+    }) });
+    return stopped.map(p => ({ name: p.name, command: clip(p.command, 120) }));
+  };
   // Every step keeps its Claude Code session, so a message from the owner can resume it (src/talk.mjs).
   let session = resumable ? { id: paused.session, resume: true } : { id: randomUUID() };
   const common = {
@@ -1230,6 +1336,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
         seq++;
         if (event.file) writes.push({ file: path.resolve(dir, event.file), seq });
         else commands.push({ text: event.command ?? event.text, seq });
+        if (event.background && PROCESSES_READABLE) notePrograms(Date.now());
       }
       followContext(l, event);
       logAction(l, event);
@@ -1270,8 +1377,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const skip = [paused.request, ...told.map(m => m.request)].filter(Boolean);
     const unheard = unheardAnswers(run, index + 1, skip).filter(r => !settlingNow(r));
     markTold([...unheard, ...(run.requests ?? []).filter(r => skip.includes(r.id) && r.status === 'done')]);
-    const notes = [...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
-    turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, freshNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes);
+    const notes = [...(programsNote ? [programsNote] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
+    turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, halfNote, freshNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes, { halfway: !!paused.halfway });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
   } else if (ranBefore) {
@@ -1360,7 +1467,11 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Why this attempt stopped, for a new session after it (src/resume.mjs); none when it is cut off with no pause.
   const stopped = (why, error = null) => (step.attempt.stopped = { why, at: now(), ...(error ? { error: clip(error, 300) } : {}) });
   if (pausedNow) {
-    Object.assign(step, { status: 'pending', paused: { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: l.pauseRequest, ...(l.pauseRequest === 'park' ? { request: run.parked?.request ?? null } : {}) } });
+    const stoppedPrograms = await stopPrograms();
+    Object.assign(step, { status: 'pending', paused: {
+      session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: l.pauseRequest, ...(l.pauseRequest === 'park' ? { request: run.parked?.request ?? null } : {}),
+      ...(stoppedPrograms ? { stoppedPrograms } : {}),
+    } });
     stopped(l.pauseRequest);
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'waiting', text: pausedLine(l.pauseRequest) });
     logAction(l, { type: 'action', text: l.pauseRequest === 'update' ? t('Paused for the update: the step resumes in the same session afterwards') : t('Paused: the step resumes in the same session afterwards') });
@@ -1372,10 +1483,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const waitUntil = limitHit(r, account);
   // A file the step wrote is gone or can't be read: probably quarantined by the antivirus. Nothing is committed (its
   // absence would be), the project's queue waits, and the step resumes in the same session once the file is back.
-  const quarantined = lost => {
+  const quarantined = async lost => {
     logAction(l, { type: 'action', text: quarantineLine(lost) });
     holdForQuarantine({ project: run.project, file: lost.file, state: lost.state, run: run.id, step: index + 1, agent: step.agent, title: run.title });
-    Object.assign(step, { status: 'pending', ended: null, paused: { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'quarantine', file: lost.file } });
+    const stoppedPrograms = await stopPrograms();
+    Object.assign(step, { status: 'pending', ended: null, paused: {
+      session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'quarantine', file: lost.file, ...(stoppedPrograms ? { stoppedPrograms } : {}),
+    } });
     stopped('quarantine');
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'waiting', text: pausedLine('quarantine') });
     l.pauseRequest = 'quarantine';
@@ -1414,7 +1528,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   });
   // Cut by the account's usage limit: the session is kept, and the step resumes it once the account has room again.
   if (waitUntil) {
-    step.paused = { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'limit' };
+    const stoppedPrograms = await stopPrograms();
+    step.paused = { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'limit', ...(stoppedPrograms ? { stoppedPrograms } : {}) };
     stopped('limit', r.error);
   } else stopped(step.status === 'done' ? 'done' : l.cancelRequest || r.canceled ? 'canceled' : 'failed', step.error);
   addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', ...endLine(step, waitUntil) });
@@ -1424,17 +1539,22 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     }) });
   }
   if (before) {
-    const dropped = await discardSince(dir, before).catch(e => (step.error = `${step.error ?? ''} Discard: ${e.message}`.trim(), false));
-    if (dropped) logAction(l, { type: 'action', text: t('The team lead changed files, which it may not do: the changes were dropped') });
+    // A copy the crew left in the middle of a Git operation is not the lead's work: it stays as it is.
+    await endLeadStep({ run, dir, before, startedHalfway: half, log: text => logAction(l, { type: 'action', text }) })
+      .catch(e => (step.error = `${step.error ?? ''} Discard: ${e.message}`.trim(), false));
   } else {
-    // A commit refused over a file the antivirus probably took: the step waits for it, as above.
+    // A commit refused over a file the antivirus probably took: the step waits for it, as above. A step that finished
+    // concludes a merge whose conflicts it resolved but forgot to commit; one cut or paused never does.
     let blocked = null;
-    const committed = await commitPending(dir, noTrace(project) ? run.title : `Chiefmate: ${t(agent.name)} (${run.title})`).catch(async e => {
+    const committed = await commitPending(dir, noTrace(project) ? run.title : `Chiefmate: ${t(agent.name)} (${run.title})`, { concludeMerge: step.status === 'done' }).catch(async e => {
       blocked = await quarantinedBy(e, dir, { cleared }).catch(() => null);
       if (!blocked) step.error = `${step.error ?? ''} Commit: ${e.message}`.trim();
     });
     if (committed) await noteAuto(step, dir);
     if (blocked && !waitUntil) return quarantined(blocked);
+    // In the middle of a merge, a rebase or a cherry-pick, or with files in conflict: nothing was committed (the commit
+    // would conclude it, conflict markers and all), and the run keeps the copy as it is until it resumes (holdsCopy).
+    await keepHalfway(run, dir, waitUntil ? step : null, text => logAction(l, { type: 'action', text }));
   }
   // The pages the browser saved go with the step; one cut by the account's limit keeps them for its session.
   if (!waitUntil) dropBrowserOutput(run.id);
@@ -1667,9 +1787,12 @@ export async function execute(run) {
   // "return await": the run stays in `live` (busy for the update, the power modes and the queue) until its work is put
   // aside and its record saved; a plain "return" would let the finally below drop it from `live` first.
   const pauseForUpdate = async () => {
+    // In the middle of a Git operation (see keepHalfway): no commit, nothing put aside (a stash would drop the operation),
+    // and the run keeps the copy as it is, parked or not.
+    const halfway = run.prepared && await keepHalfway(run, projectDir(run.project), stepsOf(run).find(s => s.paused), log);
     // Parked for the owner's answer (src/needs.mjs): the project's next run takes the working copy, so what the step left
     // uncommitted goes on its branch now; only then does the run leave the copy (run.parked.committed, see holdsCopy).
-    if (l.pauseRequest === 'park' && run.parked && run.prepared) {
+    if (l.pauseRequest === 'park' && run.parked && run.prepared && !halfway) {
       try {
         if (await commitPending(projectDir(run.project), noTrace(project) ? run.title : `Chiefmate: work in progress (${run.title})`)) {
           await noteAuto(stepsOf(run).find(s => s.paused), projectDir(run.project));
@@ -1682,7 +1805,7 @@ export async function execute(run) {
     // What the agent had not committed yet is put aside (a stash named after the run), so nothing done in the copy
     // meanwhile can lose it; it goes back when the run resumes. Not for a file the antivirus probably took: the copy
     // stays as the step left it while the project waits, so the file restored finds the step's work around it.
-    if (run.prepared && !run.shelf && l.pauseRequest !== 'quarantine') {
+    if (run.prepared && !run.shelf && !halfway && l.pauseRequest !== 'quarantine') {
       try {
         const commit = await shelveWork(projectDir(run.project), run.id);
         if (commit) {
@@ -1756,7 +1879,12 @@ export async function execute(run) {
       const steps = stepsOf(run);
       const index = steps.findIndex(step => step.status === 'pending' || step.status === 'running');
       const step = steps[index];
-      try {
+      // Stopped in the middle of a Git operation (keepHalfway): the copy stays as it is, the operation neither aborted
+      // nor concluded, and the step is told (halfwayNote). The branch is not brought up to date meanwhile.
+      const half = run.halfway ? await gitHalfway(dir).catch(() => null) : null;
+      if (run.halfway && !half) delete run.halfway;
+      if (half) log(t('The Git {operation} left halfway when the run stopped is kept as it is: the step finishes it.', { operation: half.operation ?? t('operation') }));
+      else try {
         // Parked with its work committed: another run of the project may have used the copy meanwhile, and what it left
         // uncommitted there is not this run's work.
         if (released) await discardSince(dir, await headCommit(dir));
@@ -1780,7 +1908,7 @@ export async function execute(run) {
       // A branch with no commits of its own starts again from its base as it is now; the work put aside at the pause
       // goes back on top of it or, when it doesn't fit there, on the branch where it was.
       let fresh = null;
-      try {
+      if (!half) try {
         fresh = await freshenBranch(dir, run.base ?? project.main_branch);
       } catch (error) {
         log(t("Couldn't bring the run's branch up to date: {error}", { error: error.message }));
@@ -1889,6 +2017,15 @@ export async function execute(run) {
       Object.assign(run, { status: 'canceled', ended: now(), note: l.cancelRequest });
       saveRun(run);
       return;
+    }
+
+    // Still in the middle of a Git operation (a conflict fix that was never committed): the checks would read the files
+    // as they are, but the branch would go out without it. The run fails, keeping the copy's operation for a retry.
+    const left = await gitHalfway(dir).catch(() => null);
+    const undelivered = halfwayDelivery(left);
+    if (undelivered) {
+      run.halfway = { ...left, at: now() };
+      throw new Error(undelivered);
     }
 
     if (checked) run.checks = checked;
