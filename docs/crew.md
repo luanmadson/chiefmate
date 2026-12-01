@@ -58,7 +58,7 @@ Every crew step that runs is recorded once when its run ends: each step of a run
 A higher rank means more autonomy and responsibility: larger tasks, reviewing colleagues, leading a team, a higher effort. In this phase the rank is shown and weighed, and changes only this way:
 
 1. Chiefmate checks the criteria (`RANK_RULES` in `src/agents.mjs`) and shows what the record suggests, to the manager (its situation) and to you (the Crew section). A suggestion changes nothing.
-2. The manager proposes: `node src/cli.mjs agents propose <key> --rank <rank> --why "<one sentence>"`. The proposal becomes a card in Decisions, with the agent's recent record.
+2. The manager proposes: `node src/cli.mjs agents propose <key> --rank <rank> --why "<one sentence>"`. The proposal becomes a card in Needs you, with the agent's recent record.
 3. You decide on the card (or on the agent's card in the Crew section): **Approve** changes the rank in the settings at once; **Keep as is**, a discard or an answer in your own words keep it. The manager hears of it.
 
 Hiring, deactivating and changing a rank directly are yours: the app, or the command line in your own terminal. The manager may adjust an agent (name, specialty, instructions, model, effort, tool, time limit, projects) with `agents set`.
