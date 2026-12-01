@@ -1422,13 +1422,17 @@ try {
       "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const use = (tid, name, input, error = false) => { say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: tid, name, input }] } }); say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: tid, is_error: error, content: 'x' }] } }); };",
-      "  appendFileSync(calls, JSON.stringify({ id, resume, home, prompt }) + '\\n');",
+      "  appendFileSync(calls, JSON.stringify({ id, resume, home, prompt, compact: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null }) + '\\n');",
       "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
       "  if (!resume) { mkdirSync(path.join(home, 'projects', 'demo'), { recursive: true }); writeFileSync(path.join(home, 'projects', 'demo', id + '.jsonl'), '{}\\n'); }",
       "  const steps = JSON.parse(readFileSync(plan, 'utf8')); const action = steps.shift(); writeFileSync(plan, JSON.stringify(steps));",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
       "  if (action === 'limit') {",
       "    writeFileSync('draft.md', 'Draft\\n'); use('w1', 'Write', { file_path: path.resolve('draft.md') }); use('b1', 'Bash', { command: 'npm test' });",
+      "    return say({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1764370800', session_id: id });",
+      "  }",
+      "  if (action === 'long') {",
+      "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Halfway there.' }], usage: { input_tokens: 5, cache_read_input_tokens: 190000, cache_creation_input_tokens: 1000 } } });",
       "    return say({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1764370800', session_id: id });",
       "  }",
       "  if (action === 'hang') {",
@@ -1505,6 +1509,23 @@ try {
     expect(beforeMove.configDir === homes.b && afterMove.resume && afterMove.id === beforeMove.paused?.session && afterMove.home === homes.moved
       && readRun('resume-move').status === 'done' && readRun('resume-move').steps[0].configDir === homes.moved,
       `the step paused before its account's move did not go on in its session in the new folder: ${JSON.stringify({ before: beforeMove.configDir, resume: afterMove.resume, home: afterMove.home })}`);
+    saveConfig(settings('b'));
+
+    // Back from the account's limit past the prompt cache with a long context (the rule's hour shortened here): a new
+    // session, told what it did, with its instruction and the run's commits. Every call got the auto-compact window.
+    writeFileSync(plan, JSON.stringify(['long', 'done']));
+    await execute({ ...makeRun('resume-cold'), steps: [{ agent: 'generalist', status: 'pending', part: 'Finish the order page.' }] });
+    const coldPaused = readRun('resume-cold').steps[0].paused;
+    saveConfig({ ...settings('b'), cold_resume: { after_minutes: 0.001, above_tokens: 150000 } });
+    await new Promise(r => setTimeout(r, 100));
+    await execute(Object.assign(readRun('resume-cold'), { status: 'queued' }));
+    const cold = madeCalls().at(-1);
+    expect(coldPaused?.why === 'limit' && !cold.resume && cold.id !== coldPaused.session && readRun('resume-cold').status === 'done',
+      `the step back from a long pause with a long context did not go on in a new session: ${JSON.stringify({ paused: coldPaused ?? null, resume: cold.resume, status: readRun('resume-cold').status })}`);
+    for (const text of ['left for over an hour with a long context', '## Your part', 'Finish the order page.', "on this run's branch (the steps before yours included)"]) {
+      expect(cold.prompt.includes(text), `the step back from a long pause was not told: ${text}`);
+    }
+    expect(madeCalls().every(c => c.compact === '300000'), `a step's Claude Code did not get the auto-compact window: ${JSON.stringify(madeCalls().map(c => c.compact))}`);
     saveConfig(settings('b'));
 
     // Cut off with no pause: the run as it was when the computer went down, back in the queue as after the restart,

@@ -8,7 +8,7 @@ import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
-import { contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
+import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
@@ -29,7 +29,7 @@ import { notify } from './notify.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  bringConversation, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+  bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -661,23 +661,34 @@ export function stepAccount(run, config, load = loadConfig) {
 }
 
 /**
- * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
- * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
- * If the settings can't be read now (a file being edited), the limits the run started with. A pass not used yet
- * (limitPass) lets the run through.
+ * Whether a step goes on with work it already began (paused, or cut off after it ran) rather than starting afresh: such
+ * a step may run up to the pause; a new one only up to the start share (start_at_5h_window, src/spending.mjs).
  */
-function checkLimits(run, config) {
+export const goesOn = step => !!step && (!!step.paused || (!!step.attempt?.ran && !step.attempt.retry && step.attempt.stopped?.why !== 'done'));
+
+/** The limits a step is held by: for a new step (fresh), the 5-hour window's start share in place of its pause. */
+export const stepLimits = (limits, fresh) => (fresh && limits.start_at_5h_window ? { ...limits, pause_at_5h_window: limits.start_at_5h_window } : limits);
+
+/**
+ * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
+ * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once;
+ * a step starting afresh (not goesOn) is held from the session's start share, below the pause, so it has room to end
+ * before the window does. If the settings can't be read now (a file being edited), the limits the run started with. A
+ * pass not used yet (limitPass) lets the run through.
+ */
+function checkLimits(run, config, step) {
   const pass = limitPass(run);
   if (pass && !pass.step) return null;
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
   const { account, config: latest } = stepAccount(run, config);
-  const limits = effectiveLimits(latest, undefined, undefined, account);
+  const fresh = !goesOn(step);
+  const limits = stepLimits(effectiveLimits(latest, undefined, undefined, account), fresh);
   const usage = readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
   const w = usage[window];
   const note = limitNote(window, formatPercent(w.used));
-  return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id } };
+  return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id, ...(fresh ? { fresh: true } : {}) } };
 }
 
 /**
@@ -687,7 +698,9 @@ function checkLimits(run, config) {
  * ("account": the project's account now, its limits and usage given), it goes back as soon as that account has room,
  * the running out included. legacy: the account a wait recorded before accounts was made on.
  */
-export function limitWaitCleared(run, limits, usage, account = null, legacy = null) {
+export function limitWaitCleared(run, all, usage, account = null, legacy = null) {
+  // a new step's wait is read against the start share it waited on
+  const limits = stepLimits(all, !!run.limitWait?.fresh);
   const waitedOn = run.limitWait?.account ?? legacy;
   if (account && waitedOn && waitedOn !== account.id) return !blockingWindow(limits, usage);
   // Older runs only recorded the reason in the translated note.
@@ -937,7 +950,7 @@ const TOOL_CONTEXT = {
 };
 
 /** What the step received, written next to its log as data/runs/<id>/<NN>-<agent>.context.md. */
-function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null }) {
+function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null, compact = null }) {
   const builder = built
     ? [
       `- File: \`${built.file}\``,
@@ -953,7 +966,7 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
   return [
     `# Context received: ${step.agent} (step ${index + 1}), run ${run.id}`,
     '',
-    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min`,
+    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min${compact ? `, auto-compact at ${formatNumber(compact)} tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW)` : ''}`,
     `- Agent: \`${agent.id}\`${agent.base ? ` (based on \`${agent.base}\`, crew of ${agent.project})` : ''}, instructions from \`${agent.file}\``,
     TOOL_CONTEXT[tool],
     '',
@@ -1049,10 +1062,10 @@ async function signInFirst(l, run, index, tool) {
  * A step's work in the working copy, for its resumption (workLines in src/resume.mjs): its commits since it first
  * started (step.attempt.head; a step from before that record, the run's since its start) and what is uncommitted.
  */
-async function stepWork(dir, step, run, base) {
-  const from = step.attempt?.head ?? run.baseCommit;
+async function stepWork(dir, step, run, base, { whole = false } = {}) {
+  const from = (whole ? null : step.attempt?.head) ?? run.baseCommit;
   const commits = from ? await commitsSince(dir, from, base).catch(() => []) : [];
-  return { commits, pending: await pendingChanges(dir).catch(() => []), run: !step.attempt?.head };
+  return { commits, pending: await pendingChanges(dir).catch(() => []), run: whole || !step.attempt?.head };
 }
 
 /** Notes the commit Chiefmate just made of what a step left uncommitted, so its resumption knows it for one. */
@@ -1133,11 +1146,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(latest, os.homedir()) }) : null;
   const moved = !!brought && !!ranIn && !sameFolder(ranIn, home);
   const notCarried = moved && brought.status === 'missing';
-  const resumable = !!paused && !notCarried;
   // A step that ran before and goes on in a new session is told what it did: one from before that record ran before
   // when its log holds something; one whose record was dropped (a review redone) starts afresh.
   const logFile = path.join(runDir(run.id), `${prior?.log ?? name}.jsonl`);
   const ranBefore = !!prior?.ran || (!('attempt' in step) && existsSync(logFile) && statSync(logFile).size > 0);
+  // Back from a pause longer than the prompt cache lasts with a long context: going on would reread it all at the
+  // price of writing it, so it starts a new session told what it did, the run's commits included (src/resume.mjs).
+  const ended = paused && !notCarried && tool === 'claude' ? sessionEnd(logFile) : null;
+  const cold = !!ended && ranBefore && coldResume({ rule: coldRule(latest, latest.projects?.[run.project] ?? project), context: ended.context, since: ended.at ?? Date.parse(paused.at ?? '') });
+  const resumable = !!paused && !notCarried && !cold;
   const head = prior ? prior.head : ranBefore ? null : await headCommit(dir).catch(() => null);
   step.attempt = { ...prior, at: prior?.at ?? (ranBefore ? step.started : null) ?? now(), head, log: prior?.log ?? name, autos: prior?.autos ?? [] };
   step.costActivity ??= legacyStepCosts(step);
@@ -1208,7 +1225,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     hooks: crewGuard(path.join(runDir(run.id), `${name}.guard.jsonl`)),
     guardLog: path.join(runDir(run.id), `${name}.guard.jsonl`),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
-    env: { CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747) },
+    // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
+    env: { CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747), ...(tool === 'claude' ? compactEnv(compactWindow({ agent, project, config })) : {}) },
     // With no trace, commits never credit Claude, whatever the installation's setting.
     attribution: config.attribution !== false && !noTrace(project),
     maxMinutes: agent.max_minutes ?? 60,
@@ -1248,7 +1266,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // conversation with the owner and the manager (src/resume.mjs), whose answers to its calls it now has.
   const freshTurn = async lostWhy => {
     if (!ranBefore) return prompt;
-    const work = await stepWork(dir, step, run, base);
+    const work = await stepWork(dir, step, run, base, { whole: lostWhy === 'cold' });
     const seen = readAttempt(logFile, { dir, checks: project.checks });
     const conversation = conversationLines(run, index + 1, { owner, cli: cliCommand(), skip: told.map(m => m.id) });
     markTold((run.requests ?? []).filter(r => r.step === index + 1 && r.status === 'done'));
@@ -1266,7 +1284,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
   } else if (ranBefore) {
-    turn = await freshTurn(notCarried ? 'carry' : prior?.retry ? 'retry' : null);
+    turn = await freshTurn(notCarried ? 'carry' : cold ? 'cold' : prior?.retry ? 'retry' : null);
+    if (cold) logAction(l, { type: 'action', text: t('Back after a long pause with a long context ({tokens} tokens): a new session, told what the step did, costs less than rereading it all', { tokens: formatNumber(ended.context) }) });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back, in a new session, with a summary of what I had done; going on where I stopped.") });
     logAction(l, { type: 'action', text: t('The step goes on in a new session, told what it did before') });
   }
@@ -1284,7 +1303,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume) {
       try {
-        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null }));
+        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null }));
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
@@ -1701,7 +1720,7 @@ export async function execute(run) {
       return;
     }
     // Over the limits already: wait before touching the working copy.
-    const early = checkLimits(run, config);
+    const early = checkLimits(run, config, [...(run.steps ?? []), ...(run.review ? [run.review] : [])].find(s => s.status === 'pending' || s.status === 'running'));
     if (early) return wait(early.waitUntil, early.note, early.limitWait);
     if (firstTime) {
       // The title and summary from the quick model take a few seconds: the notice waits for them, briefly.
@@ -1835,7 +1854,7 @@ export async function execute(run) {
         l.pauseRequest = 'account';
         return await pauseForUpdate();
       }
-      const limit = checkLimits(run, config);
+      const limit = checkLimits(run, config, step);
       if (limit) return wait(limit.waitUntil, limit.note, limit.limitWait);
       // A lead's review starting afresh: the final one in a level 1 run (delegated review), else a first review.
       if (step.agent === LEAD && step.role === 'review' && !step.paused) markReview(run, step, config);

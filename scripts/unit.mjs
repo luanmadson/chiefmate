@@ -20,7 +20,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
-import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
+import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import {
@@ -49,14 +49,14 @@ import { startedAt } from '../src/machine.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
-  changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
+  changeSession, checkSpending, configuredStart, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
-  bringConversation, carryConversation, checkLines, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
-  unheardAnswers, untoldTalk, workLines,
+  bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
+  sessionEnd, unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -1024,6 +1024,102 @@ test('a run waiting for a usage limit goes back to the queue once the limit is r
   assert.equal(cleared(0.7), true);
   assert.equal(cleared(undefined), true);
   assert.equal(limitWaitCleared({ status: 'waiting', note: 'Your account reached its limit in the middle of a step' }, {}, usage), false);
+});
+
+test('no new step starts from the start share, below the pause; a step that goes on runs up to the pause; by account, off and in a boost', async () => {
+  const at = Date.now();
+  const resets = new Date(at + 3_600_000).toISOString();
+  const config = {
+    limits: { pause_at_5h_window: 0.85 },
+    accounts: [
+      { id: 'team', name: 'Team', config_dir: path.join(os.tmpdir(), 'cm-start-team'), start_at_5h_window: 0.6 },
+      { id: 'max', name: 'Max', config_dir: path.join(os.tmpdir(), 'cm-start-max'), default: true },
+    ],
+  };
+  const { listAccounts } = await import('../src/accounts.mjs');
+  const [team, max] = listAccounts(config);
+  // the default: the pause less 15 points; an account's own share; never above the pause; "off" is the pause itself
+  assert.deepEqual([sessionNow(config, {}, at, max).start, sessionNow(config, {}, at, max).limit], [0.7, 0.85]);
+  assert.equal(sessionNow(config, {}, at, team).start, 0.6);
+  assert.equal(sessionNow({ ...config, limits: { pause_at_5h_window: 0.85, start_at_5h_window: 0.95 } }, {}, at, max).start, 0.85);
+  assert.equal(configuredStart({ limits: { start_at_5h_window: 'off' } }), null);
+  assert.equal(sessionNow({ ...config, limits: { pause_at_5h_window: 0.85, start_at_5h_window: 'off' } }, {}, at, max).start, 0.85);
+  // a boost spends all until the renewal: new steps too
+  assert.equal(sessionNow(config, { boost: { until: resets } }, at, max).start, SPEND_TO);
+  // the limits a step is held by
+  const limits = effectiveLimits(config, {}, at, max);
+  assert.equal(limits.start_at_5h_window, 0.7);
+  assert.deepEqual([stepLimits(limits, true).pause_at_5h_window, stepLimits(limits, false).pause_at_5h_window], [0.7, 0.85]);
+  // which steps go on: paused, or cut off after they ran; not a redo, a review redone after it ended, nor a new one
+  assert.deepEqual([{ paused: { why: 'limit' } }, { attempt: { ran: true } }, { attempt: { ran: true, retry: true } }, { attempt: { ran: true, stopped: { why: 'done' } } }, { status: 'pending' }, undefined].map(goesOn), [true, true, false, false, false, false]);
+  // a new step's wait at the start share is read against that share: at 75% it holds (no loop back to the queue), and it ends once the share is raised
+  const usage = { five_hour: { used: 0.75, resets }, seven_day: { used: 0.2, resets } };
+  const wait = { status: 'waiting', notBefore: resets, limitWait: { window: 'five_hour', ceiling: 0.7, account: 'max', fresh: true } };
+  assert.equal(limitWaitCleared(wait, limits, usage, max), false);
+  assert.equal(limitWaitCleared(wait, { ...limits, start_at_5h_window: 0.8 }, usage, max), true);
+  // the watch reads an account at its start share as held on purpose, not as a queue stuck
+  const { accountHold } = await import('../src/watch.mjs');
+  assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage }), 'five_hour');
+  assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage: { five_hour: { used: 0.5, resets } } }), null);
+});
+
+test("a step's auto-compact window: 300k by default, the agent's over the project's over the installation's, off leaves Claude Code's own", () => {
+  assert.equal(COMPACT_WINDOW, 300_000);
+  assert.equal(compactWindow({ agent: {}, project: {}, config: {} }), 300_000);
+  assert.equal(compactWindow({ agent: {}, project: {}, config: { compact_window: 400000 } }), 400_000);
+  assert.equal(compactWindow({ agent: {}, project: { compact_window: '200k' }, config: { compact_window: 400000 } }), 200_000);
+  assert.equal(compactWindow({ agent: { compact_window: 250000 }, project: { compact_window: '200k' }, config: {} }), 250_000);
+  assert.equal(compactWindow({ agent: { compact_window: 'off' }, project: { compact_window: 200000 } }), null);
+  // read as Claude Code reads it: 100k at least, 1M at most; a typo is not a setting
+  assert.deepEqual(['50000', '1.5M', '1M', 'abc', '', false, null].map(compactTokens), [100_000, 1_000_000, 1_000_000, undefined, undefined, null, null]);
+  assert.equal(compactWindow({ agent: { compact_window: 'abc' }, project: { compact_window: 150000 } }), 150_000);
+  // the variable reaches the step's Claude Code; none for "off"; one the owner's shell has is never inherited
+  assert.deepEqual([compactEnv(300_000), compactEnv(null)], [{ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, {}]);
+  const before = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '900000';
+  try {
+    assert.equal(environment().CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined);
+    assert.equal(environment(compactEnv(300_000)).CLAUDE_CODE_AUTO_COMPACT_WINDOW, '300000');
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+    else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = before;
+  }
+});
+
+test("a step back from a pause past the prompt cache with a long context starts a new session told what it did, the run's commits included", () => {
+  // the rule: an hour and 150k tokens by default; the project's over the installation's; off
+  assert.deepEqual(coldRule({}, {}), { after: 3_600_000, above: 150_000 });
+  assert.deepEqual(coldRule({ cold_resume: { above_tokens: 200000 } }, {}), { after: 3_600_000, above: 200_000 });
+  assert.deepEqual(coldRule({ cold_resume: { above_tokens: 200000 } }, { cold_resume: { after_minutes: 30 } }), { after: 1_800_000, above: 150_000 });
+  assert.equal(coldRule({ cold_resume: false }, {}), null);
+  assert.equal(coldRule({}, { cold_resume: 'off' }), null);
+  // the session's end, from the step's log: its last turn's context, a subagent's left out
+  const file = path.join(temp, 'cold-step.jsonl');
+  const usage = (read, written) => ({ input_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: written });
+  const events = [
+    { type: 'assistant', message: { usage: usage(90_000, 5_000) } },
+    { type: 'assistant', message: { usage: usage(170_000, 2_000) } },
+    { type: 'assistant', parent_tool_use_id: 'sub', message: { usage: usage(20_000, 0) } },
+    { type: 'user', message: { content: [] } },
+  ];
+  writeFileSync(file, `${events.map(e => JSON.stringify(e)).join('\n')}\nnot json\n`);
+  const twoHoursAgo = (Date.now() - 2 * 3_600_000) / 1000;
+  utimesSync(file, twoHoursAgo, twoHoursAgo);
+  const end = sessionEnd(file);
+  assert.equal(end.context, 172_005);
+  assert.deepEqual(sessionEnd(path.join(temp, 'no-such-step.jsonl')), { context: 0, at: null });
+  const rule = coldRule({}, {});
+  assert.equal(coldResume({ rule, context: end.context, since: end.at }), true);
+  assert.equal(coldResume({ rule, context: end.context, since: Date.now() - 30 * 60_000 }), false, 'within the cache: the same session');
+  assert.equal(coldResume({ rule, context: 80_000, since: end.at }), false, 'a short context: the same session');
+  assert.equal(coldResume({ rule: null, context: end.context, since: end.at }), false, 'off');
+  assert.equal(coldResume({ rule, context: end.context, since: null }), false, 'nothing known: the same session');
+  // its first turn says why the session is new and lists the run's commits
+  const work = { commits: [{ sha: 'abc1234', subject: 'First part', files: ['a.js'] }], pending: [], run: true };
+  const section = resumeSection({ stopped: { why: 'limit' }, lost: 'cold', work, seen: readAttempt(file) }).join('\n');
+  assert.match(section, /left for over an hour with a long context/);
+  assert.match(section, /on this run's branch \(the steps before yours included\)/);
+  assert.match(section, /abc1234 First part: a\.js/);
 });
 
 test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {
@@ -4020,7 +4116,7 @@ test("the session's modes: shortcuts fill both settings, a value changed by hand
   assert.equal(sessionMode(2, SAFETY), 'custom');
   assert.equal(sessionMode(1, 0.7), 'custom');
   // the settings' defaults are "normal"; what this installation holds today (1 at a time, 85%) is "save"
-  assert.deepEqual(sessionNow({}, {}).configured, { parallel: 3, pause: null, limit: SAFETY, mode: 'normal' });
+  assert.deepEqual(sessionNow({}, {}).configured, { parallel: 3, pause: null, limit: SAFETY, start: 0.7, mode: 'normal' });
   assert.equal(sessionNow({ max_parallel: 1, limits: { pause_at_5h_window: 0.85 } }, {}).mode, 'save');
   const file = path.join(temp, 'spending-modes.json');
   const saved = [];

@@ -357,8 +357,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 person, shown in its speech bubble in the app
   node src/cli.mjs prompts-sync                 brings the prompt builder's document up to date: the library's copy
                                                 (git), or a copy from Google Docs through your browser
-  node src/cli.mjs limits [--window-5h 0.85] [--plan-week 0.9]
-                                                when runs pause, as a share of the account's 5-hour window and plan week
+  node src/cli.mjs limits [--window-5h 0.85] [--start-5h 0.7|off] [--plan-week 0.9]
+                                                when runs pause, as a share of the account's 5-hour window and plan week;
+                                                --start-5h: no new step from this share (default: the pause less 15 points)
   node src/cli.mjs ram                          the projects running on this computer and the memory each one uses
   node src/cli.mjs stop-project <id> [--yes]    lists, then (with --yes) stops a project's processes on this computer
   node src/cli.mjs reset-grant [list]           the plan's free resets you recorded
@@ -1838,8 +1839,10 @@ async function main() {
       return;
     }
     case 'limits': {
-      const map = { '--window-5h': 'pause_at_5h_window', '--plan-week': 'pause_at_plan_week' };
-      const changes = Object.fromEntries(Object.entries(map).filter(([o]) => option(o) !== undefined).map(([o, key]) => [key, Number(option(o))]));
+      const map = { '--window-5h': 'pause_at_5h_window', '--start-5h': 'start_at_5h_window', '--plan-week': 'pause_at_plan_week' };
+      // "off": the start share is the pause itself
+      const value = o => (o === '--start-5h' && String(option(o)).trim().toLowerCase() === 'off' ? null : Number(option(o)));
+      const changes = Object.fromEntries(Object.entries(map).filter(([o]) => option(o) !== undefined).map(([o, key]) => [key, value(o)]));
       if (Object.keys(changes).length) {
         try {
           await api('/api/limits', changes);

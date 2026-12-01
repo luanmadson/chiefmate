@@ -1,13 +1,14 @@
 // What a step that comes back to its work knows of it. After a pause (an update, a restart, the account's usage running
 // out in the middle of a call, a switch of account), the step goes on in the same Claude Code session while it exists,
-// carried to the step's new account when the account changed; otherwise it starts a new session told that it is a
-// resumption: what the previous attempt did, its commits and their files, what it left uncommitted, the checks it ran
+// carried to the step's new account when the account changed; otherwise (or when it was left past the prompt cache
+// with a long context: a cold resumption, coldResume) it starts a new session told that it is a resumption: what the previous attempt did, its commits and their files, what it left uncommitted, the checks it ran
 // and its conversation with the owner and the manager. The owner's answers to its calls always reach it, as decisions
 // already taken.
 import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { accountHome, knownHomes, sameFolder } from './accounts.mjs';
+import { contextOf } from './claude.mjs';
 import { formatDateTime } from './i18n.mjs';
 import { clip, now } from './util.mjs';
 
@@ -94,6 +95,68 @@ export function carryConversation(session, from, to, home = os.homedir()) {
   const target = accountHome(to, home);
   if (sameFolder(source, target)) return 'same';
   return bringConversation(session, target, { from: source }).status;
+}
+
+/** After this long a pause outlasts the prompt cache (an hour, in the plan): going on rereads the whole context at the price of writing it to the cache. */
+export const COLD_AFTER_MINUTES = 60;
+/** Above this context (tokens), a step back from such a pause starts a new session told what it did: a shorter read. */
+export const COLD_CONTEXT = 150_000;
+
+/**
+ * "cold_resume" in the settings, the project's over the installation's: { "after_minutes": 60, "above_tokens": 150000 },
+ * each one defaulting as above; false or "off": a step always goes on in its session. Returns { after (ms), above } or null.
+ */
+export function coldRule(config = {}, project = {}) {
+  const set = project?.cold_resume ?? config?.cold_resume;
+  if (set === false || set === null || String(set).trim().toLowerCase() === 'off') return null;
+  const n = (v, d) => (Number(v) > 0 ? Number(v) : d);
+  return { after: n(set?.after_minutes, COLD_AFTER_MINUTES) * 60_000, above: n(set?.above_tokens, COLD_CONTEXT) };
+}
+
+const TAIL = 2_000_000;
+
+/**
+ * What a step's log (Claude Code's stream-json, as runClaude writes it) says of its session's end: { context (the tokens
+ * of its last turn, a subagent's left out; 0 when none), at (when the log was last written, ms; null with no log) }.
+ */
+export function sessionEnd(file) {
+  if (!file || !existsSync(file)) return { context: 0, at: null };
+  const fd = openSync(file, 'r');
+  let text = '';
+  let at = null;
+  try {
+    const stat = fstatSync(fd);
+    at = stat.mtimeMs;
+    const start = Math.max(0, stat.size - TAIL);
+    const buffer = Buffer.alloc(stat.size - start);
+    readSync(fd, buffer, 0, buffer.length, start);
+    text = buffer.toString('utf8');
+  } finally {
+    closeSync(fd);
+  }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"assistant"')) continue;
+    let event;
+    try {
+      event = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (event.type !== 'assistant' || event.parent_tool_use_id) continue;
+    const used = contextOf(event.message?.usage);
+    if (used) return { context: used, at };
+  }
+  return { context: 0, at };
+}
+
+/**
+ * Whether a step back from a pause starts a new session told what it did (a cold resumption) rather than going on in
+ * its session: its session last worked longer ago than the rule's "after" (since: ms) and its context is above the
+ * rule's "above". No rule (off), or nothing known of either, and it goes on in its session.
+ */
+export function coldResume({ rule, context = 0, since = null, at = Date.now() }) {
+  return !!rule && Number.isFinite(since) && at - since >= rule.after && context > rule.above;
 }
 
 const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit|Delete)$/;
@@ -326,6 +389,7 @@ export function resumeSection({ started, stopped, lost, work, seen, conversation
     resume: 'its session could not be resumed',
     carry: 'its conversation could not be brought to the Claude account the step now runs on',
     retry: 'the step is being redone',
+    cold: 'its last session was left for over an hour with a long context: rereading it all would cost more than this summary',
   }[lost] ?? null;
   const goOn = lost === 'retry'
     ? 'Keep what still holds, and follow your instruction where it asks for something else.'
