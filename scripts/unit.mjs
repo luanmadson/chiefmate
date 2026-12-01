@@ -22,7 +22,7 @@ import {
 } from '../src/browsers.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
-import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { composeMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import {
   accountHold, calledBy, crewLeft, engineeringBrief, findProblems, limitingRescue, listener, processRuns, queueHold, readAnswer, rescueGoingOn, rescueLines, rescuePrompt, sosReply, wentDown,
 } from '../src/watch.mjs';
@@ -51,9 +51,9 @@ import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext
 import {
   changeSession, checkSpending, configuredStart, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
-import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
+import { DIGEST_MINUTES, digestMs, HELD_WHILE_AWAY, isRoutine, NEWS_EVENTS, newsDue, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
   sessionEnd, unheardAnswers, untoldTalk, workLines,
@@ -5715,4 +5715,72 @@ test('consumption: only some purposes, the shares among them', async () => {
   // the window's reading is still shared out among every call on the account
   assert.equal(r.rows[0].points.max.five_hour, 15);
   assert.match(c.consumptionTable(r), /only crew, review/);
+});
+
+test('routine news waits for a digest; what cannot wait goes in a minute (item 382)', () => {
+  const at = Date.parse('2026-11-30T12:00:00Z');
+  const iso = ms => new Date(at + ms).toISOString();
+  assert.ok(isRoutine('update_installed') && isRoutine('merged') && isRoutine('session_ended'));
+  assert.ok(isRoutine('pr_ready', true) && !isRoutine('pr_ready') && !isRoutine('run_failed'));
+  assert.equal(digestMs({}), DIGEST_MINUTES * 60_000);
+  assert.equal(digestMs({ manager_digest_minutes: 45 }), 45 * 60_000);
+  assert.equal(digestMs({ manager_digest_minutes: 1 }), 5 * 60_000, 'kept to 5 minutes at least');
+  assert.equal(digestMs({ manager_digest_minutes: 999 }), 240 * 60_000);
+  assert.equal(digestMs({ manager_digest_minutes: 0 }), 0);
+  assert.equal(digestMs({ manager_digest_minutes: 'off' }), 0);
+  assert.equal(digestMs({ manager_digest_minutes: 'abc' }), DIGEST_MINUTES * 60_000);
+  const digest = 30 * 60_000;
+  assert.equal(newsDue([], digest), null);
+  // routine alone: half an hour after the first one
+  assert.equal(newsDue([{ at: iso(0), digest: true }, { at: iso(60_000), digest: true }], digest), at + digest);
+  // an event that can't wait brings the digest with it, a minute after it
+  assert.equal(newsDue([{ at: iso(0), digest: true }, { at: iso(10 * 60_000) }], digest), at + 11 * 60_000);
+  assert.ok(!HELD_WHILE_AWAY.includes('plan_proposed'));
+});
+
+test("a run's end is routine only with nothing pending (item 382)", () => {
+  const delegated = { review: { delegated: true }, steps: [] };
+  assert.equal(routineEnd({ steps: [] }, { changes: false }), true, 'no changes, nothing asked');
+  assert.equal(routineEnd(delegated), true, 'level 1 reviewed by its team lead');
+  assert.equal(routineEnd({ ...delegated, outcome: { needs: 'Não.' } }), true);
+  assert.equal(routineEnd({ ...delegated, outcome: { needs: 'Sim: entrar na conta' } }), false, 'the final summary asks the owner');
+  assert.equal(routineEnd(delegated, { failed: 1 }), false, 'a failed check');
+  assert.equal(routineEnd({ ...delegated, ownerApproved: { run: 'r1', at: '2026-11-30T10:00:00Z' } }), false, 'a fix the manager merges');
+  assert.equal(routineEnd({ review: { status: 'done' }, steps: [] }), false, 'reviewed by the manager: the owner decides');
+  assert.equal(routineEnd({ steps: [] }), false, 'not reviewed');
+});
+
+test('a digest of routine news asks for one short notice (item 382)', () => {
+  const events = [
+    { kind: 'update_installed', text: 'Installed.', at: '2026-11-30T12:00:00Z', digest: true },
+    { kind: 'merged', text: 'Merged.', at: '2026-11-30T12:05:00Z', digest: true },
+  ];
+  const away = null;
+  assert.match(newsMessage('Owner', events, false, away), /routine events, gathered for a digest/);
+  assert.doesNotMatch(newsMessage('Owner', [...events, { kind: 'run_failed', text: 'Broke.', at: '2026-11-30T12:06:00Z' }], false, away), /gathered for a digest/);
+  assert.doesNotMatch(newsMessage('Owner', events, true, away), /gathered for a digest/, "with the owner's message, it is answered with it");
+});
+
+test('a notice gets only what changed in the situation; the whole one after a new session or a compaction (item 383)', () => {
+  const base = { at: '2026-11-30T12:00:00Z', text: 'Now: 12:00.\nRunning: nothing.\nQueue: empty.\nDefects: 2 open.', session: 's1', compactions: 0 };
+  const now = 'Now: 12:30.\nRunning: run A.\nQueue: empty.';
+  const changes = situationChanges(now, base, { session: 's1', compactions: 0 });
+  assert.match(changes, /^<situation changes-since=/);
+  assert.match(changes, /Running: run A\./);
+  assert.match(changes, /Now: 12:30\./);
+  assert.doesNotMatch(changes, /Queue: empty/, 'an unchanged line went again');
+  assert.match(changes, /No longer in the situation:\n- Defects: 2 open\./);
+  assert.doesNotMatch(changes, /- Running: nothing/, 'a changed line is not also listed as gone');
+  assert.equal(situationChanges(now, base, { session: 's2', compactions: 0 }), null, 'another session');
+  assert.equal(situationChanges(now, base, { session: 's1', compactions: 1 }), null, 'compacted since');
+  assert.equal(situationChanges(now, null, { session: 's1' }), null, 'nothing to compare with');
+});
+
+test('the conversation renews near 250k tokens, or at 75% of a smaller window (item 384)', () => {
+  assert.equal(RENEW_TOKENS, 250_000);
+  assert.equal(renewShare(1_000_000, {}), 0.25);
+  assert.equal(renewShare(200_000, {}), 0.75, 'a small window keeps the share');
+  assert.equal(renewShare(1_000_000, { manager_renew_tokens: '400k' }), 0.4);
+  assert.equal(renewShare(1_000_000, { manager_renew_tokens: 'off' }), 0.75);
+  assert.equal(renewShare(undefined, {}), 0.75, 'no window measured yet');
 });
