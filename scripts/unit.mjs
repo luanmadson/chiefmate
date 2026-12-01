@@ -1662,9 +1662,7 @@ test("A process's start, as Windows PowerShell writes it", () => {
 
 test("every news event has a kind in the conversation, and a notice takes the one that matters most", () => {
   for (const kind of [...NEWS_EVENTS, 'agent_message']) assert.ok(RANK.includes(EVENT_TONES[kind]), `the event ${kind} has no kind in ui/tones.js`);
-  // The app's kinds of the events gone with the emergency lockdown and the repository cards leave with its screens.
-  const gone = ['lockdown', 'security_warning', 'repo_allowed'];
-  assert.deepEqual(Object.keys(EVENT_TONES).filter(k => k !== 'agent_message' && !NEWS_EVENTS.includes(k) && !gone.includes(k)), [], 'a kind for an event that does not exist');
+  assert.deepEqual(Object.keys(EVENT_TONES).filter(k => k !== 'agent_message' && !NEWS_EVENTS.includes(k)), [], 'a kind for an event that does not exist');
   const notice = news => toneOf({ who: 'manager', text: 'A notice.', news });
   assert.equal(notice(['run_finished']), 'done');
   assert.equal(notice(['merged', 'update_installed']), 'done', 'merged and installed: done');

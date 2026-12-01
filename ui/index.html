@@ -19,8 +19,6 @@
         <div id="focus" class="focus" aria-live="polite"></div>
         <div class="titlebar-right">
           <select id="project-jump" class="project-jump" aria-label="Go to a project's page" data-t-label="Go to a project's page"></select>
-          <!-- The SOS: the watchdog's rescuer or engineering, at once (on every page and on the phone) -->
-          <button type="button" id="sos" class="sos" data-sos-open aria-haspopup="dialog" title="Call the rescuer or engineering now" data-t-title="Call the rescuer or engineering now"><span data-t="SOS">SOS</span></button>
           <span id="power" class="power" hidden></span>
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
           <div id="presence" class="presence"></div>
@@ -181,7 +179,6 @@
         <h2 class="section-title" data-t="The manager and the base agents">The manager and the base agents</h2>
         <div id="crew"></div>
         <div id="calls-settings"></div>
-        <div id="escalation"></div>
         <div id="prompt-builder"></div>
         <form id="task-form" class="panel form">
           <div class="label" data-t="Assign a task">Assign a task</div>
@@ -488,20 +485,6 @@
       </div>
     </form>
   </dialog>
-  <dialog id="lockdown-dialog" class="confirm lockdown-dialog">
-    <form method="dialog">
-      <div class="label" data-t="Release the emergency lockdown">Release the emergency lockdown</div>
-      <div id="lockdown-summary"></div>
-      <label class="label" for="lockdown-note" data-t="Your note (it goes to the manager and stays in the alarm record)">Your note (it goes to the manager and stays in the alarm record)</label>
-      <textarea id="lockdown-note" rows="3"></textarea>
-      <label class="lockdown-check"><input type="checkbox" id="lockdown-reviewed"> <span data-t="I reviewed what triggered it and want everything to go on.">I reviewed what triggered it and want everything to go on.</span></label>
-      <div class="actions">
-        <button value="no" class="button secondary" data-t="Keep it locked">Keep it locked</button>
-        <button value="note" class="button secondary" data-t="Send note only">Send note only</button>
-        <button value="yes" class="button lockdown-release" id="lockdown-release" disabled data-t="Release">Release</button>
-      </div>
-    </form>
-  </dialog>
   <!-- A strong confirmation (strongConfirm in app.js): hold the button for 2 seconds, or type the word. -->
   <dialog id="strong-confirm" class="confirm strong-confirm">
     <form method="dialog">
@@ -515,39 +498,13 @@
       </div>
     </form>
   </dialog>
-  <dialog id="escalation-dialog" class="confirm escalation-dialog">
-    <form method="dialog">
-      <div class="label" data-t="Calling you outside the app">Calling you outside the app</div>
-      <div id="escalation-steps"></div>
-      <div class="actions">
-        <button value="close" class="button secondary" data-t="Close">Close</button>
-      </div>
-    </form>
-  </dialog>
   <dialog id="power-dialog" class="confirm power-dialog">
     <form method="dialog">
       <div class="label" data-t="Power">Power</div>
       <p class="hint" id="power-now"></p>
       <div class="power-modes" id="power-modes"></div>
-      <!-- The emergency lockdown, kept here, apart from the everyday buttons; it asks for a strong confirmation. -->
-      <div class="power-emergency">
-        <div class="label" data-t="Emergency">Emergency</div>
-        <p class="hint" data-t="Stops every run, the queue, the agents and their browsers at once, and refuses pushes, merges and the remote access until you release it on this computer.">Stops every run, the queue, the agents and their browsers at once, and refuses pushes, merges and the remote access until you release it on this computer.</p>
-        <button type="button" id="lockdown" class="lockdown-button" hidden></button>
-      </div>
       <div class="actions">
         <button value="no" class="button secondary" data-t="Close">Close</button>
-      </div>
-    </form>
-  </dialog>
-  <dialog id="sos-dialog" class="confirm power-dialog sos-dialog">
-    <form method="dialog">
-      <div class="label" data-t="SOS">SOS</div>
-      <p class="hint" data-t="Call the emergency crew now, without waiting for the watchdog.">Call the emergency crew now, without waiting for the watchdog.</p>
-      <div class="power-modes" id="sos-options"></div>
-      <div id="sos-status" class="sos-status" aria-live="polite"></div>
-      <div class="actions">
-        <button value="close" class="button secondary" data-t="Close">Close</button>
       </div>
     </form>
   </dialog>

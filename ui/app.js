@@ -88,7 +88,7 @@ function confirmDialog(title, text, yes, final = '') {
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }));
 }
 
-// ---------- Strong confirmation: hold the button for HOLD_MS, or type the word (lockdown, stop, shut down) ----------
+// ---------- Strong confirmation: hold the button for HOLD_MS, or type the word (stop, shut down, restart, delete) ----------
 
 const HOLD_MS = 2000;
 const plainWord = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
@@ -945,7 +945,7 @@ $('#project-jump').addEventListener('change', event => {
 /** The manager's presence in words: [text, kind, the face's look]. */
 function presence() {
   let text, kind, look;
-  if (!online) [text, kind, look] = lockedAfar ? [t('Emergency lockdown'), 'error', 'offline'] : [t('No connection to Chiefmate'), 'error', 'offline'];
+  if (!online) [text, kind, look] = [t('No connection to Chiefmate'), 'error', 'offline'];
   else if (state.ai.claude.found === false) [text, kind, look] = [t('Claude Code not found'), 'error', 'offline'];
   else if (state.ai.account.status === 'rejected') [text, kind, look] = [t('Account limit reached'), 'warn', 'waiting'];
   else if (going().length > 1) [text, kind, look] = [t('On duty: {count} runs at once', { count: going().length }), 'info', 'working'];
@@ -1031,244 +1031,6 @@ $('#away-pace').addEventListener('change', async event => {
   }
 });
 
-// ---------- Emergency lockdown (src/lockdown.mjs) ----------
-
-// The lockdown seen through the remote access, which then refuses the state: { active, since, reason }, or null.
-let lockedAfar = null;
-
-/**
- * The red button, in the power dialog, apart from the everyday buttons: engages the lockdown after a strong
- * confirmation (hold for 2 seconds or type the word). Hidden while it is on.
- */
-function drawLockdownButton() {
-  const button = $('#lockdown');
-  button.hidden = !online || !!state?.lockdown?.active;
-  if (button.hidden) return;
-  const label = t('Engage the emergency lockdown…');
-  button.title = t('Emergency lockdown: stops every run, the queue, the agents and their browsers at once, and refuses pushes, merges and the remote access until you release it on this computer.');
-  button.setAttribute('aria-label', `${label}. ${button.title}`);
-  draw('#lockdown', label, esc(label));
-}
-
-$('#lockdown').addEventListener('click', async () => {
-  if ($('#power-dialog').open) $('#power-dialog').close();
-  const yes = await strongConfirm(
-    t('Emergency lockdown'),
-    t("Stop everything now? The runs, the queue, the manager, the live sessions and the crew's browsers stop at once; pushes, merges, new repositories, external actions and the remote access are refused. Only you can release it, on this computer."),
-    t('Lock down now'),
-    t('EMERGENCY'),
-  );
-  if (!yes) return;
-  try {
-    await api('/api/lockdown', { action: 'engage', reason: t('Engaged by the owner in the app') });
-    toast(t('Emergency lockdown on: everything was stopped.'));
-    refresh();
-  } catch (error) {
-    toast(error.message);
-  }
-});
-
-/** The red band at the top while the lockdown is on, on every page. */
-function lockdownBand() {
-  const l = online ? state?.lockdown : lockedAfar;
-  if (!l?.active) return '';
-  const action = onThisComputer()
-    ? `<button type="button" class="button small lockdown-release" data-lockdown-review>${esc(t('Review and release'))}</button>`
-    : `<span class="lockdown-note">${esc(t('Release it on the computer where Chiefmate runs.'))}</span>`;
-  return `<div class="lockdown-band" role="alert">
-      <strong>${esc(t('EMERGENCY LOCKDOWN'))}</strong>
-      <span>${esc(t('Since {time}: {reason}', { time: shortDate(l.since), reason: l.reason ?? '' }))}</span>
-      <span class="lockdown-note">${esc(watchLine(l) || (online ? t('Everything is stopped. Pushes, merges, new repositories, external actions and the remote access are refused.') : t('Everything is stopped, and the remote access shows nothing else until you release it.')))}</span>
-      ${action}
-    </div>`;
-}
-
-/** What the emergency watch (src/sentinel.mjs) is doing about the alarm, in one line, or ''. */
-function watchLine(l) {
-  const s = l?.sentinel;
-  if (s?.status === 'reviewing') return t('Everything is stopped. Sentinel (Emergency watch) is checking whether it is a false alarm.');
-  if (s?.status === 'escalated') return t('Sentinel (Emergency watch) kept everything stopped: it needs you.');
-  return '';
-}
-
-const VERDICT_NAMES = () => ({ false_alarm: t('false alarm'), real: t('real'), uncertain: t('uncertain') });
-const yesNo = v => (v === null || v === undefined ? t("couldn't check") : v ? t('yes') : t('no'));
-
-/** The emergency watch's report: who, what ran or was refused, what was checked, each analyst's verdict and why it stays. */
-function watchReportHtml(s) {
-  if (!s || s.status === 'off') return '';
-  if (s.status === 'reviewing') return `<p class="lockdown-watch">${esc(t('Sentinel (Emergency watch) is checking it now: the checks in code, then two analysts. Everything stays stopped meanwhile.'))}</p>`;
-  const people = (s.incident?.involved ?? []).map(x => `<li>
-      <strong>${esc(x.agent ? `${t(x.agent.name)}${x.agent.title ? ` (${t(x.agent.title)})` : ''}` : x.who ?? '—')}</strong>
-      ${esc([x.projectName && t('project: {name}', { name: x.projectName }), x.task && t('task: {title}', { title: x.task }), x.step && t('step {n} of {total}', { n: x.step, total: x.steps ?? '?' })].filter(Boolean).join(' · '))}
-      <div><code>${esc(x.command)}</code></div>
-      <div class="muted">${esc([x.cwd && t('in {folder}', { folder: x.cwd }), x.refused ? t('refused by the guard') : t('it ran')].filter(Boolean).join(' · '))}</div>
-    </li>`).join('');
-  const c = s.checks ?? {};
-  const changes = c.protected === null || c.protected === undefined ? t("couldn't check") : c.protected.length ? c.protected.map(x => `${x.path} (${x.what})`).join('; ') : t('none');
-  const out = c.outbound === null || c.outbound === undefined ? t("couldn't check") : c.outbound.length ? c.outbound.map(x => x.command).join('; ') : t('none');
-  const types = { own_folder_delete: t('deleting a folder the same step created'), github_read: t('reading GitHub with a command taken for a publication') };
-  const checks = [
-    [t('Refused or harmless'), yesNo(c.refused || c.harmless)],
-    [t('Changes in protected places'), changes],
-    [t('Sent out'), out],
-    [t('Kind of alarm'), types[c.type] ?? t('not on the list the watch may release')],
-    [t('Second alarm in 24 h'), yesNo(c.repeat)],
-    [t('Involves the manager'), yesNo(c.manager)],
-  ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-  const tools = { claude: 'Claude Code', codex: 'Codex' };
-  const verdicts = (s.verdicts ?? []).map((v, i) => `<li><strong>${esc(t('Analyst {letter}', { letter: 'AB'[i] }))}</strong> (${esc(tools[v.tool] ?? v.tool)}): ${esc(VERDICT_NAMES()[v.verdict] ?? v.verdict)}, ${esc(t('confidence {n}%', { n: Math.round((v.confidence ?? 0) * 100) }))}${v.reason ? ` · ${esc(v.reason)}` : ''}${v.error ? ` <span class="muted">(${esc(v.error)})</span>` : ''}</li>`).join('');
-  const why = (s.decision?.reasons ?? []).map(r => reasonName(r)).join('; ');
-  return `<div class="lockdown-watch">
-      <div class="label">${esc(t('Sentinel (Emergency watch)'))}</div>
-      ${s.status === 'escalated' ? `<p><strong>${esc(t('Kept stopped for you'))}:</strong> ${esc(why)}</p>` : ''}
-      ${people ? `<ul class="lockdown-evidence">${people}</ul>` : ''}
-      <dl class="facts">${checks}</dl>
-      ${verdicts ? `<ul class="lockdown-evidence">${verdicts}</ul>` : ''}
-    </div>`;
-}
-
-/** Why the watch kept the lockdown, in words (src/sentinel.mjs, REASONS). */
-const reasonName = key => ({
-  ran: t('the command ran and is not known to be harmless'),
-  protected_unknown: t("the protected places couldn't be compared with their state before"),
-  protected_changed: t('something changed in a protected place'),
-  outbound_unknown: t("it couldn't check whether anything was sent out"),
-  outbound: t('something may have been sent out'),
-  type: t('this kind of alarm is not on the list the watch may release'),
-  analysts: t('the analysts did not both say false alarm'),
-  analysts_disagree: t('the analysts disagree'),
-  unsure: t('an analyst said false alarm without enough confidence'),
-  repeat: t('it is the second alarm within {hours} hours', { hours: 24 }),
-  manager: t('it involves the manager'),
-  new_evidence: t('more evidence came while it reviewed'),
-  engaged_again: t('someone engaged the lockdown again while it reviewed'),
-  error: t('its review failed'),
-}[key] ?? key);
-
-/** What triggered the lockdown and what it stopped, for the owner to read before releasing it. */
-function lockdownSummaryHtml(l) {
-  const who = { owner: t('you'), auto: t('the automatic detection'), manager: t('the manager'), step: t('an agent at work') }[l.by] ?? l.by;
-  const where = { app: t('the app'), remote: t('the remote access'), cli: t('the command line'), detection: t('the detection') }[l.from] ?? l.from;
-  const names = { runs: t('runs'), manager: t("manager's answer"), sessions: t('live session turns'), browsers: t('browsers') };
-  const stopped = Object.entries(l.stopped ?? {}).filter(([k]) => names[k]).map(([k, n]) => `${names[k]}: ${n}`).join(' · ') || t('nothing was going on');
-  const evidence = (l.evidence ?? []).map(e => `<li><span class="muted">${esc(shortDate(e.at))}</span> ${esc(e.what)}${e.who ? ` (${esc(e.who)})` : ''}: <code>${esc(e.command ?? e.detail)}</code>${e.cwd ? ` <span class="muted">${esc(t('in {folder}', { folder: e.cwd }))}</span>` : ''}</li>`).join('');
-  const notes = (l.notes ?? []).map(n => `<li><span class="muted">${esc(shortDate(n.at))}</span> ${esc(n.text)}</li>`).join('');
-  return `<p>${esc(t('Since {time}, engaged by {who} from {where}.', { time: shortDate(l.since), who, where }))}</p>
-    <p><strong>${esc(t('Reason'))}:</strong> ${esc(l.reason ?? '')}</p>
-    <p><strong>${esc(t('What was stopped'))}:</strong> ${esc(stopped)}</p>
-    ${evidence ? `<div class="label">${esc(t('Evidence'))}</div><ul class="lockdown-evidence">${evidence}</ul>` : ''}
-    ${watchReportHtml(l.sentinel)}
-    ${escalationSummaryHtml(l.escalation)}
-    ${notes ? `<div class="label">${esc(t('Your notes'))}</div><ul class="lockdown-evidence">${notes}</ul>` : ''}
-    <p class="muted">${esc(t('After the release, the queue goes on. The runs it stopped stay canceled until you resume them.'))}</p>`;
-}
-
-/** Whether the owner was called outside the app (src/escalation.mjs), and what they chose on Telegram. */
-function escalationSummaryHtml(x) {
-  if (!x) return '';
-  const where = (x.channels ?? []).map(c => (c === 'telegram' ? 'Telegram' : t('e-mail'))).join(', ');
-  const errors = (x.errors ?? []).map(e => e.error).join('; ');
-  const lines = [where ? t('Called you on {where} at {time}.', { where, time: shortDate(x.at) })
-    : errors ? t("Couldn't reach you outside the app: {errors}", { errors }) : t('Not called outside the app: Telegram and the e-mail are not set up.')];
-  const names = { keep: t('Keep stopped'), release: t('Release'), pin_blocked: t('blocked after wrong PINs') };
-  for (const d of x.decisions ?? []) lines.push(t('On Telegram, {time}: {choice}.', { time: shortDate(d.at), choice: names[d.action] ?? d.action }));
-  return `<p class="muted">${lines.map(esc).join('<br>')}</p>`;
-}
-
-/** Sends the owner's note on the alarm: kept in its record, and told to the manager as the owner's message. */
-async function sendLockdownNote(note) {
-  await api('/api/lockdown', { action: 'note', note });
-  toast(t('Note sent: it is in the alarm record and goes to the manager.'));
-}
-
-document.addEventListener('click', event => {
-  if (!event.target.closest('[data-lockdown-review]')) return;
-  const l = state?.lockdown;
-  if (!l?.active) return;
-  const dialog = $('#lockdown-dialog');
-  $('#lockdown-summary').innerHTML = lockdownSummaryHtml(l);
-  $('#lockdown-reviewed').checked = false;
-  $('#lockdown-release').disabled = true;
-  $('#lockdown-note').value = '';
-  dialog.returnValue = '';
-  dialog.showModal();
-  dialog.addEventListener('close', async () => {
-    const note = $('#lockdown-note').value.trim();
-    try {
-      if (dialog.returnValue === 'note' && note) {
-        await sendLockdownNote(note);
-      } else if (dialog.returnValue === 'yes' && $('#lockdown-reviewed').checked) {
-        await api('/api/lockdown', { action: 'release', confirm: true, note });
-        toast(t('Lockdown released: the queue goes on.'));
-      } else if (note) {
-        // Kept locked, with a note: the note still goes.
-        await sendLockdownNote(note);
-      }
-      refresh();
-    } catch (error) {
-      toast(error.message);
-    }
-  }, { once: true });
-});
-$('#lockdown-reviewed').addEventListener('change', event => {
-  $('#lockdown-release').disabled = !event.target.checked;
-});
-
-/**
- * The phone's screen during a lockdown (the remote access answers 423 to everything else): what triggered it, the
- * watch's report and a field for the owner's note; the release stays on the computer. Returns whether it was drawn.
- */
-async function drawLockdownScreen() {
-  let data;
-  try {
-    const r = await fetch('/api/lockdown', { cache: 'no-store' });
-    if (!r.ok) return false;
-    data = await r.json();
-  } catch {
-    return false;
-  }
-  const l = data.lockdown;
-  if (!l?.active) return false;
-  // Opened during the lockdown: the owner's language, read once.
-  if (!started && language() !== (data.language || 'en')) {
-    await setLanguage(data.language);
-    translatePage();
-  }
-  let screen = $('#lockdown-screen');
-  if (!screen) {
-    screen = document.createElement('section');
-    screen.id = 'lockdown-screen';
-    screen.className = 'lockdown-screen';
-    screen.setAttribute('role', 'alert');
-    screen.innerHTML = `<div class="lockdown-band"><strong>${esc(t('EMERGENCY LOCKDOWN'))}</strong><span class="lockdown-note">${esc(t('Release it on the computer where Chiefmate runs.'))}</span></div>
-      <div class="lockdown-screen-body"><div data-lockdown-screen-summary></div>
-        <label class="label" for="lockdown-screen-note">${esc(t('Your note (it goes to the manager and stays in the alarm record)'))}</label>
-        <textarea id="lockdown-screen-note" rows="3"></textarea>
-        <div class="actions left"><button type="button" class="button" data-lockdown-screen-send>${esc(t('Send note'))}</button></div>
-      </div>`;
-    document.body.append(screen);
-    screen.querySelector('[data-lockdown-screen-send]').addEventListener('click', async () => {
-      const field = $('#lockdown-screen-note');
-      if (!field.value.trim()) return;
-      try {
-        await sendLockdownNote(field.value.trim());
-        field.value = '';
-        drawLockdownScreen();
-      } catch (error) {
-        toast(error.message);
-      }
-    });
-  }
-  const html = lockdownSummaryHtml(l);
-  const box = screen.querySelector('[data-lockdown-screen-summary]');
-  if (box.drawn !== html) {
-    box.innerHTML = html;
-    box.drawn = html;
-  }
-  return true;
-}
-
 // ---------- Power modes (src/power.mjs): standby, stop Chiefmate, shut the computer down ----------
 
 // The power symbol in line art.
@@ -1346,7 +1108,7 @@ async function confirmPower(action) {
     if (preview.unsaved.length) lines.push(t('Changes not committed: {folders}.', { folders: preview.unsaved.map(u => t('{folder} ({count} file(s))', { folder: u.folder, count: u.files })).join('; ') }));
     if (notSent) lines.push(t('There is text not sent in the app: it will be lost.'));
   }
-  // Stopping Chiefmate and shutting down take a strong confirmation, as the lockdown: no accidental click.
+  // Stopping Chiefmate and shutting down take a strong confirmation: no accidental click.
   if (['stop', 'shutdown'].includes(action)) return strongConfirm(mode.title, lines.join('\n\n'), mode.yes, t('SHUT DOWN'));
   return confirmDialog(mode.title, lines.join('\n\n'), mode.yes);
 }
@@ -1371,70 +1133,6 @@ document.addEventListener('click', event => {
   if (!button || button.disabled) return;
   if (button.closest('#power-dialog')) $('#power-dialog').close();
   setPower(button.dataset.power);
-});
-
-// ---------- The SOS (src/watch.mjs): the watchdog's rescuer or engineering, at once ----------
-
-/** Who called a rescue, in the owner's words. */
-const sosCaller = by => ({ app: t("the app's SOS button"), shortcut: t('the desktop shortcut'), telegram: t('Telegram'), terminal: t('a terminal') })[by] ?? t('the watchdog');
-
-/** The SOS at the top of every page: marked while the rescuer is at work; its dialog follows the state while open. */
-function drawSos() {
-  const going = online && !!state?.sos?.going;
-  $('#sos').classList.toggle('going', going);
-  $('#sos').title = going ? t('The rescuer is at work: see how it goes') : t('Call the rescuer or engineering now');
-  if ($('#sos-dialog').open) drawSosDialog();
-}
-
-/** The SOS dialog: its two calls, then the rescue going on, or the last one's diagnosis, what it did and what needs you. */
-function drawSosDialog() {
-  const s = online ? state?.sos ?? {} : null;
-  const going = s?.going ?? null;
-  const engineering = s?.project ? `data-call-engineering="${esc(s.project)}"` : 'disabled';
-  draw('#sos-options', JSON.stringify([!!s, s?.refused, !!going, s?.project]), `
-    <button type="button" class="power-mode" data-sos-rescue${!s || s.refused || going ? ' disabled' : ''}><strong>${esc(t('Call the rescuer'))}</strong><span>${esc(t('It checks Chiefmate and, when one fits, restarts it, stops processes the crew left behind or resumes a run: nothing else. It takes a few minutes; its diagnosis shows here.'))}</span></button>
-    <button type="button" class="power-mode" ${engineering}><strong>${esc(t('Call engineering'))}</strong><span>${esc(!s ? t("Chiefmate doesn't answer: Work now opens once it is back.") : s.project ? t("Opens Work now on Chiefmate with its team lead, who gets the state, the recent errors of the manager and of the server, and the rescuer's last report.") : t('Chiefmate is not among your projects: add it to call engineering here.'))}</span></button>`);
-  const last = s?.last;
-  const lines = [];
-  if (!s) lines.push(`<p class="hint">${esc(t("Chiefmate doesn't answer. On this computer, the desktop shortcut \"Chiefmate SOS\" calls the rescuer even so; the watchdog also checks every 10 minutes and calls it by itself when Chiefmate is stopped."))}</p>`);
-  else if (s.refused) lines.push(`<p class="hint">${esc(s.refused)}</p>`);
-  if (going) lines.push(`<p class="sos-going">${esc(t('The rescuer is at work since {time}, called by {who}. Its diagnosis shows here when it ends, in a few minutes.', { time: clockTime(going.since), who: sosCaller(going.by) }))}</p>`);
-  if (last) {
-    lines.push(`<div class="sos-last">
-      <div class="label">${esc(t('Last rescue · {when} · called by {who}', { when: shortDate(last.at), who: sosCaller(last.by) }))}</div>
-      <p>${last.ok ? `<strong>${esc(t('Diagnosis'))}:</strong> ${esc(last.summary || t('the rescuer gave no summary.'))}` : esc(t('The rescuer could not act: {error}', { error: last.error ?? '?' }))}</p>
-      <p><strong>${esc(t('What it did'))}:</strong> ${esc(last.done?.length ? last.done.join(' ') : t('nothing.'))}</p>
-      <p${last.needs ? ' class="sos-needs"' : ''}><strong>${esc(t('Needs you'))}:</strong> ${esc(last.needs || t('no.'))}</p>
-      ${last.report ? `<details data-keep-open="sos-report"><summary>${esc(t("The rescuer's report"))}</summary><pre>${esc(last.report)}</pre></details>` : ''}
-    </div>`);
-  }
-  draw('#sos-status', JSON.stringify([!!s, s?.refused, going, last?.at]), lines.join(''));
-}
-
-function openSosDialog() {
-  drawSosDialog();
-  $('#sos-dialog').showModal();
-}
-
-/** "Call the rescuer": the watchdog's rescuer now, in a process of its own; the dialog shows how it goes. */
-async function callRescuer(button) {
-  button.disabled = true;
-  try {
-    const r = await api('/api/sos', {});
-    toast(r.refused ?? (r.going ? t('The rescuer is already at work: its diagnosis shows here when it ends.') : t('The rescuer is on its way: its diagnosis shows here in a few minutes.')));
-    await refresh();
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    delete signatures['#sos-options'];
-    drawSosDialog();
-  }
-}
-
-document.addEventListener('click', event => {
-  if (event.target.closest('[data-sos-open]')) return openSosDialog();
-  const rescue = event.target.closest('[data-sos-rescue]');
-  if (rescue && !rescue.disabled) callRescuer(rescue);
 });
 
 /** The project in focus: the run going on now, else the next one in the queue. */
@@ -2078,10 +1776,9 @@ function markLongCalls() {
 window.addEventListener('resize', markLongCalls);
 
 function alertsHtml() {
-  // A permission asked shows there without its facts, as a way to them. The lockdown has its own red band, and the
-  // crew's calls their bar, on every page, in focus mode and under the folded header too; the other notices are then
-  // in their line's marks.
-  const band = `${lockdownBand()}${callsBar()}`;
+  // A permission asked shows there without its facts, as a way to them. The crew's calls have their bar, on every page,
+  // in focus mode and under the folded header too; the other notices are then in their line's marks.
+  const band = callsBar();
   if (focusMode() || topFolded()) return band;
   const list = bandItems();
   const fresh = unseen(list);
@@ -2109,7 +1806,7 @@ function bandItems(view = currentView()) {
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
   const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'project' && ofProject(pageProject())(i)));
-  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i) && i.kind !== 'lockdown');
+  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i));
 }
 
 /** The notices that have a decision card: they count in the Decisions tab, not in their own section's. */
@@ -2148,7 +1845,7 @@ function drawNavAttention() {
 function drawStatusbar() {
   $('#statusbar').classList.toggle('offline', !online); // a lost connection shows on phones even while typing
   if (!online) {
-    const text = lockedAfar ? t('Emergency lockdown: release it on the computer where Chiefmate runs.') : t('No connection to Chiefmate. Trying again…');
+    const text = t('No connection to Chiefmate. Trying again…');
     draw('#statusbar', `off ${text}`, `<div class="group">${stateHtml([text, 'error'])}</div>`);
     return;
   }
@@ -2203,11 +1900,11 @@ function drawClock() {
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
 const decisionKind = c => ({
-  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'), repo: t('New repository'),
+  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'),
   cleanup: { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action],
 })[c.kind] ?? '';
-// A push, a new repository or a cleanup the manager asks is allowed (once) or refused: no "Not now".
-const allowOrRefuse = c => ['push', 'repo', 'cleanup'].includes(c.kind);
+// A main-branch push or a cleanup the manager asks is allowed (once) or refused: no "Not now".
+const allowOrRefuse = c => ['push', 'cleanup'].includes(c.kind);
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
 // fix of a conflict whose work you already approved is the manager's to merge too.
 const managerSettles = c => c.approval === 1 || !!c.approvedBefore;
@@ -2247,10 +1944,10 @@ function decisionCardHtml(c) {
   const choices = c.kind === 'question'
     ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
     : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
-      : c.approve ? button('approve', label({ push: t('Allow push'), repo: t('Allow creation'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
+      : c.approve ? button('approve', label({ push: t('Allow push'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
   const buttons = [
     choices,
-    // Someone else's review only informs: "Hide" sends it to the archive. A push, a repository or a cleanup the manager
+    // Someone else's review only informs: "Hide" sends it to the archive. A main-branch push or a cleanup the manager
     // asks is allowed or refused.
     c.seen || allowOrRefuse(c) ? '' : button('later', c.thirdParty ? label(t('Hide')) : label(t('Not now'), t('Later')), ' secondary'),
     c.thirdParty ? '' : button('discard', label(allowOrRefuse(c) ? t('Refuse') : t('Discard')), ' danger'),
@@ -2376,12 +2073,10 @@ $('#decisions').addEventListener('click', async event => {
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
   if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
-  // Allowing a push is confirmed too: it lets the manager (or the session that asked) send that branch to GitHub once
-  // (the main branch, with its risk). The permission can be taken back until it is used; what is sent stays sent.
+  // Allowing a main-branch push is confirmed too: it lets the manager send that branch to GitHub once, with its risk.
+  // The permission can be taken back until it is used; what is sent stays sent.
   const used = t('You can take the permission back until it is used; what is sent to GitHub then stays there.');
-  if (c.kind === 'push' && action === 'approve' && !(await confirmDialog(t('Allow this push'), `${c.title}. ${c.what} ${c.change}${c.main ? ` ${c.risk}` : ''}`, t('Allow push'), used))) return;
-  // And creating a repository: the manager may then create it, private, and send the folder once.
-  if (c.kind === 'repo' && action === 'approve' && !(await confirmDialog(t('Allow this repository'), `${c.what} ${c.change}`, t('Allow creation'), used))) return;
+  if (c.kind === 'push' && action === 'approve' && !(await confirmDialog(t('Allow this push'), `${c.title}. ${c.what} ${c.change} ${c.risk ?? ''}`.trim(), t('Allow push'), used))) return;
   // And a cleanup: archiving or making a repository private is confirmed; deleting one or moving a folder to the
   // Recycle Bin (level 3) takes a strong confirmation. The permission can be taken back until the manager uses it.
   if (c.kind === 'cleanup' && action === 'approve') {
@@ -2412,8 +2107,8 @@ $('#decisions').addEventListener('click', async event => {
         already_merged: t('Branch already merged'), branch_deleted: t('Local branch deleted'),
         waiting_fix: t('Already approved: nothing was merged again. The card shows how its fix goes.'),
         approved: t('Approved: it becomes a task for its agent, in its turn.'),
-        allowed: c.session ? t('Allowed: the session is told and may send it once now.') : t('Allowed: the manager may send it once now.'),
-        refused: c.session ? t('Refused: the session is told.') : t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
+        allowed: t('Allowed: the manager may send it once now.'),
+        refused: t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
       }[r.done] ?? word);
     }
   } catch (error) {
@@ -2430,8 +2125,8 @@ const newsEvent = kind => ({
   run_finished: t('run finished'), run_failed: t('run failed'), run_paused: t('run paused'), pr_ready: t('pull request ready'), merged: t('merged'),
   merge_failed: t('merge failed'), needs_you: t('needs you'), update_installed: t('update installed'), update_blocked: t('update blocked'),
   memory_alert: t('memory alert'), usage_alert: t('usage alert'), session_ended: t('live session ended'), plan_proposed: t('new proposal'),
-  idle: t('empty queue'), autopilot_report: t('autopilot report'), watchdog: t('watchdog'), lockdown: t('emergency lockdown'), security_warning: t('security warning'),
-  away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), repo_allowed: t('repository allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
+  idle: t('empty queue'), autopilot_report: t('autopilot report'), watchdog: t('watchdog'),
+  away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'),
@@ -3413,7 +3108,6 @@ function drawCrew() {
   drawTeamSummary();
   drawTeams();
   drawCallsSettings();
-  drawEscalation();
   drawPromptBuilder();
   if (!$('#task-project').options.length) {
     $('#task-project').innerHTML = state.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
@@ -3805,49 +3499,8 @@ function drawTeams() {
     <div class="team">
       <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}
-    </div>`).join('')}${watchTeamHtml(state.watch)}</div>`;
+    </div>`).join('')}</div>`;
   if (!pickingEffort('#teams')) draw('#teams', html, html);
-}
-
-/** The emergency watch (src/sentinel.mjs), its own team: the Sentinel and its two analysts, each with name and role. */
-function watchTeamHtml(w) {
-  if (!w) return '';
-  const look = { sentinel: { color: '#c96a5d', face: 'cap' }, 'analyst-a': { color: '#8a93a0' }, 'analyst-b': { color: '#8a93a0' } };
-  const members = w.members.map(m => `<div class="team-member">${face({ ...m, ...look[m.id] }, online ? (m.status === 'working' ? 'working' : 'idle') : 'offline', 30)}<div><div class="name">${esc(`${m.name} (${m.title})`)}</div><div class="hint">${esc(m.role)}</div></div><div class="team-side">${stateHtml(m.status === 'working' ? [t('Reviewing an alarm'), 'warn'] : [t('On watch'), 'ok'])}</div></div>`).join('');
-  return `<div class="team">
-      <div class="team-top"><h3>${esc(t('Emergency watch'))}</h3><span class="hint">${esc(w.on ? t('Reviews every automatic alarm') : t('Off: every alarm waits for you'))}</span></div>
-      ${members}
-    </div>`;
-}
-
-// ---------- Calling you outside the app (src/escalation.mjs): Telegram, the PIN and the e-mail ----------
-
-let escalationLink = null; // the last link to the bot, while its code is good
-
-/** Where each part of the setup stands, in words. */
-function escalationStatus(e, key) {
-  if (key === 'telegram') return e.telegram ? t('Bot @{bot} checked.', { bot: e.telegram.bot }) : t('Not set up.');
-  if (key === 'link') return !e.telegram ? t('Save the token first.') : e.telegram.linking ? t('Waiting for your Start in Telegram…') : t('{count} chat(s) linked.', { count: e.telegram.chats });
-  if (key === 'pin') return e.pin.blocked ? t('Blocked after wrong PINs: set it again to use Telegram again.') : e.pin.set ? t('Set: only its salted hash is kept.') : t('Not set: releasing by Telegram needs it.');
-  if (key === 'email') return e.email ? t('To {to}, through {host}.', { to: e.email.to, host: e.email.host }) : t('Not set up (optional).');
-  return '';
-}
-
-function drawEscalation() {
-  const e = state.escalation;
-  if (!e) return draw('#escalation', '', '');
-  const facts = [['Telegram', 'telegram'], [t('Linked chat'), 'link'], ['PIN', 'pin'], [t('E-mail'), 'email']]
-    .map(([k, key]) => `<dt>${esc(k)}</dt><dd data-esc-status="${key}">${esc(escalationStatus(e, key))}</dd>`).join('');
-  const html = `<div class="panel">
-      <div class="label">${esc(t('Calling you outside the app'))}</div>
-      <p class="hint">${esc(t('When an emergency lockdown waits for you, Chiefmate writes to your own Telegram bot (Release with your PIN, Keep stopped, Details), or sends an e-mail when Telegram fails. Nothing else is sent: a false alarm the watch released stays here.'))}</p>
-      <dl class="facts">${facts}</dl>
-      ${e.ready ? '' : `<p>${stateHtml([t('Not set up: an escalation reaches you only in the app.'), 'warn'])}</p>`}
-      <div class="actions left"><button type="button" class="button small" data-escalation-open>${esc(e.ready ? t('Change') : t('Set up'))}</button></div>
-    </div>`;
-  draw('#escalation', JSON.stringify(e), html);
-  // The setup open: its statuses follow (a chat just linked), without touching what is being typed.
-  if ($('#escalation-dialog').open) for (const box of $('#escalation-steps').querySelectorAll('[data-esc-status]')) box.textContent = escalationStatus(e, box.dataset.escStatus);
 }
 
 /** This browser's notification of the calls (ui/calls.js): "on", "off", "ask", "blocked", "windows" or "none". */
@@ -3855,7 +3508,7 @@ const callsNotify = () => notifyState({ Notification: window.Notification, here:
 
 /**
  * The Calls panel (Crew): how long a step waits for you (the settings' needs_you.max_wait_minutes), that away mode
- * doesn't wait, this browser's notification and sound (kept in the browser) and the on-call outside the app (off).
+ * doesn't wait, and this browser's notification and sound (kept in the browser).
  */
 function drawCallsSettings() {
   const c = state.calls;
@@ -3878,7 +3531,6 @@ function drawCallsSettings() {
         <dt>${esc(t('In away mode'))}</dt><dd>${esc(t('No wait: the call stays open and the step goes on with what it can.'))}</dd>
         <dt>${esc(t("This browser's notification"))}</dt><dd>${esc(notifyText)}${notifyButton ? ` <button type="button" class="button secondary small" data-calls-notify="${notifyButton[0]}">${esc(notifyButton[1])}</button>` : ''}</dd>
         <dt>${esc(t("This browser's sound"))}</dt><dd>${esc(sound ? t('On: a short chime for each new call.') : t('Off: no sound.'))} <button type="button" class="button secondary small" data-calls-sound="${sound ? 'off' : 'on'}" aria-pressed="${sound}">${esc(sound ? t('Turn off') : t('Turn on'))}</button> <button type="button" class="button secondary small" data-calls-sound="test">${esc(t('Test'))}</button></dd>
-        <dt>${esc(t('On-call outside the app (Telegram)'))}</dt><dd>${esc(c.onCall.enabled && c.onCall.channel ? t('On.') : t('Off: nothing is sent. Telegram calls you today only for an emergency lockdown (below).'))}</dd>
       </dl>
     </div>`;
   draw('#calls-settings', JSON.stringify([c, notify, sound, language()]), html);
@@ -3918,99 +3570,6 @@ document.addEventListener('click', async event => {
     if (sound === 'on') wakeAudio();
   }
   drawCallsSettings();
-});
-
-/** The setup, step by step: the bot from BotFather, the chat linked with /start, the PIN, the e-mail and a test. */
-function fillEscalationDialog() {
-  const e = state.escalation;
-  const box = $('#escalation-steps');
-  // What was typed in the fields that are not secret stays.
-  const kept = Object.fromEntries([...box.querySelectorAll('input:not([type="password"]), select')].map(x => [x.id, x.value]));
-  const m = e.email ?? {};
-  const field = (id, label, value = '', type = 'text', extra = '') => `<label>${esc(label)}<input id="esc-${id}" type="${type}" value="${esc(value)}" autocomplete="off" ${extra}></label>`;
-  const link = escalationLink && Date.parse(escalationLink.until) > Date.now() && e.telegram?.linking
-    ? `<p><a href="${esc(escalationLink.link)}" target="_blank" rel="noopener noreferrer">${esc(escalationLink.link)}</a><br><span class="hint">${esc(t('Or send "{command}" to @{bot}.', { command: escalationLink.command, bot: escalationLink.bot }))}</span></p>` : '';
-  box.innerHTML = `
-    <div class="escalation-step">
-      <div class="label">${esc(t('1. Your bot'))}</div>
-      <p class="hint">${esc(t('In Telegram, open @BotFather, send /newbot, choose a name and a username ending in "bot", and paste the token it gives here. It stays on this computer, out of git.'))}</p>
-      <p data-esc-status="telegram">${esc(escalationStatus(e, 'telegram'))}</p>
-      ${field('token', t('Token'), '', 'password')}
-      <div class="actions left"><button type="button" class="button small" data-esc="token">${esc(t('Save the token'))}</button>${e.telegram ? `<button type="button" class="button secondary small" data-esc="remove-telegram">${esc(t('Remove Telegram'))}</button>` : ''}</div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('2. Your chat'))}</div>
-      <p class="hint">${esc(t('Open the link on your phone and press Start: only the chats linked this way get the calls, and nobody else gets an answer.'))}</p>
-      <p data-esc-status="link">${esc(escalationStatus(e, 'link'))}</p>
-      ${link}
-      <div class="actions left"><button type="button" class="button small" data-esc="link" ${e.telegram ? '' : 'disabled'}>${esc(t('Get the link'))}</button></div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('3. Your PIN'))}</div>
-      <p class="hint">${esc(t('Release on Telegram asks for it. 6 to 12 digits; only its salted hash is kept; each alarm has a single-use code that expires in 30 minutes; 3 wrong PINs block the release by Telegram.'))}</p>
-      <p data-esc-status="pin">${esc(escalationStatus(e, 'pin'))}</p>
-      <div class="fields">${field('pin', t('PIN'), '', 'password', 'inputmode="numeric"')}${field('pin2', t('The same PIN again'), '', 'password', 'inputmode="numeric"')}</div>
-      <div class="actions left"><button type="button" class="button small" data-esc="pin">${esc(t('Save the PIN'))}</button></div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('4. E-mail, when Telegram fails (optional)'))}</div>
-      <p class="hint">${esc(t("It only warns you: the actions stay on Telegram and in the app. Use your provider's SMTP, with an app password where it asks for one."))}</p>
-      <p data-esc-status="email">${esc(escalationStatus(e, 'email'))}</p>
-      <div class="fields">
-        ${field('host', t('SMTP server'), m.host ?? '')}
-        <label>${esc(t('Security'))}<select id="esc-security">${['starttls', 'tls'].map(s => `<option value="${s}"${(m.security ?? 'starttls') === s ? ' selected' : ''}>${s === 'tls' ? 'TLS (465)' : 'STARTTLS (587)'}</option>`).join('')}</select></label>
-        ${field('port', t('Port'), m.port ?? '', 'text', 'inputmode="numeric"')}
-        ${field('user', t('Login'), m.user ?? '')}
-        ${field('pass', t('Password'), '', 'password', `placeholder="${esc(m.host ? t('Kept; type to change') : '')}"`)}
-        ${field('from', t('Sender'), m.from ?? '', 'email')}
-        ${field('to', t('Your address'), m.to ?? '', 'email')}
-      </div>
-      <div class="actions left"><button type="button" class="button small" data-esc="email">${esc(t('Save the e-mail'))}</button>${e.email ? `<button type="button" class="button secondary small" data-esc="remove-email">${esc(t('Remove the e-mail'))}</button>` : ''}</div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('5. Test'))}</div>
-      <div class="actions left"><button type="button" class="button small" data-esc="test-telegram" ${e.telegram?.chats ? '' : 'disabled'}>${esc(t('Send a test to Telegram'))}</button><button type="button" class="button secondary small" data-esc="test-email" ${e.email ? '' : 'disabled'}>${esc(t('Send a test e-mail'))}</button></div>
-    </div>`;
-  for (const [id, value] of Object.entries(kept)) if (box.querySelector(`#${id}`)) box.querySelector(`#${id}`).value = value;
-}
-
-document.addEventListener('click', event => {
-  if (!event.target.closest('[data-escalation-open]') || !state?.escalation) return;
-  $('#escalation-steps').innerHTML = '';
-  fillEscalationDialog();
-  $('#escalation-dialog').showModal();
-});
-
-$('#escalation-dialog').addEventListener('click', async event => {
-  const button = event.target.closest('[data-esc]');
-  if (!button) return;
-  const action = button.dataset.esc;
-  const value = id => $(`#esc-${id}`)?.value.trim() ?? '';
-  let body;
-  if (action === 'token') body = { action: 'token', token: value('token') };
-  else if (action === 'link') body = { action: 'link' };
-  else if (action === 'pin') {
-    if (value('pin') !== value('pin2')) return toast(t('The two PINs differ.'));
-    body = { action: 'pin', pin: value('pin') };
-  } else if (action === 'email') body = { action: 'email', host: value('host'), security: value('security'), port: value('port'), user: value('user'), pass: $('#esc-pass').value, from: value('from'), to: value('to') };
-  else if (action.startsWith('test-')) body = { action: 'test', channel: action.slice(5) };
-  else if (action.startsWith('remove-')) {
-    const channel = action.slice(7);
-    if (!(await confirmDialog(t('Remove'), channel === 'telegram' ? t('Chiefmate forgets the token and the linked chats.') : t('Chiefmate forgets the e-mail settings and the password.'), t('Remove')))) return;
-    body = { action: 'remove', channel };
-  } else return;
-  button.disabled = true;
-  try {
-    const r = await api('/api/escalation', body);
-    state.escalation = r.escalation;
-    if (r.link) escalationLink = r.link;
-    toast(action.startsWith('test-') ? t('Test sent: check that it arrived.') : t('Saved.'));
-    fillEscalationDialog();
-    drawEscalation();
-  } catch (error) {
-    toast(error.message);
-    button.disabled = false;
-  }
 });
 
 function drawPromptBuilder() {
@@ -4455,7 +4014,6 @@ $('#spending').addEventListener('change', event => {
 function autopilotWait(b) {
   switch (b?.reason) {
     case 'standby': return t('Waiting: Chiefmate is on standby.');
-    case 'lockdown': return t('Waiting: Chiefmate is in emergency lockdown.');
     case 'updating': return t('Waiting: Chiefmate is installing an update.');
     case 'quiet': return t('Waiting: quiet hours ({hours}).', { hours: b.quiet });
     case 'window': return t('Waiting: the 5-hour window is at {used}, and the autopilot stops at {limit}.', { used: percent(b.used), limit: percent(b.limit) });
@@ -6717,9 +6275,7 @@ $('#speech-dialog').addEventListener('close', () => (speechRun = null));
 function drawOffline() {
   online = false;
   drawPresence();
-  drawLockdownButton();
   drawPower();
-  drawSos();
   drawAway();
   drawFocus();
   drawAlerts();
@@ -6753,8 +6309,6 @@ async function fetchState() {
   const r = await fetch('/api/state', { cache: 'no-store', headers: stateTag && state ? { 'if-none-match': stateTag } : {} });
   if (r.status === 304) return state;
   const data = await r.json().catch(() => ({}));
-  // Through the remote access, the lockdown refuses the state but says why (423).
-  if (r.status === 423 && data.lockdown) throw Object.assign(new Error(data.error), { lockdown: data.lockdown, language: data.language, status: r.status });
   if (!r.ok) throw Object.assign(new Error(data.error || t('Error {code}', { code: r.status })), { status: r.status });
   stateTag = r.headers.get('etag');
   return data;
@@ -6896,19 +6450,10 @@ async function refresh() {
   let next;
   try {
     next = await fetchState();
-  } catch (error) {
-    lockedAfar = error.lockdown ?? null;
-    if (lockedAfar && error.language && !started && error.language !== language()) {
-      await setLanguage(error.language);
-      translatePage();
-    }
-    // Through the remote access, an emergency lockdown answers 423: the phone gets the lockdown's own screen.
-    if (error.status === 423 && await drawLockdownScreen()) return;
+  } catch {
     drawOffline();
     return;
   }
-  lockedAfar = null;
-  $('#lockdown-screen')?.remove();
   const fresh = next !== state;
   if (!started) {
     await setLanguage(next.language);
@@ -6938,9 +6483,7 @@ async function refresh() {
   if (fresh && state.now) skew = new Date(state.now).getTime() - Date.now();
   $('#version').textContent = `Chiefmate ${state.version}`;
   drawPresence();
-  drawLockdownButton();
   drawPower();
-  drawSos();
   drawAway();
   drawFocus();
   drawMics();
@@ -7241,9 +6784,8 @@ document.addEventListener('click', async event => {
       await workNow(pageProject(), target.dataset.workNow, target);
       return;
     } else if (target.dataset.callEngineering) {
-      // "Call engineering", the same in the SOS dialog and on the notice of the manager failing: "Work now" on
-      // Chiefmate's own project, with the state, the recent errors and the rescuer's last report (src/watch.mjs).
-      if (target.closest('#sos-dialog')) $('#sos-dialog').close();
+      // "Call engineering", on the notice of the manager failing: "Work now" on Chiefmate's own project, with the
+      // state and the recent errors.
       await workNow(target.dataset.callEngineering, 'claude', target, { incident: 'engineering' });
       return;
     } else if (target.dataset.workRelease) {
