@@ -77,6 +77,9 @@ import {
   announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
+import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
+import { docImage, mdTable } from '../ui/docs.js';
+import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
@@ -357,6 +360,22 @@ test('app: a path in a text becomes a link, from the user folder too, with / or 
   assert.deepEqual(linkOf(inline('Em C:/Users/luan/Documents/a.md e C:\\Users\\luan\\b.pdf.')), ['C:/Users/luan/Documents/a.md', 'C:\\Users\\luan\\b.pdf']);
   assert.deepEqual(linkOf(inline('`C:\\Users\\luan\\Área de Trabalho\\relatório.html`')), ['C:\\Users\\luan\\Área de Trabalho\\relatório.html']);
   assert.deepEqual(linkOf(inline('Sem caminho aqui: 1/2 e https://example.com/a.html')), []);
+});
+
+test('app: a document in the viewer gets tables, headings by level and its images; the conversation stays as it was', () => {
+  const { md } = runInNewContext(`${between('// ---------- Text and formats', 'const clockTime')} ({ md });`, {
+    mdTable, docImage, t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), baseName: p => p.split(/[\\/]/).pop(),
+    fileUrl: (what, ref) => `/api/files/${what}?${new URLSearchParams(ref)}`,
+  });
+  const text = '# Title\n\n## Part\n\n| A | B |\n|---|--:|\n| x | 1 |\n\n![Chart](img/c.png) and ![Web](https://example.com/w.png)';
+  const chat = md(text);
+  assert.match(chat, /<h4>Title<\/h4><h4>Part<\/h4><pre>\| A \| B \|/);
+  assert.doesNotMatch(chat, /<img|<table/);
+  const doc = md(text, { doc: { run: 'r1', file: 'docs/study.md' } });
+  assert.match(doc, /<h2>Title<\/h2><h3>Part<\/h3><div class="doc-table"><table><thead><tr><th>A<\/th><th class="align-right">B<\/th>/);
+  assert.match(doc, /<img class="doc-image" loading="lazy" src="\/api\/files\/raw\?run=r1&amp;file=docs%2Fimg%2Fc.png" alt="Chart">/);
+  assert.match(doc, /<a class="doc-remote" href="https:\/\/example.com\/w.png"[^>]*>Image on the web, not loaded: Web<\/a>/);
+  assert.doesNotMatch(doc, /<img[^>]+https?:/, 'an image on the web is never loaded');
 });
 
 function openUi({ here = true, answer }) {
@@ -707,6 +726,136 @@ test('deliveries: the read route is the owner\'s, its keys and project checked',
   for (const body of [{ all: true, project: 'other' }, { keys: [] }, { keys: ['../x'] }, { keys: 'abc' }, {}, { keys: Array(501).fill('0123456789abcdef') }]) {
     assert.ok(deliveriesReadBody(body, projects).error, JSON.stringify(body).slice(0, 60));
   }
+});
+
+// The app's side (ui/deliveries.js): the list shown, newest first, with the ones opened here marked read.
+test('deliveries in the app: filtered by project, newest first, opened ones read, chips and companions', () => {
+  const entries = [
+    { key: 'a', project: 'demo9', date: '2026-03-01T10:00:00Z', status: 'new', ref: { path: 'C:/x/a.md' }, name: 'a.md', kind: 'markdown', companions: [{ ref: { path: 'C:/x/a.csv' }, name: 'a.csv', kind: 'table' }] },
+    { key: 'b', project: 'other', date: '2026-04-01T10:00:00Z', status: 'read' },
+    { key: 'c', project: 'demo9', date: null, status: 'new' },
+    { key: 'd', project: 'demo9', date: '2026-05-01T10:00:00Z', status: 'new' },
+  ];
+  assert.deepEqual(deliveriesOf(entries).map(e => e.key), ['d', 'b', 'a', 'c']);
+  const mine = deliveriesOf(entries, { project: 'demo9', read: new Set(['d']) });
+  assert.deepEqual(mine.map(e => [e.key, e.status]), [['d', 'read'], ['a', 'new'], ['c', 'new']]);
+  assert.deepEqual(listCounts(mine), { total: 3, new: 2 });
+  assert.equal(entries[3].status, 'new', 'the entries themselves are left as they were');
+  const chips = projectChips([{ id: 'other', name: 'Other' }, { id: 'demo9', name: 'Demo' }, { id: 'empty', name: 'Empty' }], entries);
+  assert.deepEqual(chips.map(c => [c.id, c.new, c.total]), [['demo9', 3, 3], ['other', 0, 1]]);
+  assert.deepEqual(relatedOf(entries[0]).map(r => r.name), ['a.md', 'a.csv']);
+  assert.equal(deliveriesProject('#deliveries/demo%209'), 'demo 9');
+  assert.equal(deliveriesProject('#deliveries'), null);
+});
+
+// ---------- A table's chart (ui/charts.js): Brazilian formats, the chart offered, points and totals ----------
+
+test('charts: numbers in Brazilian and English formats, with currency, sign and percent', () => {
+  const n = s => parseNumber(s)?.value ?? null;
+  assert.deepEqual(parseNumber('R$ 1.234,56'), { value: 1234.56, currency: 'BRL', percent: false });
+  assert.equal(n('-50,00'), -50);
+  assert.equal(n('R$ -1.000,00'), -1000);
+  assert.equal(n('-R$ 30,00'), -30);
+  assert.equal(n('(30,00)'), -30);
+  assert.deepEqual(parseNumber('12%'), { value: 12, currency: null, percent: true });
+  assert.equal(n('12,5%'), 12.5);
+  assert.equal(n('1.500'), 1500);
+  assert.equal(n('1.234.567'), 1234567);
+  assert.equal(n('12.5'), 12.5);
+  assert.equal(n('0.125'), 0.125);
+  assert.equal(n('1,234.56'), 1234.56);
+  assert.equal(n('US$ 10.00'), 10);
+  for (const s of ['', 'abc', '01/02/2026', '2026-01-05', '03/2026', '12,', 'R$', '1.2.3,4,5']) assert.equal(parseNumber(s), null, s);
+});
+
+test('charts: dates as dd/mm/yyyy, yyyy-mm-dd and mm/yyyy, impossible ones refused', () => {
+  assert.deepEqual(parseDate('05/03/2026'), { year: 2026, month: 3, day: 5, key: '2026-03-05' });
+  assert.equal(parseDate('2026-03-05').key, '2026-03-05');
+  assert.equal(parseDate('2026-03-05T10:00:00Z').key, '2026-03-05');
+  assert.equal(parseDate('5-3-2026').key, '2026-03-05');
+  assert.deepEqual(parseDate('03/2026'), { year: 2026, month: 3, day: null, key: '2026-03' });
+  assert.equal(parseDate('2026-11').key, '2026-11');
+  for (const s of ['31/02/2026', '13/2026', '2026-13-01', '12,50', 'March', '']) assert.equal(parseDate(s), null, s);
+});
+
+test('charts: offered only with a number and a date or category; summed by month, by category, the rest in "other"', () => {
+  const head = ['Data', 'Descrição', 'Tipo', 'ID', 'Valor'];
+  const rows = [head,
+    ['05/01/2026', 'Plano de celular', 'Economia', '1', 'R$ 40,00'],
+    ['20/01/2026', 'Trabalho extra', 'Ganho', '2', 'R$ 1.200,00'],
+    ['03/04/2026', 'Seguro do carro', 'Economia', '3', 'R$ 85,50'],
+    ['10/04/2026', 'Taxa bancária', 'Gasto', '4', '-R$ 12,30'],
+    ['', '', '', '', ''],
+    ['sem data', 'Ajuste', 'Gasto', '5', 'R$ 5,00'],
+  ];
+  const offer = chartOffer(rows);
+  assert.deepEqual(offer.values.map(v => v.name), ['Valor'], 'an ID column is not a value');
+  assert.deepEqual(offer.groups.map(g => g.name), ['Data', 'Tipo', 'Descrição'], 'dates first, then the category that repeats');
+  const byMonth = chartData(rows, { value: offer.values[0], group: offer.groups[0] });
+  assert.equal(byMonth.unit, 'month');
+  assert.deepEqual(byMonth.points.map(p => [p.key, Math.round(p.value * 100) / 100]), [['2026-01', 1240], ['2026-02', 0], ['2026-03', 0], ['2026-04', 73.2]]);
+  assert.deepEqual({ ...byMonth.totals, value: Math.round(byMonth.totals.value * 100) / 100 },
+    { value: 1313.2, currency: 'BRL', percent: false, rows: 4, skipped: 1, from: '2026-01-05', to: '2026-04-10' });
+  const byKind = chartData(rows, { value: offer.values[0], group: offer.groups[1] });
+  assert.equal(byKind.kind, 'category');
+  assert.deepEqual(byKind.points.map(p => p.key), ['Ganho', 'Economia', 'Gasto']);
+  // A few days close together: by day.
+  const days = chartData([['Dia', 'Valor'], ['01/03/2026', '10'], ['02/03/2026', '5'], ['02/03/2026', '1']], { value: { index: 1 }, group: { index: 0, type: 'date' } });
+  assert.equal(days.unit, 'day');
+  assert.deepEqual(days.points.map(p => [p.key, p.value]), [['2026-03-01', 10], ['2026-03-02', 6]]);
+  // Percentages are averaged, not summed.
+  assert.equal(chartData([['Mês', 'Taxa'], ['01/2026', '10%'], ['01/2026', '20%']], { value: { index: 1 }, group: { index: 0, type: 'date' } }).totals.value, 15);
+  // More than 12 categories: 11 and the rest summed.
+  const many = [['Item', 'Valor'], ...Array.from({ length: 15 }, (_, i) => [`Item ${i}`, String(i + 1)]), ['Item 0', '1']];
+  const top = chartData(many, { value: { index: 1 }, group: { index: 0, type: 'category' } });
+  assert.equal(top.points.length, 12);
+  assert.deepEqual(top.points.at(-1), { key: null, value: 4 + 3 + 2 + 2, rows: 5, other: 4 });
+  // Nothing to draw: no number, or nothing to group by.
+  assert.equal(chartOffer([['Nome', 'Cidade'], ['Ana', 'Recife'], ['Sam', 'Natal']]), null);
+  assert.equal(chartOffer([['Valor'], ['10'], ['20']]), null);
+  assert.equal(chartOffer([['Data', 'Valor']]), null);
+});
+
+test('charts: the axis, the labels and the SVG drawn with the app\'s classes, nothing from the network', () => {
+  assert.deepEqual(niceTicks(0, 1337), [0, 500, 1000, 1500]);
+  assert.ok(niceTicks(-120, 300).includes(0));
+  assert.equal(formatValue(1234.5, { currency: 'BRL' }).replace(/\s/g, ' '), 'R$ 1.234,50');
+  assert.equal(formatValue(12.5, { percent: true }), '12,5%');
+  assert.equal(pointLabel('2026-03', 'month'), 'mar 2026');
+  assert.equal(pointLabel('2026-03-05', 'day'), '05/03');
+  const data = { kind: 'time', unit: 'month', points: [{ key: '2026-01', value: 100 }, { key: '2026-02', value: -20 }], totals: { currency: 'BRL', percent: false } };
+  const svg = chartSvg(data, { width: 360, label: p => pointLabel(p.key, 'month'), title: 'Valor <por mês>' });
+  assert.match(svg, /^<svg class="chart" viewBox="0 0 360 260"/);
+  assert.equal((svg.match(/class="chart-bar/g) ?? []).length, 2);
+  assert.match(svg, /chart-bar negative/);
+  assert.match(svg, /aria-label="Valor &lt;por mês&gt;"/);
+  assert.doesNotMatch(svg, /https?:|<image|<script/);
+  const bars = chartSvg({ ...data, kind: 'category', unit: null, points: [{ key: '<b>x</b>', value: 3 }] }, { width: 360 });
+  assert.match(bars, /&lt;b&gt;x&lt;\/b&gt;/, 'a category\'s name is escaped');
+  // The viewer's switch: offered only with a chart, the totals line first.
+  const ui = { t: (s, v = {}) => s.replace(/\{(\w+)\}/g, (m, k) => v[k] ?? m), esc: s => String(s), locale: 'pt-BR', table: () => '<table/>', sheets: () => '' };
+  assert.equal(tableViewHtml({ rows: [['Nome'], ['Ana']] }, { mode: 'chart' }, ui), '<table/>');
+  const html = tableViewHtml({ rows: [['Data', 'Valor'], ['01/2026', 'R$ 10,00'], ['02/2026', 'R$ 5,00']] }, { mode: 'chart', width: 600 }, ui);
+  assert.ok(html.indexOf('chart-totals') < html.indexOf('<svg'));
+  assert.match(html, /Total of Valor: R\$\s15,00/);
+  assert.match(html, /data-viewer-mode="table"/);
+  assert.match(tableViewHtml({ rows: [['Data', 'Valor'], ['01/2026', '1']] }, { mode: 'table' }, ui), /<table\/>$/);
+});
+
+// ---------- A document in the viewer (ui/docs.js): its tables and its images, nothing loaded from the web ----------
+
+test('documents: a Markdown table with its alignment, and where its images are', () => {
+  assert.deepEqual(mdTable(['| Mês | Valor |', '|:---|---:|', '| jan | R$ 10,00 |', '| fev \\| mar |']), {
+    head: ['Mês', 'Valor'], align: ['left', 'right'], rows: [['jan', 'R$ 10,00'], ['fev | mar', '']],
+  });
+  assert.equal(mdTable(['| a | b |', '| c | d |']), null, 'no separator line: shown as written');
+  assert.deepEqual(docImage('img/chart.png', { path: 'C:\\work\\demo\\study\\notes.md' }), { ref: { path: 'C:\\work\\demo\\study\\img\\chart.png' } });
+  assert.deepEqual(docImage('../shared/a%20b.png', { path: '/home/demo/study/notes.md' }), { ref: { path: '/home/demo/shared/a b.png' } });
+  assert.deepEqual(docImage('img/chart.png', { run: 'r1', file: 'docs/study/notes.md' }), { ref: { run: 'r1', file: 'docs/study/img/chart.png' } });
+  assert.deepEqual(docImage('/assets/logo.png', { run: 'r1', file: 'docs/notes.md' }), { ref: { run: 'r1', file: 'assets/logo.png' } });
+  assert.equal(docImage('../../../x.png', { run: 'r1', file: 'docs/notes.md' }), null, 'never above the copy');
+  for (const src of ['https://example.com/a.png', 'http://example.com/a.png', 'data:image/png;base64,AAAA']) assert.ok(docImage(src, { path: 'C:\\a\\b.md' }).remote, src);
+  assert.deepEqual(docImage('//cdn.example.com/a.png', { path: 'C:\\a\\b.md' }), { remote: 'https://cdn.example.com/a.png' });
 });
 
 // ---------- Dictation (ui/voice.js), with a made-up recognizer and field ----------

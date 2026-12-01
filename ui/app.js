@@ -9,6 +9,9 @@ import {
   announce, blinkTitle, callKey, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
+import { docImage, mdTable } from './docs.js';
+import { tableViewHtml } from './charts.js';
+import { Deliveries, deliveriesProject } from './deliveries.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -239,11 +242,24 @@ const ABS_IN_TEXT = /(^|[\s(“"'])([A-Za-z]:[\\/](?![\\/])[^\s<>"'`|*?]+)/g;
 const REL_IN_TEXT = new RegExp(`(^|[\\s(“"'])(${REL})(?=$|[\\s),.;:!?”"'])`, 'giu');
 const fileLink = (p, label) => `<a class="file-link" role="button" tabindex="0" data-file="${esc(p)}">${label}</a>`;
 
-function inline(s) {
+/**
+ * A document's image (md() with "doc", in the viewer): from the same copy or run branch through the viewer; one on the
+ * web is never loaded, only linked (nothing leaves the computer unless the owner opens it).
+ */
+function docImageHtml(alt, src, doc) {
+  const where = docImage(src, doc);
+  if (where?.remote) return `<a class="doc-remote" href="${esc(where.remote)}" target="_blank" rel="noopener noreferrer">${esc(t('Image on the web, not loaded: {name}', { name: alt || baseName(where.remote) }))}</a>`;
+  if (!where) return `<span class="hint">[${esc(alt || src)}]</span>`;
+  return `<img class="doc-image" loading="lazy" src="${esc(fileUrl('raw', where.ref))}" alt="${esc(alt)}">`;
+}
+
+/** A line's formatting: code, paths, links, bold; doc (a document's place in the viewer): its images too. */
+function inline(s, doc = null) {
   // Code and paths first, kept aside so the rest of the formatting doesn't touch them.
   const kept = [];
   const keep = html => `\u0000${kept.push(html) - 1}\u0000`;
   const text = String(s ?? '').replace(/\u0000/g, '')
+    .replace(doc ? /!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g : /(?!)/g, (m, alt, src) => keep(docImageHtml(alt, src, doc)))
     .replace(/`([^`]+)`/g, (m, c) => keep(ABS_PATH.test(c) || REL_PATH.test(c) || NAME_PATH.test(c) ? fileLink(c, `<code>${esc(c)}</code>`) : `<code>${esc(c)}</code>`))
     .replace(/\[([^\]\n\u0000]+)\]\((#(?:log|project)\/(?:[\w.-]|%[\da-f]{2})+)\)/gi, (_, label, href) => keep(`<a href="${esc(href)}">${esc(label)}</a>`))
     .replace(ABS_IN_TEXT, (m, before, p) => {
@@ -260,23 +276,24 @@ function inline(s) {
     .replace(/\u0000(\d+)\u0000/g, (m, i) => kept[Number(i)]);
 }
 
-/** Simple markdown: paragraphs, headings, lists, code and tables (shown as fixed text). */
-function md(text) {
+/** Simple markdown: paragraphs, headings, lists, code and tables (shown as fixed text).
+ * doc (a document in the viewer: its { path } or { run, file }): headings by level, tables as tables, and its images. */
+function md(text, { doc = null } = {}) {
   const parts = [];
   let paragraph = [];
   let list = null;
   let code = null;
   let table = null;
   const closeParagraph = () => {
-    if (paragraph.length) parts.push(`<p>${paragraph.map(inline).join('<br>')}</p>`);
+    if (paragraph.length) parts.push(`<p>${paragraph.map(l => inline(l, doc)).join('<br>')}</p>`);
     paragraph = [];
   };
   const closeList = () => {
-    if (list) parts.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
+    if (list) parts.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i, doc)}</li>`).join('')}</${list.tag}>`);
     list = null;
   };
   const closeTable = () => {
-    if (table) parts.push(`<pre>${esc(table.join('\n'))}</pre>`);
+    if (table) parts.push(docTableHtml(doc && mdTable(table), doc) ?? `<pre>${esc(table.join('\n'))}</pre>`);
     table = null;
   };
   for (const line of String(text ?? '').replace(/\r/g, '').split('\n')) {
@@ -301,7 +318,8 @@ function md(text) {
     const heading = line.match(/^#{1,6}\s+(.*)$/);
     if (heading) {
       closeParagraph(); closeList();
-      parts.push(`<h4>${inline(heading[1])}</h4>`);
+      const level = doc ? Math.min(line.match(/^#+/)[0].length + 1, 5) : 4; // "#" -> h2 ... "####" and deeper -> h5
+      parts.push(`<h${level}>${inline(heading[1], doc)}</h${level}>`);
       continue;
     }
     const item = line.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/);
@@ -327,6 +345,13 @@ function md(text) {
   if (code) parts.push(`<pre>${esc(code.join('\n'))}</pre>`);
   closeParagraph(); closeList(); closeTable();
   return parts.join('');
+}
+
+/** A document's table (mdTable in ui/docs.js) in a box of its own that scrolls sideways on a narrow screen; null: none. */
+function docTableHtml(table, doc) {
+  if (!table) return null;
+  const cell = (tag, c, i) => `<${tag}${table.align[i] ? ` class="align-${table.align[i]}"` : ''}>${inline(c, doc)}</${tag}>`;
+  return `<div class="doc-table"><table><thead><tr>${table.head.map((c, i) => cell('th', c, i)).join('')}</tr></thead><tbody>${table.rows.map(r => `<tr>${r.map((c, i) => cell('td', c, i)).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 const clockTime = iso => (iso ? new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) : '');
@@ -715,7 +740,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project (also shown in the project's "builder" tab).
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'builder', 'log', 'usage', 'project', 'session'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'usage', 'project', 'session'];
 const pageProject = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[0]) : null);
 const PROJECT_TABS = ['overview', 'charge', 'live', 'manager', 'crew', 'tasks', 'planning', 'files', 'context', 'builder'];
 const pageTab = () => {
@@ -730,7 +755,13 @@ const builderTarget = () => (builderHash() ? builderProjectOf() : pageProject() 
 const pageSession = () => (location.hash.startsWith('#session/') ? decodeURIComponent(location.hash.slice('#session/'.length)) : null);
 const pageLiveSession = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[2] ?? '') : '');
 const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
-const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'manager');
+const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
+  : VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'manager');
+// The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
+const deliveries = new Deliveries({
+  api, t, esc, locale, draw, toast, openFile, view: currentView,
+  project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+});
 const touchScreen = () => matchMedia('(pointer: coarse)').matches;
 const phoneQuery = matchMedia('(max-width: 600px)'); // the phone layout of ui/style.css
 /** In a message field, Enter sends and Shift+Enter starts a new line; on a touch screen, Enter starts a new line and the Send button sends. */
@@ -861,6 +892,7 @@ function showView() {
   if (!(view === 'project' && pageTab() === 'manager')) placeChat();
   if (view !== 'session' && !(view === 'project' && ['live', 'charge'].includes(pageTab()))) stopLive();
   if (view === 'session' && state) drawSessionPage();
+  if (state) deliveries.draw(state.deliveries);
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
   // A project's page lights Projects; a session's page, Operations (where the sessions are listed).
   const section = { project: 'projects', session: 'operations' }[view] ?? view;
@@ -6535,6 +6567,7 @@ async function refresh() {
     drawProjectPage();
     refreshProjectPage();
   }
+  deliveries.draw(state.deliveries);
   if (currentView() === 'builder') {
     placeBuilder(false);
     if (builder.project !== builderProjectOf() || !builder.data) openBuilder(builderProjectOf());
@@ -7093,7 +7126,9 @@ document.addEventListener('click', async event => {
 // Files and from a project's Files tab. A reference is { path } on the disk or { run, file } in a run's branch, with
 // "run" and "project" as the places to look for a relative path.
 
-const viewer = { info: null, gallery: [], index: -1, zoom: false, sheet: 0, token: 0 };
+// related: the files that came together (a delivery and its companions, ui/deliveries.js), shown above the file to open
+// next; table: the open table's mode ('chart' or 'table') and its chosen columns (ui/charts.js).
+const viewer = { info: null, gallery: [], index: -1, zoom: false, sheet: 0, token: 0, related: [], table: { mode: 'chart', value: null, group: null, data: null } };
 const fileUrl = (what, ref, extra = {}) =>
   `/api/files/${what}?${new URLSearchParams(Object.entries({ ...ref, ...extra }).filter(([k, v]) => ['path', 'run', 'file', 'project', 'sheet'].includes(k) && v !== undefined && v !== null && v !== ''))}`;
 const sameRef = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
@@ -7108,7 +7143,9 @@ function fileSize(n) {
   return `${(n / 1024 ** 2).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
 }
 
-async function openFile(ref, { gallery = null } = {}) {
+async function openFile(ref, { gallery = null, related = null } = {}) {
+  // Files that came together stay above the viewer while one of them is open; any other file leaves them.
+  viewer.related = related ?? (viewer.related.some(r => sameRef(r.ref, ref)) ? viewer.related : []);
   const token = ++viewer.token;
   let info;
   try {
@@ -7122,7 +7159,7 @@ async function openFile(ref, { gallery = null } = {}) {
   if (token !== viewer.token) return;
   const list = gallery ?? (info.gallery ?? []).map(g => ({ path: g.path, name: g.name }));
   const index = list.findIndex(g => sameRef(g, info.ref));
-  Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index });
+  Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index, table: { mode: 'chart', value: null, group: null, data: null } });
   if (!$('#viewer').open) $('#viewer').showModal();
   drawViewer(token);
 }
@@ -7184,6 +7221,15 @@ function drawViewer(token = viewer.token) {
     // With its own app (an HTML page shown as a page, not as its code), on this computer only.
     info.ref.path && offered('file-open') ? `<button type="button" class="button secondary small" data-viewer="computer">${esc(t('Open on the computer'))}</button>` : '',
   ].join('');
+  // A delivery's files: the one open marked, the others a click away.
+  const related = viewer.related.length > 1
+    ? `<span class="hint">${esc(t('Files of this delivery:'))}</span>${viewer.related.map((r, i) => {
+      const here = sameRef(r.ref, info.ref) || r.name === info.name;
+      return `<button type="button" class="tab${here ? ' active' : ''}"${here ? ' aria-current="true"' : ''} data-viewer-related="${i}">${esc(r.name)}</button>`;
+    }).join('')}`
+    : '';
+  $('#viewer-related').innerHTML = related;
+  $('#viewer-related').hidden = !related;
   const body = $('#viewer-body');
   body.dataset.kind = info.kind;
   body.scrollTop = 0;
@@ -7207,21 +7253,34 @@ function drawViewer(token = viewer.token) {
     api(fileUrl('text', info.ref)).then(data => {
       if (token !== viewer.token) return;
       const note = data.truncated ? `<p class="hint viewer-note">${esc(t('Only the beginning of this file is shown.'))}</p>` : '';
-      body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text)}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
+      body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text, { doc: info.ref })}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
     }, failed);
   } else if (info.kind === 'table') {
     body.innerHTML = loading;
-    api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => token === viewer.token && (body.innerHTML = tableHtml(data)), failed);
+    api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => {
+      if (token !== viewer.token) return;
+      viewer.table.data = data;
+      drawTableView();
+    }, failed);
   } else {
     body.innerHTML = `<div class="empty">${esc(t('This kind of file is not shown here.'))}<br><span class="hint">${esc(info.ref.path ?? info.ref.file)}</span></div>`;
   }
 }
 
+/** The open table, as a chart or as a table (tableViewHtml in ui/charts.js: the chart only when the table offers one). */
+function drawTableView() {
+  const body = $('#viewer-body');
+  const { data, mode, value, group } = viewer.table;
+  body.innerHTML = tableViewHtml(data, { mode, value, group, width: body.clientWidth - 32 }, { t, esc, locale: locale(), table: tableHtml, sheets: sheetTabs });
+}
+
+const sheetTabs = data => (data.sheets.length > 1
+  ? `<div class="tabs viewer-sheets">${data.sheets.map((s, i) => `<button type="button" class="tab${i === data.sheet ? ' active' : ''}" data-viewer-sheet="${i}">${esc(s)}</button>`).join('')}</div>`
+  : '');
+
 /** A table's preview: the sheets as tabs, the first row as the fixed header, a note when only the first rows are shown. */
 function tableHtml(data) {
-  const tabs = data.sheets.length > 1
-    ? `<div class="tabs viewer-sheets">${data.sheets.map((s, i) => `<button type="button" class="tab${i === data.sheet ? ' active' : ''}" data-viewer-sheet="${i}">${esc(s)}</button>`).join('')}</div>`
-    : '';
+  const tabs = sheetTabs(data);
   if (!data.rows.length) return `${tabs}<div class="empty">${esc(t('This table is empty.'))}</div>`;
   const width = Math.max(1, ...data.rows.map(r => r.length));
   const [head, ...rows] = data.rows;
@@ -7328,11 +7387,16 @@ function drawProjectFiles(id) {
 }
 
 document.addEventListener('click', event => {
-  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-browse-root]');
+  if (deliveries.click(event)) return;
+  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root]');
   if (!el) return;
   event.preventDefault();
   const inViewer = !!el.closest('#viewer');
-  if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
+  if (el.dataset.viewerMode) {
+    viewer.table.mode = el.dataset.viewerMode;
+    drawTableView();
+  } else if (el.dataset.viewerRelated) openFile(viewer.related[Number(el.dataset.viewerRelated)].ref);
+  else if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
   else if (el.dataset.viewer === 'computer') openOnComputer(viewer.info.ref.path);
   else if (el.dataset.viewer === 'zoom') {
     // Without drawing again: the image is not read a second time.
@@ -7365,6 +7429,13 @@ document.addEventListener('keydown', event => {
   if (!$('#viewer').open) return;
   if (event.key === 'ArrowRight') stepGallery(1);
   if (event.key === 'ArrowLeft') stepGallery(-1);
+});
+// A table's chart: the column to plot and the one to group by.
+$('#viewer-body').addEventListener('change', event => {
+  const pick = event.target.closest('[data-chart-value], [data-chart-group]');
+  if (!pick) return;
+  viewer.table[pick.matches('[data-chart-value]') ? 'value' : 'group'] = Number(pick.value);
+  drawTableView();
 });
 $('#viewer-close').addEventListener('click', () => $('#viewer').close());
 $('#viewer').addEventListener('close', () => {

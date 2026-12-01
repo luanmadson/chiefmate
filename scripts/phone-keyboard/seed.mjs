@@ -2,8 +2,9 @@
 // options), a run's live feed, a live session and a conversation with the manager; and, for the accounts scene, four
 // made-up Claude accounts with their sign-ins, switches and runs past the limits. Nothing of the owner's.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { deflateSync } from 'node:zlib';
 
 const write = (file, data) => {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -32,9 +33,9 @@ export const config = (port, scene = null, homes = '') => ({
   port,
   default_model: 'claude-opus-5-5',
   projects: {
-    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', ...(scene === 'accounts' ? { account: 'team' } : {}) },
-    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', ...(scene === 'accounts' ? { account: 'max' } : {}) },
-    manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}) },
+    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', ...(scene === 'accounts' ? { account: 'team' } : {}), ...clone(scene, homes, 'loja') },
+    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', ...(scene === 'accounts' ? { account: 'max' } : {}), ...clone(scene, homes, 'blog') },
+    manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}), ...clone(scene, homes, 'manual') },
   },
   missions: [],
   limits: {},
@@ -48,6 +49,154 @@ export const config = (port, scene = null, homes = '') => ({
     ],
   } : {}),
 });
+
+// ---------- The deliveries scene: made-up clones with studies, and the runs that delivered them ----------
+
+/** The made-up clones' folder, beside the temporary data (the viewer never opens Chiefmate's data folder). */
+export const clonesOf = homes => path.join(path.dirname(path.dirname(homes)), 'clones');
+const clone = (scene, homes, id) => (scene === 'deliveries' ? { local_clone: path.join(clonesOf(homes), id), deliveries: { folders: ['estudos'] } } : {});
+
+const GAINS_CSV = `Data;Descrição;Tipo;Valor
+08/01/2026;Frete renegociado com a transportadora;Economia;R$ 380,00
+15/01/2026;Venda no atacado para a feira;Ganho;R$ 2.450,00
+04/02/2026;Embalagem reciclável mais barata;Economia;R$ 215,50
+19/02/2026;Cupom de primeira compra;Ganho;R$ 1.120,00
+06/03/2026;Plano de internet trocado;Economia;R$ 89,90
+21/03/2026;Taxa de antecipação cobrada;Gasto;-R$ 64,30
+02/04/2026;Coleção de outono;Ganho;R$ 3.870,00
+17/04/2026;Fornecedor de etiquetas novo;Economia;R$ 142,00
+09/05/2026;Devoluções do mês;Gasto;-R$ 410,00
+23/05/2026;Parceria com o blog de moda;Ganho;R$ 960,00
+11/06/2026;Energia com lâmpadas LED;Economia;R$ 118,40
+28/06/2026;Liquidação de inverno;Ganho;R$ 2.980,00
+`;
+const GAINS_MD = `# Ganhos e economias da loja em 2026
+
+Registro do que a loja ganhou a mais e economizou no primeiro semestre: **R$ 11.851,50** somados, em 12 lançamentos.
+
+## Resumo por tipo
+
+| Tipo | Lançamentos | Total |
+|:-----|:-----------:|------:|
+| Ganho | 5 | R$ 11.380,00 |
+| Economia | 5 | R$ 945,80 |
+| Gasto | 2 | -R$ 474,30 |
+
+![Total por mês](grafico-mensal.png)
+
+## O que mais pesou
+
+1. **Coleção de outono** em abril: R$ 3.870,00, o maior ganho do semestre.
+2. **Frete renegociado**: R$ 380,00 por mês a partir de janeiro.
+3. **Devoluções** de maio: o único mês com gasto acima de R$ 400,00.
+
+### Próximos passos
+
+- Repetir a venda no atacado na feira de agosto.
+- Rever a taxa de antecipação com o banco.
+
+A planilha completa está em \`ganhos-e-economias.csv\`, ao lado deste arquivo. Referência do mercado: ![Painel do setor](https://example.com/painel.png)
+`;
+const PUBLIC_MD = `# Pesquisa de público do blog
+
+Quem lê o blog e o que procura: 214 respostas no formulário de novembro, a maioria em busca de receitas rápidas para a semana.
+
+## Perfil
+
+| Faixa | Respostas | Parte |
+|-------|----------:|------:|
+| 18 a 29 anos | 62 | 29% |
+| 30 a 44 anos | 101 | 47% |
+| 45 anos ou mais | 51 | 24% |
+`;
+const PACKS_MD = `# Fornecedores de embalagem reciclável
+
+Três fornecedores comparados pelo preço por mil unidades com frete: a Caixa Verde sai mais barata para o volume da loja.
+`;
+const FAQ_MD = `# Perguntas frequentes sobre trocas
+
+As dez dúvidas mais comuns dos clientes sobre trocas e devoluções, com a resposta curta de cada uma.
+`;
+
+/** A made-up PNG of two series of columns (brass and gray) on the app's dark ground, drawn pixel by pixel. */
+function barsPng(a, b, width = 480, height = 200) {
+  const px = Buffer.alloc((width * 3 + 1) * height);
+  const paint = (x0, y0, x1, y1, rgb) => {
+    for (let y = Math.max(0, y0); y < Math.min(height, y1); y++) for (let x = Math.max(0, x0); x < Math.min(width, x1); x++) px.set(rgb, y * (width * 3 + 1) + 1 + x * 3);
+  };
+  paint(0, 0, width, height, [16, 19, 24]);
+  const max = Math.max(...a, ...b);
+  const slot = width / a.length;
+  a.forEach((v, i) => {
+    const x = Math.round(i * slot + slot * 0.2);
+    paint(x, height - 20 - Math.round((b[i] / max) * 160), x + 26, height - 20, [201, 164, 93]);
+    paint(x + 30, height - 20 - Math.round((v / max) * 160), x + 56, height - 20, [138, 147, 160]);
+  });
+  paint(0, height - 20, width, height - 19, [46, 53, 65]);
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = buf => {
+    let c = 0xffffffff;
+    for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, body) => {
+    const out = Buffer.alloc(12 + body.length);
+    out.writeUInt32BE(body.length, 0);
+    out.write(type, 4, 'ascii');
+    body.copy(out, 8);
+    out.writeUInt32BE(crc(out.subarray(4, 8 + body.length)), 8 + body.length);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(px)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/**
+ * The deliveries scene: three made-up clones with an "estudos" folder each, and the finished runs that delivered some
+ * of their files, with their picks kept as the server keeps them (data/deliveries.json, so no git branch is needed).
+ * One delivery already read. Returns { loja } (the gains-and-savings delivery's run).
+ */
+export function seedDeliveries(data, clones) {
+  const day = n => new Date(Date.now() - n * DAY);
+  const file = (project, rel, text, days) => {
+    const full = path.join(clones, project, ...rel.split('/'));
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, text);
+    utimesSync(full, day(days), day(days));
+  };
+  file('loja', 'estudos/ganhos-e-economias.md', GAINS_MD, 0.2);
+  file('loja', 'estudos/ganhos-e-economias.csv', GAINS_CSV, 0.2);
+  file('loja', 'estudos/grafico-mensal.png', barsPng([380, 215, 90, 142, 0, 118], [2450, 1120, 3870, 0, 960, 2980]), 0.2);
+  file('loja', 'estudos/fornecedores-de-embalagem.md', PACKS_MD, 6);
+  file('blog', 'estudos/pesquisa-de-publico.md', PUBLIC_MD, 2);
+  file('manual', 'estudos/perguntas-frequentes.md', FAQ_MD, 9);
+  const runs = path.join(data, 'runs');
+  const run = (id, project, agent, title, days) => write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project, title, summary: title, created: day(days + 0.1).toISOString(), started: day(days + 0.1).toISOString(), ended: day(days).toISOString(),
+    status: 'done', origin: 'app', branch: `chiefmate/${id}`, steps: [{ agent, status: 'done', instruction: title, started: day(days + 0.1).toISOString(), ended: day(days).toISOString() }],
+  });
+  const loja = '2026-11-30-1010-generalist';
+  run(loja, 'loja', 'generalist', 'Registro de ganhos e economias', 0.2);
+  run('2026-11-29-1500-writer', 'blog', 'writer', 'Pesquisa de público', 2);
+  const key = (project, rel) => createHash('sha1').update(`${project}\0${rel}`).digest('hex').slice(0, 16);
+  write(path.join(data, 'deliveries.json'), {
+    runs: {
+      [loja]: { at: day(0.2).toISOString(), candidates: [
+        { file: 'estudos/ganhos-e-economias.md', status: 'A', kind: 'markdown' }, { file: 'estudos/ganhos-e-economias.csv', status: 'A', kind: 'table' },
+      ] },
+      '2026-11-29-1500-writer': { at: day(2).toISOString(), candidates: [{ file: 'estudos/pesquisa-de-publico.md', status: 'A', kind: 'markdown' }] },
+    },
+    read: { [key('manual', 'estudos/perguntas-frequentes.md')]: { at: new Date().toISOString(), date: new Date().toISOString() } },
+  });
+  return { loja };
+}
 
 // ---------- The accounts scene: who is signed in to each made-up account's folder ----------
 

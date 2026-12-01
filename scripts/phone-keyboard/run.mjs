@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
-import { config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedRuns } from './seed.mjs';
+import { clonesOf, config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedRuns } from './seed.mjs';
 import { FLOWS } from './flows.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -38,6 +38,7 @@ const APP = path.join(WORK, 'app');
 const DATA = path.join(WORK, 'data');
 const PROFILE = path.join(WORK, 'profile');
 const HOMES = path.join(DATA, 'homes'); // the made-up accounts' folders (the accounts scene)
+const CLONES = clonesOf(HOMES); // the made-up projects' clones (the deliveries scene)
 const freePort = () => new Promise(resolve => {
   const s = net.createServer().listen(0, '127.0.0.1', () => {
     const { port } = s.address();
@@ -62,6 +63,9 @@ async function startServer(scene) {
   copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
   seedBase(DATA);
+  rmSync(CLONES, { recursive: true, force: true });
+  // the deliveries scene: its clones and finished runs, there before the index is first built
+  const delivered = scene === 'deliveries' ? seedDeliveries(DATA, CLONES) : null;
   // the accounts scene: a stand-in Claude Code that only says who is signed in to each made-up folder
   const stand = scene === 'accounts' ? seedAccounts(DATA, HOMES) : null;
   const env = {
@@ -83,7 +87,7 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = scene === 'none' ? null : scene === 'accounts' ? seedAccountRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces'));
+  const runs = delivered ?? (scene === 'none' ? null : scene === 'accounts' ? seedAccountRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces')));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
@@ -295,7 +299,7 @@ const stop = async () => {
   await stopServer();
   proxy?.close();
   proxy = null;
-  if (!keep) for (const dir of [APP, DATA]) rmSync(dir, { recursive: true, force: true });
+  if (!keep) for (const dir of [APP, DATA, CLONES]) rmSync(dir, { recursive: true, force: true });
 };
 process.on('SIGINT', () => stop().then(() => process.exit(130)));
 try {
