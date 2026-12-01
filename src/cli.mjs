@@ -1498,11 +1498,12 @@ async function main() {
     case 'tools': {
       // Read here: the records are a file of their own, with or without Chiefmate running.
       const { hasLevels, levelSummary, qualitySummary, readQuality, rereadRecords, TOOL_NAMES } = await import('./tools.mjs');
+      const { crewNamesOf } = await import('./agents.mjs');
       const { levelsLabel } = await import('./effort.mjs');
       // --from <YYYY-MM-DD>: only the steps that ended since that day, to compare a trial's week.
       const from = option('--from');
       // The records from before the review told an error from a retouch, read again (docs/crew.md, "Its record").
-      const records = rereadRecords(readQuality(), listRuns()).filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
+      const records = rereadRecords(readQuality(), listRuns(), crewNamesOf(loadConfig())).filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
       const summary = qualitySummary(records);
       const levels = levelSummary(records);
       if (has('--json')) return console.log(JSON.stringify({ tools: summary, levels }, null, 2));

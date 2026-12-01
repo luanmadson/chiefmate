@@ -179,6 +179,12 @@ export function agentMemoryLines({ memory, name, projectName, max = MEMORY_MAX }
 
 const made = new Map(); // run id: { updated, records } made from the run itself
 
+/** The crew's names by project (p => { id: name }, {} for a project not in the settings), to read a review's lines by name. */
+export function crewNamesOf(config, agents = loadAgents(config)) {
+  const names = {};
+  return p => (!config.projects?.[p] ? {} : names[p] ??= Object.fromEntries(Object.entries(projectCrew(config, p, agents, { inactive: true })).map(([id, m]) => [id, m.name ?? id])));
+}
+
 /**
  * Every crew step's record (src/tools.mjs, stepRecords) with the agent behind it ("who"): the register's, and for the
  * runs that ended before every step was recorded, records made from the run itself (kept in memory, never written).
@@ -188,8 +194,7 @@ export function agentRecords({ config = loadConfig(), runs = listRuns(), records
   const full = records.filter(r => r.v === 2);
   const covered = new Set(full.map(r => r.run));
   const known = new Set(runs.map(r => r.id));
-  const names = {};
-  const namesOf = p => (!config.projects?.[p] ? {} : names[p] ??= Object.fromEntries(Object.entries(projectCrew(config, p, agents, { inactive: true })).map(([id, m]) => [id, m.name ?? id])));
+  const namesOf = crewNamesOf(config, agents);
   const fromRun = run => {
     const hit = made.get(run.id);
     if (hit && hit.updated === run.updated) return hit.records;

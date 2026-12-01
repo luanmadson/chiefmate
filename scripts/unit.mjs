@@ -2261,6 +2261,8 @@ test('agents: only a real error the review fixed counts against the record, neve
   // An older line is read by its words; what they can't tell stays a correction, marked unclear.
   for (const [kind, said] of [
     ['none', 'none'], ['none', 'none (reworded a heading)'], ['none', 'No fixes needed'], ['none', 'nenhuma (troquei uma palavra)'],
+    ['none', 'No real errors; reworded a heading'], ['none', 'no bugs found'], ['none', 'No factual errors'], ['none', 'No: the work was right'], ['error', 'no error handling for the empty file'],
+    ['error', 'missing alt text on two images (minor)'], ['error', 'did not implement item 386'],
     ['error', 'no source for the date'], ['error', 'the price was wrong'], ['error', 'a check failed'], ['error', 'fixed a typo and a broken link'],
     ['retouch', 'reworded two labels'], ['retouch', 'added an optional caveat'], ['retouch', 'formatting of the table'], ['retouch', 'troquei uma palavra'],
     [null, 'two images without alt text'], [null, 'Chiefmate: manager review'],
@@ -2281,12 +2283,15 @@ test('agents: only a real error the review fixed counts against the record, neve
   assert.deepEqual(read(run('Corrections: ana: a style choice\nRetouches: generalist: reworded two labels')),
     [['generalist', false, '', true, false], ['ana', true, 'a style choice', true, false]], 'what the review calls a correction counts');
   assert.deepEqual(read(run('Corrections: none\nRetouches: generalist: reworded two labels'), ['Chiefmate: manager review']).map(x => x[1]), [false, false]);
+  assert.deepEqual(read(run('Retouches: a word'), ['Chiefmate: manager review'])[0], ['generalist', true, 'Chiefmate: manager review', false, true], 'only a Retouches line: an older review, not an error');
+  assert.deepEqual(rereadRecords([{ run: 'r', agent: 'ana', status: 'done', run_status: 'done', corrected: true, note: 'x' }, { run: 'r', agent: 'generalist', status: 'done', run_status: 'done', corrected: true, note: 'x' }],
+    [run('Corrections: Ana: wrong date; Bruno: none')], () => ({ ana: 'Ana', generalist: 'Bruno' })).map(x => x.corrected), [true, false], 'a line by name, reread with the names');
   // A delegated review: the lead gives each fix its kind; an older fix is read by its words.
   const delegated = fixes => read(run('', { review: { agent: 'manager', delegated: true, status: 'pending' }, steps: [{ agent: 'generalist', status: 'done' }, ...fixes] }))[0].slice(1);
   assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Wrong total', fixKind: 'retouch' }]), [false, '', true, false]);
   assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Align the logo', fixKind: 'error' }]), [true, 'Align the logo', true, false]);
   assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Reword the heading' }]), [false, '', false, false]);
-  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Add the missing test' }]), [true, 'Add the missing test', false, true]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Add the missing test' }]), [true, 'Add the missing test', false, false]);
 
   // The register's older records: from their run when it is there, else from their note.
   const kept = { run: 'gone', agent: 'ana', status: 'done', run_status: 'done', corrected: true };

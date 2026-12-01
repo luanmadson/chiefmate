@@ -118,11 +118,11 @@ export function retouchLine(report) {
 }
 
 // "none", "none (a word changed)", "no fixes", never "no source for the date".
-const NONE = /^(?:none|nothing|nenhum|nenhuma|nada|n[aã]o)\b|^no(?:\s*$|\s*[.;,(]|\s+(?:fix|change|correction|issue|problem|error)(?:es|s)?\b)/i;
+const NONE = /^(?:none|nothing|nenhum|nenhuma|nada|n[aã]o)\b|^no(?:\s*$|\s*[.;,:(]|\s+(?:[\w-]+\s+){0,2}?(?:fix|change|correction|issue|problem|error|bug|mistake)(?:es|s)?\b(?!\s+(?:handling|check|message|path|case)))/i;
 
 // What a fix was, read from the words of an older line (from before "Retouches:" was asked): a real error (a fact, a
 // source, content, code, a check that failed) or a retouch (style, a word, formatting, an optional addition).
-const ERROR_WORDS = /\b(?:wrong|incorrect|inaccura\w*|mistak\w*|bugs?|buggy|broke|broken|breaks?|fail\w*|crash\w*|regressions?|errors?|exceptions?|unsourced|sources?|outdated|stale|out of date|false|misleading|invalid|leak\w*|vulnerab\w*|security|injection|undefined|did ?n[o']t (?:work|pass|run|build|compile)|does ?n[o']t (?:work|pass|run|build|compile)|not working|errad\w*|incorret\w*|falh\w*|quebr\w*|fontes?|desatualizad\w*|erros?|inv[aá]lid\w*)\b/i;
+const ERROR_WORDS = /\b(?:wrong|incorrect|inaccura\w*|mistak\w*|bugs?|buggy|broke|broken|breaks?|fail\w*|crash\w*|regressions?|errors?|exceptions?|unsourced|sources?|outdated|stale|out of date|false|misleading|invalid|leak\w*|vulnerab\w*|security|injection|undefined|did ?n[o']t (?:work|pass|run|build|compile)|does ?n[o']t (?:work|pass|run|build|compile)|not working|missing|lack\w*|omit\w*|forg[oe]t\w*|did ?n[o']t (?:implement|include|add|cover)|faltav\w*|faltand\w*|esquec\w*|errad\w*|incorret\w*|falh\w*|quebr\w*|fontes?|desatualizad\w*|erros?|inv[aá]lid\w*)\b/i;
 const RETOUCH_WORDS = /\b(?:words?|wording|reword\w*|rephras\w*|phrasing|styles?|stylistic|format\w*|typos?|spelling|punctuation|capitaliz\w*|cosmetic|nits?|polish\w*|tid(?:y|ied)|clean ?up|clarif\w*|comments?|renam\w*|optional|minor|whitespace|indent\w*|readab\w*|tone|added an? (?:note|line|sentence|caveat|example|mention|link)|palavras?|reda[cç][aã]o|reescr\w*|estilo|formata\w*|ortogra\w*|pontua\w*|cosm[eé]tic\w*|opciona\w*|acr[eé]scimo|retoques?|coment[aá]rios?|renome\w*)\b/i;
 
 /** What a line of an older review says was fixed: 'none', 'error', 'retouch' or null when its words can't tell. */
@@ -175,7 +175,7 @@ export function reviewVerdict(run, reviewCommits = [], names = {}) {
   }
   if (!review) return () => ({ corrected: null, note: '' });
   const said = correctionLine(review.report);
-  const split = retouchLine(review.report) !== null;
+  const split = said !== null && retouchLine(review.report) !== null;
   const judge = text => {
     const kind = split ? (fixKindOf(text) === 'none' ? 'none' : 'error') : fixKindOf(text);
     const found = kind === null ? { corrected: true, note: clip(text, 200), unclear: true } : { corrected: kind === 'error', note: kind === 'error' ? clip(text, 200) : '' };
