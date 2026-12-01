@@ -376,6 +376,12 @@ test('app: a document in the viewer gets tables, headings by level and its image
   assert.match(doc, /<img class="doc-image" loading="lazy" src="\/api\/files\/raw\?run=r1&amp;file=docs%2Fimg%2Fc.png" alt="Chart">/);
   assert.match(doc, /<a class="doc-remote" href="https:\/\/example.com\/w.png"[^>]*>Image on the web, not loaded: Web<\/a>/);
   assert.doesNotMatch(doc, /<img[^>]+https?:/, 'an image on the web is never loaded');
+  // Any other scheme is plain text, in a paragraph and in a table cell alike; an http(s) one in a cell is still a link.
+  const bad = md('![x](JaVaScRiPt:void0) ![](data:text/html,hi)\n\n| A | B |\n|---|---|\n| ![y](vbscript:go) | ![z](file:///C:/a.png) |\n| ![w](https://example.com/w.png) | ![](< javascript:void0>) |', { doc: { path: 'C:\\a\\b.md' } });
+  assert.doesNotMatch(bad, /href="(?!https:\/\/example\.com\/w\.png")/i);
+  assert.doesNotMatch(bad, /src="(?:javascript|data|vbscript|file):/i);
+  for (const s of ['[x]', '[data:text/html,hi]', '[y]', '[z]', '[&lt; javascript:void0&gt;]']) assert.ok(bad.includes(`<span class="hint">${s}</span>`), s);
+  assert.match(bad, /<td><a class="doc-remote" href="https:\/\/example.com\/w.png"[^>]*>Image on the web, not loaded: w<\/a><\/td>/);
 });
 
 function openUi({ here = true, answer }) {
@@ -854,8 +860,16 @@ test('documents: a Markdown table with its alignment, and where its images are',
   assert.deepEqual(docImage('img/chart.png', { run: 'r1', file: 'docs/study/notes.md' }), { ref: { run: 'r1', file: 'docs/study/img/chart.png' } });
   assert.deepEqual(docImage('/assets/logo.png', { run: 'r1', file: 'docs/notes.md' }), { ref: { run: 'r1', file: 'assets/logo.png' } });
   assert.equal(docImage('../../../x.png', { run: 'r1', file: 'docs/notes.md' }), null, 'never above the copy');
-  for (const src of ['https://example.com/a.png', 'http://example.com/a.png', 'data:image/png;base64,AAAA']) assert.ok(docImage(src, { path: 'C:\\a\\b.md' }).remote, src);
+  for (const src of ['https://example.com/a.png', 'http://example.com/a.png', ' HTTPS://example.com/a.png']) assert.ok(docImage(src, { path: 'C:\\a\\b.md' }).remote, src);
   assert.deepEqual(docImage('//cdn.example.com/a.png', { path: 'C:\\a\\b.md' }), { remote: 'https://cdn.example.com/a.png' });
+  assert.deepEqual(docImage('C:/work/img/a.png', { run: 'r1', file: 'docs/notes.md' }), { ref: { path: 'C:/work/img/a.png' } }, 'a drive path stays local');
+});
+
+test('documents: an image address with a scheme other than http(s) never becomes a link', () => {
+  const docs = [{ path: 'C:\\a\\b.md' }, { run: 'r1', file: 'docs/b.md' }];
+  const bad = ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', '   javascript:alert(1)', '<javascript:alert(1)>', '< JavaScript:alert(1)>',
+    'data:text/html,<script>alert(1)</script>', 'data:image/png;base64,AAAA', 'vbscript:msgbox(1)', 'file:///C:/a.png', 'https:evil'];
+  for (const doc of docs) for (const src of bad) assert.equal(docImage(src, doc), null, src);
 });
 
 // ---------- Dictation (ui/voice.js), with a made-up recognizer and field ----------

@@ -244,7 +244,7 @@ const fileLink = (p, label) => `<a class="file-link" role="button" tabindex="0" 
 
 /**
  * A document's image (md() with "doc", in the viewer): from the same copy or run branch through the viewer; one on the
- * web is never loaded, only linked (nothing leaves the computer unless the owner opens it).
+ * web is never loaded, only linked (nothing leaves the computer unless the owner opens it); any other scheme is plain text.
  */
 function docImageHtml(alt, src, doc) {
   const where = docImage(src, doc);

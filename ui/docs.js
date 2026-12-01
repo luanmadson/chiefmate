@@ -31,14 +31,15 @@ export function mdTable(lines) {
 
 /**
  * Where a document's image is, from the document's own place in the viewer (doc: { path } on the disk, or { run, file }
- * in a run's branch): { ref } to show through /api/files/raw, { remote } for an address on the web or another scheme
- * (a link, never loaded), or null when it can't be found from there (an absolute path from the root of a copy on disk).
+ * in a run's branch): { ref } to show through /api/files/raw, { remote } for an http(s) address (a link, never loaded),
+ * or null when it can't be found from there (an absolute path from the root of a copy on disk) or has any other scheme:
+ * javascript:, data:, file:… never become a link, as they would run in the app's own page.
  */
 export function docImage(src, doc) {
-  const s = String(src ?? '').trim().replace(/^<|>$/g, '');
+  const s = String(src ?? '').trim().replace(/^<|>$/g, '').trim();
   if (!s) return null;
-  if (/^[a-z][a-z\d+.-]*:/i.test(s) && !/^[a-z]:[\\/]/i.test(s)) return { remote: s };
   if (s.startsWith('//')) return { remote: `https:${s}` };
+  if (/^[a-z][a-z\d+.-]*:/i.test(s) && !/^[a-z]:[\\/]/i.test(s)) return /^https?:\/\//i.test(s) ? { remote: s } : null;
   let rel;
   try {
     rel = decodeURIComponent(s.split(/[?#]/)[0]);
