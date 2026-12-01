@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
+import { attachmentAccess, deleteImages, imageFiles, takeImages, withImages } from './attachments.mjs';
 import { browserServers } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
@@ -661,12 +662,14 @@ function appSession(id) {
  * agent and the app see who wrote it.
  * Returns { id, text, at, queued, position, midTurn }.
  */
-export function sayToSession(id, text, { by = 'owner' } = {}) {
+export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
   const message = clip(String(text ?? '').trim(), 20_000);
-  if (!message) throw new Error(t('Write a message.'));
   let session = appSession(id);
+  // The owner's images (src/attachments.mjs), uploaded to this session's conversation; a message may be only images.
+  const attached = by === 'owner' ? takeImages(`session/${session.id}`, images) : [];
+  if (!message && !attached.length) throw new Error(t('Write a message.'));
   if (session.status === 'ended') session = resumeSession(id);
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(by === 'manager' ? { by } : {}) };
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(by === 'manager' ? { by } : {}) };
   return enqueue(session, item);
 }
 
@@ -698,6 +701,8 @@ export function removeQueued(id, itemId) {
   const session = appSession(id);
   const queue = (session.queue ?? []).filter(m => m.id !== itemId);
   saveSession({ ...session, queue });
+  // Its images never reached the agent: they go at once.
+  deleteImages(`session/${id}`, (session.queue ?? []).find(m => m.id === itemId)?.images);
   return queue;
 }
 
@@ -745,16 +750,18 @@ function turnText(config, session, items) {
   const mine = items.filter(m => !m.first);
   const first = items.find(m => m.first);
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
-  if (session.midTurn) return [...parts, midTurnText(owner, mine, by)].join('\n\n');
+  // The owner's message, with one line per image it carries (src/attachments.mjs).
+  const said = m => withImages(m.text, `session/${session.id}`, m.images, { tool: session.tool === 'codex' ? 'codex' : 'claude' });
+  if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' ? m : { ...m, text: said(m) })), by)].join('\n\n');
   if (first) parts.push(first.text);
   // A session opened with no first message: the manager's address goes with the owner's first one.
   else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id));
-  if (mine.length === 1 && !first && !mine[0].by) parts.push(mine[0].text);
+  if (mine.length === 1 && !first && !mine[0].by) parts.push(said(mine[0]));
   else if (mine.some(m => m.by === 'system')) {
     for (const m of mine) parts.push(m.by === 'system'
       ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
-      : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`);
-  } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`).join('\n\n')}`);
+      : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`);
+  } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`).join('\n\n')}`);
   return parts.join('\n\n');
 }
 
@@ -778,6 +785,20 @@ export function midTurnText(owner, items, by = () => '') {
     `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause: don't repeat it. If you were waiting for something (a sign-in, a page), check it again before waiting more.`,
   ].join('\n\n');
 }
+
+/**
+ * What a turn of Claude Code in a live session reads and may not read: the deny rules every session keeps (and the
+ * agent in charge's own, "charge"), with the folder of this conversation's images open to it (--add-dir; only that
+ * folder of data/). Returns { addDirs, disallowed }.
+ */
+export function sessionAccess(session, charge = null, data = DATA) {
+  const disallowed = [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())];
+  const images = attachmentAccess(`session/${session.id}`, disallowed, data);
+  return { addDirs: [...(charge?.addDirs ?? []), ...images.addDirs], disallowed: images.disallowed };
+}
+
+/** A session's turn text, for the tests: what the agent reads of the queue's messages. */
+export const sessionTurnText = (config, session, items) => turnText(config, session, items);
 
 // Claude Code refuses --session-id for a session it already has ("Session ID ... is already in use"), and --resume
 // for one it never saved ("No conversation found"): a turn cut off by a restart may leave either behind.
@@ -806,7 +827,7 @@ export function deliverSession(id) {
   live.set(id, turn);
   for (const m of items) {
     if (m.by === 'system') note(id, m.text, { by: m.by, notice: m.id, sent: m.at, error: m.error });
-    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
+    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(m.images?.length ? { images: m.images } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
   }
   if (session.paused && !items.length) note(id, t('The agent carries on after the update of Chiefmate.'));
   const prompt = turnText(config, session, items);
@@ -853,12 +874,13 @@ export function deliverSession(id) {
       const brought = followConversation(session.toolSession, account, { from: session.configDir ?? null, config });
       if (brought.status === 'carried') note(id, t('The conversation was brought into the folder of the Claude account {account}, from {from}.', { account: account.name, from: brought.from }));
     }
+    const access = sessionAccess(session, charge);
     const run = runClaude({
       dir: session.cwd, prompt: withNews(charge && !resume ? charge.requests : '', changes),
       system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
       tools: charge ? charge.tools : [...APP_TOOLS, ...mcp.tools, ...(session.allowed ?? []).filter(r => !ASK_FIRST.includes(r))],
-      disallowed: [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())], mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
-      addDirs: charge?.addDirs ?? [],
+      disallowed: access.disallowed, mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
+      addDirs: access.addDirs,
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
       spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
@@ -873,7 +895,8 @@ export function deliverSession(id) {
   let promise;
   try {
     if (session.tool === 'codex') {
-      const run = runCodex({ session, prompt: withNews(changes), log: rawLog(id), onEvent });
+      const images = items.flatMap(m => imageFiles(`session/${id}`, m.images));
+      const run = runCodex({ session, prompt: withNews(changes), images, log: rawLog(id), onEvent });
       Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
       promise = run.promise;
     } else {
@@ -1144,8 +1167,11 @@ function explainPush(args, dir) {
  * events as JSON lines and the message through standard input. It may edit the session's folder and run commands
  * there (workspace-write), never asking (there is no one to ask): what its sandbox refuses comes back as a failed action.
  */
-export function codexArgs(session) {
-  const common = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...(session.model ? ['-m', session.model] : [])];
+export function codexArgs(session, images = []) {
+  // The owner's images go with -i, each on its own (both "exec" and "exec resume" take it); "-i" takes several values,
+  // so they come first and the flag after them (--json) ends the list before the session and "-".
+  const attached = images.flatMap(file => ['-i', file]);
+  const common = [...attached, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...(session.model ? ['-m', session.model] : [])];
   return session.toolSession && (session.turns ?? 0) > 0 ? ['exec', 'resume', ...common, session.toolSession, '-'] : ['exec', ...common, '-C', session.cwd, '-'];
 }
 
@@ -1184,10 +1210,10 @@ export function codexItem(event, dir) {
 }
 
 /** One turn of Codex, headless. Returns { promise, cancel, pid }, as runClaude does; the result has "session" (the thread). */
-function runCodex({ session, prompt, log, onEvent }) {
+function runCodex({ session, prompt, images = [], log, onEvent }) {
   const tool = spawnable('codex');
   // Without Windows' app aliases on the PATH, which Codex's sandbox can't start (see codexEnvironment).
-  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session, images)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
   let failure = null;

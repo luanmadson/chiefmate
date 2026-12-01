@@ -780,6 +780,15 @@ Every message field (the conversation with the manager, the live sessions, the a
 - **Where it works:** in browsers with speech recognition (Chrome, Edge, Safari, also on phones), on `localhost` or over https (the remote access). Elsewhere, such as Firefox, the button doesn't show.
 - **Privacy:** the browser sends the audio to its maker's voice service (Google's in Chrome, Microsoft's in Edge, Apple's in Safari) to be transcribed; Chiefmate never receives the audio, only the text you send. The first use says so once, with **Turn dictation off**; `"ui": { "voice_input": false }` in the settings does the same, and `true` brings it back.
 
+### Images in the conversations
+
+In the conversation with the manager and in the live sessions (**Work now**, the other sessions and the agent in charge of a project), a message can carry images, such as a print of the screen or a photo, with or without text.
+
+- **Three ways:** paste one (Ctrl+V) in the field, drag it onto the conversation, or use the **Image** button beside **Send**, which on the phone offers the gallery and the camera. Each image shows as a small chip under the field, with a button to take it out, and goes up at once; **Send** sends the message with them.
+- **Limits:** PNG, JPEG, WebP and GIF (checked by the file itself, not its name), at most 10 MB each and 4 per message. The app reduces a photo whose long side is over 2000 px before it goes; a screen print stays PNG.
+- **How the agent sees it:** the image is kept on this computer, in `data/attachments/` (never in git, never copied elsewhere: not in the news, notices or backups), and the message tells the agent its path. Claude Code opens it with its Read tool, which shows images; a live session may read only its own conversation's images. Codex gets the image with the message (`codex exec -i`).
+- **Thumbnails** stay in the conversation; a click opens the image whole. A message taken out of the queue deletes its images at once, and every image is deleted 30 days after it came, sent or not ("Image deleted after 30 days" in its place). Claude Code keeps what Read showed in its own session transcript, under the account's folder, as it keeps the rest of the conversation.
+
 ### News from the manager
 
 The manager doesn't only answer: when something you should know about happens, it tells you in the conversation on its own.

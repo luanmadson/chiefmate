@@ -12,6 +12,7 @@ import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './t
 import { docImage, mdTable } from './docs.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
+import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -35,6 +36,20 @@ async function api(route, body) {
       ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: JSON.stringify(body) }
       : { cache: 'no-store' },
   );
+  return answerOf(r, owner);
+}
+
+/** An image attached in a conversation ("manager", or "session/<id>"), sent as it is: { id, size, mime }. */
+async function uploadImage(conversation, blob) {
+  const owner = onThisComputer() ? localStorage.getItem(OWNER_KEY) : null;
+  const r = await fetch(`/api/attachments?conversation=${encodeURIComponent(conversation)}`, {
+    method: 'POST', headers: { 'content-type': blob.type || 'application/octet-stream', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: blob,
+  });
+  return answerOf(r, owner);
+}
+
+/** A command's answer: its data, or the error to show (without the owner's key here, a window to pair opens). */
+async function answerOf(r, owner) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 403 && data.owner) {
     // No key here, or one Chiefmate no longer has: a window with a new pairing code opens.
@@ -2293,6 +2308,157 @@ const senderName = s => {
   return agent;
 };
 
+const IMAGE_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><circle cx="5.5" cy="6" r="1.3"/><path d="M1.5 12.5l4-4 3 3 2-2 4 4"/></svg>';
+
+/**
+ * The thumbnails of a message's images (conversation: "manager" or "session/<id>"), each opening the image whole in the
+ * app's viewer (a new tab with Ctrl or the middle button). One deleted after 30 days becomes a short line in its place
+ * (see the "error" listener below).
+ */
+function imagesHtml(conversation, ids) {
+  if (!ids?.length) return '';
+  return `<div class="msg-images">${ids.map(id => `<a class="msg-image" href="${esc(imageUrl(conversation, id))}" target="_blank" rel="noopener" data-attachment title="${esc(t('Open the image'))}"><img src="${esc(imageUrl(conversation, id))}" alt="${esc(t('Attached image'))}" loading="lazy"></a>`).join('')}</div>`;
+}
+
+/** An attached image, whole, in the file viewer (#viewer): fit to the screen or at its size, and a tab of its own. */
+function openAttachment(link) {
+  viewer.token++;
+  Object.assign(viewer, { info: { kind: 'image', name: t('Attached image'), ref: {} }, zoom: false, sheet: 0, gallery: [], index: -1 });
+  $('#viewer-name').textContent = t('Attached image');
+  $('#viewer-name').title = '';
+  $('#viewer-facts').textContent = link.closest('.msg')?.querySelector('.msg-meta')?.textContent ?? '';
+  $('#viewer-tools').innerHTML = `<button type="button" class="button secondary small" data-viewer="zoom" aria-pressed="false">${esc(t('Actual size'))}</button><a class="button secondary small" href="${esc(link.href)}" target="_blank" rel="noopener">${esc(t('Open in a tab'))}</a>`;
+  const body = $('#viewer-body');
+  body.dataset.kind = 'image';
+  body.innerHTML = `<div class="viewer-stage"><img src="${esc(link.href)}" alt="${esc(t('Attached image'))}" data-viewer="zoom"></div>`;
+  if (!$('#viewer').open) $('#viewer').showModal();
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[data-attachment]');
+  // Ctrl, Shift or the middle button: the browser's own new tab or window.
+  if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openAttachment(link);
+});
+
+// ---------- Images attached to a message (ui/images.js; src/attachments.mjs on the server) ----------
+
+// Each message field's images before it goes: its conversation, and the chips { key, url, status, id, error }. Each
+// image goes up as soon as it is chosen, pasted or dropped; the message then carries the ids.
+const attachments = {
+  manager: { field: '#message', conversation: () => 'manager', list: [], box: null },
+  live: { field: '#live-text', conversation: () => (liveChat.id ? `session/${liveChat.id}` : null), list: [], box: null },
+};
+let imageKeys = 0;
+
+/** The image as it goes: reduced when its long side is over IMAGE_SIDE (a PNG stays PNG); refused when unreadable. */
+async function fitImage(file) {
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    // Not one the browser draws: one of the kinds taken goes as it is (the server checks its bytes).
+    if (IMAGE_TYPES.includes(file.type)) return file;
+    throw new Error(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+  }
+  const target = resizeTo(bitmap.width, bitmap.height, file.type);
+  if (!target) {
+    bitmap.close?.();
+    return file;
+  }
+  const canvas = document.createElement('canvas');
+  Object.assign(canvas, { width: target.width, height: target.height });
+  const context = canvas.getContext('2d');
+  if (target.type === 'image/jpeg') {
+    context.fillStyle = '#fff'; // JPEG has no transparency
+    context.fillRect(0, 0, target.width, target.height);
+  }
+  context.drawImage(bitmap, 0, 0, target.width, target.height);
+  bitmap.close?.();
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, target.type, 0.88));
+  if (!blob) throw new Error(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+  return blob;
+}
+
+/** Adds images to a message field (which: "manager" or "live"), up to MAX_IMAGES, each sent up at once. */
+async function addImages(which, files) {
+  const a = attachments[which];
+  const conversation = a.conversation();
+  if (!conversation) return;
+  for (const file of files) {
+    if (a.list.length >= MAX_IMAGES) {
+      toast(t('At most {count} images per message.', { count: MAX_IMAGES }));
+      break;
+    }
+    if (!String(file.type).startsWith('image/')) {
+      toast(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+      continue;
+    }
+    const chip = { key: `i${++imageKeys}`, url: URL.createObjectURL(file), status: 'uploading', id: null, error: null };
+    a.list.push(chip);
+    drawImageChips(which);
+    try {
+      const blob = await fitImage(file);
+      if (blob.size > MAX_IMAGE_BYTES) throw new Error(t('The image is too big: at most {size} MB.', { size: MAX_IMAGE_BYTES / 1024 / 1024 }));
+      const saved = await uploadImage(conversation, blob);
+      Object.assign(chip, { status: 'ready', id: saved.id });
+    } catch (error) {
+      Object.assign(chip, { status: 'error', error: error.message });
+      toast(error.message);
+    }
+    // Taken out meanwhile, or the field moved to another session's conversation: it stays out.
+    if (a.list.includes(chip) && a.conversation() === conversation) drawImageChips(which);
+  }
+}
+
+/** The ids of the images ready to go with the message, or null (with a word) while one is still going up. */
+function readyImages(which) {
+  const list = attachments[which].list;
+  if (list.some(c => c.status === 'uploading')) {
+    toast(t('Wait: an image is still being sent.'));
+    return null;
+  }
+  return list.filter(c => c.status === 'ready').map(c => c.id);
+}
+
+function clearImages(which) {
+  const a = attachments[which];
+  for (const c of a.list) URL.revokeObjectURL(c.url);
+  a.list = [];
+  drawImageChips(which);
+}
+
+/** The chips of the images about to go, each with its state in words (going up, not sent and why) and a button to take it out. */
+function drawImageChips(which) {
+  const a = attachments[which];
+  if (!a.box) return;
+  a.box.hidden = !a.list.length;
+  const state = c => (c.status === 'uploading' ? `<span class="image-state">${esc(t('Sending the image…'))}</span>`
+    : c.status === 'error' ? `<span class="image-state"><strong>${esc(t('Not sent:'))}</strong> ${esc(c.error)}</span>` : '');
+  a.box.innerHTML = a.list.map(c => `<span class="image-chip ${c.status}">
+      <span class="image-thumb"><img src="${esc(c.url)}" alt="${esc(t('Attached image'))}"></span>${state(c)}
+      <button type="button" class="image-remove" data-image-remove="${esc(c.key)}" aria-label="${esc(t('Remove image'))}" title="${esc(t('Remove image'))}">×</button></span>`).join('');
+}
+
+// An image that no longer loads: in a message (deleted after 30 days), its placeholder; in a chip (a file that is no
+// image), a plain frame instead of the browser's broken picture.
+document.addEventListener('error', event => {
+  if (event.target?.tagName !== 'IMG') return;
+  const thumb = event.target.closest('.image-thumb');
+  if (thumb) {
+    thumb.classList.add('broken');
+    thumb.innerHTML = IMAGE_ICON;
+    return;
+  }
+  const link = event.target.closest('[data-attachment]');
+  if (!link) return;
+  const gone = document.createElement('span');
+  gone.className = 'msg-image gone';
+  gone.innerHTML = `${IMAGE_ICON}<span>${esc(t('Image deleted after 30 days.'))}</span>`;
+  link.replaceWith(gone);
+}, true);
+
 let chatScrolled = false;
 function drawChat() {
   const g = state.manager;
@@ -2329,7 +2495,7 @@ function drawChat() {
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
     // The manager's mark is not shown: its kind is.
     const text = you ? m.text : takeMark(m.text).text;
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div></div>`;
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
@@ -2417,7 +2583,7 @@ function drawChatQueue() {
     : `<div class="queued-msg" data-pending="${esc(m.id)}">
       <div class="msg-head"><span class="tag">${esc(g.responding && g.midAnswer ? t('on its way') : t('queued'))}</span><span class="msg-meta">${esc([clockTime(m.at), m.edited ? t('edited') : ''].filter(Boolean).join(' · '))}</span>
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
-      <div class="msg-body">${md(m.text)}</div>
+      <div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
   return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
 }
@@ -3035,6 +3201,7 @@ function openLive(id) {
     Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false });
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
     $('#live-text').value = '';
+    clearImages('live'); // they were for the other session's conversation
     liveChat.timer = setInterval(pollLive, 1500);
     pollLive();
   }
@@ -3096,7 +3263,7 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'request') {
@@ -3173,7 +3340,7 @@ function drawLive() {
   const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
-      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div></div>`).join('')}`;
+      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
   draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
@@ -3221,13 +3388,15 @@ function drawSessionPage() {
 
 async function sendLive() {
   const text = $('#live-text').value;
-  if (!text.trim() || !liveChat.id) return;
+  const images = readyImages('live');
+  if (!images || (!text.trim() && !images.length) || !liveChat.id) return;
   stopDictation($('#live-text'));
   $('#live-send').disabled = true;
   try {
-    const m = await api('/api/session/say', { id: liveChat.id, text });
+    const m = await api('/api/session/say', { id: liveChat.id, text, ...(images.length ? { images } : {}) });
     $('#live-text').value = '';
     fitField($('#live-text'));
+    clearImages('live');
     if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
     else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
@@ -6861,16 +7030,19 @@ async function refresh() {
 
 async function sendMessage(text) {
   const typed = text.trim();
-  if (!typed) return;
+  // The images attached (a message may be only images); none while one is still going up.
+  const images = readyImages('manager');
+  if (!images || (!typed && !images.length)) return;
   // From a project's Manager tab, the message says which project it is about.
   const about = $('#project-manager').contains($('#message')) ? pageProject() : null;
   const message = about ? `${t('About the project {project}:', { project: projectName(about) })}
 ${typed}` : typed;
   stopDictation($('#message'));
   try {
-    const sent = await api('/api/manager', { message });
+    const sent = await api('/api/manager', { message, ...(images.length ? { images } : {}) });
     $('#message').value = '';
     fitField($('#message'));
+    clearImages('manager');
     // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
     // queue waits for the renewal (its head says when).
     if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
@@ -7970,6 +8142,66 @@ document.addEventListener('keydown', event => {
 });
 // Another page: the dictation stops there
 window.addEventListener('hashchange', () => dictations.forEach((d, field) => stopDictation(field)));
+
+// Images in the two conversations' fields: a button to attach (the phone offers its gallery and camera: no
+// "capture"), a paste of an image (a screen print), and a drop on the conversation; the chips sit under the field.
+for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-column')], ['live', $('#live-body')]]) {
+  const a = attachments[which];
+  const field = $(a.field);
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button secondary attach';
+  button.innerHTML = `${IMAGE_ICON}<span data-t="Image">${esc(t('Image'))}</span>`;
+  button.dataset.tLabel = 'Attach images';
+  button.dataset.tTitle = 'Attach images';
+  button.setAttribute('aria-label', t('Attach images'));
+  button.title = t('Attach images');
+  input.style.display = 'none'; // the app's own input styles would show it despite "hidden"
+  dictations.get(field).button.before(button);
+  field.form.append(input);
+  a.box = document.createElement('div');
+  a.box.className = 'compose-images';
+  a.box.hidden = true;
+  field.after(a.box);
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    addImages(which, [...input.files]);
+    input.value = '';
+  });
+  a.box.addEventListener('click', event => {
+    const key = event.target.closest('[data-image-remove]')?.dataset.imageRemove;
+    const chip = a.list.find(c => c.key === key);
+    if (!chip) return;
+    URL.revokeObjectURL(chip.url);
+    a.list = a.list.filter(c => c !== chip);
+    drawImageChips(which);
+  });
+  field.addEventListener('paste', event => {
+    const files = pastedImages(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    addImages(which, files);
+  });
+  // Files dragged from the computer; the queue's own dragging (queueDrag) is left to its handlers.
+  const withFiles = event => !queueDrag && [...(event.dataTransfer?.types ?? [])].includes('Files');
+  zone.addEventListener('dragover', event => {
+    if (!withFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    zone.dataset.drop = t('Drop here to attach the image');
+    zone.classList.add('dropping-images');
+  });
+  zone.addEventListener('dragleave', event => {
+    if (!zone.contains(event.relatedTarget)) zone.classList.remove('dropping-images');
+  });
+  zone.addEventListener('drop', event => {
+    zone.classList.remove('dropping-images');
+    if (!withFiles(event)) return;
+    event.preventDefault();
+    addImages(which, [...event.dataTransfer.files]);
+  });
+}
 
 pairOwner();
 showView();

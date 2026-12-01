@@ -1,14 +1,15 @@
 // Made-up data for the phone check: three projects, two calls from the crew (a request to act and a question with
 // options), a run's live feed, a live session and a conversation with the manager; and, for the accounts scene, four
-// made-up Claude accounts with their sign-ins, switches and runs past the limits. Nothing of the owner's.
+// made-up Claude accounts with their sign-ins, switches and runs past the limits; and, for the images scene, a drawn
+// screen print in the conversations. Nothing of the owner's.
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { deflateSync } from 'node:zlib';
+import zlib, { deflateSync } from 'node:zlib';
 
 const write = (file, data) => {
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+  writeFileSync(file, typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2));
 };
 const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
 
@@ -352,6 +353,71 @@ export function seedBase(data, { charge = true } = {}) {
     { at: ago(35), kind: 'owner', text: 'Como está a fila da loja?', first: true },
     { at: ago(34), kind: 'say', text: 'Uma tarefa em andamento (frete no checkout) e duas na fila: fotos da coleção nova e o cupom de primeira compra.' },
   ]);
+}
+
+/**
+ * A made-up screen print, drawn here (never a real one): a store's page with a header, three product cards and a red
+ * warning band. A PNG of width x height, built with Node's own zlib.
+ */
+export function sampleScreen(width = 720, height = 450) {
+  const px = Buffer.alloc(width * height * 3);
+  const fill = (x0, y0, w, h, [r, g, b]) => {
+    for (let y = Math.max(0, y0); y < Math.min(height, y0 + h); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(width, x0 + w); x++) px.set([r, g, b], (y * width + x) * 3);
+    }
+  };
+  fill(0, 0, width, height, [244, 241, 234]);
+  fill(0, 0, width, 56, [29, 39, 51]);
+  fill(24, 18, 96, 20, [201, 164, 93]);
+  for (let i = 0; i < 4; i++) fill(width - 330 + i * 76, 24, 56, 8, [160, 172, 186]);
+  fill(24, 80, 300, 18, [40, 44, 52]);
+  fill(24, 108, 440, 8, [150, 150, 150]);
+  for (let i = 0; i < 3; i++) {
+    const x = 24 + i * 228;
+    fill(x, 140, 208, 200, [255, 255, 255]);
+    fill(x + 12, 152, 184, 110, [[120, 160, 140], [200, 150, 110], [130, 140, 190]][i]);
+    fill(x + 12, 274, 150, 10, [60, 60, 60]);
+    fill(x + 12, 292, 90, 10, [120, 120, 120]);
+    fill(x + 12, 312, 70, 18, [201, 164, 93]);
+  }
+  fill(24, 362, width - 48, 48, [214, 64, 58]);
+  fill(44, 380, 360, 12, [255, 236, 234]);
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) px.copy(rows, y * (width * 3 + 1) + 1, y * width * 3, (y + 1) * width * 3);
+  const chunk = (type, body) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(body.length);
+    head.write(type, 4, 'latin1');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([head.subarray(4), body])));
+    return Buffer.concat([head, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/**
+ * The images scene: the made-up print sent with a message in the manager's conversation and in a live session, and a
+ * message whose image was deleted after 30 days (its id kept, its file gone).
+ */
+export function seedImages(data) {
+  const print = 'a1b2c3d4e5f6a7b8c9d0.png';
+  const gone = 'f0e1d2c3b4a5f6e7d8c9.png';
+  write(path.join(data, 'attachments', 'manager', print), sampleScreen());
+  write(path.join(data, 'attachments', 'session', 'pesquisa-embalagens', print), sampleScreen());
+  const file = path.join(data, 'manager', 'conversation.json');
+  write(file, [
+    { who: 'you', text: 'Olha o aviso que apareceu no mês passado no checkout.', images: [gone], at: ago(60 * 24 * 31) },
+    { who: 'manager', text: 'Era o aviso do cupom vencido; já foi corrigido.', at: ago(60 * 24 * 31 - 1) },
+    ...JSON.parse(readFileSync(file, 'utf8')),
+    { who: 'you', text: 'Apareceu este aviso vermelho na página da loja. O que é?', images: [print], at: ago(5) },
+    { who: 'manager', text: 'É o aviso de frete indisponível: a tabela da transportadora ainda não foi carregada. Peço ao Designer para ligar o frete antes de publicar.', at: ago(4) },
+  ]);
+  const log = path.join(data, 'sessions', 'pesquisa-embalagens.jsonl');
+  write(log, `${readFileSync(log, 'utf8')}${JSON.stringify({ at: ago(3), kind: 'owner', text: 'Esta é a caixa que usamos hoje. Algum dos três tem uma parecida?', images: [print] })}\n`);
 }
 
 /**
