@@ -407,6 +407,20 @@ export function describeAction(name, input = {}, dir) {
   }
 }
 
+// A wait the agent set up: a pause alone, a loop that sleeps between checks (a sign-in, a page, a build), a call to the
+// owner that waits for the answer, or the browser waiting for something. Cutting one leaves nothing half done.
+const SOLE_SLEEP = /^\s*(?:sleep|Start-Sleep|timeout(?:\.exe)?\s+\/t)\b[^;&|\n]*$/i;
+const SLEEP_LOOP = /\b(?:until|while|for)\b[\s\S]*\b(?:sleep|Start-Sleep)\b/i;
+const OWNER_WAIT = /\bneeds-you\b[\s\S]*\s--wait\b/;
+
+/** Whether a tool call ({ name, input } of a tool_use) is only a wait (see above). */
+export function isWaitAction(name, input = {}) {
+  if (/(?:^|__)browser_wait_for$/.test(String(name ?? ''))) return true;
+  if (name !== 'Bash' && name !== 'PowerShell') return false;
+  const command = String(input?.command ?? '');
+  return SOLE_SLEEP.test(command) || SLEEP_LOOP.test(command) || OWNER_WAIT.test(command);
+}
+
 const CODE_FILE = /\.(m?[jt]sx?|c[jt]s|py|rb|go|rs|java|kt|cs|php|swift|c|cc|cpp|h|css|scss|html?|vue|svelte|sh|ps1|vbs|sql)$/i;
 const TEST_COMMAND = /\b(test|tests|smoke|check|lint|pytest|jest|vitest|mocha|tsc|eslint|phpunit)\b/i;
 
@@ -518,6 +532,9 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * actions under way finish (at most 2 minutes later), so the same session can be resumed with --resume: the result
  * then has "interrupted" and no error. Once the agent's final result is in, there is nothing left to interrupt:
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
+ * interrupt({ cutWaits: true }) does not wait for the actions that are only waits (isWaitAction): with nothing else
+ * under way, it stops at once, and a wait started after it is cut as it starts.
+ * Each "action" carries its call's "id" and "wait" (isWaitAction); "done" ({ id }) says that call got its result.
  * "start" carries what Claude Code loaded ({ init: tools, mcp_servers, skills, plugins, ... }). Besides "start", "say", "action" and "usage", onEvent gets "context" ({ used, window }: the tokens the last turn
  * filled) and "compact" (Claude Code compacted the conversation: { trigger, before }). A "say" that is Claude Code's
  * warning of the plan's usage running out, not the agent's words, has "limit".
@@ -591,13 +608,17 @@ export function runClaude(options) {
   // The actions under way (tool calls without their result yet): an interruption waits for them, so no command or
   // edit is cut in the middle and the session resumes cleanly. Nor does it stop the agent before the model first
   // answers: until then, this call's prompt may not be in the session yet, and a resume would go on without it.
-  const inFlight = new Set();
+  const inFlight = new Map(); // the call's id: whether it is only a wait
   let begun = false;
   let interrupting = null;
-  function interrupt() {
+  let cutWaits = false;
+  // Nothing under way that the interruption waits for.
+  const settled = () => [...inFlight.values()].every(wait => cutWaits && wait);
+  function interrupt(options = {}) {
     if (cancelReason || interrupting || child.exitCode !== null || final) return false;
     interrupting = setTimeout(() => stop(child), 120_000);
-    if (begun && !inFlight.size) stop(child);
+    cutWaits = !!options.cutWaits;
+    if (begun && settled()) stop(child);
     return true;
   }
 
@@ -630,13 +651,16 @@ export function runClaude(options) {
           onEvent({ type: 'say', text: block.text, ...(limit ? { limit: true } : {}) });
         }
         if (block.type === 'tool_use') {
-          inFlight.add(block.id);
+          const wait = isWaitAction(block.name, block.input);
+          inFlight.set(block.id, wait);
           onEvent({
-            type: 'action', tool: block.name, text: describeAction(block.name, block.input, dir), doing: describeDoing(block.name, block.input, dir), file: writtenFile(block.name, block.input),
+            type: 'action', id: block.id, wait, tool: block.name, text: describeAction(block.name, block.input, dir), doing: describeDoing(block.name, block.input, dir), file: writtenFile(block.name, block.input),
             command: shellCommand(block.name, block.input),
           });
         }
       }
+      // A wait started after the interruption was asked: cut as it starts.
+      if (interrupting && cutWaits && inFlight.size && settled()) stop(child);
       // A subagent's turns fill its own context, not this one.
       const used = event.parent_tool_use_id ? 0 : contextOf(event.message?.usage);
       if (used && used !== context.used) {
@@ -644,8 +668,12 @@ export function runClaude(options) {
         onEvent({ type: 'context', used, window: context.window });
       }
     } else if (event.type === 'user') {
-      for (const block of event.message?.content ?? []) if (block?.type === 'tool_result') inFlight.delete(block.tool_use_id);
-      if (interrupting && !inFlight.size) stop(child);
+      for (const block of event.message?.content ?? []) {
+        if (block?.type !== 'tool_result') continue;
+        inFlight.delete(block.tool_use_id);
+        onEvent({ type: 'done', id: block.tool_use_id });
+      }
+      if (interrupting && settled()) stop(child);
     } else if (event.type === 'rate_limit_event') {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
       // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it

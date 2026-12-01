@@ -616,11 +616,35 @@ export function sessionHistory(id, from = null, limit = 400) {
   return { items, next: lines.length };
 }
 
-/** What the app shows of a turn going on. */
+/**
+ * What the app shows of a turn going on: since when, its last action, "waiting" ({ since, action, said }) while
+ * everything under way is a wait the agent set up (src/claude.mjs isWaitAction: a sign-in, a page, a build), and
+ * "reaching" when messages are on their way into it (reachTurn).
+ */
 export const turnOf = id => {
   const l = live.get(id);
-  return l ? { since: l.since, last: l.last } : null;
+  if (!l) return null;
+  return { since: l.since, last: l.last, ...(l.midTurn ? { reaching: true } : {}), ...(waitingOf(l) ? { waiting: waitingOf(l) } : {}) };
 };
+
+/** A turn's wait (see turnOf), or null: the calls under way are all waits; since the first one, with the agent's last words. */
+export function waitingOf(turn) {
+  const calls = [...(turn?.calls?.values() ?? [])];
+  if (!calls.length || !calls.every(c => c.wait)) return null;
+  const first = calls.reduce((a, b) => (a.at <= b.at ? a : b));
+  return { since: first.at, action: first.text, said: turn.said && turn.said.at <= first.at ? turn.said.text : null };
+}
+
+/**
+ * The owner's (or the manager's) message reaches the turn going on, in the same session, at its next safe point: the
+ * agent stops once the actions under way finish (a wait it set up is cut at once) and the next turn carries the queue
+ * on. Claude Code only: a turn of Codex can't stop that way, and the queue waits for its end. Returns whether it was asked.
+ */
+function reachTurn(turn) {
+  if (!turn || turn.midTurn) return !!turn?.midTurn;
+  if (turn.pausing || turn.ending || turn.interrupted || !turn.interrupt({ cutWaits: true })) return false;
+  return (turn.midTurn = true);
+}
 
 function appSession(id) {
   const session = readSession(id);
@@ -631,10 +655,11 @@ function appSession(id) {
 
 /**
  * The owner's message to a session in the app. It goes at once when the agent is free; while it works, the message
- * waits in the session's queue and goes with the others, in order, when the turn ends. A message to a session that
- * ended resumes it, in the same conversation of the tool. by: "manager" when the manager writes it at the owner's
- * request ("session say <id> ... --owner-asked"): the agent and the app see who wrote it.
- * Returns { id, text, at, queued, position }.
+ * waits in the session's queue and reaches the turn going on at its next safe point (reachTurn), with the others, in
+ * order; with Codex, when the turn ends. A message to a session that ended resumes it, in the same conversation of the
+ * tool. by: "manager" when the manager writes it at the owner's request ("session say <id> ... --owner-asked"): the
+ * agent and the app see who wrote it.
+ * Returns { id, text, at, queued, position, midTurn }.
  */
 export function sayToSession(id, text, { by = 'owner' } = {}) {
   const message = clip(String(text ?? '').trim(), 20_000);
@@ -648,9 +673,12 @@ export function sayToSession(id, text, { by = 'owner' } = {}) {
 function enqueue(session, item) {
   const { id } = session;
   const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || (session.queue ?? []).length > 0;
+  const going = live.get(id);
   saveSession({ ...session, queue: [...(session.queue ?? []), item] });
   deliverSession(id);
-  return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0 };
+  // A system notice waits for the end of the turn; a message of the owner's (or the manager's) reaches it now.
+  const midTurn = !!going && item.by !== 'system' && !held() && reachTurn(going);
+  return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0, ...(midTurn ? { midTurn } : {}) };
 }
 
 /**
@@ -717,6 +745,7 @@ function turnText(config, session, items) {
   const mine = items.filter(m => !m.first);
   const first = items.find(m => m.first);
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
+  if (session.midTurn) return [...parts, midTurnText(owner, mine, by)].join('\n\n');
   if (first) parts.push(first.text);
   // A session opened with no first message: the manager's address goes with the owner's first one.
   else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id));
@@ -727,6 +756,27 @@ function turnText(config, session, items) {
       : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`);
   } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`).join('\n\n')}`);
   return parts.join('\n\n');
+}
+
+/**
+ * The turn that carries on a turn stopped at a safe point for the messages sent while it went on (reachTurn): the
+ * messages, oldest first (a system notice that waited with them marked as such), and what to do with them. With none
+ * (taken back meanwhile), it only carries on.
+ */
+export function midTurnText(owner, items, by = () => '') {
+  const own = items.filter(m => m.by !== 'system');
+  if (!items.length) {
+    return `[System message from Chiefmate, not from ${owner}] Your turn was paused at a safe point for a message from ${owner}, who took it back before it reached you. Nothing else changed: carry on from where you stopped.`;
+  }
+  const one = own.length === 1;
+  const head = own.length ? `${one ? `A message from ${owner}` : `${own.length} messages from ${owner}, oldest first`}, sent while you were working` : 'Sent while you were working';
+  return [
+    `${head}. Chiefmate paused your turn at a safe point so that ${one ? 'it reaches' : 'they reach'} you now, in this same session: what you did and found is as you left it. A wait you had set up (a pause or a loop checking for something) was cut at once, and an action still running after 2 minutes was stopped: check it before you rely on it.`,
+    items.map(m => (m.by === 'system'
+      ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
+      : `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`)).join('\n\n'),
+    `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause: don't repeat it. If you were waiting for something (a sign-in, a page), check it again before waiting more.`,
+  ].join('\n\n');
 }
 
 // Claude Code refuses --session-id for a session it already has ("Session ID ... is already in use"), and --resume
@@ -748,27 +798,31 @@ const appSystem = owner => [
 export function deliverSession(id) {
   if (live.has(id) || held()) return false;
   const session = readSession(id);
-  if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused)) return false;
+  if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused && !session.midTurn)) return false;
   const items = session.queue ?? [];
   const config = loadConfig();
-  const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false };
+  // calls: the actions under way (their id: { at, text, wait }); said: the agent's last words in this turn.
+  const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false, midTurn: false, calls: new Map(), said: null };
   live.set(id, turn);
   for (const m of items) {
     if (m.by === 'system') note(id, m.text, { by: m.by, notice: m.id, sent: m.at, error: m.error });
-    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), sent: m.at });
+    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
   }
   if (session.paused && !items.length) note(id, t('The agent carries on after the update of Chiefmate.'));
   const prompt = turnText(config, session, items);
   // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
   const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
   const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, ...(folder ? { configDir: folder } : {}) });
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
+    if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(event.text, 300) };
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
     if (event.type === 'say') remember(id, { kind: 'say', text: event.text });
+    if (event.type === 'done') turn.calls.delete(event.id);
     if (event.type === 'action') {
       turn.last = { at: now(), text: event.text };
+      if (event.id) turn.calls.set(event.id, { at: turn.last.at, text: event.text, wait: !!event.wait });
       remember(id, { kind: 'action', text: event.text, ...(event.failed ? { failed: true } : {}) });
       // "Work now": a commit is a milestone the manager hears of.
       if (session.work && !event.failed && isCommit(event.text)) {
@@ -809,7 +863,7 @@ export function deliverSession(id) {
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
       spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
     });
-    Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: () => run.interrupt() });
+    Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: options => run.interrupt(options) });
     return run.promise.then(r => {
       const wrong = resume ? SESSION_MISSING : SESSION_EXISTS;
       if (r.ok || retried || turn.started || turn.interrupted || turn.ending || turn.pausing || !wrong.test(r.error ?? '')) return r;
@@ -905,6 +959,9 @@ function finishTurn(id, turn, r) {
   if (turn.pausing && r.interrupted && !turn.ending && !turn.interrupted) {
     // Paused for an update: the next turn carries on by itself (see deliverSession), after the restart.
     session.paused = now();
+  } else if (turn.midTurn && r.interrupted && !turn.ending && !turn.interrupted) {
+    // Stopped at a safe point for the messages sent meanwhile (reachTurn): the next turn carries on with them at once.
+    session.midTurn = now();
   } else if (turn.interrupted && !turn.ending) {
     session.interrupted = now();
     note(id, t('You interrupted the agent. The conversation goes on: your next message tells it.'));
@@ -1363,7 +1420,9 @@ function sessionLine(s, config) {
   if (s.terminal) return `${head}: ${terminalLine(config, s)}`;
   if (s.mode !== 'app') return `${head}: ${s.alive ? 'open' : 'starting'} since ${formatDateTime(s.started)}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.`;
   const phase = {
-    working: `the agent is working (turn since ${formatDateTime(s.turn?.since)}${s.turn?.last ? `, last action: ${clip(s.turn.last.text, 100)}` : ''})`,
+    working: s.turn?.waiting
+      ? `the agent is waiting since ${formatDateTime(s.turn.waiting.since)} (${clip(s.turn.waiting.said || s.turn.waiting.action, 120)}); a message reaches it at once`
+      : `the agent is working (turn since ${formatDateTime(s.turn?.since)}${s.turn?.last ? `, last action: ${clip(s.turn.last.text, 100)}` : ''})`,
     paused: 'its turn is paused for an update of Chiefmate and carries on by itself after the restart',
     permission: `asks the owner to allow: ${clip(s.request?.what, 120)}`,
     waiting: "the owner's turn (the agent waits for a message)",
