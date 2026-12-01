@@ -354,6 +354,68 @@ export const FLOWS = {
       return { small: [...new Set([...top, ...power])] };
     },
   },
+  // Images in the conversations (the images scene: a made-up print sent, one deleted after 30 days): three pasted in
+  // the manager's field (one ready, one refused, one still going up), a file dragged over the conversation, the image
+  // opened whole, the deleted one's placeholder, and a live session's conversation with its print.
+  images: {
+    scene: 'images',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page }) {
+      await open('#manager');
+      await sleep(1500);
+      // The upload of "sending.png" never ends, so its chip stays as it is while going up.
+      await page.eval(`(() => {
+        const send = window.fetch;
+        window.fetch = (url, init) => init?.body?.name === 'sending.png' ? new Promise(() => {}) : send(url, init);
+      })()`);
+      const paste = (name, real) => page.eval(`(async () => {
+        const bytes = ${real} ? await (await fetch(document.querySelector('a.msg-image img').src)).blob() : new Blob(['not an image']);
+        const data = new DataTransfer();
+        data.items.add(new File([bytes], ${JSON.stringify(name)}, { type: 'image/png' }));
+        document.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      })()`);
+      await paste('print.png', true);
+      await sleep(800);
+      await paste('notes.png', false);
+      await sleep(800);
+      await paste('sending.png', true);
+      await sleep(800);
+      await page.eval("document.querySelector('#message').value = 'E este outro aviso, também é do frete?'");
+      await page.eval("document.querySelector('#manager-form').scrollIntoView({ block: 'end' })");
+      await sleep(300);
+      const compose = (await measure({})).small;
+      await capture('images-compose');
+      // A file dragged over the conversation, not dropped yet.
+      await page.eval(`(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(['x'], 'print.png', { type: 'image/png' }));
+        document.querySelector('#manager-form').dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+      })()`);
+      await sleep(300);
+      await capture('images-drop');
+      await page.eval("document.querySelector('#manager-form').dispatchEvent(new DragEvent('dragleave', { bubbles: true }))");
+      // The image opened whole in the app's viewer (before it had one, a new tab: not captured).
+      let viewer = false;
+      if (await page.eval("!!document.querySelector('.button.attach svg')")) {
+        await page.eval("document.querySelector('a.msg-image img').click()");
+        await sleep(600);
+        viewer = await page.eval("document.querySelector('#viewer').open");
+        await capture('images-viewer');
+        await page.eval("document.querySelector('#viewer').close()");
+      }
+      await page.eval("document.querySelector('.msg-image.gone, .msg-image')?.scrollIntoView({ block: 'center' })");
+      await sleep(300);
+      await capture('images-gone');
+      await open('#session/pesquisa-embalagens');
+      await sleep(1500);
+      await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })");
+      await sleep(300);
+      const live = (await measure({})).small;
+      await capture('images-session');
+      const chips = await page.eval("[...document.querySelectorAll('#manager-form .image-chip')].map(c => c.className)").catch(() => null);
+      return { viewer, chips, small: [...new Set([...compose, ...live])] };
+    },
+  },
   // A project's conversation with the agent in charge (its In charge tab).
   'project-charge': {
     scene: 'none',
