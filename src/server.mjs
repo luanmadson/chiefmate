@@ -20,14 +20,11 @@ import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLe
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
-import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, openRepoRequests, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
-import { changeEscalation, escalationView } from './escalation.mjs';
-import { addNote, engage, isLocked, lockdownView, recordSignal, release } from './lockdown.mjs';
-import { watchView } from './sentinel.mjs';
-import { callRescuerNow, engineeringBrief, findProblems, readWatch, rescueGoingOn, sosRefusal, watchSettings } from './watch.mjs';
+import { engineeringBrief, findProblems, readWatch } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
@@ -413,28 +410,16 @@ function chargeState(config, agents) {
   }));
 }
 
-/** The SOS for the app (src/watch.mjs): { going: { since, by } | null, last (the last rescue's record), refused, project }. */
-function sosView(config) {
-  const watch = readWatch();
-  const going = rescueGoingOn(watch, Date.now(), watchSettings(config));
-  const last = watch.rescues?.at(-1) ?? null;
-  return {
-    going: going ? { since: going.since, by: going.by } : null,
-    last: last && { since: last.since ?? null, at: last.at, by: last.by ?? 'watchdog', ok: last.ok, summary: last.summary, needs: last.needs, done: last.done ?? [], report: last.report ?? '', error: last.error ?? null },
-    refused: sosRefusal(config), project: chiefmateProject(config),
-  };
-}
-
 /**
  * What "Call engineering" gives Chiefmate's team lead (engineeringBrief in src/watch.mjs): the watchdog's checks on
- * this state, the manager's failures, the end of the server's log and the rescuer's last report.
+ * this state, the manager's failures and the end of the server's log.
  */
 function engineeringNow() {
   const config = loadConfig();
   const state = buildState();
   const watch = readWatch();
   const problems = findProblems({ health: true, state, memory: { free: os.freemem(), total: os.totalmem() }, seen: watch.seen ?? {}, lastCheck: watch.last?.at ?? null });
-  return engineeringBrief({ owner: config.owner || 'the owner', state, problems, manager: managerIncident(), watch });
+  return engineeringBrief({ owner: config.owner || 'the owner', state, problems, manager: managerIncident() });
 }
 
 function buildState() {
@@ -468,9 +453,7 @@ function buildState() {
   const items = planItems();
   const questions = openQuestions();
   const pushes = openPushes();
-  const repos = openRepoRequests();
   const cleanups = openCleanups();
-  const security = lockdownView();
   const spending = spendingStatus(config, { usage, runs, items });
   // Each Claude account (src/accounts.mjs): its usage, session, estimate, offer, projects and sign-in, for the app's panel.
   const logins = loginStates(config);
@@ -478,7 +461,7 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, cleanups, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   return {
     now: now(),
@@ -555,7 +538,7 @@ function buildState() {
     // What needs the owner, in three levels (src/attention.mjs): the band at the top, the sections, the title and the icon.
     attention: { items: attention, ...attentionSummary(attention), archived: attentionArchive().length },
     // The owner's decisions as cards (src/decisions.mjs): pull requests and branches to merge, proposals, the manager's questions.
-    decisions: decisionCards({ config, attention, items, questions, pushes, repos, cleanups, runs }),
+    decisions: decisionCards({ config, attention, items, questions, pushes, cleanups, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
     // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.
@@ -574,15 +557,6 @@ function buildState() {
       // too), and when the queue goes again after an answer that broke before Claude Code got anything.
       failing, retry: retryWait(),
     },
-    // The emergency lockdown (src/lockdown.mjs): whether it is on, why, its evidence and the security warnings of the day.
-    lockdown: security,
-    // The SOS at the top of the app (src/watch.mjs): the rescue going on, the last one's report, why the rescuer can't
-    // be called now, and Chiefmate's own project, which "Call engineering" opens.
-    sos: sosView(config),
-    // The emergency watch (src/sentinel.mjs), its own team in the org chart.
-    watch: watchView(config),
-    // Calling the owner outside the app (src/escalation.mjs): Telegram, the PIN and the e-mail, never their secrets.
-    escalation: escalationView(),
     // The away mode (src/news.mjs): { since, held } while the owner is away, else null.
     away: awayInfo(),
     // The power mode (src/power.mjs): on, standby or stopping, shown at the top of the app.
@@ -726,7 +700,7 @@ export function fromAfar(route, body) {
 }
 
 // What a command without the owner's key may do on this computer: what the command line lets an agent (a step, a live
-// session, the manager, the watchdog and its rescuer) do, and never as the owner. Anything else is the owner's: the
+// session, the manager, the watchdog) do, and never as the owner. Anything else is the owner's: the
 // app and the owner's terminal send the key (src/owner.mjs). A route missing here needs the key.
 const PLAN_DECISIONS = ['triage', 'approve', 'later', 'discard', 'restore', 'reorder'];
 const DECIDED = ['proposed', 'triaged', 'approved', 'discarded'];
@@ -782,7 +756,6 @@ const KEYLESS = {
   '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
-  '/api/lockdown': b => b.action === 'engage' && ['manager', 'step'].includes(b.by),
   '/api/limits': true,
   '/api/stop-project': true,
   '/api/project/dev': true,
@@ -858,39 +831,21 @@ export function startServer() {
   const handle = async (req, res, remote = null) => {
     try {
       // Guards against another website open in the browser trying to send commands here.
-      // Each refusal is a signal for the emergency lockdown's detection (src/lockdown.mjs).
       if (remote) {
         // The headers first, then who opened the connection: once per connection, as Serve keeps them open.
         const refused = remoteRefusal(req, remote) || (!(await servePeer(req.socket, remote)) && 'not through Tailscale Serve');
         if (refused) {
-          recordSignal(refused === 'not allowed in' ? 'login_failed' : 'unknown_origin', `${req.method} ${clip(String(req.url), 120)} (${refused})`, { who: 'remote' });
           // A connection refused stays refused (servePeer), so it is closed: a lookup that failed once must not keep
-          // refusing the connection Serve reuses for the app's reads, each refusal a signal toward the lockdown.
+          // refusing the connection Serve reuses for the app's reads.
           return reply(res, 403, { error: refused }, refused === 'not through Tailscale Serve' ? { connection: 'close' } : {});
         }
-        // In an emergency lockdown, the remote access is off: only the lockdown's own screen is taken (the app's files,
-        // which hold no data, so the phone can open it; reading the lockdown, engaging it again, the owner's note). The
-        // refusal carries the reason, so the device shows the lockdown instead of a lost connection.
-        // The path is read as the routes below read it, so "/./api/state" and the like are the API, not a file.
-        const appFile = req.method === 'GET' && !new URL(req.url, `https://${remote.host}`).pathname.startsWith('/api/');
-        const screen = appFile || (req.url === '/api/lockdown' && ['GET', 'POST'].includes(req.method));
-        if (isLocked() && !screen) {
-          const { since, reason } = lockdownView();
-          return reply(res, 423, {
-            error: t('Chiefmate is in emergency lockdown: the remote access is off until the owner releases it on the computer.'),
-            lockdown: { active: true, since, reason }, language: loadConfig().language || 'en',
-          });
-        }
       } else if (!allowed.has(req.headers.host)) {
-        recordSignal('unknown_origin', `${req.method} ${clip(String(req.url), 120)} (host ${clip(String(req.headers.host ?? ''), 80)})`, { who: 'app' });
         return reply(res, 403, { error: 'address not allowed' });
       }
       const url = new URL(req.url, `http://${req.headers.host}`);
       if (req.method === 'GET') {
         if (url.pathname === '/api/health') return reply(res, 200, { ok: true, version: VERSION });
         if (url.pathname === '/api/state') return replyState(req, res);
-        // The emergency lockdown alone, for the phone's screen while the rest of the remote access is off.
-        if (url.pathname === '/api/lockdown') return reply(res, 200, { lockdown: lockdownView(), language: loadConfig().language || 'en' });
         // The notices that no longer need the owner, most recent first (the app's "Archived").
         if (url.pathname === '/api/attention/archived') return reply(res, 200, { items: attentionArchive() });
         // An agent's memory in one of its projects, for its card in the Crew section (src/agents.mjs).
@@ -943,13 +898,11 @@ export function startServer() {
       if (req.method !== 'POST') return reply(res, 405, { error: 'method not allowed' });
       const origin = req.headers.origin;
       if (req.headers['x-chiefmate'] !== '1' || (!remote && origin && !allowed.has(origin.replace(/^https?:\/\//, '')))) {
-        recordSignal('unknown_origin', `POST ${clip(String(req.url), 120)} (origin ${clip(String(origin ?? 'none'), 80)})`, { who: remote ? 'remote' : 'app' });
         return reply(res, 403, { error: 'request refused' });
       }
       let body = await readBody(req);
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.
       if (!remote && ownerOnly(url.pathname, body) && !isOwner(req.headers)) {
-        recordSignal('unknown_origin', `POST ${clip(String(req.url), 120)} (no owner key)`, { who: 'app' });
         return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true });
       }
       if (remote) {
@@ -1073,7 +1026,7 @@ export function startServer() {
           // with "work_now_mode": "ask" while a run of the crew goes on ("choice": "pause" or "copy" then). "dryRun" opens nothing.
           const tool = body.tool === 'codex' ? 'codex' : 'claude';
           const choice = ['pause', 'copy'].includes(body.choice) ? body.choice : null;
-          // "Call engineering" (the app's SOS button and the notice of the manager failing alike): the whole picture comes with it.
+          // "Call engineering" (from the app and from the notice of the manager failing alike): the whole picture comes with it.
           const about = body.incident ? engineeringNow() : null;
           return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about }));
         }
@@ -1257,7 +1210,6 @@ export function startServer() {
           // The app trades its window's pairing code for the key, once.
           const key = remote ? null : redeemCode(body.code);
           if (!key) {
-            recordSignal('unknown_origin', 'POST /api/owner/pair (a pairing code unknown, spent or expired)', { who: remote ? 'remote' : 'app' });
             return reply(res, 403, { error: t('This pairing code is not valid: open Chiefmate again from its shortcut.') });
           }
           return reply(res, 200, { key, header: OWNER_HEADER });
@@ -1265,39 +1217,12 @@ export function startServer() {
         case '/api/watchdog':
           // The watchdog (src/watch.mjs), a process apart from Chiefmate, tells the manager what it found and did.
           return reply(res, 200, { event: reportEvent('watchdog', clip(String(body.text ?? ''), 3000)) });
-        case '/api/sos':
-          // The owner's SOS (the app's button, on the phone too): the watchdog's rescuer now, in a process of its own
-          // (src/watch.mjs); { going } while one is at work, { refused } in an emergency lockdown or with it turned off.
-          return reply(res, 200, callRescuerNow({ by: 'app', dryRun: !!body.dryRun }));
         case '/api/update-now':
           // Installs the approved update now, pausing the work going on (src/update.mjs); "interruptManager" interrupts
           // the manager's answer instead of waiting for it.
           return reply(res, 200, await updateNow({ interruptManager: !!body.interruptManager }));
         case '/api/update-check':
           return reply(res, 200, await checkNow());
-        case '/api/lockdown': {
-          // The emergency lockdown (src/lockdown.mjs): "engage" from the app, the remote access or the command line;
-          // "release" only on this computer, confirmed by the owner.
-          if (body.action === 'engage') {
-            const by = ['manager', 'step'].includes(body.by) ? body.by : 'owner';
-            const from = remote ? 'remote' : body.origin === 'cli' ? 'cli' : 'app';
-            return reply(res, 200, { lockdown: lockdownView(await engage({ reason: String(body.reason ?? ''), by, from })) });
-          }
-          if (body.action === 'release') {
-            if (remote) return reply(res, 403, { error: t('The lockdown is released only on the computer where Chiefmate runs, not through the remote access.') });
-            if (body.confirm !== true) return reply(res, 400, { error: t('Confirm that you reviewed what triggered the lockdown.') });
-            return reply(res, 200, { lockdown: lockdownView(release({ by: 'owner', from: body.origin === 'cli' ? 'cli' : 'app', note: String(body.note ?? '') })) });
-          }
-          if (body.action === 'note') {
-            // The owner's note on the alarm going on, from this computer or the phone: in its record and to the manager.
-            return reply(res, 200, { lockdown: lockdownView(addNote(String(body.note ?? ''), { from: remote ? 'remote' : 'app' })) });
-          }
-          return reply(res, 400, { error: 'unknown action' });
-        }
-        case '/api/escalation':
-          // Calling the owner outside the app (src/escalation.mjs): set up and tested on this computer only.
-          if (remote) return reply(res, 403, { error: t('Telegram, the PIN and the e-mail are set up on the computer where Chiefmate runs.') });
-          return reply(res, 200, await changeEscalation(body));
         case '/api/away':
           // The owner stepped out or is back: the manager is told at once (src/news.mjs).
           return reply(res, 200, { away: setAway(!!body.on) });
@@ -1311,11 +1236,11 @@ export function startServer() {
           if (action === 'preview') return reply(res, 200, { ...(await powerPreview({ runs, sessions: sessions() })), away: !!awayInfo() });
           if (action === 'reboot') {
             // A restart of the computer, the manager's or the owner's, always with a reason. Refused while a live
-            // session's turn goes on; the manager's, during an emergency lockdown, and outside away mode it waits for
+            // session's turn goes on; the manager's, outside away mode, waits for
             // the owner's confirmation on a question card (askReboot in src/decisions.mjs).
             const by = body.by === 'manager' ? 'manager' : 'owner';
             const reason = clip(String(body.reason ?? '').trim(), 300);
-            const refusal = by === 'manager' && isLocked() ? t('The emergency lockdown is on: only the owner may restart the computer now.') : rebootRefusal({ reason });
+            const refusal = rebootRefusal({ reason });
             if (refusal) {
               logPower({ action: 'reboot', outcome: 'refused', by, reason, why: refusal });
               return reply(res, 409, { error: refusal });

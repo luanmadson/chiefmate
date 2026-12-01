@@ -338,6 +338,22 @@ export const FLOWS = {
       return { marks, small: [...new Set(small)] };
     },
   },
+  // The top bar on every page, then the power dialog opened from it. No keyboard: what a finger can tap under 44 px.
+  'top-power': {
+    scene: 'none',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page, afterReading }) {
+      await open('#operations');
+      await afterReading();
+      const top = (await measure({})).small;
+      await capture('top');
+      await page.eval("document.querySelector('[data-power-open]')?.click()");
+      await sleep(600);
+      const power = (await measure({})).small;
+      await capture('power');
+      return { small: [...new Set([...top, ...power])] };
+    },
+  },
   // A project's conversation with the agent in charge (its In charge tab).
   'project-charge': {
     scene: 'none',

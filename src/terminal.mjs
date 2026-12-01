@@ -7,7 +7,7 @@
 // hold and the manager's address; the commands of Chiefmate run there carry the session's id (CHIEFMATE_SESSION), so
 // they are the session's, never the owner's. Only the owner opens it: the project page's button (/api/terminal, with
 // the owner's key, never from another device), the desktop shortcut (scripts/terminal.vbs) and "cli.mjs terminal" in
-// their own terminal; never a step, the manager, a live session or the rescuer. While it is open, the crew's runs of the
+// their own terminal; never a step, the manager or a live session. While it is open, the crew's runs of the
 // project wait (those going on pause at a safe point, and none starts) unless the owner lets them go on
 // (releaseTerminal). Once its window closes, Chiefmate reads the conversation Claude Code saved (it opens with
 // --session-id), summarizes it (what was done, the commits and files, the decisions, what is left), keeps the summary
@@ -20,7 +20,6 @@ import { describeAction } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { chiefmateProject } from './gaps.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { refuseWhileLocked } from './lockdown.mjs';
 import { conversationFile, newestConversation } from './resume.mjs';
 import { readRun } from './store.mjs';
 import { clip, DATA, languageName, now, readJson, ROOT, WORKSPACES } from './util.mjs';
@@ -147,7 +146,6 @@ async function crewOn(projectId) {
  * the routes and the command the owner uses call it.
  */
 export async function openTerminal(projectId = null, { by = 'app', dryRun = false, config = loadConfig() } = {}) {
-  refuseWhileLocked(t('live session'));
   const project = projectId ? String(projectId) : chiefmateProject(config);
   if (project && !config.projects?.[project]) throw new Error(t('Unknown project: {id}', { id: project }));
   const sessions = await import('./sessions.mjs');

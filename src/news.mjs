@@ -24,19 +24,18 @@ import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 export const NEWS_EVENTS = [
   'run_finished', 'run_failed', 'run_paused', 'pr_ready', 'merged', 'merge_failed', 'needs_you',
   'update_installed', 'update_blocked', 'memory_alert', 'usage_alert', 'session_ended', 'plan_proposed',
-  'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'owner_request',
-  'lockdown', 'security_warning', 'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
+  'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
+  'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
   'conflict', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
 ];
 
-// The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push, a new
-// repository or a cleanup the owner allowed (for a short time), the owner's "Work now" sessions (src/worknow.mjs), the
-// emergency lockdown, the session put in "Spend all" for the owner or offered to them (src/spending.mjs), a window
+// The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
+// cleanup the owner allowed (for a short time), the owner's "Work now" sessions (src/worknow.mjs), the session put in "Spend all" for the owner or offered to them (src/spending.mjs), a window
 // reset of claude.ai used, refused or waiting for the owner (src/windowreset.mjs) and a Claude account's folder showing
 // another identity, the same as another account's or no one signed in (src/identity.mjs, which holds its crew until the
 // manager confirms it), the result of an assisted sign-in (src/signin.mjs) and two accounts showing identical usage
 // readings (the identity check's second net): always told to the manager, whatever "manager_updates" says.
-const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'lockdown', 'security_warning', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins'];
+const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins'];
 
 /**
  * While the owner is away, these events wait for the summary when they are back (such as the session put in "Spend

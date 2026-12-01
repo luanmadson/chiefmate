@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { t } from './i18n.mjs';
-import { clip, DATA, ensureDir, now, ROOT } from './util.mjs';
+import { clip, DATA, ensureDir, now } from './util.mjs';
 
 export const TOOLS = ['claude', 'codex', 'grok'];
 export const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' };
@@ -477,27 +477,11 @@ export function signedIn(tool) {
 /** What the owner runs to sign a tool in, in a terminal. */
 export const LOGIN_COMMAND = { codex: 'codex login', grok: 'grok login' };
 
-// ---------- The guard, for each tool ----------
-
-const GUARD = path.join(ROOT, 'src', 'guard.mjs');
-const psQuote = s => `'${String(s).replace(/'/g, "''")}'`;
-const shQuote = s => `'${String(s).replace(/'/g, "'\\''")}'`;
+// ---------- What each tool refuses ----------
 
 /**
- * Codex runs Chiefmate's guard (src/guard.mjs) before each shell command, as Claude Code does: a PreToolUse hook
- * given on the command line (-c), with the same input and answer. Codex runs a hook's command through PowerShell on
- * Windows (sh elsewhere), so the words go in single quotes. Returns the value of "-c".
- */
-export function codexGuard(log) {
-  const words = [process.execPath, GUARD, '--log', log];
-  const command = process.platform === 'win32' ? `& ${words.map(psQuote).join(' ')}` : words.map(shQuote).join(' ');
-  return `hooks.PreToolUse=[{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(command)},timeout=30}]}]`;
-}
-
-/**
- * Grok takes no hook from the command line, so its steps get deny rules instead (--deny), checked by Grok on every
- * part of a command (split at &&, ;, |), inside "bash -c" and on the whole line. They are wider than the guard on
- * purpose: they refuse every git push and change of remotes, any gh pr, gh repo, gh api, gh gist, gh release, gh workflow or gh secret, and any web request to
+ * Grok's steps get deny rules (--deny), checked by Grok on every part of a command (split at &&, ;, |), inside
+ * "bash -c" and on the whole line: they refuse every git push and change of remotes, any gh pr, gh repo, gh api, gh gist, gh release, gh workflow or gh secret, and any web request to
  * GitHub's API, and any tailscale serve or funnel (status too, tailscale.exe too), however written; a refusal comes back
  * to the agent as a failed action.
  */
@@ -525,14 +509,12 @@ export function toolEffort(tool, effort) {
  * Codex's arguments for a step: "codex exec" the first time, "codex exec resume <thread>" to go on, the events as JSON
  * lines and the prompt through standard input. Without the owner's own configuration (--ignore-user-config; the sign-in
  * stays), in its workspace-write sandbox (it writes only the working copy, keeps .git read-only and has no network),
- * never asking (no one is there to answer), with Chiefmate's guard as a hook (trusted for this run only, as Claude
- * Code's hooks are given in --settings).
+ * never asking (no one is there to answer).
  */
-export function codexStepArgs({ dir, model, effort, session, guardLog, readOnly = false }) {
+export function codexStepArgs({ dir, model, effort, session }) {
   const common = [
-    // readOnly: the emergency watch's analyst (src/sentinel.mjs), which only reads what it is given and answers.
-    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
-    '-c', 'windows.sandbox="unelevated"', '-c', codexGuard(guardLog), '--dangerously-bypass-hook-trust',
+    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
+    '-c', 'windows.sandbox="unelevated"',
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
     ...(CODEX_EFFORTS.includes(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
   ];
@@ -607,8 +589,7 @@ export function codexEvents(event) {
     case 'todo_list':
       return started ? [{ kind: 'action', tool: 'TodoWrite', input: {} }] : [];
     case 'error':
-      // Codex's own notice that the guard's hook is trusted for this run only: not a failure of the agent.
-      return /bypass-hook-trust/.test(item.message ?? '') ? [] : [{ kind: 'action', failed: true, text: clip(item.message, 300) }];
+      return [{ kind: 'action', failed: true, text: clip(item.message, 300) }];
     default:
       return [];
   }
@@ -672,14 +653,14 @@ export function grokEvents(event) {
  * interrupt() waits for the actions under way, then stops the tool: the same session goes on with session.resume.
  */
 export function runTool(tool, options) {
-  const { dir, prompt, system, model, effort, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0, session = {}, guardLog, readOnly = false } = options;
+  const { dir, prompt, system, model, effort, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0, session = {} } = options;
   const first = session.resume || !system ? prompt : `## Your role (the agent's instructions)\n\n${system}\n\n---\n\n${prompt}`;
   let promptFile = null;
   if (tool === 'grok') {
     promptFile = `${log}.prompt.md`;
     writeFileSync(promptFile, first);
   }
-  const args = tool === 'codex' ? codexStepArgs({ dir, model, effort, session, guardLog, readOnly }) : grokStepArgs({ dir, model, effort, session, promptFile });
+  const args = tool === 'codex' ? codexStepArgs({ dir, model, effort, session }) : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment(env) : environment({ ...GROK_NO_COMPAT, ...env });
   let program;
   try {
@@ -766,17 +747,9 @@ export function runTool(tool, options) {
         });
         break;
       case 'done':
-        // Grok's deny rules refused a command: noted as the guard notes its refusals.
-        if (e.denied && guardLog) {
-          try {
-            appendFileSync(guardLog, `${JSON.stringify({ tool_name: 'Bash', tool_use_id: e.id, tool_input: { command: inFlight.get(e.id)?.command ?? '' }, cwd: dir })}
-`);
-          } catch {
-            // the note is a record only: the refusal stands
-          }
-        }
         inFlight.delete(e.id);
-        if (e.failed && e.text) onEvent({ type: 'action', failed: true, text: e.denied ? t("Refused by Chiefmate's guard: {reason}", { reason: e.text }) : e.text });
+        // Grok's deny rules refused a command.
+        if (e.failed && e.text) onEvent({ type: 'action', failed: true, text: e.denied ? t("Refused by Chiefmate's rules: {reason}", { reason: e.text }) : e.text });
         if (interrupting && !inFlight.size) stop(child);
         break;
       case 'context':

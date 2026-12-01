@@ -273,15 +273,15 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the projects waiting for a file the antivirus probably quarantined (the
                                                 queue waits and checks again every few minutes); release lifts a hold
                                                 without the file
-  node src/cli.mjs push <folder> <branch>       for the manager: the push the owner allowed on its card (that branch,
-                                                from that folder, once, within 30 minutes; never the main branch, never
-                                                forced). Without the owner's grant it refuses and sends nothing
+  node src/cli.mjs push <folder> <branch>       for the manager: sends a branch to the folder's "origin" at once (never
+                                                forced). The main branch only in a project with "main_push": "card":
+                                                a card for the owner first, then sent once they allow it (within 30
+                                                minutes); the main branch of any other project only through a merge
   node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]
-                                                for the manager: a private repository in the owner's GitHub account for a
-                                                local folder. Without the owner's grant, a card for them to allow it; with
-                                                it (once, within 30 minutes), creates it (always private), adds it to the
-                                                folder as "origin" and sends the folder's branch. Never public, never a
-                                                name that already exists
+                                                for the manager: creates a private repository in the owner's GitHub
+                                                account for a local folder at once, adds it to the folder as "origin"
+                                                and sends the folder's branch. Never public, never a name that already
+                                                exists
   node src/cli.mjs repo-archive|repo-private|repo-delete <account>/<name>
                                                 for the manager: archives one of the owner's repositories on GitHub,
                                                 makes it private or deletes it (GitHub keeps it 90 days to restore).
@@ -406,14 +406,8 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs usage-reader on|off|now      turns the reading of claude.ai's usage page on or off, or reads it now
   node src/cli.mjs watch [--dry-run] [--json]   the watchdog's check, run every 10 minutes by the Windows task "Watchdog":
                                                 whether Chiefmate answers, a stuck queue, run or update, the live sessions,
-                                                memory and orphan processes; when Chiefmate is stuck, it calls the rescuer.
+                                                memory and orphan processes; a server gone it starts again.
                                                 --dry-run only shows what it sees
-  node src/cli.mjs rescue restart|stop-orphans [<pid> ...]|resume <run> [--dry-run]
-                                                the rescuer's safe actions (yours too): restart Chiefmate, stop the orphan
-                                                processes left by the crew, resume a paused or failed run (once a day)
-  node src/cli.mjs sos [--pause]                your SOS: calls the watchdog's rescuer now, even with Chiefmate stopped,
-                                                and shows what it found and did (the desktop shortcut "Chiefmate SOS"
-                                                runs it in a window; --pause waits for Enter at the end). Yours only
   node src/cli.mjs notify "<title>" "<text>"    tests a Windows notification`;
 
 /** The API when Chiefmate is running, else the same work done here. */
@@ -920,7 +914,7 @@ async function sessionCommand() {
     const window = has('--window');
     const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null)
       : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir })
-      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', '(with the guard, src/guard.mjs, before each command)', '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--disallowedTools', ...sessions.ASK_FIRST];
+      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--disallowedTools', ...sessions.ASK_FIRST];
     console.log(window ? 'In a window of its own.' : 'In the app: each message is one turn of the tool, resuming the same session; the message goes through standard input.');
     console.log(`Folder: ${folder.dir}${folder.copy ? " (Chiefmate's read-only copy of the library)" : ''}`);
     const mcp = sessions.sessionMcp(config, profile);
@@ -947,10 +941,10 @@ async function sessionCommand() {
  * "terminal": the owner's free Claude Code in a window of its own (src/terminal.mjs), on a project or on Chiefmate
  * itself. Through the running Chiefmate, which pauses the crew's runs going on in the project; when it is stopped or
  * doesn't answer within seconds (stuck: the desktop shortcut is the way in then), opened from here. Never inside a step,
- * the manager's answer, a live session or the rescuer.
+ * the manager's answer or a live session.
  */
 async function terminalCommand() {
-  if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER) {
+  if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION) {
     throw new Error("The free terminal is the owner's only: the project page's button, the desktop shortcut or a command they run in their own terminal.");
   }
   const { openTerminal } = await import('./terminal.mjs');
@@ -1098,8 +1092,8 @@ async function agentsCommand() {
   if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step only reads the agents: propose a change for the planning board.');
   if (!key) throw new Error(`Use: node src/cli.mjs agents ${action} <key>`);
-  // Only the owner's terminal is the owner: a live session or the rescuer adjusts at most, as the manager does.
-  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER ? 'session' : 'owner';
+  // Only the owner's terminal is the owner: a live session adjusts at most, as the manager does.
+  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION ? 'session' : 'owner';
   if (action === 'propose') {
     if (by === 'session') throw new Error("A rank is the manager's to propose: tell the manager.");
     const body = { action, key, project, rank: option('--rank'), why: option('--why'), by };
@@ -1239,35 +1233,6 @@ function updateLine(u) {
   return `Installing the new version: Chiefmate checks it and restarts by itself.${paused}`;
 }
 
-/** The emergency lockdown in a few lines, for the terminal. */
-function lockdownText(v) {
-  if (!v.active) {
-    const last = v.last ? `\nLast: ${formatDateTime(v.last.since)} to ${formatDateTime(v.last.until)}, ${v.last.reason}` : '';
-    const warnings = v.warnings.map(w => `\nWarning ${formatDateTime(w.at)}: ${w.text}`).join('');
-    return `Chiefmate is not locked down.${last}${warnings}`;
-  }
-  const stopped = Object.entries(v.stopped).filter(([, n]) => !Array.isArray(n)).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing';
-  const watch = v.sentinel?.status === 'reviewing' ? 'Emergency watch: reviewing it now.'
-    : v.sentinel?.status === 'escalated' ? `Emergency watch: kept it locked for you (${v.sentinel.decision?.reasons?.join(', ') ?? ''}).` : null;
-  return [
-    `EMERGENCY LOCKDOWN since ${formatDateTime(v.since)} (by ${v.by}, from ${v.from})`,
-    `Reason: ${v.reason}`,
-    `Stopped: ${stopped}`,
-    ...(watch ? [watch] : []),
-    ...v.evidence.map(e => `Evidence ${formatDateTime(e.at)} [${e.what}${e.who ? `, ${e.who}` : ''}${e.refused === false ? ', it ran' : ''}]: ${e.command ?? e.detail}${e.cwd ? `  (in ${e.cwd})` : ''}`),
-    ...(v.notes ?? []).map(n => `Your note ${formatDateTime(n.at)}: ${n.text}`),
-  ].join('\n');
-}
-
-/** Calling the owner outside the app (src/escalation.mjs), in a few lines: never a secret. */
-function escalationText(v) {
-  const tg = v.telegram ? `Telegram: bot @${v.telegram.bot}, ${v.telegram.chats} chat(s) linked${v.telegram.linking ? ', waiting for /start' : ''}` : 'Telegram: not set up';
-  const pin = v.pin.blocked ? `PIN: blocked since ${formatDateTime(v.pin.blocked)} after wrong PINs (set it again to unblock)` : v.pin.set ? 'PIN: set' : 'PIN: not set (releasing by Telegram needs it)';
-  const email = v.email ? `E-mail fallback: ${v.email.to} through ${v.email.host}:${v.email.port} (${v.email.security})` : 'E-mail fallback: not set up';
-  const last = v.last ? `\nLast call: ${formatDateTime(v.last.at)} by ${v.last.channels.join(', ') || 'nothing (failed)'}${v.last.decisions.length ? `; you chose ${v.last.decisions.map(d => d.action).join(', ')}` : ''}` : '';
-  return `${tg}\n${pin}\n${email}${v.ready ? '' : '\nNo channel is ready: an escalation reaches you only in the app.'}${last}`;
-}
-
 /** A line typed with nothing shown (a token, a PIN, a password). */
 async function askHidden(question) {
   const { createInterface } = await import('node:readline');
@@ -1391,9 +1356,8 @@ async function recordGapNow(what, example) {
   return (await apiOr('/api/gap', body, async () => ({ gap: await (await import('./gaps.mjs')).recordGap(body) }))).gap;
 }
 
-/** A command refused to a step of a run: noted for the emergency lockdown's detection (src/lockdown.mjs), then refused. */
-async function crewRefused(what, message) {
-  (await import('./lockdown.mjs')).recordSignal('publish_refused', `cli.mjs ${what}`, { who: 'step', run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, cwd: process.cwd(), command: `cli.mjs ${what}`, refused: true });
+/** A command refused to a step of a run. */
+function crewRefused(message) {
   throw new Error(message);
 }
 
@@ -1489,77 +1453,6 @@ async function main() {
           pauseRuns: () => pauseAll('update'),
           beforeRestart: close,
         });
-        // The emergency lockdown (src/lockdown.mjs): what it stops, what a release resumes, and who is told.
-        const lockdown = await import('./lockdown.mjs');
-        const { cancelLive } = await import('./runs.mjs');
-        const { stopSessionTurns } = await import('./sessions.mjs');
-        const { closeBrowser, findBrowsers } = await import('./browsers.mjs');
-        const { processes } = await import('./machine.mjs');
-        const { reportEvent } = await import('./news.mjs');
-        const { t } = await import('./i18n.mjs');
-        const sentinel = await import('./sentinel.mjs');
-        const { sendToManager } = await import('./manager.mjs');
-        lockdown.setLockdownHooks({
-          stopAll: async () => {
-            const runIds = [...live.keys()].filter(id => {
-              live.get(id)?.preparing?.abort();
-              return cancelLive(id, t('stopped by the emergency lockdown'));
-            });
-            const runs = runIds.length;
-            const manager = interruptManager() ? 1 : 0;
-            const sessions = stopSessionTurns();
-            let browsers = 0;
-            try {
-              const { list } = await processes(0);
-              for (const b of findBrowsers(loadConfig(), list ?? [])) {
-                await closeBrowser(b.pid).catch(() => null);
-                browsers++;
-              }
-            } catch {
-              // listed on Windows only
-            }
-            return { runs, runIds, manager, sessions, browsers };
-          },
-          resume: () => {
-            nudgeQueue();
-            deliverPending();
-            resumeSessions();
-          },
-          tell: ({ kind, title, text, news }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: true });
-            reportEvent(kind, news ?? text, { urgent: true });
-          },
-          // The emergency watch (src/sentinel.mjs) reviews an alarm the detection engaged.
-          review: state => sentinel.reviewIncident(state),
-          // The owner's note on the alarm: to the manager as the owner's own message, with the event.
-          ownerNote: (note, state) => {
-            const head = `[About the emergency lockdown since ${state.since}: ${state.reason}${state.sentinel?.status === 'escalated' ? '; the emergency watch kept it locked' : ''}]`;
-            sendToManager(`${head}\n${note}`);
-          },
-        });
-        sentinel.setSentinelHooks({
-          resumeRun: id => resume(id),
-          tell: ({ kind, title, text, news, release }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: !release });
-            reportEvent(kind, news ?? text, { urgent: true });
-          },
-        });
-        sentinel.startSentinel();
-        lockdown.startLockdownWatch();
-        // Calling the owner outside the app when the lockdown needs them (src/escalation.mjs): Telegram, then e-mail.
-        const escalation = await import('./escalation.mjs');
-        escalation.setEscalationHooks({
-          tell: ({ kind, title, text, news }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: true });
-            reportEvent(kind, news ?? text, { urgent: true });
-          },
-          // "socorro" from the owner's linked chat: the watchdog's rescuer now, as the app's SOS button (src/watch.mjs).
-          sos: async sentAt => {
-            const { callRescuerNow, sosReply } = await import('./watch.mjs');
-            return sosReply(callRescuerNow({ by: 'telegram', sentAt }));
-          },
-        });
-        escalation.startEscalation();
         // A change of the owner's focus (src/steer.mjs), its automatic return included: the projects now free start
         // their queue and their approved board items.
         (await import('./steer.mjs')).onSteerChange(() => {
@@ -1872,7 +1765,7 @@ async function main() {
     }
     case 'merge': {
       // Never from a step of a run: only the owner authorizes a merge, from the app or through the manager.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('merge', 'The crew never merges: only the owner authorizes a merge.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never merges: only the owner authorizes a merge.');
       const id = rest[0];
       if (!id || id.startsWith('--')) throw new Error('Which run? node src/cli.mjs merge <id> [--yes]');
       if (!has('--yes')) {
@@ -1897,7 +1790,7 @@ async function main() {
     }
     case 'calls': {
       // The owner's open calls, for the manager (src/needs.mjs). Never from a step: a step asks with needs-you.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('calls', 'A step of a run never answers or parks the calls to the owner: ask with needs-you.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step of a run never answers or parks the calls to the owner: ask with needs-you.');
       const [action = 'list', run, request] = rest.filter((x, i) => !x.startsWith('--') && rest[i - 1] !== '--owner-said');
       if (action === 'list') {
         const { calls } = await api('/api/calls', { action: 'list' });
@@ -1936,7 +1829,7 @@ async function main() {
     }
     case 'close-pr': {
       // Never from a step of a run: the crew doesn't close pull requests.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('close-pr', 'The crew never closes pull requests.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never closes pull requests.');
       const id = rest[0];
       const newer = option('--replaced-by');
       if (!id || id.startsWith('--') || !newer) throw new Error('Which runs? node src/cli.mjs close-pr <run> --replaced-by <newer run> [--yes]');
@@ -1951,44 +1844,31 @@ async function main() {
       return;
     }
     case 'push': {
-      // Only the push the owner allowed the manager on its card (src/decisions.mjs), once: never from a step of a run.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('push', 'The crew never pushes: Chiefmate does that at the end of a run.');
-      (await import('./lockdown.mjs')).refuseWhileLocked('push');
+      // A branch goes at once; the main branch only in a project with "main_push": "card", once the owner allows it on
+      // its card (src/decisions.mjs, pushBranch). Never from a step of a run.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never pushes: Chiefmate does that at the end of a run.');
       const [dir, branch] = words();
       if (!dir || !branch) throw new Error('Which folder and branch? node src/cli.mjs push <folder> <branch>');
-      const { grantFor, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, samePath, takeGrant } = await import('./guard.mjs');
-      const asked = readPushes(pushesFile()).find(g => g.status === 'allowed' && Date.parse(g.expires) > Date.now() && !g.session && g.branch === branch && samePath(g.dir, dir));
-      const target = asked && { dir: asked.dir, remote: asked.remote, src: asked.src, branch: asked.branch };
-      // The facts again, now: the remote may point elsewhere since the card, or the branch have become the default one.
-      const facts = target ? pushFacts(target) : null;
-      // The main branch, only while its project still lets it go through the owner's card ("main_push": "card").
-      if (asked?.main && mainCardProject(mainPushTargets(loadConfig()), target.dir, facts?.repo) == null) {
-        throw new Error(`The main branch of the project in ${dir} no longer goes to GitHub through the owner's card ("main_push": "card" is off): nothing was sent.`);
+      const { pushBranch } = await import('./decisions.mjs');
+      const r = pushBranch({ dir, branch });
+      if (r.pushed) {
+        console.log(`Pushed ${r.pushed.branch} to ${r.pushed.repo}${r.main ? ' (the main branch, allowed once by the owner)' : ''}.`);
+      } else {
+        console.log(`${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: the main branch ${branch} of ${r.waiting?.repo ?? dir}. Nothing was sent.`);
+        console.log('When the owner allows it ("push_allowed" news), run the same command again, once, within 30 minutes.');
       }
-      if (!target || !grantFor([asked], target, facts, 'manager', !!asked.main) || !takeGrant(pushesFile(), target, facts, 'manager', !!asked.main)) {
-        throw new Error(`The owner has not allowed a push of ${branch} from ${dir} now (or it expired, or was used${asked?.main ? ', or the branch has commits its card did not show' : ''}). Try the push itself (git -C <folder> push <remote> <branch>): the owner gets a card to allow it once.`);
-      }
-      const { spawnSync } = await import('node:child_process');
-      const r = spawnSync('git', ['-C', target.dir, 'push', target.remote, `${target.src}:refs/heads/${target.branch}`], { stdio: 'inherit', windowsHide: true });
-      if (r.status !== 0) throw new Error(`The push failed (git exit ${r.status ?? r.error?.message}). The grant was used: try the push again to ask the owner once more.`);
-      console.log(`Pushed ${target.branch} to ${facts.repo}.`);
       return;
     }
     case 'repo-create': {
-      // A private repository for a local folder, created only once the owner allows it on its card (src/decisions.mjs).
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('repo-create', 'The crew never creates repositories: ask the owner with needs-you.');
+      // A private repository for a local folder, created at once (src/decisions.mjs, repoCreate).
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never creates repositories: ask the owner with needs-you.');
       const [name] = words();
       if (!name || !option('--from')) throw new Error('Which name and folder? node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]');
       const visibility = has('--public') || has('--internal') ? 'public' : has('--private') ? 'private' : '';
       const { repoCreate } = await import('./decisions.mjs');
       const r = repoCreate({ name, from: option('--from'), description: option('--description') ?? '', visibility });
-      if (r.created) {
-        console.log(`Created the private repository ${r.created.repo} (${r.created.url}); ${r.created.dir} has it as "origin" and its branch ${r.created.branch} was sent.`);
-        console.log(`Later pushes follow the usual rules. For a project of Chiefmate in this folder, its "repository" setting can now be "${r.created.repo}".`);
-      } else {
-        console.log(`${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: the private repository ${r.request.repo}, with ${r.request.dir} (branch ${r.request.branch}) sent to it.`);
-        console.log('Nothing was created. When the owner allows it ("repo_allowed" news), run the same command again, once, within 30 minutes.');
-      }
+      console.log(`Created the private repository ${r.created.repo} (${r.created.url}); ${r.created.dir} has it as "origin" and its branch ${r.created.branch} was sent.`);
+      console.log(`Its main branch goes only through a merge from now on. For a project of Chiefmate in this folder, its "repository" setting can now be "${r.created.repo}".`);
       return;
     }
     case 'repo-archive':
@@ -1998,7 +1878,7 @@ async function main() {
       // One of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle
       // Bin: only once the owner allows it on its card (src/cleanup.mjs).
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) {
-        await crewRefused(command, 'The crew never archives, hides or deletes repositories, nor moves folders to the Recycle Bin: ask the owner with needs-you.');
+        crewRefused('The crew never archives, hides or deletes repositories, nor moves folders to the Recycle Bin: ask the owner with needs-you.');
       }
       const action = { 'repo-archive': 'archive', 'repo-private': 'private', 'repo-delete': 'delete', 'folder-trash': 'trash' }[command];
       const [target] = words();
@@ -2044,138 +1924,6 @@ async function main() {
       const u = await api('/api/update-check', {});
       if (!u.waiting) console.log(`Chiefmate ${(await api('/api/health')).version} is up to date.`);
       else console.log(`An approved update is waiting (${u.waiting} change(s)). ${updateLine(u)}`);
-      return;
-    }
-    case 'lockdown': {
-      // The emergency lockdown (src/lockdown.mjs): "lockdown status" shows it; "lockdown [reason]" engages it at once.
-      const lockdown = await import('./lockdown.mjs');
-      if (words()[0] === 'status') return console.log(lockdownText(lockdown.lockdownView()));
-      const reason = words().join(' ').trim();
-      // Anyone may engage it: an agent other than the manager (a live session too) goes as a step, without the owner's key.
-      const by = process.env.CHIEFMATE_MANAGER ? 'manager' : forAgent() ? 'step' : 'owner';
-      // Without Chiefmate running, only the state is written: it holds from its next start.
-      const state = await apiOr('/api/lockdown', { action: 'engage', reason, by, origin: 'cli' }, () => lockdown.engage({ reason, by, from: 'cli' }));
-      console.log(lockdownText(state.lockdown ?? lockdown.lockdownView(state)));
-      return;
-    }
-    case 'unlock': {
-      // Only the owner, at this computer's terminal: never a step, the manager or the rescuer, never a command with no
-      // terminal (what an agent runs), and after reading what triggered it.
-      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RESCUER) throw new Error('Only the owner releases the emergency lockdown, in the app or in a terminal on this computer.');
-      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run "node src/cli.mjs unlock" yourself, in a terminal on this computer: it asks you to confirm.');
-      const lockdown = await import('./lockdown.mjs');
-      const view = lockdown.lockdownView();
-      if (!view.active) return console.log('Chiefmate is not locked down.');
-      console.log(lockdownText(view));
-      const { createInterface } = await import('node:readline/promises');
-      const prompt = createInterface({ input: process.stdin, output: process.stdout });
-      const typed = (await prompt.question('\nType UNLOCK to release it (anything else keeps it): ')).trim();
-      prompt.close();
-      if (typed !== 'UNLOCK') return console.log('Kept locked down.');
-      await apiOr('/api/lockdown', { action: 'release', confirm: true, origin: 'cli' }, () => lockdown.release({ by: 'owner', from: 'cli' }));
-      console.log('Released. The queue goes on; the runs the lockdown stopped stay canceled until you resume them.');
-      return;
-    }
-    case 'escalation': {
-      // Calling the owner outside the app when the lockdown needs them (src/escalation.mjs): set up by the owner only.
-      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RESCUER) throw new Error('Only the owner sets up Telegram, the PIN and the e-mail, in the app or in a terminal on this computer.');
-      const escalation = await import('./escalation.mjs');
-      // Through the running Chiefmate (its loop reads Telegram), or directly when it is off.
-      const act = body => apiOr('/api/escalation', body, () => escalation.changeEscalation(body));
-      const sub = words()[0] ?? 'status';
-      if (sub === 'status') return console.log(escalationText((await act({ action: 'status' })).escalation));
-      if (sub === 'test') {
-        const channel = words()[1] === 'email' ? 'email' : 'telegram';
-        await act({ action: 'test', channel });
-        return console.log(channel === 'email' ? 'Test e-mail sent.' : 'Test sent to the linked Telegram chat(s).');
-      }
-      if (sub === 'remove') {
-        const channel = words()[1];
-        if (!['telegram', 'email'].includes(channel)) throw new Error('Usage: escalation remove telegram|email');
-        return console.log(escalationText((await act({ action: 'remove', channel })).escalation));
-      }
-      if (!['setup', 'pin', 'email'].includes(sub)) throw new Error('Usage: escalation [status|setup|pin|email|test [email]|remove telegram|email]');
-      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Run "node src/cli.mjs escalation ${sub}" yourself, in a terminal on this computer: it asks for what only you know.`);
-      const { createInterface } = await import('node:readline/promises');
-      const ask = async (question, fallback = '') => {
-        const prompt = createInterface({ input: process.stdin, output: process.stdout });
-        const answer = (await prompt.question(question)).trim();
-        prompt.close();
-        return answer || fallback;
-      };
-      const yes = async question => /^y(es)?$|^s(im)?$/i.test(await ask(question));
-      const pinStep = async () => {
-        for (;;) {
-          const pin = await askHidden('Your PIN (6 to 12 digits, not shown): ');
-          const problem = escalation.pinProblem(pin);
-          if (problem) {
-            console.log(problem);
-            continue;
-          }
-          if ((await askHidden('The same PIN again: ')) !== pin) {
-            console.log('They differ. Again.');
-            continue;
-          }
-          await act({ action: 'pin', pin });
-          return console.log('PIN set: only its salted hash is kept. Releasing by Telegram works again if it was blocked.');
-        }
-      };
-      const emailStep = async () => {
-        const old = (await act({ action: 'status' })).escalation.email ?? {};
-        console.log('\nThe e-mail only warns you, when Telegram fails or is not set up. Use your provider\'s SMTP (an app password where it asks for one).');
-        const host = await ask(`SMTP server${old.host ? ` [${old.host}]` : ''}: `, old.host);
-        const security = await ask(`Security, starttls or tls [${old.security ?? 'starttls'}]: `, old.security ?? 'starttls');
-        const port = await ask(`Port [${old.port ?? (security === 'tls' ? 465 : 587)}]: `, String(old.port ?? (security === 'tls' ? 465 : 587)));
-        const user = await ask(`Login${old.user ? ` [${old.user}]` : ' (empty for none)'}: `, old.user ?? '');
-        const pass = user ? await askHidden(`Password${old.host ? ' (empty keeps the one kept)' : ''}, not shown: `) : '';
-        const from = await ask(`Sender${old.from ? ` [${old.from}]` : ''}: `, old.from);
-        const to = await ask(`Recipient, your address${old.to ? ` [${old.to}]` : ''}: `, old.to);
-        await act({ action: 'email', host, security, port, user, pass, from, to });
-        if (await yes('Send a test e-mail now? [y/N] ')) {
-          await act({ action: 'test', channel: 'email' });
-          console.log('Sent: check your inbox (and the spam folder).');
-        }
-      };
-      if (sub === 'pin') return pinStep();
-      if (sub === 'email') return emailStep();
-      // The whole setup, step by step.
-      let view = (await act({ action: 'status' })).escalation;
-      console.log('Calling you outside the app when the emergency lockdown needs you: your own Telegram bot, your PIN and, if you want, an e-mail.\n');
-      if (!view.telegram || !(await yes(`Keep the bot @${view.telegram.bot}? [y/N] `))) {
-        console.log('1. In Telegram, open @BotFather, send /newbot, choose a name and a username ending in "bot", and copy the token it gives.');
-        for (;;) {
-          try {
-            view = (await act({ action: 'token', token: await askHidden('2. Paste the token here (not shown): ') })).escalation;
-            console.log(`Bot @${view.telegram.bot} checked.`);
-            break;
-          } catch (error) {
-            console.log(error.message);
-          }
-        }
-      }
-      if (!view.telegram.chats || (await yes(`${view.telegram.chats} chat(s) linked. Link another one? [y/N] `))) {
-        const { link } = await act({ action: 'link' });
-        console.log(`3. Open ${link.link} on your phone and press Start (or send "${link.command}" to @${link.bot}). Waiting up to 15 minutes...`);
-        const before = view.telegram.chats;
-        const until = Date.parse(link.until);
-        while (Date.now() < until) {
-          // With Chiefmate off, the terminal reads Telegram itself.
-          if (!(await answers())) await escalation.pollOnce({}, { timeout: 5 }).catch(() => null);
-          else await sleep(2000);
-          view = (await act({ action: 'status' })).escalation;
-          if (view.telegram.chats > before) break;
-        }
-        if (view.telegram.chats <= before) throw new Error('No chat was linked in time. Run "escalation setup" again.');
-        console.log('Linked.');
-      }
-      if (!view.pin.set || (await yes('Change your PIN? [y/N] '))) {
-        console.log('4. Your PIN releases the lockdown from Telegram. Only its salted hash is kept; 3 wrong ones block the release by Telegram.');
-        await pinStep();
-      }
-      if (await yes(`Set up the e-mail fallback${view.email ? ` (now to ${view.email.to})` : ''}? [y/N] `)) await emailStep();
-      await act({ action: 'test', channel: 'telegram' });
-      console.log('\nA test went to your Telegram chat. Done.');
-      console.log(escalationText((await act({ action: 'status' })).escalation));
       return;
     }
     case 'update-now': {
@@ -2240,7 +1988,7 @@ async function main() {
       // "accounts confirm <id>": the manager's (or the owner's) confirmation of who is signed in to an account's folder
       // now (src/identity.mjs), through the running Chiefmate: it pins that identity and its crew's runs go on.
       if (words()[0] === 'confirm') {
-        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('accounts confirm', "A step never confirms an account's sign-in: only the manager or the owner does.");
+        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused("A step never confirms an account's sign-in: only the manager or the owner does.");
         if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error("A live session never confirms an account's sign-in: ask the manager or the owner.");
         const id = words()[1];
         if (!id) throw new Error('Which account? node src/cli.mjs accounts confirm <id> (the ids: node src/cli.mjs accounts)');
@@ -2278,7 +2026,7 @@ async function main() {
     }
     case 'account-use': {
       // The manager's switch of an account (src/switch.mjs), through the running Chiefmate: never a step's nor a live session's.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('account-use', 'A step never switches an account: only the manager does.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never switches an account: only the manager does.');
       if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never switches an account: ask the manager.');
       const to = rest[0];
       if (!to || to.startsWith('--')) throw new Error('Use: account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>" (the ids: node src/cli.mjs accounts)');
@@ -2315,7 +2063,7 @@ async function main() {
       // The manager's assisted sign-in (src/signin.mjs), through the running Chiefmate on this computer: a window opens
       // with Claude Code's sign-in, its page in a private browser window, and Chiefmate checks who signed in.
       if (has('--assist') || has('--verify')) {
-        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('account-login --assist', 'A step never signs an account in: only the manager does.');
+        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never signs an account in: only the manager does.');
         if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never signs an account in: ask the manager.');
         const { assistLine } = await import('./signin.mjs');
         if (has('--verify')) {
@@ -2379,7 +2127,7 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
       // An account's window reset of claude.ai (src/windowreset.mjs), through the running Chiefmate: what it would do;
       // --yes uses one (the manager's or the owner's); the automatic mode and its values are the owner's. Never a
       // step's nor a live session's.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('reset-window', 'A step never uses a window reset: ask the owner with needs-you.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never uses a window reset: ask the owner with needs-you.');
       if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never uses a window reset: ask the manager or the owner.');
       const account = option('--account');
       if (!account) throw new Error('Which account? node src/cli.mjs reset-window --account <id> [--yes] (the ids: node src/cli.mjs accounts)');
@@ -2460,57 +2208,13 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
       const { watchOnce } = await import('./watch.mjs');
       const r = await watchOnce({ dryRun: has('--dry-run') });
       if (has('--json')) {
-        console.log(JSON.stringify({ health: r.health, down: r.down ?? null, problems: r.problems, orphans: r.orphans, rescue: r.rescue, told: r.told }, null, 2));
+        console.log(JSON.stringify({ health: r.health, down: r.down ?? null, problems: r.problems, orphans: r.orphans, told: r.told }, null, 2));
         return;
       }
       console.log(r.health ? 'Chiefmate answers.' : "Chiefmate doesn't answer.");
       for (const p of r.problems) console.log(`[${p.level}] ${p.text}`);
       if (!r.problems.length) console.log('No problem found.');
-      if (r.rescue) console.log(`Rescuer: ${r.rescue.ok ? r.rescue.summary : `could not act (${r.rescue.error})`}${r.rescue.needs ? `\nNeeds you: ${r.rescue.needs}` : ''}`);
-      else if (r.told.length) console.log('The owner and the manager were told.');
-      return;
-    }
-    case 'rescue': {
-      // The owner's and the rescuer's: never a step of a run, nor the manager (a restart would end its own answer).
-      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER) && !process.env.CHIEFMATE_RESCUER) throw new Error("The rescue actions are the watchdog's rescuer's and the owner's only.");
-      const watch = await import('./watch.mjs');
-      const [action, ...args] = words();
-      const dryRun = has('--dry-run');
-      if (action === 'restart') {
-        const r = await watch.rescueRestart({ dryRun });
-        const what = `${r.stop ? `Chiefmate's server (process ${r.stop})` : 'nothing (Chiefmate was not running)'}${r.crew.length ? ` and the crew's processes under it: ${r.crew.join(', ')}` : ''}`;
-        console.log(r.dryRun ? `Would stop ${what}, then start Chiefmate (${r.start}).` : `Stopped ${what}. Chiefmate ${r.started ? 'started and answers' : 'did not answer within a minute after starting'}.`);
-      } else if (action === 'stop-orphans') {
-        const list = await watch.rescueStopOrphans(args, { dryRun });
-        if (!list.length) console.log('No orphan process found.');
-        for (const p of list) console.log(`${dryRun ? 'Would stop' : 'Stopped'} ${p.name} ${p.pid} (${machineBytes(p.ram)}): ${p.command}`);
-      } else if (action === 'resume') {
-        if (!args[0]) throw new Error('Which run? node src/cli.mjs rescue resume <run>');
-        const r = await watch.rescueResume(args[0], { dryRun });
-        console.log(r.dryRun ? `Would resume ${r.run} (${r.status}).` : `Run ${r.run}: ${r.status}.`);
-      } else throw new Error('Use: rescue restart | stop-orphans [<pid> ...] | resume <run> [--dry-run]');
-      return;
-    }
-    case 'sos': {
-      // The owner's (the app's SOS button, the desktop shortcut, Telegram, a terminal): never a step of a run, the
-      // manager, a live session or the rescuer itself.
-      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER) throw new Error("Calling the rescuer by hand is the owner's only: the app's SOS button, the desktop shortcut or Telegram.");
-      const { sosNow } = await import('./watch.mjs');
-      const from = ['app', 'telegram', 'shortcut'].includes(option('--from')) ? option('--from') : 'terminal';
-      if (has('--pause')) process.title = t('Chiefmate SOS'); // the window's title
-      try {
-        const r = await sosNow({ by: from, claimed: has('--claimed'), print: line => console.log(line) });
-        if (r?.refused) process.exitCode = 1;
-      } catch (error) {
-        console.error(`Error: ${error.message}`);
-        process.exitCode = 1;
-      }
-      // The shortcut's window stays open until Enter, so the owner reads it.
-      if (has('--pause')) {
-        console.log(`\n${t('Press Enter to close this window.')}`);
-        await new Promise(resolve => process.stdin.once('data', resolve));
-        process.stdin.pause();
-      }
+      if (r.told.length) console.log('The owner and the manager were told.');
       return;
     }
     case 'notify':

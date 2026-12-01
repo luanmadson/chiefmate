@@ -14,7 +14,7 @@ const DAY = 24 * HOUR;
 const SPANS = { five_hour: 5 * HOUR, seven_day: 7 * DAY };
 
 // Who spent: the crew's steps, the manager's final reviews, the team leads, the manager's conversation, the live
-// sessions, the rescuer, the analysts of the emergency watch and Chiefmate's own short calls (titles, summaries, digests).
+// sessions and Chiefmate's own short calls (titles, summaries, digests); "rescuer" and "analyst" are older rows'.
 export const PURPOSES = ['crew', 'review', 'lead', 'manager', 'live', 'rescuer', 'analyst', 'short'];
 // What a run is for, chosen by who queues it (--area), else by its mission or board item; conflicts and scheduled
 // missions have their own when none was given.

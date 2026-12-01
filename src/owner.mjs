@@ -1,14 +1,26 @@
 // The owner's local key: what tells the owner's own requests to the app's API (the app on this computer, the owner's
 // terminal) from any other program here, the agents' scripts included. It is made once, kept in a file of
-// data/security that the agents' file tools can't read and the guard refuses to reach (protectedFolders), and is
-// never put in an environment: the server and the owner's command line read the file themselves. The app gets it
-// when its window opens: the server opens it with a one-time pairing code, which the app trades for the key and keeps
-// in this browser's storage for the app's own address.
+// data/security that the agents' file tools can't read (protectedFolders), and is never put in an environment: the
+// server and the owner's command line read the file themselves. The app gets it when its window opens: the server
+// opens it with a one-time pairing code, which the app trades for the key and keeps in this browser's storage for the
+// app's own address.
 import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
-import { ownerKeyFile, SECURITY_DIR } from './lockdown.mjs';
-import { ensureDir } from './util.mjs';
+import path from 'node:path';
+import { DATA, ensureDir } from './util.mjs';
+
+export const SECURITY_DIR = path.join(DATA, 'security');
+/** The owner's local key: only the server and the owner's command line read it. */
+export const ownerKeyFile = (dir = SECURITY_DIR) => path.join(dir, 'owner-key');
+/** Chiefmate's secrets folder: like the owner's key, out of every agent's reach. */
+export const secretsFolder = (data = DATA) => path.join(data, 'secrets');
+
+/**
+ * The folders no agent's file tools reach and the file viewer never shows: the owner's browser profile
+ * (data/browser-profile), the crew's browser profiles (data/browsers), the owner's local key and Chiefmate's secrets.
+ */
+export const protectedFolders = (data = DATA) => [path.join(data, 'browser-profile'), path.join(data, 'browsers'), ownerKeyFile(path.join(data, 'security')), secretsFolder(data)];
 
 /** The header that carries the key. */
 export const OWNER_HEADER = 'x-chiefmate-owner';
@@ -50,8 +62,8 @@ export function isOwner(headers = {}, dir = SECURITY_DIR) {
   return given.length === key.length && timingSafeEqual(given, key);
 }
 
-/** Whether this process runs for an agent: a step, the manager, a live session or the watchdog's rescuer. */
-export const forAgent = (env = process.env) => !!(env.CHIEFMATE_RUN || env.CHIEFMATE_MANAGER || env.CHIEFMATE_SESSION || env.CHIEFMATE_RESCUER);
+/** Whether this process runs for an agent: a step, the manager or a live session. */
+export const forAgent = (env = process.env) => !!(env.CHIEFMATE_RUN || env.CHIEFMATE_MANAGER || env.CHIEFMATE_SESSION);
 
 /** The headers the command line adds: the key on the owner's terminal, nothing when an agent runs it. */
 export const ownerHeaders = (env = process.env, dir = SECURITY_DIR) => (forAgent(env) ? {} : { [OWNER_HEADER]: ownerKey(dir) });

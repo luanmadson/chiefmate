@@ -19,7 +19,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { readMemory } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { listRuns, readRun } from './store.mjs';
-import { clip, DATA, ensureDir, languageName, now, WORKSPACES } from './util.mjs';
+import { clip, DATA, ensureDir, languageName, now, ROOT, WORKSPACES } from './util.mjs';
 import { noTrace } from './workspace.mjs';
 
 export const WORK_TOOLS = ['claude', 'codex'];
@@ -132,11 +132,11 @@ ${owner} opened this session with "Work now" on the project's page: they want to
 ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
   const rules = [
     project.main_push === 'card'
-      ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "git push <remote> <main branch>" alone, with no option. Chiefmate refuses it and shows ${owner} a card with what goes; once they allow it, you are told, and you run the same command again, once. Never a forced push, never a deleted branch.`
+      ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "node ${path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/')} push <this folder> <main branch>". It sends nothing yet: it shows ${owner} a card with what goes; once they allow it, run the same command again, once. Never a forced push, never a deleted branch.`
       : `Never push to the main branch, and never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app.`,
     ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    'Chiefmate\'s guard and its emergency lockdown stay on: when an action is refused, say what you wanted to run and why, and stop.',
+    'When an action is refused, say what you wanted to run and why, and stop.',
   ];
   parts.push(`## The rules that still hold\n${rules.map(r => `- ${r}`).join('\n')}`);
   parts.push(...projectSections(config, projectId, { member: profile.member, cloneOf, sessions }));
@@ -321,8 +321,6 @@ export const workMode = (config = loadConfig()) => (['copy', 'ask'].includes(con
  * the manager's error): the first thing in its context, or its next message when the session was open.
  */
 export async function openWork(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, config = loadConfig() } = {}) {
-  const { refuseWhileLocked } = await import('./lockdown.mjs');
-  refuseWhileLocked(t('live session'));
   const sessions = await import('./sessions.mjs');
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));

@@ -3,7 +3,7 @@
 // Recycle Bin. The manager asks with "cli.mjs repo-archive|repo-private|repo-delete <account>/<name>" or "cli.mjs
 // folder-trash <folder>": a request here and a card that shows what changes. Once the owner allows it (that change of
 // that repository or folder, once, within GRANT_MINUTES), the same command does it. Making a repository public is never
-// one of them, and the guard refuses these changes made any other way (gh, GitHub's API, a deletion in a shell).
+// one of them.
 // GitHub's command line (gh) and git are run from here for src/decisions.mjs too, with gh's stand-in in the smoke test.
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -11,10 +11,10 @@ import { existsSync, lstatSync, readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
-import { GRANT_MINUTES, readPushes, repoOf, samePath } from './guard.mjs';
 import { formatDateTime, formatNumber, t } from './i18n.mjs';
-import { protectedFolders, refuseWhileLocked } from './lockdown.mjs';
 import { notify } from './notify.mjs';
+import { protectedFolders } from './owner.mjs';
+import { GRANT_MINUTES, readPushes, repoOf, samePath } from './pushes.mjs';
 import { clip, DATA, ensureDir, now, ROOT, writeJson } from './util.mjs';
 
 const runCommand = (file, args, { env, timeout = 120_000 } = {}) => {
@@ -36,12 +36,6 @@ export const CLEANUPS = {
   delete: { command: 'repo-delete', level: 3 },
   trash: { command: 'folder-trash', level: 3 },
 };
-// What each change is while the emergency lockdown refuses it.
-const LOCKED = {
-  archive: () => t('archiving a repository'), private: () => t('making a repository private'),
-  delete: () => t('deleting a repository'), trash: () => t('moving a folder to the Recycle Bin'),
-};
-
 export const cleanupFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'cleanup.json');
 const OPEN_FOR = 24 * 3600_000; // a request not answered in a day leaves the cards
 const KEEP = 100;
@@ -179,7 +173,7 @@ export function folderProblem(dir, { home = os.homedir(), root = ROOT, config = 
   if (near(p, real(root))) return `${p} is Chiefmate's own folder (with its data and the crew's working copies), inside it or holding it: never.`;
   const system = [env.SystemRoot, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramData, path.join(homeDir, 'AppData')].map(asDir).filter(Boolean);
   if (system.some(s => near(p, real(s)))) return `${p} is a system or program folder, inside one or holding one: never.`;
-  if (protectedFolders(config, data).some(s => near(p, real(s)))) return `${p} is one of Chiefmate's protected folders, inside one or holding one: never.`;
+  if (protectedFolders(data).some(s => near(p, real(s)))) return `${p} is one of Chiefmate's protected folders, inside one or holding one: never.`;
   for (const [id, project] of Object.entries(config?.projects ?? {})) {
     const used = [project?.local_clone, ...[project?.local_dirs ?? []].flat(), project?.docs, project?.repository].map(asDir).filter(Boolean);
     if (used.some(u => near(p, real(u)))) return `${p} is used by the project ${id} in Chiefmate's settings (its clone, its folders or its docs): take it out of the project's settings first.`;
@@ -396,7 +390,6 @@ export function addCleanup(action, facts) {
  */
 export function cleanup({ action, target }, options = {}) {
   if (!CLEANUPS[action]) throw new Error(`Unknown change: ${action}.`);
-  refuseWhileLocked(LOCKED[action]());
   const facts = cleanupFacts(action, target, options);
   if (facts.problem) throw new Error(facts.problem);
   const grant = readPushes(cleanupFile()).find(r => r.status === 'allowed' && Date.parse(r.expires) > Date.now() && sameTarget(r, action, facts));

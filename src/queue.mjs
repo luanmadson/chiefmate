@@ -12,7 +12,6 @@ import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
 import { listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
-import { isLocked } from './lockdown.mjs';
 import { accountLabel, findAccount, legacyAccount, listAccounts, projectAccount } from './accounts.mjs';
 import { identityHold, identityText } from './identity.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
@@ -499,8 +498,8 @@ let queueStarted = false;
 function tick() {
   if (!queueStarted) return;
   // While an update of Chiefmate is being installed, on standby or while Chiefmate stops, nothing starts: the queue
-  // goes on after it. Nor in an emergency lockdown (src/lockdown.mjs), until the owner releases it.
-  if (updating() || held() || isLocked()) return;
+  // goes on after it.
+  if (updating() || held()) return;
   // In away mode, a run left waiting for the owner too long is parked: its project's next run takes the turn.
   parkWaitingWhileAway();
   // A project waiting for a file the antivirus probably took goes on once the file can be read (checked every few minutes).

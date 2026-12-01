@@ -18,7 +18,6 @@ import path from 'node:path';
 import { accountData, findAccount, legacyAccount, listAccounts, manyAccounts } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { t } from './i18n.mjs';
-import { isLocked } from './lockdown.mjs';
 import { notify } from './notify.mjs';
 import { readState } from './store.mjs';
 import { DATA, ensureDir, now, readJson, writeJson } from './util.mjs';
@@ -408,9 +407,8 @@ async function browse(config, account = null, act = null) {
       await page.send('Page.navigate', { url: USAGE_PAGE });
       seen = await settle(page);
       if (act && !signInPage(seen.url)) {
-        // its trouble is its own outcome, never a failed reading; a lockdown engaged while the page loaded stops it unclicked
-        const outcome = isLocked() ? { clicked: false, confirmed: false, reason: 'lockdown', detail: null }
-          : await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
+        // its trouble is its own outcome, never a failed reading
+        const outcome = await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
         seen = { ...(outcome?.page ?? seen), outcome };
       }
     } finally {
@@ -611,7 +609,6 @@ let reading = null;
  * it: the act's outcome comes back as "outcome", never kept in the status.
  */
 export async function readUsagePage(config = loadConfig(), { open = browse, account = readerAccount(config), act = null } = {}) {
-  if (isLocked()) throw new Error(t('Refused: Chiefmate is in emergency lockdown ({what}). Only the owner can release it, in the app or the command line on this computer.', { what: t('reading claude.ai') }));
   while (act && reading) await reading.catch(() => {});
   let outcome = null;
   const mine = !reading;

@@ -22,7 +22,7 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
   const location = { hash: '#operations' };
   let fail = false;
   const draw = runInNewContext(`
-    ${app.slice(app.indexOf('// ---------- Away mode'), app.indexOf('// ---------- Emergency lockdown'))}
+    ${app.slice(app.indexOf('// ---------- Away mode'), app.indexOf('// ---------- Power modes'))}
     ${app.slice(app.indexOf('const AUTOPILOT_MODES'), app.indexOf('/** Who changed the autopilot'))}
     drawAway;
   `, {

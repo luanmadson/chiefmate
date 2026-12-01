@@ -9,7 +9,7 @@
 // processes by its command line. Ending a session stops its processes and everything under it.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
@@ -21,7 +21,6 @@ import { describeAction, environment, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { costActivity } from './costs.mjs';
-import { API, guardHooks, mainPushTarget, mainPushTargets, PUSH, publishing, pushesFile, readPushes } from './guard.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { computer, formatBytes, processes, refreshProcesses } from './machine.mjs';
 import { reportEvent } from './news.mjs';
@@ -29,7 +28,7 @@ import { notify } from './notify.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
 import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
-import { isLocked, ownerKeyFile, refuseWhileLocked, secretsFolder } from './lockdown.mjs';
+import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
@@ -225,7 +224,7 @@ export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()
 /**
  * The free terminal's own (src/terminal.mjs): Claude Code's default permission mode, whatever the folder's settings
  * say, so the owner approves each action in its prompts, and only the rules that keep the claude.ai reading's browser
- * profile, the owner's key and the secrets folder away from its file tools. No guard hook, no card.
+ * profile, the owner's key and the secrets folder away from its file tools.
  */
 export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', '--disallowedTools',
   ...denyRules(path.join(data, 'browser-profile')), ...denyRules(ownerKeyFile(path.join(data, 'security')), false), ...denyRules(secretsFolder(data))];
@@ -378,7 +377,6 @@ function launch(session) {
  * starts the session once that is done.
  */
 export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, config = loadConfig() } = {}) {
-  refuseWhileLocked(t('live session'));
   const found = findProfile(config, profileId);
   // "Work now" opens only from the owner's click on the project's page (openWork in src/worknow.mjs), in the app; the
   // owner's free terminal only through openTerminal (src/terminal.mjs), in a window.
@@ -491,11 +489,10 @@ export function savedConversation(session, home = session.configDir ?? accountHo
 /**
  * After the computer restarted (a restart from Chiefmate, or a power cut or crash): the sessions in a window still open
  * then lost their window. Each opens again in its folder: Claude Code in the same conversation when it was saved, else
- * (and Codex, which can't be pointed at its own) a new one with the first message. Not in an emergency lockdown, and
- * only on Windows. boot: when the computer started (ms). dryRun: only the ids. Returns the ids.
+ * (and Codex, which can't be pointed at its own) a new one with the first message. Only on Windows. boot: when the computer started (ms). dryRun: only the ids. Returns the ids.
  */
 export function reopenWindows(boot, { dryRun = false } = {}) {
-  if (isLocked() || (process.platform !== 'win32' && !dryRun)) return [];
+  if (process.platform !== 'win32' && !dryRun) return [];
   const lost = listSessions().filter(s => s.mode === 'window' && ['starting', 'open'].includes(s.status) && Date.parse(s.opened ?? s.started ?? s.created) < boot);
   if (dryRun) return lost.map(s => s.id);
   for (const s of lost) {
@@ -539,17 +536,14 @@ export async function endSession(id) {
 
 // Claude Code's tools in a session in the app: reading, editing and the terminal, with no prompt to ask first.
 const APP_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'TodoWrite', 'WebSearch', 'WebFetch', 'Agent', 'Task'];
-// What leaves this computer or changes where it goes: refused until the owner allows it in the app (a permission request).
-// These rules catch the commands that start with them; the guard (guard.mjs) catches the rest, however they are written
-// (git -C dir push, bash -c "git push", a pull request opened through GitHub's API), and refuses them the same way.
+// What leaves this computer or changes where it goes: Claude Code refuses the commands that start with these words until
+// the owner allows them in the app (a permission request).
 export const ASK_FIRST = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
 // The longest a turn may work before it is stopped.
 const TURN_MINUTES = 180;
 
 export const historyFile = id => path.join(SESSIONS, `${id}.jsonl`);
 const rawLog = id => path.join(SESSIONS, `${id}.raw.jsonl`);
-// What the guard refused in the turn going on, one tool call a line, read when the turn ends.
-const guardLog = id => path.join(SESSIONS, `${id}.guard.jsonl`);
 
 // The turns going on: id -> { since, pid, cancel, last: { at, text }, ending }.
 const live = new Map();
@@ -629,7 +623,7 @@ export function sayToSession(id, text, { by = 'owner' } = {}) {
 
 function enqueue(session, item) {
   const { id } = session;
-  const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || isLocked() || (session.queue ?? []).length > 0;
+  const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || (session.queue ?? []).length > 0;
   saveSession({ ...session, queue: [...(session.queue ?? []), item] });
   deliverSession(id);
   return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0 };
@@ -725,11 +719,10 @@ const appSystem = owner => [
 
 /**
  * Starts the next turn of a session in the app, with its whole queue, when it is open and free; a turn paused for an
- * update carries on by itself. None starts while an update of Chiefmate is being installed, nor in an emergency
- * lockdown. Returns whether one started.
+ * update carries on by itself. None starts while an update of Chiefmate is being installed. Returns whether one started.
  */
 export function deliverSession(id) {
-  if (live.has(id) || held() || isLocked()) return false;
+  if (live.has(id) || held()) return false;
   const session = readSession(id);
   if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused)) return false;
   const items = session.queue ?? [];
@@ -761,7 +754,6 @@ export function deliverSession(id) {
     }
   };
   const mcp = sessionMcp(config, session);
-  rmSync(guardLog(id), { force: true });
   // The agent in charge of a project: read only, its project alone, with no external tools (src/charge.mjs).
   let charge = null;
   if (session.charge) {
@@ -772,11 +764,6 @@ export function deliverSession(id) {
     }
   }
   const changes = projectChanges(config, session, turn);
-  // "Work now": a push of the main branch the owner allowed on its card (src/decisions.mjs) goes once through the
-  // guard, the only push it lets go without the session's permission to push.
-  const work = !!session.work && !charge;
-  const granted = work && readPushes(pushesFile()).some(g => g.status === 'allowed' && Date.parse(g.expires) > Date.now() && g.session === id);
-  const mainCard = work ? { grants: pushesFile(), session: id, mainCard: mainPushTargets(config) } : {};
   // News goes in the turn's own text: a resumed conversation reads nothing newer than its first instructions (see turnChanges).
   const withNews = (...lead) => (lead.some(Boolean) ? `${lead.filter(Boolean).join('\n\n')}\n\n## This turn\n\n${prompt}` : prompt);
   // One call of Claude Code; when its session is not where the turn count says (see SESSION_EXISTS), once more the other way.
@@ -792,8 +779,8 @@ export function deliverSession(id) {
       dir: session.cwd, prompt: withNews(charge && !resume ? charge.requests : '', changes),
       system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
       tools: charge ? charge.tools : [...APP_TOOLS, ...mcp.tools, ...(session.allowed ?? []).filter(r => !ASK_FIRST.includes(r))],
-      disallowed: [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r) && !(granted && r === PUSH))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())], mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
-      addDirs: charge?.addDirs ?? [], hooks: guardHooks({ log: guardLog(id), allowed: charge ? [] : session.allowed ?? [], who: 'session', noMain: !!session.work, ...mainCard }),
+      disallowed: [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())], mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
+      addDirs: charge?.addDirs ?? [],
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
       spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
@@ -874,9 +861,6 @@ export function pauseSessionTurns(why = 'update') {
 /** Whether a turn of a live session is going on. */
 export const sessionTurnsGoingOn = () => live.size > 0;
 
-/** The emergency lockdown (src/lockdown.mjs): every turn going on stops at once. Returns how many. */
-export const stopSessionTurns = () => [...live.keys()].filter(interruptSession).length;
-
 /** After an update that did not go in, or after the restart: the sessions' turns and queues go on. */
 export function resumeSessions() {
   for (const s of listSessions().filter(x => x.mode === 'app' && x.status === 'open')) deliverSession(s.id);
@@ -903,28 +887,9 @@ function finishTurn(id, turn, r) {
   } else if (!r.ok && !turn.ending && r.error) {
     note(id, t('The turn ended with an error: {error}', { error: clip(r.error, 600) }), { error: true });
   }
-  // What Claude Code or the guard refused for lack of permission: one request each, for the owner to allow or refuse.
-  const guarded = existsSync(guardLog(id)) ? readFileSync(guardLog(id), 'utf8').split('\n').filter(Boolean).flatMap(line => {
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
-  }) : [];
-  rmSync(guardLog(id), { force: true });
-  // "Work now": a push of the main branch of a project that lets it go through the owner's card ("main_push": "card")
-  // becomes that card in Decisions (src/decisions.mjs), never a permission request: the session's permission to push
-  // never lets the main branch go.
-  const all = [...(r.denials ?? []), ...guarded];
-  const targets = session.work && !session.charge ? mainPushTargets(loadConfig()) : [];
-  const mains = !targets.length ? [] : all.flatMap(d => {
-    const target = d?.tool_name === 'Bash' ? mainPushTarget(String(d.tool_input?.command ?? ''), d.cwd || session.cwd, targets) : null;
-    return target ? [{ d, target }] : [];
-  });
-  const carded = new Set(mains.map(m => m.d.tool_use_id).filter(Boolean));
-  if (mains.length) mainPushCards(id, session, mains);
-  // The agent in charge has nothing to ask permission for: it only reads, and sends requests to the manager.
-  const refused = all.filter(d => !mains.some(m => m.d === d) && !(d?.tool_use_id && carded.has(d.tool_use_id)));
+  // What Claude Code refused for lack of permission: one request each, for the owner to allow or refuse. The agent in
+  // charge has nothing to ask permission for: it only reads, and sends requests to the manager.
+  const refused = r.denials ?? [];
   if (session.charge && refused.length) note(id, t('The agent in charge tried to change something, which it never does: what is to be done goes to the manager as a request.'));
   for (const d of session.charge ? [] : refused) {
     const ask = permissionOf(d, session.cwd);
@@ -940,37 +905,17 @@ function finishTurn(id, turn, r) {
   deliverSession(id);
 }
 
-/**
- * The pushes of the main branch a "Work now" session tried, as cards for the owner (src/decisions.mjs, loaded when
- * needed: it loads this module): a note in the conversation and a milestone for the manager, once per card.
- */
-function mainPushCards(id, session, mains) {
-  import('./decisions.mjs').then(({ addPushRequest }) => {
-    const config = loadConfig();
-    const latest = readSession(id);
-    for (const { d, target } of mains) {
-      const request = addPushRequest({ ...target, ...target.facts, command: String(d.tool_input?.command ?? ''), main: true, session: id, sessionName: session.name });
-      if (!request) continue;
-      note(id, t('The push of the main branch ({branch}) waits for your card in Decisions: {count} commit(s), {files} file(s), {migrations} migration(s). Once you allow it, the agent is told and sends it.', {
-        branch: request.branch, count: request.count, files: request.fileCount, migrations: request.migrationCount,
-      }));
-      if (latest?.work) milestone(config, latest, `the agent asks the owner, on a card, to push the main branch ${request.branch} to ${request.repo} (${request.count} commit(s))`, { kind: 'ask:main-push' });
-    }
-    if (latest?.work) saveSession(latest);
-  }).catch(error => note(id, t('The push of the main branch could not become a card: {error}', { error: error.message }), { error: true }));
-}
-
 /** A refused tool use, as a request: what it would do and the rule that allows it. */
 function permissionOf(denial, dir) {
   const tool = denial?.tool_name ?? '?';
   const input = denial?.tool_input ?? {};
   if (tool === 'Bash') {
     const command = String(input.command ?? '');
-    // Any part of the command may be the one refused ("cd x && git push", "git -C x push", "bash -c '...'").
-    const found = publishing(command)[0];
-    const rule = found?.rule ?? `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
-    const where = found?.dir && dir ? path.resolve(dir, found.dir) : dir;
-    return { tool, rule, what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(found?.part ?? command, where), command: clip(command, 2000) } };
+    // The part of the command refused ("cd x && git push"): the first that starts with the words of a rule of ASK_FIRST.
+    const ruleOf = text => `Bash(${words(text).slice(0, 2).join(' ')}:*)`;
+    const part = command.split(/&&|\|\||[;|\n]/).map(p => p.trim()).find(p => ASK_FIRST.includes(ruleOf(p)));
+    const rule = part ? ruleOf(part) : `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
+    return { tool, rule, what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(part ?? command, dir), command: clip(command, 2000) } };
   }
   const what = describeAction(tool, input, dir);
   return { tool, rule: tool, what, explain: { summary: what, where: dir ?? '', ...unknownEffect(), command: clip(JSON.stringify(input), 2000) } };
@@ -996,7 +941,7 @@ function gitOut(dir, ...args) {
 /** "owner/name" for a GitHub address, the address itself otherwise. */
 const repoLabel = url => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? '')?.[1] ?? url ?? '';
 
-/** The command refused (git push, gh pr, gh repo, git remote, tailscale serve or funnel, or any other), explained. */
+/** The command refused (git push, gh pr, gh repo, git remote, or any other), explained. */
 function explainCommand(command, dir) {
   const [program, group, ...args] = words(command);
   const origin = () => repoLabel(gitOut(dir, 'remote', 'get-url', 'origin')) || (dir ? path.basename(dir) : '?');
@@ -1007,15 +952,6 @@ function explainCommand(command, dir) {
   };
   const plain = args.filter(a => !a.startsWith('-'));
   if (program === 'git' && group === 'push') return explainPush(args, dir);
-  if (publishing(command)[0]?.rule === API) {
-    // A change on GitHub through its API: the address says where; a POST to ".../pulls" opens a pull request.
-    const address = words(command).find(a => /^(https:\/\/api\.github\.com)?\/?(repos|user|orgs|gists|graphql)\b/i.test(a)) ?? '';
-    const repo = /repos\/([^/\s]+\/[^/\s?]+)/.exec(address)?.[1] ?? origin();
-    const opening = /repos\/[^/]+\/[^/]+\/pulls\/?$/.test(address) && !/\b(PATCH|PUT|DELETE)\b/i.test(command);
-    return opening
-      ? { summary: t("Open a pull request on {repo} through GitHub's API", { repo }), where: repo, change: t('A proposal of change appears there, with a title and a description, and whoever follows the repository is notified.'), undo: t('Partly: it can be closed, but it stays visible.'), risk: 'low', why: t('Nothing goes into the code until someone merges it.') }
-      : { summary: t('Change something on GitHub through its API ({address})', { address: address || '?' }), where: repo, ...unknownEffect() };
-  }
   if (program === 'gh' && group === 'pr') {
     const [action = 'status', ...rest] = plain;
     // The number, given alone (12, #12) or in its address (…/pull/12), wherever it comes among the options.
@@ -1065,50 +1001,6 @@ function explainCommand(command, dir) {
       archive: () => ({ summary: t('Archive {repo} on GitHub (read-only from then on)', { repo }), ...settings }),
     };
     return { where: repo, ...(of[action]?.() ?? { summary: t('Act on repositories on GitHub ({action})', { action }), ...unknownEffect() }) };
-  }
-  if (program === 'gh' && ['gist', 'release', 'workflow', 'secret'].includes(group)) {
-    const [action = '', name = '?'] = plain;
-    const repo = ghRepo();
-    const account = t('Your GitHub account');
-    const visible = args.includes('--public') || args.includes('-p');
-    const of = {
-      gist: action === 'create' && {
-        summary: visible ? t('Publish a public gist on GitHub') : t('Publish a secret gist on GitHub'), where: account,
-        change: visible ? t('The files appear on your account, visible to anyone on the internet.') : t('The files appear on your account, hidden from listings but open to anyone with the address.'),
-        undo: t('Partly: it can be deleted, but it may have been read or copied.'), risk: visible ? 'high' : 'medium', why: t('Whatever goes into it may be read by others.'),
-      },
-      release: action === 'create' && {
-        summary: t('Publish a release of {repo} on GitHub', { repo }), where: repo,
-        change: t('A new version appears on the repository page, with its notes and files, and whoever follows the repository is notified.'),
-        undo: t('Partly: it can be deleted, but the notifications have already gone.'), risk: 'medium', why: t('Others may download it straight away.'),
-      },
-      workflow: action === 'run' && {
-        summary: t('Start the workflow {name} on {repo} (GitHub Actions)', { name, repo }), where: repo,
-        change: t('GitHub runs the automation as it is written: it may test, build, publish or deploy.'),
-        undo: t('It depends on the workflow: what it published or deployed stays.'), risk: 'high', why: t('What it does is in the workflow, not in this command.'),
-      },
-      secret: action === 'set' && {
-        summary: t('Store the secret {name} on GitHub ({repo})', { name, repo }), where: repo,
-        change: t('The workflows of the repository get this value from then on.'),
-        undo: t('Partly: it can be changed or removed, but the workflows may have used it already.'), risk: 'high', why: t('A secret sent to the wrong place can leak.'),
-      },
-    };
-    return of[group] || { summary: t('Act on GitHub ({what})', { what: `gh ${group} ${action}`.trim() }), where: group === 'gist' ? account : repo, ...unknownEffect() };
-  }
-  if (program === 'tailscale' && ['serve', 'funnel'].includes(group)) {
-    // Serve shares a port of this computer on the tailnet, Funnel on the internet; reset and off stop sharing.
-    const where = t('This computer');
-    if (plain[0]?.toLowerCase() === 'reset' || plain.some(a => a.toLowerCase() === 'off')) {
-      // Allowed, the rule lets the whole group go for the session: sharing a port too, on the internet with Funnel.
-      const grant = group === 'funnel'
-        ? { risk: 'high', why: t('Allowing it also lets the agent open ports to the internet with Funnel for the rest of this session.') }
-        : { risk: 'medium', why: t('Allowing it also lets the agent share ports on your tailnet with Serve for the rest of this session.') };
-      return { summary: t('Turn off what this computer shares through Tailscale ({what})', { what: `tailscale ${group} ${args.join(' ')}`.trim() }), where, change: t("Your other devices stop reaching it, Chiefmate's remote access included if it goes this way."), undo: t('Yes: it can be shared again.'), ...grant };
-    }
-    // Not "tailscale serve reset" as the way back: it turns off everything shared, the remote access included.
-    return group === 'funnel'
-      ? { summary: t('Open a port of this computer to the internet (Tailscale Funnel)'), where, change: t('Anyone on the internet with the address reaches what answers on that port, with no sign-in.'), undo: t('Partly: it can be turned off, but it may have been reached already.'), risk: 'high', why: t('It is open to the whole internet.') }
-      : { summary: t('Share a port of this computer on your tailnet (Tailscale Serve)'), where, change: t('Your other devices, and whoever you shared the tailnet with, reach what answers on that port.'), undo: t('Yes: it can be turned off.'), risk: 'medium', why: t('What answers on that port stops being for this computer only.') };
   }
   if (program === 'git' && group === 'remote') {
     const [action, name = 'origin', url] = plain;

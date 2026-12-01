@@ -18,7 +18,6 @@ import { loadConfig, projectCrew } from './config.mjs';
 import { verdictIn } from './digest.mjs';
 import { t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
-import { isLocked, refuseWhileLocked } from './lockdown.mjs';
 import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
 import { createRun, setRunFields } from './runs.mjs';
@@ -230,7 +229,6 @@ export async function refreshCopies(run, where, config = loadConfig(), { library
  * merge fails, the manager hears of it at once and the error says so.
  */
 export async function mergeRun(id, { by = 'owner', savePending = false } = {}, config = loadConfig()) {
-  refuseWhileLocked(t('merge'));
   const run = readRun(String(id ?? ''));
   const settled = await resolveLocal(run, config);
   if (settled) return settled;
@@ -288,7 +286,6 @@ export const savedLine = (saved, dir) => t('Before the merge, your changes to {c
  * and its branch stays); a local branch is left in the owner's clone, unmerged. Then "run.discarded".
  */
 export async function discardRun(id, config = loadConfig()) {
-  refuseWhileLocked(t('closing a pull request'));
   const run = readRun(String(id ?? ''));
   const where = await target(run, config).catch(error => {
     // A local branch outside the owner's clone can still be discarded: nothing is touched.
@@ -350,7 +347,6 @@ export function previewClose(id, replacedBy) {
  * reopened there; the run is marked discarded, with who asked and what replaced it, so its card settles.
  */
 export async function closeReplaced(id, replacedBy, { by = 'owner' } = {}, config = loadConfig()) {
-  refuseWhileLocked(t('closing a pull request'));
   const p = previewClose(id, replacedBy);
   const who = by === 'manager' ? 'manager' : 'owner';
   const comment = `Replaced by ${p.newUrl} (Chiefmate run ${p.replacedBy}): ${p.why}. Closed by Chiefmate at the ${who}'s request; the branch stays and this pull request can be reopened.`;
@@ -526,7 +522,7 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
 
 /** checkDeliveries in the background, one at a time (once more after the one going on, when asked meanwhile). */
 export function checkSoon(project = null) {
-  if (process.env.CHIEFMATE_SMOKE || isLocked()) return null;
+  if (process.env.CHIEFMATE_SMOKE) return null;
   if (checking) {
     checkAgain = true;
     return checking;

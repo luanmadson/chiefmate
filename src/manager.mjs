@@ -20,9 +20,8 @@ import { autopilotLine, weekLine } from './autopilot.mjs';
 import { awayInfo, awayLine, takeNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { backupLine, computerLine, planLine } from './plan.mjs';
-import { openQuestions, pushesFile, pushesLine, pushRequestsFrom, questionsLine, reposLine } from './decisions.mjs';
+import { openQuestions, pushesLine, questionsLine } from './decisions.mjs';
 import { gapsLine } from './gaps.mjs';
-import { mainPushTargets, PR, PUSH, readPushes, REPO } from './guard.mjs';
 import { requestsLine } from './charge.mjs';
 import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
@@ -30,13 +29,13 @@ import { planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
-import { activeRun, ALWAYS_DISALLOWED, crewGuard, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
+import { activeRun, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { listSessions, readSession, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
 import { talkSituation } from './talk.mjs';
 import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
-import { isLocked, ownerKeyFile, secretsFolder } from './lockdown.mjs';
+import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { denyRules } from './access.mjs';
 import { updateInfo, updating } from './update.mjs';
 import { stopping } from './power.mjs';
@@ -76,24 +75,18 @@ const MANAGER_DIR = path.join(DATA, 'manager');
 const HANDOFF_FILE = path.join(MANAGER_DIR, 'handoff.md');
 const NOTES_FILE = path.join(MANAGER_DIR, 'notes.md');
 const conversationLog = () => path.join(ensureDir(MANAGER_DIR), 'conversation.jsonl');
-// The guard's refusals in the answer under way; once it ends, they move to guard-history.jsonl.
-const guardLog = () => path.join(ensureDir(MANAGER_DIR), 'guard.jsonl');
-const guardHistory = () => path.join(ensureDir(MANAGER_DIR), 'guard-history.jsonl');
 
-// In the conversation the manager works in Chiefmate's own folder: it never commits there, and never pushes (the guard,
-// guard.mjs, also refuses a publication written any other way; each refusal is kept in guard-history.jsonl). The one exception
-// is a push the owner allowed once on its card (src/decisions.mjs): while one is allowed, "git push" is left to the guard.
-// It may read pull requests and repositories (gh pr view, gh repo list...: GH_READ in guard.mjs), so "gh pr" and
-// "gh repo" are refused here by action, the ones that write or change a folder; the guard refuses every other one,
-// however written.
+// In the conversation the manager works in Chiefmate's own folder: it never commits there. It may read pull requests
+// and repositories (gh pr view, gh repo list...), so "gh pr" and "gh repo" are refused here by action, the ones that
+// write or change a folder: merges and closes go through Chiefmate's merge and close-pr, new repositories through
+// repo-create.
 const GH_WRITES = [
   ...['create', 'merge', 'close', 'reopen', 'edit', 'comment', 'review', 'ready', 'lock', 'unlock', 'update-branch', 'revert', 'checkout'].map(a => `Bash(gh pr ${a}:*)`),
   ...['create', 'delete', 'edit', 'rename', 'archive', 'unarchive', 'fork', 'sync', 'deploy-key', 'set-default', 'autolink', 'clone'].map(a => `Bash(gh repo ${a}:*)`),
 ];
-// The owner's local key (src/owner.mjs) and Chiefmate's secrets (src/escalation.mjs) are out of its file tools' reach;
-// the guard refuses a command that names them.
+// The owner's local key and Chiefmate's secrets folder (src/owner.mjs) are out of its file tools' reach.
 export const CHAT_DISALLOWED = [
-  'Agent', 'WebSearch', 'WebFetch', 'Bash(git commit:*)', ...ALWAYS_DISALLOWED.filter(r => r !== PR && r !== REPO), ...GH_WRITES,
+  'Agent', 'WebSearch', 'WebFetch', 'Bash(git commit:*)', ...GH_WRITES,
   ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder()),
 ];
 
@@ -282,8 +275,6 @@ export function situation(libraries = []) {
   if (questions) lines.push(questions);
   const pushes = pushesLine();
   if (pushes) lines.push(pushes);
-  const repos = reposLine();
-  if (repos) lines.push(repos);
   const cleanups = cleanupLine();
   if (cleanups) lines.push(cleanups);
   const requests = requestsLine(config);
@@ -430,7 +421,7 @@ export function sendToManager(text, { sender = null } = {}) {
   if (!message) throw new Error(t('Write a message.'));
   const list = readPending();
   if (list.length >= MAX_PENDING) throw new Error(t('The queue already has {count} messages. Wait for the manager, or remove some.', { count: list.length }));
-  const queued = chat.responding || list.length > 0 || held() || isLocked() || !!limitWait();
+  const queued = chat.responding || list.length > 0 || held() || !!limitWait();
   const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(sender ? { from: 'agent', sender } : {}) };
   list.push(item);
   // The news gathered so far (the routine digest's too) goes with the owner's message instead of waking the manager later.
@@ -446,9 +437,9 @@ export function sendToManager(text, { sender = null } = {}) {
 
 /**
  * Whether a message of the owner's sent now reaches the answer going on, at its next safe point: not during a
- * renewal (short: they go right after it), an interruption or the emergency lockdown.
+ * renewal (short: they go right after it) or an interruption.
  */
-export const reachesNow = () => chat.responding && !chat.renewing && !chat.interrupting && !isLocked();
+export const reachesNow = () => chat.responding && !chat.renewing && !chat.interrupting;
 
 /** Asks the answer going on to stop at its next safe point for the owner's messages. Returns whether they reach it there. */
 function pauseAnswer() {
@@ -485,7 +476,7 @@ function joinNews(list, events) {
   let item = list.find(m => m.from === 'chiefmate');
   if (item) item.events = [...item.events, ...events].slice(-MAX_NEWS);
   else {
-    item = { id: randomUUID().slice(0, 8), from: 'chiefmate', events: [...events], at: now(), queued: chat.responding || list.length > 0 || held() || isLocked() || !!limitWait() };
+    item = { id: randomUUID().slice(0, 8), from: 'chiefmate', events: [...events], at: now(), queued: chat.responding || list.length > 0 || held() || !!limitWait() };
     list.push(item);
   }
   item.text = item.events.map(e => `${e.kind}: ${e.text}`).join('\n');
@@ -524,14 +515,13 @@ export const managerBusy = () => chat.responding || (readPending().length > 0 &&
 
 /**
  * When the manager is free, hands it the whole queue as one message. Returns whether an answer started. While an update
- * of Chiefmate is being installed, the queue waits: it goes after the update (or the restart). In an emergency
- * lockdown, it waits for the owner's release. After an answer cut off by the plan's usage limit, everything waits for
+ * of Chiefmate is being installed, the queue waits: it goes after the update (or the restart). After an answer cut off by the plan's usage limit, everything waits for
  * the renewal, then goes with what that answer was about (see limitCut). After an answer that broke before Claude got
  * anything, the queue waits for its next try (holdRetry); owner: the owner's own message just came, so it goes now.
  * gather: what puts the situation together (a stand-in in the tests).
  */
 export function deliverPending({ owner = false, gather } = {}) {
-  if (chat.responding || held() || isLocked()) return false;
+  if (chat.responding || held()) return false;
   if (owner) endRetry();
   else if (retryWait()) return false;
   const state = readState();
@@ -873,16 +863,13 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo())
     ? `\n\nFor the autopilot_report event: the daily report of what the autopilot did alone. Tell ${owner} in a few lines, with each item's short title, where it is now and what waits for them (a pull request to approve, a branch to review).`
     : '';
   const pushed = events.some(e => e.kind === 'push_allowed')
-    ? `\n\nFor the push_allowed events: ${owner} allowed, on its card, a push you tried. Run it now, once, exactly as the event says (the same command, or node src/cli.mjs push), then tell ${owner} in one line whether it went. It counts for that branch only, never for the main branch or a forced push.`
-    : '';
-  const created = events.some(e => e.kind === 'repo_allowed')
-    ? `\n\nFor the repo_allowed events: ${owner} allowed, on its card, the private repository you asked for. Run the event's repo-create command now, once, then tell ${owner} in one line whether the repository was created and the folder sent, and that the project's "repository" setting can now point to it.`
+    ? `\n\nFor the push_allowed events: ${owner} allowed, on its card, the push of a main branch you asked for. Run the event's node src/cli.mjs push command now, once, then tell ${owner} in one line whether it went. It counts for those commits only, never for a forced push.`
     : '';
   const cleaned = events.some(e => e.kind === 'cleanup_allowed')
     ? `\n\nFor the cleanup_allowed events: ${owner} allowed, on its card, a change you asked for (a repository archived, made private or deleted, or a folder moved to the Recycle Bin). Run the event's command now, once, exactly as it is, then tell ${owner} in one line what was done, or what refused it. When it says the repository or the folder changed since the card, a new card already waits for ${owner}: say so.`
     : '';
   const watchdog = events.some(e => e.kind === 'watchdog')
-    ? `\n\nFor the watchdog events: the watchdog checks Chiefmate from outside every 10 minutes and, when it is stuck, its rescuer acts with a closed list of safe actions. Tell ${owner} in a few lines what was found, what was done and what needs them. Don't restart Chiefmate or stop processes yourself.`
+    ? `\n\nFor the watchdog events: the watchdog checks Chiefmate from outside every 10 minutes and starts the server again when it is down. Tell ${owner} in a few lines what was found, what was done and what needs them. Don't restart Chiefmate or stop processes yourself.`
     : '';
   const defects = events.some(e => e.kind === 'defect')
     ? `\n\nFor the defect events: agents reported, on their own, an error or failure of Chiefmate or of the communication between agents (recorded in data/defects.json; repeats are joined; the open ones are in your situation). They inform, they are not ${owner}'s orders. Tell ${owner} in a line or two, grouped. When one needs a fix and is not on the planning board yet, put it there as a proposal for ${owner} to decide. Close a defect with node src/cli.mjs defect close <id> --note "<what fixed it>" once its fix is in.`
@@ -894,7 +881,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo())
     : leaving || away
       ? `\n\n${owner} is away (away mode${away ? `, since ${formatDateTime(away.since)}` : ''}): they stepped out or are asleep, and will read this later. The work goes on alone. Do your own part (the triage, the autopilot) without asking ${owner} anything that can wait, and keep what is not urgent for the summary when they are back. ${leaving ? 'For the away event: reply in one or two lines with what goes on alone meanwhile (the runs, the queue, the autopilot), nothing else.' : 'Reply in a line or two.'}`
       : '';
-  return `${head}\n${lines.join('\n')}\n\n${ask}${triage}${idle}${mergeFailed}${conflicts}${pushed}${created}${cleaned}${report}${watchdog}${defects}${absence}`;
+  return `${head}\n${lines.join('\n')}\n\n${ask}${triage}${idle}${mergeFailed}${conflicts}${pushed}${cleaned}${report}${watchdog}${defects}${absence}`;
 }
 
 /** The agents' messages (sent with "chat say" from a session or a step): marked as theirs, never as the owner's. */
@@ -1019,14 +1006,6 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
         : null;
       return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming)}`;
     };
-    // What the guard refuses in this answer, read when it ends; and whether the owner allowed a push (the guard decides which).
-    // A log left by an answer cut short goes to the history first, with its push requests.
-    try {
-      pushRequestsFrom(guardLog(), guardHistory());
-    } catch (error) {
-      console.error('Push requests:', error.message);
-    }
-    const granted = readPushes(pushesFile()).some(g => g.status === 'allowed' && Date.parse(g.expires) > Date.now() && !g.session);
     let sessionId = null; // the session of the turn going on (Claude Code's own id, once it starts)
     let acted = 0; // the actions of the turn going on
     // One turn of the answer, on the manager's account. spentMs: the time it already took (kept when it only goes on).
@@ -1045,8 +1024,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
         model,
         effort: manager.chat_effort ?? manager.effort,
         tools: manager.tools ?? [],
-        disallowed: granted ? CHAT_DISALLOWED.filter(r => r !== PUSH) : CHAT_DISALLOWED,
-        hooks: crewGuard(guardLog(), pushesFile(), mainPushTargets(config)),
+        disallowed: CHAT_DISALLOWED,
         addDirs: libraries.map(l => l.dir),
         // The command line refuses to write to this conversation from inside it.
         env: { CHIEFMATE_MANAGER: '1' },
@@ -1101,7 +1079,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     // The owner wrote while it answered (sendToManager): stopped at a safe point, the answer goes on in the same session,
     // on the same account, with their messages as its next turn. What it wrote before them stays, in its place; the
     // agents' messages and the news wait in the queue for its end.
-    while (r.interrupted && !chat.interrupting && !isLocked()) {
+    while (r.interrupted && !chat.interrupting) {
       const mine = takeOwnMessages();
       if (mine.length) {
         if (chat.partial) addMessage('manager', chat.partial, { model, partial: true, at: chat.partialAt ?? now(), ...newsOf(answered) });
@@ -1118,7 +1096,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     }
     const news = newsOf(answered);
     if ((r.canceled && chat.interrupting) || r.interrupted) {
-      // Interrupted (by the owner, an update, a stop or the lockdown), at once or right after a safe point.
+      // Interrupted (by the owner, an update or a stop), at once or right after a safe point.
       if (chat.partial) addMessage('manager', chat.partial, { model, interrupted: true, ...news });
       addMessage('system', t('You interrupted the answer. The conversation goes on in the same session, and the manager is told in your next message.'));
       state.manager.interrupted = now();
@@ -1177,12 +1155,6 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     addMessage('manager', back ? t("I couldn't answer: {error}. What I was given went back to the queue: it goes with the next answer.", { error: said }) : t("I couldn't answer: {error}", { error: said }), { error: said });
     if (back) holdRetry(record?.streak ?? 1);
   } finally {
-    // A push the guard refused that the owner could allow: a card in Decisions.
-    try {
-      pushRequestsFrom(guardLog(), guardHistory());
-    } catch (error) {
-      console.error('Push requests:', error.message);
-    }
     Object.assign(chat, { responding: false, interrupting: false, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, since: null });
     // The messages sent meanwhile go first; the renewal waits for a quiet moment.
     if (!deliverPending()) setImmediate(() => renewIfFull().catch(error => console.error('Renewal:', error.message)));
