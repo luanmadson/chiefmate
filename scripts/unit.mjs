@@ -4116,7 +4116,7 @@ test("the session's modes: shortcuts fill both settings, a value changed by hand
   assert.equal(sessionMode(2, SAFETY), 'custom');
   assert.equal(sessionMode(1, 0.7), 'custom');
   // the settings' defaults are "normal"; what this installation holds today (1 at a time, 85%) is "save"
-  assert.deepEqual(sessionNow({}, {}).configured, { parallel: 3, pause: null, limit: SAFETY, mode: 'normal' });
+  assert.deepEqual(sessionNow({}, {}).configured, { parallel: 3, pause: null, limit: SAFETY, start: 0.7, mode: 'normal' });
   assert.equal(sessionNow({ max_parallel: 1, limits: { pause_at_5h_window: 0.85 } }, {}).mode, 'save');
   const file = path.join(temp, 'spending-modes.json');
   const saved = [];
