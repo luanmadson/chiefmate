@@ -566,6 +566,23 @@ export function updatedTurn(messages, config = loadConfig(), why = 'update', git
   return messages.length ? `${lines.join('\n')}\n\n${ownerTurn(messages, config)}` : lines.join('\n');
 }
 
+/**
+ * The next turn of a step whose agent just ended one in a process kept alive (runClaude's nextTurn): the owner's (and
+ * the manager's) messages not delivered yet, marked delivered. null when there are none, or when the step stops
+ * (canceled, paused, the turn failed or hit the plan's limit): the process then ends, and the step's loop handles them
+ * as before. ended: { error, limit } of the turn that ended. save: a stand-in for tests.
+ */
+export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save = saveRun } = {}) {
+  if (l.cancelRequest || l.pauseRequest || ended.error || ended.limit) return null;
+  const messages = pendingTalk(run, step);
+  if (!messages.length) return null;
+  for (const m of messages) Object.assign(m, { status: 'delivered', delivered: now(), via: 'live' });
+  l.reply = messages.at(-1).id;
+  logAction(l, { type: 'action', text: t('Your message was delivered: the agent goes on with its browser and its background commands still running') });
+  save(run);
+  return ownerTurn(messages, config, { kept: true });
+}
+
 /** The step's log line for a file the antivirus probably took. */
 const quarantineLine = lost => t('Probable antivirus quarantine: {path} {state} right after it was written. The project waits for it.', {
   path: lost.file, state: lost.state === 'missing' ? t('vanished') : t('became unreadable'),
@@ -1289,7 +1306,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     Object.assign(step.attempt, { ran: true, log: name });
     if (tool === 'claude') step.session = session.id;
     saveRun(run);
-    const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
+    // Claude Code's process stays alive between turns: a message reaches the agent with its browser and its commands in
+    // the background still running (liveTurn).
+    const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume) {
       try {
         writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null }));
@@ -1297,7 +1316,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
     }
-    l.process = { cancel: proc.cancel, interrupt: proc.interrupt };
+    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver };
     l.pid = proc.pid; // the agent's process: its memory counts for the project, and it is never stopped from the Projects section
     // Canceled while the step was being prepared (or between two turns): stop the agent that just started.
     if (l.cancelRequest) proc.cancel(l.cancelRequest);

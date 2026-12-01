@@ -2,8 +2,10 @@
 // step going on; the message reaches the agent without losing its work:
 // - when the agent is waiting for the owner (needs-you --wait), the message answers that request and the waiting
 //   command hands it over;
-// - otherwise the agent is interrupted at a safe point (once the actions under way finish) and the same Claude Code
-//   session is resumed (--resume) with the message as its next turn, on the same branch and working copy.
+// - otherwise the agent's turn ends at a safe point (once the actions under way finish) and the message is its next
+//   turn, in the same Claude Code process: the browser it opened and its commands in the background go on
+//   (runClaude's deliver and nextTurn). A message that comes once the step's process is ending resumes the same
+//   session (--resume) in a new process instead, on the same branch and working copy.
 // Every exchange is kept in the run ("talk"), goes into the step's report and reaches the manager in <situation>.
 import { randomUUID } from 'node:crypto';
 import { loadConfig } from './config.mjs';
@@ -35,7 +37,7 @@ export function talkTo(runId, text, { by = 'owner' } = {}) {
   if (request) {
     Object.assign(request, { status: 'done', done: now(), by: 'owner', answer: entry.text });
     Object.assign(entry, { status: 'delivered', delivered: now(), via: 'request', request: request.id });
-  } else {
+  } else if (!l.process?.deliver?.()) {
     l.process?.interrupt?.();
   }
   saveRun(run);
@@ -54,15 +56,20 @@ export function agentSays(run, { step, agent, text, kind = 'answer', request = n
   return entry;
 }
 
-/** The next turn of a resumed session: the messages of the owner (and of the manager), and what to do with them. */
-export function ownerTurn(messages, config = loadConfig()) {
+/**
+ * The next turn of a step: the messages of the owner (and of the manager), and what to do with them. kept: it goes
+ * in the same process, whose programs still run.
+ */
+export function ownerTurn(messages, config = loadConfig(), { kept = false } = {}) {
   const owner = config.owner || 'the owner';
   const fromManager = messages.some(m => m.who === 'manager');
   const fromOwner = messages.some(m => m.who !== 'manager');
   const from = fromManager && fromOwner ? `${owner} and from Chiefmate's manager` : fromManager ? "Chiefmate's manager" : owner;
   const lines = [
     `${messages.length > 1 ? `Messages from ${from}` : `Message from ${from}`}, sent to you directly while you were working${fromOwner ? ' (from the Chiefmate app)' : ''}.`,
-    'Your work was paused at a safe point: the branch, the files and this session are as you left them.',
+    kept
+      ? `${messages.length > 1 ? 'They reach' : 'It reaches'} you at a safe point: the branch, the files and this session are as you left them, and the programs you started are still running (the browser, with its pages and sign-ins, and the commands in the background).`
+      : 'Your work was paused at a safe point: the branch, the files and this session are as you left them.',
     ...(fromManager ? [`The manager coordinates the crew for ${owner}: follow its guidance as you would ${owner}'s, within the rules you already have.`] : []),
     '',
   ];
