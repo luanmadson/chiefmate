@@ -372,4 +372,40 @@ export const FLOWS = {
       return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'project-charge-closed' }) };
     },
   },
+  // The projects scene (seedProjects): one made-up project in each state a tab shows. The title bar with the project
+  // switcher unfolded, then each section and one project's page, from the top (Operations at its projects' cards too).
+  'project-tabs': {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page, afterReading }) {
+      const small = [];
+      const shot = async (name, hash, at = null) => {
+        await open(hash);
+        await afterReading();
+        if (at) await page.eval(`document.querySelector(${JSON.stringify(at)})?.scrollIntoView({ block: 'start' })`);
+        await sleep(400);
+        small.push(...(await measure({})).small);
+        await capture(name);
+      };
+      await open('#operations');
+      await afterReading();
+      // the switcher unfolded as a list (a select's own menu is not drawn in a capture)
+      const switcher = await page.eval(`(() => {
+        const s = document.querySelector('#project-jump');
+        if (!s || !s.getClientRects().length) return null;
+        s.size = Math.min(s.options.length, 9);
+        Object.assign(s.style, { height: 'auto', position: 'absolute', top: '4px', zIndex: '50' });
+        return [...s.options].map(o => o.textContent.trim());
+      })()`);
+      await sleep(300);
+      await capture('titlebar');
+      await shot('conversation', '#manager');
+      await shot('decisions', '#decisions');
+      await shot('operations', '#operations', '#steer');
+      await shot('planning', '#planning');
+      await shot('projects', '#projects');
+      await shot('project', '#project/site');
+      return { switcher, small: [...new Set(small)] };
+    },
+  },
 };
