@@ -42,6 +42,38 @@ export function environment(extra = {}) {
   return { ...env, ...extra };
 }
 
+/** The steps' auto-compact window when nothing sets one, in tokens: rereading a long context on every turn is costly. */
+export const COMPACT_WINDOW = 300_000;
+
+/**
+ * A setting of the auto-compact window read as tokens: a number or "300k"/"1M", kept within what Claude Code accepts
+ * (100k to 1M; it also caps it at the model's window); null for "off" or false (Claude Code's own default, about 967k on
+ * 1M models); undefined when not set or not a size.
+ */
+export function compactTokens(value) {
+  if (value === undefined || value === '') return undefined;
+  if (value === null || value === false || String(value).trim().toLowerCase() === 'off') return null;
+  const m = String(value).trim().match(/^(\d+(?:\.\d+)?)\s*([km])?$/i);
+  if (!m) return undefined;
+  const n = Number(m[1]) * ({ k: 1e3, m: 1e6 }[m[2]?.toLowerCase()] ?? 1);
+  return n > 0 ? Math.round(Math.min(1_000_000, Math.max(100_000, n))) : undefined;
+}
+
+/**
+ * The auto-compact window of a step, in tokens, or null (Claude Code's own default): its agent's "compact_window" (in
+ * "crew.<id>" or a project's crew member), else its project's, else the installation's, else COMPACT_WINDOW.
+ */
+export function compactWindow({ agent, project, config } = {}) {
+  for (const v of [agent?.compact_window, project?.compact_window, config?.compact_window]) {
+    const n = compactTokens(v);
+    if (n !== undefined) return n;
+  }
+  return COMPACT_WINDOW;
+}
+
+/** The variable that gives Claude Code a step's auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW, in tokens), if any. */
+export const compactEnv = tokens => (tokens ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(tokens) } : {});
+
 /**
  * How to start Claude Code: its executable and the arguments that come first. A CHIEFMATE_CLAUDE ending in .mjs or .js
  * is a stand-in script run with this Node.js (the smoke test uses one, so nothing real starts).

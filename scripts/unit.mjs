@@ -20,7 +20,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
-import { describeDoing, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
+import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import {
@@ -1061,6 +1061,29 @@ test('no new step starts from the start share, below the pause; a step that goes
   const { accountHold } = await import('../src/watch.mjs');
   assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage }), 'five_hour');
   assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage: { five_hour: { used: 0.5, resets } } }), null);
+});
+
+test("a step's auto-compact window: 300k by default, the agent's over the project's over the installation's, off leaves Claude Code's own", () => {
+  assert.equal(COMPACT_WINDOW, 300_000);
+  assert.equal(compactWindow({ agent: {}, project: {}, config: {} }), 300_000);
+  assert.equal(compactWindow({ agent: {}, project: {}, config: { compact_window: 400000 } }), 400_000);
+  assert.equal(compactWindow({ agent: {}, project: { compact_window: '200k' }, config: { compact_window: 400000 } }), 200_000);
+  assert.equal(compactWindow({ agent: { compact_window: 250000 }, project: { compact_window: '200k' }, config: {} }), 250_000);
+  assert.equal(compactWindow({ agent: { compact_window: 'off' }, project: { compact_window: 200000 } }), null);
+  // read as Claude Code reads it: 100k at least, 1M at most; a typo is not a setting
+  assert.deepEqual(['50000', '1.5M', '1M', 'abc', '', false, null].map(compactTokens), [100_000, 1_000_000, 1_000_000, undefined, undefined, null, null]);
+  assert.equal(compactWindow({ agent: { compact_window: 'abc' }, project: { compact_window: 150000 } }), 150_000);
+  // the variable reaches the step's Claude Code; none for "off"; one the owner's shell has is never inherited
+  assert.deepEqual([compactEnv(300_000), compactEnv(null)], [{ CLAUDE_CODE_AUTO_COMPACT_WINDOW: '300000' }, {}]);
+  const before = process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+  process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '900000';
+  try {
+    assert.equal(environment().CLAUDE_CODE_AUTO_COMPACT_WINDOW, undefined);
+    assert.equal(environment(compactEnv(300_000)).CLAUDE_CODE_AUTO_COMPACT_WINDOW, '300000');
+  } finally {
+    if (before === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
+    else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = before;
+  }
 });
 
 test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {
