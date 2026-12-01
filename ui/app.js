@@ -963,7 +963,9 @@ function tabLook(p) {
   const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
   const needs = p.needs.count ? t('Needs you: {count}', { count: p.needs.count }) : '';
   const word = p.needs.count ? t('Needs you')
-    : yours.length ? t('Your turn')
+    : yours.some(s => s.turn === 'owner') ? t('Your turn')
+      // a session in its own window (turn null): Chiefmate can't see whose turn it is
+      : yours.length ? t('Live session')
       : working.length ? t("Agent's turn")
         : crew.length ? t('Crew: {who}', { who: crew.join(', ') })
           : p.queued ? waits
