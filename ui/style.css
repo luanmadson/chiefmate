@@ -483,6 +483,19 @@ textarea { resize: vertical; min-height: 64px; }
 .compose { border-top: 1px solid var(--line); padding: 12px; background: var(--panel); }
 .compose textarea { margin: 0; background: var(--bg); }
 .compose-footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 10px; }
+/* Images attached to a message (ui/images.js): the chips under the field, the thumbnails in the conversation */
+.compose-images { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.compose-images[hidden] { display: none; }
+.image-chip { position: relative; display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--line-strong); border-radius: 4px; padding: 3px; background: var(--bg); }
+.image-chip img { display: block; width: 48px; height: 48px; object-fit: cover; border-radius: 2px; }
+.image-chip.uploading img { opacity: 0.5; }
+.image-chip.error { border-color: var(--urgent); }
+.image-remove { appearance: none; border: 0; background: transparent; color: var(--muted); font: inherit; font-size: 18px; line-height: 1; min-width: 28px; min-height: 28px; cursor: pointer; }
+.image-remove:hover { color: var(--text); }
+.dropping-images { outline: 2px dashed var(--line-strong); outline-offset: -4px; }
+.msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.msg-image img { display: block; max-width: 160px; max-height: 120px; border-radius: 3px; border: 1px solid var(--line); }
+.msg-image.gone { color: var(--muted); font-size: 12px; font-style: italic; }
 .suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
 .suggestion { appearance: none; background: transparent; border: 1px solid var(--line-strong); border-radius: 2px; color: var(--muted); font: inherit; font-size: 12px; padding: 3px 9px; cursor: pointer; }
 .suggestion:hover { color: var(--text); border-color: var(--muted); }
@@ -1498,6 +1511,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .compose .compose-buttons { grid-area: 1 / 2; flex-direction: column; justify-content: flex-end; margin-left: 0; }
   .compose .compose-buttons .button { min-width: 76px; }
   .compose-footer > :first-child { grid-area: 2 / 1 / 3 / 3; min-width: 0; }
+  .compose-images { grid-column: 1 / 3; margin-top: 0; }
   .suggestions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .compose-footer > :first-child:empty { display: none; }
   .suggestion { flex: none; }
