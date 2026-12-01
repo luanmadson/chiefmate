@@ -1866,11 +1866,16 @@ function drawStatusbar() {
     return `<span class="${cls}"${title}><span class="sb-long">${esc(name)}</span><span class="sb-short">${esc(short)}</span> <span class="num">${percent(w?.used)}</span>${renews ? ` · ${esc(renews)}` : ''}</span>`;
   };
   const left5h = spare(account.five_hour, now, t);
+  // With more than one account, each one's 5-hour window and week, short (its name in full on a computer)
+  const accounts = state.accounts ?? [];
+  const perAccount = accounts.length > 1 ? accounts.map(a => {
+    const title = t('{account}: 5-hour window {window}, plan week {week}.', { account: a.name, window: percent(a.usage?.five_hour?.used), week: percent(a.usage?.seven_day?.used) });
+    return `<span class="sb-account" title="${esc(title)}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('5 h'))} <span class="num">${percent(a.usage?.five_hour?.used)}</span> · ${esc(t('Week'))} <span class="num">${percent(a.usage?.seven_day?.used)}</span></span>`;
+  }) : null;
   const right = [
     `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
     left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
-    usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour),
-    usage('sb-week', t("Plan's week"), t('Week'), account.seven_day),
+    ...(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]),
     `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
   ].join('');
   const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;
@@ -6340,20 +6345,11 @@ const costMoney = (currency, value) => new Intl.NumberFormat(locale(), {
   style: 'currency', currency, currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2,
 }).format(value / 100);
 const costMoneyTotals = expenses => Object.entries(expenses).map(([code, value]) => costMoney(code, value)).join(' · ') || '—';
-const costEstimate = (usage, kind, source) => usage[kind]?.[source] != null
-  ? t('{value} pp', { value: costNumber(usage[kind][source]) }) : '—';
 const costDate = date => new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(date));
 
 function costWeek(row) {
   return esc(t('{runs} runs · {agents} h of agent work · {sessions} live sessions · {turns} h in app turns · {windows} h with terminal windows open', {
     runs: row.runs, agents: costNumber(row.agentHours), sessions: row.sessions, turns: costNumber(row.liveHours), windows: costNumber(row.windowHours),
-  }));
-}
-
-function costUsage(usage) {
-  return esc(t('5-hour / plan week · agents {agent5h} / {agentWeek} · live {live5h} / {liveWeek}', {
-    agent5h: costEstimate(usage, 'five_hour', 'agents'), agentWeek: costEstimate(usage, 'seven_day', 'agents'),
-    live5h: costEstimate(usage, 'five_hour', 'live'), liveWeek: costEstimate(usage, 'seven_day', 'live'),
   }));
 }
 
@@ -6373,7 +6369,6 @@ function costProject(row, max) {
     <h3>${esc(row.name)}</h3>
     ${costChart(row.weeks, max)}
     <p>${costWeek(current)}</p>
-    <p>${esc(t('Estimated usage in current windows'))} · ${costUsage(row.currentUsage)}</p>
     <p>${esc(t('Scheduled this week: {total}', { total: costMoneyTotals(current.expenses) }))}</p>
     <details data-cost-project="${esc(row.project)}">
       <summary>${esc(t('Weekly details and expenses'))}</summary>
@@ -6381,7 +6376,6 @@ function costProject(row, max) {
         ${row.weeks.map(w => `<li>
           <strong>${esc(costDate(w.from))}</strong>
           <span>${costWeek(w)}</span>
-          <span>${costUsage(w.usage)}</span>
           <span>${esc(t('Scheduled expenses: {total}', { total: costMoneyTotals(w.expenses) }))}</span>
         </li>`).join('')}
       </ul>
@@ -6395,6 +6389,151 @@ function costProject(row, max) {
   </article>`;
 }
 
+// Each project's own color, the same wherever the app shows it: the projects' order in the settings, on eight hues
+// checked for color blindness against the dark panels; the manager's conversation and short calls in gray.
+const PROJECT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+function projectColor(id) {
+  if (String(id).startsWith('@')) return 'var(--faint)';
+  const i = (state?.projects ?? []).findIndex(p => p.id === id);
+  return i < 0 ? 'var(--muted)' : PROJECT_COLORS[i % PROJECT_COLORS.length];
+}
+
+let planPeriod = 'week';
+let planCustom = null;
+let planLoading = false;
+let planSignature;
+const planOpen = new Set();
+const planPercent = v => `${costNumber(Math.round(v * 10) / 10)}%`;
+const planName = key => (key === '@manager' ? t("The manager's conversation") : key === '@other' ? t("Chiefmate's short calls") : projectName(key));
+
+/** The chart's period, in words: which window or dates it covers. */
+function planRange(a, period) {
+  const day = iso => new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(iso));
+  const until = new Date(Date.parse(a.to) - 1).toISOString();
+  if (period === 'window') return t('from {from} to now', { from: clockTime(a.from) });
+  return day(a.from) === day(until) ? day(a.from) : t('{from} to {to}', { from: day(a.from), to: day(until) });
+}
+
+/** One project's evolution in the period (by hour, day or week) and its split by who used it. */
+function planDetail(a, r) {
+  const max = Math.max(...r.series, 0.1);
+  const label = iso => (a.step === 'hour' ? clockTime(iso) : new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(iso)));
+  const by = { hour: t('By hour'), day: t('By day'), week: t('By week (from Monday)') }[a.step];
+  const cols = r.series.map((v, i) => `<span style="height:${Math.max(v ? 4 : 0, Math.round((v / max) * 100))}%;background:${projectColor(r.key)}" title="${esc(`${label(a.buckets[i])}: ${planPercent(v)}`)}"></span>`).join('');
+  const described = r.series.map((v, i) => `${label(a.buckets[i])}: ${planPercent(v)}`).join('; ');
+  const parts = [['crew', t("The crew's tasks")], ['live', t('Live sessions')], ['manager', t("The manager's conversation")], ['other', t('Short calls (titles, summaries)')]]
+    .filter(([k]) => r.parts[k] > 0).map(([k, name]) => `<li><span>${esc(name)}</span><span class="num">${esc(planPercent(r.parts[k]))}</span></li>`).join('');
+  return `<div class="plan-detail">
+    <div class="label">${esc(by)}</div>
+    <div class="plan-evolution" role="img" aria-label="${esc(described)}">${cols}</div>
+    <div class="plan-axis"><span>${esc(label(a.buckets[0]))}</span><span>${esc(label(a.buckets.at(-1)))}</span></div>
+    ${parts ? `<div class="label">${esc(t('Who used it'))}</div><ul class="plan-parts">${parts}</ul>` : ''}
+  </div>`;
+}
+
+/** One account's block: the total used and left, a bar per project (largest first) and the notes on the estimate. */
+function planAccount(a, data, many) {
+  const one = ['window', 'week', 'lastweek'].includes(data.period);
+  const unit = data.unit === 'five_hour' ? t('of the 5-hour window') : t("of a plan week");
+  const scale = Math.max(100, ...a.rows.map(r => r.points));
+  const total = one && a.left != null
+    ? t('{used} used · {left} left', { used: planPercent(a.used), left: planPercent(a.left) })
+    : t('{used} used in all', { used: planPercent(a.used) });
+  // the whole window at a glance: each project's part, what Chiefmate didn't record, and what is left
+  const stack = one && a.left != null ? `<div class="plan-stack" aria-hidden="true">${[
+    ...a.rows.map(r => `<span style="width:${r.points}%;background:${projectColor(r.key)}"></span>`),
+    a.unattributed ? `<span class="outside" style="width:${a.unattributed}%"></span>` : '',
+  ].join('')}</div>` : '';
+  const bars = a.rows.map(r => {
+    const open = planOpen.has(`${a.id}|${r.key}`);
+    return `<li>
+      <button type="button" class="plan-bar" data-plan-key="${esc(`${a.id}|${r.key}`)}" aria-expanded="${open}">
+        <span class="plan-name"><i style="background:${projectColor(r.key)}"></i>${esc(planName(r.key))}</span>
+        <span class="plan-track"><span style="width:${Math.max(r.points ? 0.6 : 0, (r.points / scale) * 100)}%;background:${projectColor(r.key)}"></span></span>
+        <span class="plan-value num">${esc(planPercent(r.points))}</span>
+      </button>
+      ${open ? planDetail(a, r) : ''}
+    </li>`;
+  }).join('');
+  const notes = [
+    t('Estimate: each reading of the plan is shared out among the calls Chiefmate recorded on this account, by their tokens.'),
+    a.unattributed >= 0.5 ? t('{value} of the reading has no call recorded by Chiefmate (Claude used in your terminal or on claude.ai, or before Chiefmate kept this record).', { value: planPercent(a.unattributed) }) : '',
+    a.unmeasured >= 1 ? t('{value} of the work in this period has no reading of the plan, so it is not in the figures.', { value: planPercent(a.unmeasured) }) : '',
+    !a.measured ? t('No reading of the plan for this period yet.') : '',
+    one ? '' : t('Over more than one window the figures add up: 100% is a whole plan week.'),
+  ].filter(Boolean).map(n => `<li>${esc(n)}</li>`).join('');
+  return `<div class="plan-account">
+    ${many ? `<h3>${esc(data.names?.[a.id] ?? a.id)}</h3>` : ''}
+    <p class="plan-total"><strong>${esc(total)}</strong> <span class="muted">${esc(unit)} · ${esc(planRange(a, data.period))}</span></p>
+    ${stack}
+    ${bars ? `<ul class="plan-bars">${bars}</ul>` : `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`}
+    <ul class="plan-notes hint">${notes}</ul>
+  </div>`;
+}
+
+let planData;
+function paintPlanUsage() {
+  if (!planData) return;
+  const list = planData.accounts.filter((a, _, all) => all.length === 1 || a.rows.length || a.measured);
+  $('#plan-usage-body').innerHTML = list.map(a => planAccount(a, planData, list.length > 1)).join('')
+    || `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`;
+}
+
+async function drawPlanUsage() {
+  if (planLoading) return;
+  planLoading = true;
+  const status = $('#plan-usage-status');
+  try {
+    const data = await api('/api/plan-usage', { period: planPeriod, ...(planPeriod === 'custom' ? planCustom : {}) });
+    status.textContent = '';
+    const signature = JSON.stringify(data.accounts) + planPeriod;
+    if (signature !== planSignature) {
+      planData = data;
+      planSignature = signature;
+      paintPlanUsage();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    planLoading = false;
+  }
+}
+
+function choosePlanPeriod(period) {
+  planPeriod = period;
+  for (const b of document.querySelectorAll('[data-plan-period]')) {
+    b.classList.toggle('active', b.dataset.planPeriod === period);
+    b.setAttribute('aria-pressed', String(b.dataset.planPeriod === period));
+  }
+  const form = $('#plan-custom');
+  form.hidden = period !== 'custom';
+  if (period === 'custom' && !planCustom) {
+    const day = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    form.elements.from.value ||= day(Date.now() - 13 * 86_400_000);
+    form.elements.to.value ||= day(Date.now());
+    return form.elements.from.focus();
+  }
+  drawPlanUsage();
+}
+
+$('#plan-usage').addEventListener('click', event => {
+  const period = event.target.closest('[data-plan-period]');
+  if (period) return choosePlanPeriod(period.dataset.planPeriod);
+  const bar = event.target.closest('[data-plan-key]');
+  if (!bar) return;
+  const key = bar.dataset.planKey;
+  if (!planOpen.delete(key)) planOpen.add(key);
+  paintPlanUsage();
+  $(`[data-plan-key="${CSS.escape(key)}"]`)?.focus();
+});
+
+$('#plan-custom').addEventListener('submit', event => {
+  event.preventDefault();
+  planCustom = Object.fromEntries(new FormData(event.target));
+  planSignature = null;
+  drawPlanUsage();
+});
+
 async function drawProjectCosts(force = false) {
   if (costsLoading) {
     costsReload ||= force;
@@ -6402,6 +6541,7 @@ async function drawProjectCosts(force = false) {
   }
   if (!force && Date.now() - costsReadAt < 60_000) return;
   costsLoading = true;
+  drawPlanUsage();
   const status = $('#costs-status');
   if (!costsSignature) status.textContent = t('Loading project costs…');
   try {
@@ -6420,7 +6560,7 @@ async function drawProjectCosts(force = false) {
       costsSignature = signature;
     }
     status.textContent = projects.length
-      ? t('Bars: agent and app turn hours per week, oldest to newest; the current week is filled. Usage is an estimate in percentage points, from recorded Claude tokens.')
+      ? t('Below, each project: agent and app turn hours per week, oldest to newest (the current week filled), and its expenses.')
       : t('No project costs yet.');
   } catch (error) {
     status.textContent = error.message;

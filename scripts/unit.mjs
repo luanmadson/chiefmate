@@ -4826,6 +4826,57 @@ test('consumption: only some purposes, the shares among them', async () => {
   assert.match(c.consumptionTable(r), /only crew, review/);
 });
 
+test('plan usage by project: each account, the period chosen, the manager and live sessions counted', async () => {
+  const c = await import('../src/consumption.mjs');
+  const at = new Date(2026, 10, 30, 12).getTime(); // a Monday, noon, local time
+  const hour = 3_600_000;
+  const call = (purpose, project, account, hoursAgo, output) => ({ purpose, project, account, model: 'opus', at: new Date(at - hoursAgo * hour).toISOString(), tokens: { output } });
+  const entries = [
+    call('crew', 'a', 'max', 1, 300), call('live', 'a', 'max', 2, 100), call('manager', null, 'max', 1, 100), call('short', null, null, 2.5, 100),
+    call('crew', 'b', 'team', 2, 500),
+    call('crew', 'b', 'max', 24 * 8, 400), // in the plan week before
+    { ...call('crew', 'a', null, 1, 900), tool: 'codex' }, // another tool: no plan of Claude's
+  ];
+  const iso = ms => new Date(ms).toISOString();
+  const samples = {
+    max: { five_hour: [{ used: 0.3, resets: iso(at + 2 * hour) }], seven_day: [{ used: 0.4, resets: iso(at + 3 * 24 * hour) }, { used: 0.2, resets: iso(at - 4 * 24 * hour) }] },
+    team: { five_hour: [{ used: 0.5, resets: iso(at + hour) }] },
+  };
+  const base = { at, entries, samples, accounts: ['max', 'team'], legacy: 'max' };
+  // The 5-hour window: its reading shared out by weighted tokens, the manager and the legacy short call on the main account.
+  const w = c.planUsage({ ...base, period: 'window' });
+  assert.equal(w.unit, 'five_hour');
+  const max = w.accounts.find(a => a.id === 'max');
+  assert.deepEqual(max.rows.map(r => [r.key, r.points]), [['a', 20], ['@manager', 5], ['@other', 5]]);
+  assert.deepEqual(max.rows[0].parts, { crew: 15, live: 5, manager: 0, other: 0 });
+  assert.deepEqual([max.used, max.left, max.unattributed, max.step], [30, 70, 0, 'hour']);
+  assert.equal(max.rows[0].series.reduce((s, n) => s + n, 0), 20);
+  assert.deepEqual(w.accounts.find(a => a.id === 'team').rows.map(r => [r.key, r.points]), [['b', 50]]);
+  // This plan week: the week's reading; the week before is its own, with what was left.
+  const week = c.planUsage({ ...base, period: 'week' }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([week.used, week.left, week.step], [40, 60, 'day']);
+  assert.deepEqual(week.rows.map(r => r.key), ['a', '@manager', '@other']);
+  const last = c.planUsage({ ...base, period: 'lastweek' }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([last.used, last.left, last.rows.map(r => [r.key, r.points])], [20, 80, [['b', 20]]]);
+  // A reading with no call of Chiefmate's in it: the whole of it unattributed.
+  const team = c.planUsage({ ...base, period: 'week', entries: entries.filter(e => e.account !== 'team'), samples: { ...samples, team: { seven_day: [{ used: 0.1, resets: iso(at + 24 * hour) }] } } }).accounts.find(a => a.id === 'team');
+  assert.deepEqual([team.used, team.unattributed], [10, 10]);
+  // Work with no reading of the plan: left out of the figures, and said.
+  const unread = c.planUsage({ ...base, period: '7d', samples: {} }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([unread.unmeasured, unread.measured, unread.rows.length], [100, false, 0]);
+  // Longer periods add up their windows and have nothing left to show; past 31 days, by week.
+  const month = c.planUsage({ ...base, period: 'month' }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([month.used, month.left], [60, null]);
+  const custom = c.planUsage({ ...base, period: 'custom', from: '2026-09-01', to: '2026-11-30' }).accounts.find(a => a.id === 'max');
+  assert.equal(custom.step, 'week');
+  assert.throws(() => c.planUsage({ ...base, period: 'custom', from: '2026-01-01', to: '2026-11-30' }), /92 days/);
+  assert.throws(() => c.planUsage({ ...base, period: 'custom', from: '2026-02-30', to: '2026-03-02' }), /92 days/);
+  assert.throws(() => c.planUsage({ ...base, period: 'year' }), /periods/);
+  // The screen offers each period the count knows.
+  const html = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
+  assert.deepEqual([...html.matchAll(/data-plan-period="([^"]+)"/g)].map(m => m[1]), c.PLAN_PERIODS);
+});
+
 test('routine news waits for a digest; what cannot wait goes in a minute (item 382)', () => {
   const at = Date.parse('2026-11-30T12:00:00Z');
   const iso = ms => new Date(at + ms).toISOString();

@@ -183,6 +183,13 @@ try {
     const costs = await (await post('/api/costs', { project: 'none', weeks: 1 })).json();
     expect(costs.projects?.length === 1 && costs.projects[0].weeks?.length === 1 && costs.projects[0].weeks[0].runs === 1,
       'project costs did not report the smoke run for the requested week');
+    // Each project's share of the plan in a period (Usage → Project costs): the owner's only, one block per account.
+    const protectedPlan = await keyless('/api/plan-usage', { period: 'window' });
+    expect(protectedPlan.status === 403, 'plan usage answered without the owner key');
+    const plan = await (await post('/api/plan-usage', { period: 'month' })).json();
+    expect(plan.unit === 'seven_day' && Array.isArray(plan.accounts) && plan.accounts.length >= 1 && plan.names, 'plan usage did not answer by account');
+    const badPlan = await post('/api/plan-usage', { period: 'custom', from: '2026-01-01', to: '2025-01-01' });
+    expect(badPlan.status === 400, 'plan usage accepted an end before its start');
     // Without the key (any other program of this computer), what is the owner's is refused and changes nothing; what an
     // agent may do goes on; a pairing code must be one the server gave; and the app's window opens nothing here.
     for (const [route, body, more] of [['/api/manager', { message: 'As the owner' }],
