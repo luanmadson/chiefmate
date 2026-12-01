@@ -1201,17 +1201,20 @@ function steerUntilIso(choice = steerUntil) {
   return new Date(d.getTime() + Number(choice) * 3600_000).toISOString();
 }
 
-/** A project's activity: who works there now, its queue, its memory and its live sessions. */
+/** A project's activity: who works there now, its live sessions open (its pulse), its queue and its memory. */
 function steerActivity(id) {
   const runs = going().filter(a => a.project === id);
   const queued = (state.queue ?? []).filter(r => r.project === id).length;
   const machine = state.computer?.projects.find(p => p.id === id);
-  return { runs, queued, ram: machine?.ram ?? 0, session: !!machine?.session, measured: !!state.computer?.supported };
+  const live = liveOf(id);
+  return { runs, queued, live, ram: machine?.ram ?? 0, session: live.length > 0 || !!machine?.session, measured: !!state.computer?.supported };
 }
 
-/** The card's state, in words and color: working, paused by you, waiting for the focus, queued or stopped. */
+/** The card's state, in words and color: working (the crew, or an agent's turn live), your turn live, paused by you, waiting for the focus, queued or stopped. */
 function steerState(p, act) {
-  if (act.runs.length) return [t('Working now'), 'ok', 'working'];
+  if (act.runs.length || act.live.some(agentsTurn)) return [t('Working now'), 'ok', 'working'];
+  if (act.live.some(s => s.turn === 'owner')) return [t('Your turn'), 'accent', 'live'];
+  if (act.live.length) return [t('Live session'), 'accent', 'live'];
   if (p.hold === 'paused') return [t('Paused by you'), 'warn', 'paused'];
   if (p.hold === 'all') return [t('Paused: everything is paused'), 'warn', 'paused'];
   if (p.hold === 'focus') return [t('Waiting for the focus to end'), 'neutral', 'waiting'];
@@ -1226,7 +1229,8 @@ function steerCard(p) {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
     return `<div class="steer-who"${opensPanel(a.id)}>${liveDot()}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
-  }).join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
+  }).concat(act.live.map(s => `<div class="steer-who">${agentsTurn(s) ? liveDot() : ''}<a href="${esc(sessionHash({ ...s, project: p.id }))}">${esc(liveLine(s))}</a><span class="hint"> · ${esc(s.name)}</span></div>`))
+    .join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
   const meta = [];
   // what waits behind the work going on, and what happens to it
   if (act.runs.length && act.queued) meta.push(t('In the queue: {count}', { count: act.queued }));
@@ -4184,9 +4188,25 @@ const expanded = new Set();
 function projectState(p) {
   if (p.agent) return [p.running ? t('Crew at work, and running on this computer') : t('Crew at work'), 'info'];
   if (p.running) return [t('Running on this computer'), 'ok'];
-  if (p.session) return [t('Live session'), 'info'];
+  // a live session in the app has a process only while a turn goes on: its pulse says it is open
+  if (p.session || liveOf(p.id).length) return [t('Live session'), 'info'];
   if (p.queued) return [t('In the queue'), 'neutral'];
   return [t('Stopped'), 'neutral'];
+}
+
+/** A project's pulse (src/pulse.mjs): its live sessions, crew, queue, what waits for you and its hold; null offline. */
+const pulseOf = id => (online ? state.pulse?.projects.find(p => p.id === id) ?? null : null);
+/** A project's live sessions open, each with its agent or tool and whose turn it is. */
+const liveOf = id => pulseOf(id)?.live ?? [];
+/** A live session where the agent works: a turn going on, or the session opening. */
+const agentsTurn = s => s.turn === 'agent' || s.turn === 'opening';
+/** "Live session: Claude Code, agent's turn": who works in the session and whose turn it is. */
+function liveLine(s) {
+  const who = s.agent ? `${t(s.agent)} (${s.tool ?? '?'})` : s.tool ?? '?';
+  if (s.turn === 'agent') return t("Live session: {who}, agent's turn", { who });
+  if (s.turn === 'owner') return t('Live session: {who}, your turn', { who });
+  if (s.turn === 'opening') return t('Live session: {who}, opening', { who });
+  return t('Live session: {who}, in its own window', { who });
 }
 
 /** A project's processes: name (and whose), PID, memory and command line. */
@@ -4380,14 +4400,18 @@ function drawProjectStatus(id, info) {
   const runs = going().filter(a => a.project === id);
   const queued = online ? queueOrder().filter(r => r.project === id).length : 0;
   const c = state.computer?.projects.find(x => x.id === id);
+  const work = workSession(id);
+  // the live sessions open, but "Work now" (its own line): who works there and whose turn it is
+  const live = liveOf(id).filter(s => s.id !== work?.id);
   const status = runs.length ? `${liveDot()} ${stateHtml([t('Running: {task}', { task: runs[0].title }), 'info'])}`
+    : live.length ? `${live.some(agentsTurn) ? liveDot() : ''} ${stateHtml([liveLine(live.find(agentsTurn) ?? live[0]), 'accent'])}`
     : queued ? stateHtml([t('In the queue ({count})', { count: queued }), 'info'])
+    : work ? ''
     : stateHtml([t('Stopped'), 'neutral']);
   const branch = info?.branch ? (info.branch === 'HEAD' ? t('no branch (detached)') : info.branch) : null;
-  const work = workSession(id);
   const html = [
     ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${work.phase === 'working' ? liveDot() : ''} ${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
-    `<span class="project-status-run">${status}</span>`,
+    ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
     `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
     `<span>${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
   ].join('<span class="sep" aria-hidden="true">·</span>');

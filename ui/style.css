@@ -1747,6 +1747,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .steer-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; align-content: start; min-width: 0; padding: 12px 14px; background: var(--raised); border: 1px solid var(--line); border-left: 3px solid var(--line-strong); }
 .steer-card[data-state="working"] { border-left-color: var(--ok); }
 .steer-card[data-state="queued"] { border-left-color: var(--info); }
+.steer-card[data-state="live"] { border-left-color: var(--accent); }
 .steer-card[data-state="paused"] { border-left-color: var(--warn); }
 .steer-card[data-state="waiting"] { border-left-style: dashed; border-left-color: var(--muted); }
 .steer-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; }
