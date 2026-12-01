@@ -6077,19 +6077,21 @@ try {
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'Start');
     // The stand-in: for A, it leaves a new file and a changed one (and a page as Playwright saves it) and "works" on until
-    // it is parked; resumed, it keeps the turn it got and ends. For B, it writes its own file and ends.
+    // it is parked; resumed, it keeps the turn it got and ends. For B, it writes its own file and ends. Each keeps a
+    // note in its scratch folder (.tmp/), and B tells whether it found A's there.
     const fake = path.join(fixture, 'fake-claude.mjs');
     const turn = path.join(fixture, 'resumed-turn.txt');
+    const bSaw = path.join(fixture, 'b-saw.txt');
     writeFileSync(fake, [
-      "import { mkdirSync, writeFileSync } from 'node:fs';",
+      "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';",
       "const args = process.argv.slice(2);",
       "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
       `  if (args.includes('--resume')) { writeFileSync(${JSON.stringify(turn)}, prompt); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }`,
-      "  if (!prompt.includes('Park the file')) { writeFileSync('b.md', 'B\\n'); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }",
-      "  writeFileSync('new.md', 'New\\n'); writeFileSync('app.md', 'App by A\\n');",
+      `  if (!prompt.includes('Park the file')) { writeFileSync(${JSON.stringify(bSaw)}, String(existsSync('.tmp/a-notes.md') || existsSync('.tmp'))); mkdirSync('.tmp', { recursive: true }); writeFileSync('.tmp/b-notes.md', 'B'); writeFileSync('b.md', 'B\\n'); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }`,
+      "  writeFileSync('new.md', 'New\\n'); writeFileSync('app.md', 'App by A\\n'); mkdirSync('.tmp'); writeFileSync('.tmp/a-notes.md', 'A');",
       "  mkdirSync('.playwright-mcp'); writeFileSync('.playwright-mcp/page-1.yml', '- heading \"Inbox\"\\n');",
       "  const browserFiles = args.find((a, i) => args[i - 1] === '--add-dir' && a.includes('chiefmate-browser'));",
       "  if (browserFiles) writeFileSync(browserFiles + '/page-2.yml', '- heading \"Orders\"\\n');",
@@ -6108,7 +6110,8 @@ try {
     saveConfig({
       quick_model: false, max_parallel: 3, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
       mcp_servers: { playwright: { command: 'npx', args: ['@playwright/mcp@latest'] } },
-      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, mcp: ['playwright'] } },
+      // The check fails when it sees a scratch folder: Chiefmate's checks run without it.
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, mcp: ['playwright'], checks: ['node -e "process.exit(require(\'fs\').existsSync(\'.tmp\') ? 1 : 0)"'] } },
     });
     const makeRun = (id, created, instruction) => ({
       id, kind: 'task', project: 'demo', title: id, instruction, created, status: 'queued', branch: `chiefmate/${id}`, steps: [{ agent: 'generalist', status: 'pending', part: instruction }],
@@ -6146,6 +6149,11 @@ try {
     expect(pickNext(queued(), [], 3, Date.now(), copyHolders()).some(r => r.id === second.id), "a parked run still keeps its project's working copy");
     await execute(readRun(second.id));
     expect(readRun(second.id).status === 'done', `the next run of the project did not go on while the other was parked: ${readRun(second.id).result ?? readRun(second.id).note}`);
+    // It started without the parked run's scratch, which was kept aside, and its checks didn't see its own.
+    const store = path.join(fixture, 'workspaces', '.scratch', 'demo');
+    expect(readFileSync(bSaw, 'utf8') === 'false' && existsSync(path.join(store, first.id, 'tmp', 'a-notes.md')) && existsSync(path.join(copy, '.tmp', 'b-notes.md')),
+      `the next run found the parked run's scratch folder, or it was not kept aside: ${existsSync(bSaw) && readFileSync(bSaw, 'utf8')}`);
+    expect(readRun(second.id).checks?.length === 1 && readRun(second.id).checks.every(c => c.ok), `the project's checks saw the scratch folder: ${JSON.stringify(readRun(second.id).checks)}`);
     // What a run left in the copy, then the owner's answer: the parked run resumes first, on its own branch.
     writeFileSync(path.join(copy, 'app.md'), 'Left by another run\n');
     writeFileSync(path.join(copy, 'stray.md'), 'Left by another run\n');
@@ -6161,6 +6169,9 @@ try {
     expect(existsSync(turn) && /parked your run/.test(readFileSync(turn, 'utf8')) && readFileSync(turn, 'utf8').includes('Allow the file in the antivirus'),
       'the resumed step was not told it was parked and what the owner answered');
     expect(git(copy, 'ls-tree', '-r', '--name-only', second.branch).split('\n').includes('b.md'), "the next run's branch lost its work");
+    // The parked run got its own scratch back; the delivered run's was kept aside, then deleted.
+    expect(existsSync(path.join(copy, '.tmp', 'a-notes.md')) && !existsSync(path.join(copy, '.tmp', 'b-notes.md')) && !existsSync(path.join(store, second.id)) && !existsSync(path.join(store, first.id)),
+      `the parked run did not get its scratch folder back alone, or the delivered run's was kept: ${existsSync(store) ? readdirSync(store).join(',') : 'no store'}`);
   } catch (error) {
     failures.push(`parked run in a run: ${error.stack ?? error.message}`);
   } finally {

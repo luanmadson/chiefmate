@@ -17,6 +17,8 @@ export const LEAD = 'lead';
 export const MAX_TASKS = 3;
 /** At most this many times a lead's final review sends the work back to the crew; then the manager reviews it. */
 export const MAX_ROUNDS = 2;
+/** For every review that runs the checks: the crew's scratch folder is not part of the work. */
+export const SCRATCH_NOT_WORK = "Files in `.tmp/` are the crew's scratch, not the delivery: a check that fails only on them is not a defect.";
 const MAX_MEMORY = 20_000;
 
 // ---------- The project's memory (data/projects/<id>/memory.md) ----------
@@ -447,7 +449,7 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       '## How to review (you are the team lead, and your review is the final one)',
       `This run is level 1, and in this project the team lead does the final review of such runs (delegated review): the manager does not review it again and reads only your verdict to decide the merge with ${owner}. The manager reviews the work itself only if you escalate it, if the project's checks fail after you approve it, or if ${MAX_ROUNDS} rounds of fixes are not enough. You never merge, push or publish anything: that stays with the manager, with ${owner}'s authorization. This is review round ${step.round ?? 1} of this run.`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters. Check the sources the work relies on (links, data, quotes, documentation) and each task against ${goal}, the reports and the project's rules. When ${owner} guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
-      `2. Run the checks: ${checks}.`,
+      `2. Run the checks: ${checks}. ${SCRATCH_NOT_WORK}`,
       "3. Don't fix anything yourself: what is wrong goes back to the crew, with precise instructions.",
       '4. Decide, and end your report, before the memory block, with your decision in this exact format (JSON):',
       '~~~chiefmate-review',
@@ -491,7 +493,7 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
     lines.push(
       '',
       '## How to review (you are the team lead)',
-      `You do the first review of the crew's work in this run; the manager does the final review, talks with the owner and reads your opinion. See what changed (\`git log --oneline origin/${base}..HEAD\` and the diffs), check each task against ${goal}, the reports and the project's rules, and run the project's checks if they are quick. Don't fix anything yourself.`,
+      `You do the first review of the crew's work in this run; the manager does the final review, talks with the owner and reads your opinion. See what changed (\`git log --oneline origin/${base}..HEAD\` and the diffs), check each task against ${goal}, the reports and the project's rules, and run the project's checks if they are quick. ${SCRATCH_NOT_WORK} Don't fix anything yourself.`,
       'Your report is your opinion for the manager: each task, done or not and how well; the problems found, with the file and line; what the manager should check or fix; and your recommendation (approve, approve with caveats, or do not approve).',
     );
     if (run.kind === 'ask' && run.instruction) lines.push('', '## The request', run.instruction);
