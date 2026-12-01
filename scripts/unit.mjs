@@ -1402,6 +1402,15 @@ test("a run takes the copy's scratch folder: another run's goes aside and its ow
   // Resumed without leaving the copy (a pause, a retry): nothing moves.
   assert.deepEqual(takeScratch({ dir, store, id: 'parked', runOf, log }), { kept: null, restored: false });
   assert.ok(has('copy/.tmp/parked.txt'));
+  // The marker's first install: a run resuming a copy it kept (adopt) finds its own .tmp/ unmarked and keeps it.
+  const first = scratchCopy();
+  write(path.join(first.dir, '.tmp', 'mine.txt'));
+  assert.deepEqual(takeScratch({ dir: first.dir, store: first.store, id: 'paused', adopt: true, runOf, log }), { kept: null, restored: false });
+  assert.ok(first.has('copy/.tmp/mine.txt') && !first.has('.scratch/site'));
+  assert.equal(scratchOwner(first.dir), 'paused');
+  // A marker naming another run still wins over adopt: that run's scratch goes aside.
+  assert.deepEqual(takeScratch({ dir: first.dir, store: first.store, id: 'resumed', adopt: true, runOf, log }), { kept: 'paused', restored: false });
+  assert.ok(!first.has('copy/.tmp') && first.has('.scratch/site/paused/tmp/mine.txt'));
   assert.deepEqual(lines, []);
 });
 

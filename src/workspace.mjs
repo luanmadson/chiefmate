@@ -405,13 +405,14 @@ export function pruneScratch({ store, skip = null, runOf = () => null, log = () 
 /**
  * A run (id) takes the copy in dir: a .tmp/ of another run (or of no known run) is kept aside in the store, then this
  * run's own kept scratch, if any, comes back, and the marker names it. A copy whose marker names this run already keeps
- * its .tmp/ as it is. Old kept scratch is pruned (pruneScratch). Returns { kept, restored }; never throws.
+ * its .tmp/ as it is; so does an unmarked copy when adopt says the run resumes a copy it kept (the marker's first
+ * install). Old kept scratch is pruned (pruneScratch). Returns { kept, restored }; never throws.
  */
-export function takeScratch({ dir, store, id, runOf = () => null, log = () => {}, fs = REAL_FS, at = Date.now() }) {
+export function takeScratch({ dir, store, id, adopt = false, runOf = () => null, log = () => {}, fs = REAL_FS, at = Date.now() }) {
   const result = { kept: null, restored: false };
   try {
     const here = path.join(dir, SCRATCH);
-    const owner = scratchOwner(dir, fs);
+    const owner = scratchOwner(dir, fs) ?? (adopt ? id : null);
     if (owner !== id && fs.existsSync(here)) {
       const name = owner ?? `unknown-${new Date(at).toISOString().replace(/\D/g, '').slice(0, 14)}`;
       const to = path.join(keptDir(store, name), 'tmp');

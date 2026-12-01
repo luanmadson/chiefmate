@@ -1636,6 +1636,8 @@ export async function execute(run) {
   // A run paused in the middle of its work keeps the working copy: this one waits in the queue (the queue's own check
   // in pickNext, repeated here). So does a parked run that left the copy to the project's next run (see holdsCopy).
   const released = !!run.parked?.committed && !run.shelf;
+  // Resuming a copy it kept (as holdsCopy): an unmarked .tmp/ there is its own (a copy from before the scratch marker).
+  const adoptScratch = !!run.prepared && !released && !!(run.shelf || run.resumeFirst);
   const holder = run.prepared && !released ? null : copyHolder(run);
   if (holder) {
     run.note = t('Waits for the paused run {id}, which keeps the working copy.', { id: holder.id });
@@ -1814,7 +1816,7 @@ export async function execute(run) {
     }
     // The crew's scratch folder (.tmp/) is this run's own: another run's goes aside, this run's own comes back.
     const scratch = { dir, store: scratchStore(run.project), id: run.id, log };
-    const took = takeScratch({ ...scratch, runOf: readRun });
+    const took = takeScratch({ ...scratch, runOf: readRun, adopt: adoptScratch });
     if (took.kept) log(took.kept === 'unknown' ? t('The scratch folder .tmp/ left in the working copy was kept aside: this run starts with an empty one.') : t('The scratch folder .tmp/ of run {id} was kept aside: this run starts with an empty one.', { id: took.kept }));
     if (took.restored) log(t("This run's scratch folder .tmp/ was put back."));
     // Chiefmate's checks never see the crew's scratch.
