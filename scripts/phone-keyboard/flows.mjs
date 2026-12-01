@@ -354,6 +354,80 @@ export const FLOWS = {
       return { small: [...new Set([...top, ...power])] };
     },
   },
+  // The deliveries (the deliveries scene): a project's panel, the list, the gains-and-savings study opened as a
+  // document, its CSV as a chart and as a table. On an app without them (--app-from an older copy), the same files
+  // through the project's Files tab. No keyboard: whether the page scrolls sideways.
+  deliveries: {
+    scene: 'deliveries',
+    desktop: true,
+    async run({ open, capture, sleep, page }) {
+      const wait = async (selector, ms = 45_000) => {
+        for (let i = 0; i < ms / 250; i++) {
+          if (await page.eval(`!!document.querySelector(${JSON.stringify(selector)})`)) return true;
+          await sleep(250);
+        }
+        return false;
+      };
+      const click = selector => page.eval(`document.querySelector(${JSON.stringify(selector)})?.click()`);
+      const sideways = () => page.eval('Math.max(0, document.documentElement.scrollWidth - innerWidth)');
+      const bodyWide = () => page.eval("(() => { const b = document.querySelector('#viewer-body'); return b ? Math.max(0, b.scrollWidth - b.clientWidth) : null; })()");
+      const fromFiles = async name => {
+        await open('#project/loja/files');
+        await wait('[data-folder$="estudos"]');
+        await click('[data-folder$="estudos"]');
+        await wait(`[data-file-path$="${name}"]`);
+        await click(`[data-file-path$="${name}"]`);
+      };
+      const result = {};
+      await open('#project/loja');
+      const has = await page.eval("!!document.querySelector('#view-deliveries')");
+      if (has) {
+        await wait('#project-deliveries .delivery');
+        await page.eval("document.querySelector('#project-deliveries').scrollIntoView({ block: 'start' })");
+      }
+      await sleep(600);
+      // The made-up clone sits in this copy's scratch folder, under the user's own folder: its path and branch are
+      // shown as a made-up place in the captures.
+      await page.eval(`(() => { const codes = document.querySelectorAll('#project-facts dd code'); if (codes[0]) codes[0].textContent = 'D:/projetos/loja'; if (codes[1]) codes[1].textContent = 'main'; })()`);
+      await capture('project');
+      result.project = await sideways();
+      if (has) {
+        await open('#deliveries');
+        result.listed = await wait('#deliveries-view .delivery');
+        await sleep(500);
+        await capture('list');
+        result.list = await sideways();
+        await click('[data-delivery][title$="ganhos-e-economias.md"]');
+      } else await fromFiles('ganhos-e-economias.md');
+      await wait('#viewer[open] .viewer-doc');
+      await sleep(900);
+      await capture('doc');
+      await page.eval("(() => { const b = document.querySelector('#viewer-body'); const t = b.querySelector('.doc-table, pre'); if (t) b.scrollTop = t.offsetTop - 80; })()");
+      await sleep(400);
+      await capture('doc-table');
+      result.doc = await bodyWide();
+      if (has) await click('[data-viewer-related="1"]');
+      else {
+        await page.eval("document.querySelector('#viewer').close()");
+        await fromFiles('ganhos-e-economias.csv');
+      }
+      await wait('#viewer[open] .chart, #viewer[open] .viewer-table');
+      await sleep(900);
+      await capture('chart');
+      result.chart = await bodyWide();
+      if (await page.eval("!!document.querySelector('[data-viewer-mode=\"table\"]')")) {
+        await click('[data-viewer-mode="table"]');
+        await sleep(500);
+        await capture('table');
+      }
+      if (has) {
+        await page.eval("document.querySelector('#viewer').close()");
+        await sleep(3200);
+        result.counter = await page.eval("document.querySelector('#counter-deliveries')?.textContent ?? null");
+      }
+      return result;
+    },
+  },
   // A project's conversation with the agent in charge (its In charge tab).
   'project-charge': {
     scene: 'none',
