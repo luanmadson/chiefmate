@@ -634,6 +634,8 @@ export function runClaude(options) {
           onEvent({
             type: 'action', tool: block.name, text: describeAction(block.name, block.input, dir), doing: describeDoing(block.name, block.input, dir), file: writtenFile(block.name, block.input),
             command: shellCommand(block.name, block.input),
+            // a command left running in the background (a development server, a watcher)
+            ...(block.input?.run_in_background === true ? { background: true } : {}),
           });
         }
       }

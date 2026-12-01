@@ -1,6 +1,6 @@
 // This computer: which projects are running on it (development servers, node, python, IDEs and so on, started by you
 // or by the crew) and how much memory each one uses. Windows only: the processes come from Win32_Process.
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -258,4 +258,43 @@ export async function stopProject(id, pids = null) {
   if (targets.length) await powershell(`Stop-Process -Id ${targets.map(p => Number(p.pid)).join(',')} -Force -ErrorAction SilentlyContinue`);
   refreshProcesses();
   return targets.map(({ pid, name, ram }) => ({ pid, name, ram }));
+}
+
+// ---------- What a crew step leaves running in the background ----------
+
+/**
+ * The processes the agent (root) started since a moment (ms), with everything under them: what a background command
+ * started then. Its older processes (its MCP servers) and what they start (their browser) are not the step's programs.
+ */
+export function startedSince(root, since, list) {
+  const children = new Map();
+  for (const p of list) if (p.parent !== p.pid) children.set(p.parent, [...(children.get(p.parent) ?? []), p]);
+  const taken = new Map();
+  const stack = [...(children.get(root) ?? [])];
+  const seen = new Set([root]);
+  while (stack.length) {
+    const p = stack.pop();
+    if (seen.has(p.pid)) continue;
+    seen.add(p.pid);
+    if (!taken.has(p.parent) && (Date.parse(p.started ?? '') || 0) < since) continue;
+    taken.set(p.pid, { pid: p.pid, started: p.started, parent: p.parent, name: p.name, command: clip(p.cmd || p.exe || p.name, 200) });
+    stack.push(...(children.get(p.pid) ?? []));
+  }
+  return [...taken.values()];
+}
+
+/** Those of a record still running now: the same id started at the same time (Windows reuses ids). */
+export const stillRunning = (recorded, list) => recorded.filter(r => list.some(p => p.pid === r.pid && p.started === r.started));
+
+/**
+ * Stops the recorded processes still running (see startedSince), each with what runs under it. Returns those stopped.
+ * read: the processes now; kill(pid): stops one with its tree.
+ */
+export async function stopLeftovers(recorded, { read = async () => (await refreshProcesses()).list, kill = pid => spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }) } = {}) {
+  if (!recorded.length) return [];
+  const running = stillRunning(recorded, await read());
+  const ids = new Set(running.map(p => p.pid));
+  // The tops only: taskkill /T takes what runs under them.
+  for (const p of running) if (!ids.has(p.parent)) kill(p.pid);
+  return running;
 }
