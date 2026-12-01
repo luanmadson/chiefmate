@@ -1148,6 +1148,8 @@ a.menu-item { text-decoration: none; }
 .live-title .secondary { font: 11.5px var(--mono); color: var(--faint); word-break: break-all; }
 .live-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; margin-top: 6px; color: var(--muted); }
 .live-facts .compose-buttons { margin-left: auto; }
+/* Interrupt beside End: on the phone only, where the field's own Interrupt is out of view under the conversation */
+@media (min-width: 601px) { .live-head-interrupt { display: none; } }
 .live-phase { margin-top: 8px; padding: 6px 12px; border-left: 2px solid var(--line-strong); color: var(--muted); }
 .live-phase.warn { border-left-color: var(--accent); background: var(--accent-bg); color: var(--strong); }
 .live-actions { padding: 6px 18px 8px 30px; border-bottom: 1px solid var(--line); }

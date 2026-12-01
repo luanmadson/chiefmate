@@ -19,7 +19,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
-import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
+import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
@@ -84,7 +84,7 @@ import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
+import { midTurnText, planSession, sessionArgs, waitingOf, windowSessionOf } from '../src/sessions.mjs';
 import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
@@ -2853,6 +2853,39 @@ test('speech bubbles: the lines kept, who asked, the line shown now and its stat
   assert.equal(describeDoing('Bash', { command: 'node "C:/x/src/cli.mjs" say "Adjusting the screen"' }), null);
   assert.equal(describeDoing('Bash', { command: 'node C:/x/src/cli.mjs say "Adjusting the screen"' }), null);
   assert.notEqual(describeDoing('Bash', { command: 'npm test' }), null);
+});
+
+test('a live session: a wait the agent set up is told apart, shown with its reason, and cut for a message sent mid-turn', () => {
+  // Waits: a pause alone, a loop that sleeps between checks, a call to the owner that waits, the browser waiting.
+  for (const command of ['sleep 60', 'Start-Sleep -Seconds 30', 'until curl -sf http://localhost:3000; do sleep 5; done', 'for i in $(seq 1 120); do test -f done.txt && break; sleep 5; done',
+    'node C:/x/src/cli.mjs needs-you "Entre no site" --wait']) assert.ok(isWaitAction('Bash', { command }), command);
+  assert.ok(isWaitAction('mcp__playwright__browser_wait_for', { time: 600 }));
+  // Not waits: work, a pause after work, or another tool.
+  // "waiting for"/"for later" inside a text is not a loop. A real loop after work ("npm install; while ...; sleep 1; done")
+  // still counts as a wait (the loop starts a command), so the last example keeps the loop word inside a quoted pattern.
+  for (const command of ['npm test', 'npm run build && sleep 2', 'git push', 'node C:/x/src/cli.mjs needs-you "Entre no site"',
+    'echo "waiting for the build" && npm run build && sleep 2', "git commit -m 'for later' && sleep 1",
+    'npm install | grep -c "while" ; sleep 1']) assert.ok(!isWaitAction('Bash', { command }), command);
+  assert.ok(!isWaitAction('Read', { file_path: 'sleep.md' }));
+
+  // The turn waits only while every action under way is a wait; since the first, with the words said before it.
+  const turn = { calls: new Map(), said: { at: '2026-12-01T10:00:00.000Z', text: 'Sign in on the open page; I wait up to 10 minutes.' } };
+  assert.equal(waitingOf(turn), null);
+  turn.calls.set('t1', { at: '2026-12-01T10:00:05.000Z', text: 'Ran: until ...', wait: true });
+  assert.deepEqual(waitingOf(turn), { since: '2026-12-01T10:00:05.000Z', action: 'Ran: until ...', said: 'Sign in on the open page; I wait up to 10 minutes.' });
+  turn.calls.set('t2', { at: '2026-12-01T10:00:06.000Z', text: 'Ran: npm test', wait: false });
+  assert.equal(waitingOf(turn), null);
+  // Words said after the wait began are not its reason.
+  assert.equal(waitingOf({ calls: new Map([['t1', { at: '2026-12-01T10:00:05.000Z', text: 'Ran: sleep 60', wait: true }]]), said: { at: '2026-12-01T10:01:00.000Z', text: 'later' } }).said, null);
+
+  // The turn that carries the messages on: in order, with who wrote them, the wait cut, and a plain go-on when taken back.
+  const text = midTurnText('Sam', [
+    { at: '2026-12-01T10:03:00.000Z', text: 'I signed in. OWNER-ONE' },
+    { at: '2026-12-01T10:03:10.000Z', text: 'Then run the tests. OWNER-TWO', by: 'manager' },
+  ], m => (m.by === 'manager' ? ', written by the manager' : ''));
+  assert.match(text, /^2 messages from Sam, oldest first, sent while you were working\. Chiefmate paused your turn at a safe point/);
+  assert.ok(text.indexOf('OWNER-ONE') < text.indexOf('OWNER-TWO') && text.includes(', written by the manager]') && text.includes('was cut at once') && text.includes('check it again before waiting more'));
+  assert.match(midTurnText('Sam', []), /took it back before it reached you/);
 });
 
 // ---------- From another device (the remote access) ----------

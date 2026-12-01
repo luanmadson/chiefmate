@@ -900,7 +900,7 @@ async function sessionCommand() {
     const text = rest.filter(x => !x.startsWith('--')).slice(2).join(' ');
     if (!second || !text.trim()) throw new Error('Use: node src/cli.mjs session say <id> "<message>"');
     const m = await api('/api/session/say', { id: second, text, by: manager ? 'manager' : 'owner' });
-    console.log(m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
+    console.log(m.midTurn ? `Queued (${m.position} waiting): it reaches the agent at its next safe point, in the turn going on.` : m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
     return;
   }
   if (!first) {

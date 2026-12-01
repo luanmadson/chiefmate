@@ -2822,6 +2822,8 @@ function drawOperations() {
 
 function sessionState(x) {
   if (x.status === 'login') return [t('Waiting for you to sign in'), 'warn'];
+  // A wait the agent set up (a sign-in, a page): how long, at a glance.
+  if (x.mode === 'app' && x.phase === 'working' && x.turn?.waiting) return [t('Waiting for {time}', { time: elapsed(x.turn.waiting.since) }), 'warn'];
   if (x.mode === 'app') {
     return {
       working: [t('Working'), 'info'], paused: [t('Paused for an update'), 'info'], permission: [t('Asks your permission'), 'warn'], waiting: [t('Your turn'), 'ok'], ended: [t('Ended'), 'neutral'],
@@ -2833,6 +2835,11 @@ function sessionState(x) {
 }
 
 const sessionWhere = x => (x.project ? projectName(x.project) : x.folder ?? x.cwd ?? '');
+
+/** The messages waiting in a session's queue, as a tag beside its state ('' with none). */
+const queueTag = x => (x.queued ? ` <span class="tag">${esc(t('{count} in the queue', { count: x.queued }))}</span>` : '');
+// What the draw keys need so a session's wait shows its minutes as they pass.
+const waitKey = x => (x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching);
 
 /** What the owner's free terminal does to the crew of its project (src/terminal.mjs), in one line, or ''. */
 function terminalCrewLine(x) {
@@ -2847,7 +2854,7 @@ function terminalCrewLine(x) {
 function sessionTable(open) {
   const rows = open.map(x => `<tr>
       <td><span class="primary">${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
-      <td>${stateHtml(sessionState(x))}</td>
+      <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
       <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
       <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
       <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}${x.terminal && x.project && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
@@ -2873,7 +2880,7 @@ function drawSessions() {
       ${sessionTable(s.open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : `<p class="hint">${esc(t('No session profiles yet: add them under "sessions" in the settings (see the README).'))}</p>`}
     </div>`;
-  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held]), profiles]), html);
+  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held, x.queued, waitKey(x), language()]), profiles]), html);
 }
 
 // ---------- A live session's conversation, in the app ----------
@@ -2935,8 +2942,15 @@ async function pollLive() {
 /** A session's phase, in words, for the line above the conversation. */
 function livePhaseLine(x) {
   if (x.status === 'login') return t('Sign in to Codex ("codex login" in a terminal): the session starts by itself afterwards.');
+  const turn = x.phase === 'working' ? x.turn ?? {} : {};
+  if (turn.waiting) {
+    // its last period off: the sentence around it ends with one
+    const why = String(turn.waiting.said || turn.waiting.action || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+    return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
+  }
+  if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
   return {
-    working: t('The agent is working. Your messages wait in the queue and go when it finishes this turn.'),
+    working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),
     permission: t('The agent asks your permission for something: see below.'),
     waiting: t('Your turn: the agent waits for your message.'),
@@ -2961,7 +2975,7 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc(clockTime(e.sent ?? e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'request') {
@@ -2979,7 +2993,8 @@ function liveFeedHtml(x) {
   if (!liveChat.items.length) html += `<div class="msg system">${esc(liveChat.data ? t('No messages yet. Write below to start.') : t('Loading…'))}</div>`;
   if (x.phase === 'working') {
     const last = x.turn?.last;
-    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(t('working…'))} · ${ticking(x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
+    const wait = x.turn?.waiting;
+    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
   }
   return html;
 }
@@ -3005,19 +3020,20 @@ function drawLive() {
   const actions = [
     system,
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
+    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt" data-live-interrupt title="${esc(t('Interrupt stops the agent now; the conversation goes on.'))}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
   const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>` : '';
   const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
-    <div class="live-facts">${stateHtml(sessionState(x))}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
-    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, system, language()]), head);
+    <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
+    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
+  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.queued, waitKey(x), online, system, language()]), head);
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, !!d, language()]), liveFeedHtml(x))) {
+  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language()]), liveFeedHtml(x))) {
     if (atBottom || !liveChat.scrolled) {
       box.scrollTop = box.scrollHeight;
       liveChat.scrolled = !!d;
@@ -3032,11 +3048,12 @@ function drawLive() {
 
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
-  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
+  const reachesNow = x.tool !== 'codex' && x.phase === 'working';
+  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
       <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div></div>`).join('')}`;
-  draw('#live-queue', JSON.stringify([x.id, queue, language()]), queue.length ? queued : '');
+  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
@@ -3054,7 +3071,7 @@ function drawProjectLive(id) {
   const profiles = (state.sessions?.profiles ?? []).filter(p => p.project === id && !open.some(x => x.profile === p.id));
   const noClone = noCloneAttr(projectPage.data?.id === id ? projectPage.data : null);
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
-      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}
+      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   const html = `<div class="live-list">
       ${open.map(card).join('')}
@@ -3062,7 +3079,7 @@ function drawProjectLive(id) {
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length ? '' : `<p class="hint">${esc(t("A conversation with Claude Code or Codex here in the app, in your clone of the project: you see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."))}</p>`}`;
-  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
+  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
   if (!chosen) {
     stopLive();
     return;
@@ -3090,7 +3107,8 @@ async function sendLive() {
     const m = await api('/api/session/say', { id: liveChat.id, text });
     $('#live-text').value = '';
     fitField($('#live-text'));
-    if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
+    if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
+    else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
     refresh();
   } catch (error) {
@@ -4770,7 +4788,7 @@ function drawProjectSessions(id) {
       ${sessionTable(open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : ''}
     </div>`;
-  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started]), profiles]), html);
+  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.queued, waitKey(x), language()]), profiles]), html);
 }
 
 // ---------- A project's Context tab ----------
@@ -6703,18 +6721,22 @@ $('#live-text').addEventListener('keydown', event => {
 $('#live-feed').addEventListener('toggle', event => {
   if (event.target.matches?.('[data-live-first]')) liveChat.firstOpen = event.target.open;
 }, true);
-$('#live-interrupt').addEventListener('click', async () => {
-  $('#live-interrupt').disabled = true;
+// Interrupt: the field's button, or the one beside End on the phone.
+async function interruptLive(button) {
+  button.disabled = true;
   try {
     await api('/api/session/interrupt', { id: liveChat.id });
     await pollLive();
   } catch (error) {
     toast(error.message);
   } finally {
-    $('#live-interrupt').disabled = false;
+    button.disabled = false;
   }
-});
+}
+$('#live-interrupt').addEventListener('click', () => interruptLive($('#live-interrupt')));
 $('#live-body').addEventListener('click', async event => {
+  const stop = event.target.closest('[data-live-interrupt]');
+  if (stop && liveChat.id) return interruptLive(stop);
   // The band of asks: the group or an ask's details fold and unfold; the focus stays on the toggle drawn again.
   const fold = event.target.closest('[data-ask-fold]')?.dataset.askFold;
   if (fold) {
