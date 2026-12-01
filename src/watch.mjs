@@ -147,7 +147,7 @@ export function orphansIn(list, at = Date.now(), minAge = ORPHAN_MS) {
  * Why a Claude account starts no run now, on purpose, as the queue reads it (withinAccounts in src/queue.mjs, checkLimits
  * in src/runs.mjs), or null: "identity" (its runs wait for its sign-in: its "login.hold", src/identity.mjs),
  * "parallel" (its runs at once all going on), "five_hour" (its 5-hour window at the
- * session's pause), "seven_day" (its week at its pause, or used up) or "waiting" (one of its runs already waits for a
+ * session's start share, from which no new step starts), "seven_day" (its week at its pause, or used up) or "waiting" (one of its runs already waits for a
  * limit). account: from the state's "accounts" (accountsStatus in src/spending.mjs); going: its runs going on; waits:
  * its runs waiting for a limit.
  */
@@ -156,7 +156,8 @@ export function accountHold(account, { going = 0, waits = 0, at = Date.now() } =
   if (account.login?.hold) return 'identity';
   if (going >= (account.session?.parallel ?? Infinity)) return 'parallel';
   const five = account.usage?.five_hour;
-  const pause = account.session?.limit;
+  // a new run's step is held from the session's start share, below its pause (src/spending.mjs)
+  const pause = account.session?.start ?? account.session?.limit;
   if (pause && typeof five?.used === 'number' && five.used >= pause && five.resets && Date.parse(five.resets) > at) return 'five_hour';
   if (account.week_holds) return 'seven_day';
   return waits > 0 ? 'waiting' : null;

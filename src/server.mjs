@@ -596,6 +596,10 @@ function validLimits(body) {
   for (const key of ['pause_at_5h_window', 'pause_at_plan_week']) if (body[key] !== undefined) limits[key] = Math.min(1, Math.max(0.05, Number(body[key]) || 0.9));
   // the session's pause may be off: only the safety margin (src/spending.mjs)
   if (body.pause_at_5h_window === null || String(body.pause_at_5h_window).trim().toLowerCase() === 'off') limits.pause_at_5h_window = null;
+  // no new step from this share (src/spending.mjs, configuredStart); off: the pause itself
+  const start = body.start_at_5h_window;
+  if (start === null || String(start).trim().toLowerCase() === 'off') limits.start_at_5h_window = null;
+  else if (Number(start) > 0) limits.start_at_5h_window = Math.min(1, Math.max(0.05, Number(start)));
   return limits;
 }
 

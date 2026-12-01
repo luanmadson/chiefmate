@@ -13,7 +13,7 @@
 // renews, the mode before it holds again. The week's pause never changes.
 // Each Claude account (src/accounts.mjs) has its own session: its window, its samples, boost and offer (in its own
 // data folder), and its own settings when its entry in "accounts" has them ("max_parallel", "pause_at_5h_window",
-// "pause_at_plan_week"; else the general ones). So one account may spend all, with more runs at once, while another
+// "start_at_5h_window", "pause_at_plan_week"; else the general ones). So one account may spend all, with more runs at once, while another
 // keeps a margin for the owner; a project waits only for its own account.
 import path from 'node:path';
 import { accountData, accountLabel, defaultAccount, findAccount, listAccounts, manyAccounts, projectAccount } from './accounts.mjs';
@@ -95,6 +95,26 @@ export function configuredPause(config = loadConfig(), account = defaultAccount(
   return Number.isFinite(n) && n > 0 ? Math.min(1, Math.max(0.05, n)) : null;
 }
 
+/** With no "start_at_5h_window", no new step starts this far below the pause, so a step has room to end before it. */
+export const START_MARGIN = 0.15;
+
+/**
+ * "limits.start_at_5h_window" (or the account's own "start_at_5h_window"): the share of the 5-hour window from which no
+ * new step starts (a step that goes on, paused or cut off, still may, up to the pause). A share from 0.05 to 1;
+ * undefined when not set (the default: the pause less START_MARGIN); null when "off" (the pause itself).
+ */
+export function configuredStart(config = loadConfig(), account = defaultAccount(config)) {
+  const v = setting(config, account, 'start_at_5h_window', config.limits?.start_at_5h_window);
+  if (v === undefined || v === '') return undefined;
+  if (v === null || String(v).trim().toLowerCase() === 'off') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.min(1, Math.max(0.05, n)) : undefined;
+}
+
+/** The share from which no new step starts, never above the pause (limit): start as configuredStart reads it. */
+export const startShare = (limit, start) =>
+  start === null ? limit : Math.min(limit, start ?? Math.max(0.05, Math.round((limit - START_MARGIN) * 100) / 100));
+
 /** The mode a pair stands for: "save", "normal", "all" or "custom" (no early pause and one at the margin alike). */
 export const sessionMode = (parallel, pause) =>
   Object.keys(SESSION_MODES).find(m => SESSION_MODES[m].parallel === parallel && (SESSION_MODES[m].pause ?? SAFETY) === (pause ?? SAFETY)) ?? 'custom';
@@ -103,26 +123,30 @@ export const sessionMode = (parallel, pause) =>
 export const activeBoost = (data = readSpending(), at = Date.now()) => (data.boost && Date.parse(data.boost.until) > at ? data.boost : null);
 
 /**
- * The session now: { parallel, pause (null: off), limit (the share the crew pauses at), mode, configured (the same,
- * from the settings), boost }. A boost is "all" until the renewal, never less than the settings.
+ * The session now: { parallel, pause (null: off), limit (the share the crew pauses at), start (the share from which no
+ * new step starts: startShare), mode, configured (the same, from the settings), boost }. A boost is "all" until the
+ * renewal, never less than the settings, and new steps start up to its pause: the window renews soon after.
  */
 export function sessionNow(config = loadConfig(), data = undefined, at = Date.now(), account = defaultAccount(config)) {
   data ??= readSpending(spendingFile(account));
   const parallel = configuredParallel(config, account);
   const pause = configuredPause(config, account);
-  const configured = { parallel, pause, limit: pause ?? SAFETY, mode: sessionMode(parallel, pause) };
+  const limit = pause ?? SAFETY;
+  const configured = { parallel, pause, limit, start: startShare(limit, configuredStart(config, account)), mode: sessionMode(parallel, pause) };
   const boost = activeBoost(data, at);
   if (!boost) return { ...configured, configured, boost: null };
-  return { parallel: Math.max(parallel, MAX_AT_ONCE), pause: Math.max(configured.limit, SPEND_TO), limit: Math.max(configured.limit, SPEND_TO), mode: 'all', configured, boost };
+  const all = Math.max(configured.limit, SPEND_TO);
+  return { parallel: Math.max(parallel, MAX_AT_ONCE), pause: all, limit: all, start: all, mode: 'all', configured, boost };
 }
 
 /**
  * The queue's limits now on an account (src/runs.mjs): the settings', the account's own week pause when it has one,
- * with its session's pause in place of the 5-hour one.
+ * with its session's pause in place of the 5-hour one and the share from which no new step starts (start_at_5h_window).
  */
 export function effectiveLimits(config = loadConfig(), data = undefined, at = Date.now(), account = defaultAccount(config)) {
   const week = setting(config, account, 'pause_at_plan_week', config.limits?.pause_at_plan_week);
-  return { ...(config.limits ?? {}), ...(week !== undefined ? { pause_at_plan_week: week } : {}), pause_at_5h_window: sessionNow(config, data, at, account).limit };
+  const session = sessionNow(config, data, at, account);
+  return { ...(config.limits ?? {}), ...(week !== undefined ? { pause_at_plan_week: week } : {}), pause_at_5h_window: session.limit, start_at_5h_window: session.start };
 }
 
 /** Each account's runs at once now (its boost included), and their sum: what the queue may start, account by account. */
@@ -229,7 +253,7 @@ function noteChange(by, changes) {
 }
 
 /** The words for a session's settings, for the manager: "mode "save": 1 run(s) at a time, pausing only at ...". */
-const sessionWords = s => `mode "${s.mode}": ${s.parallel} run(s) at a time, ${s.pause == null ? `pausing only at the ${pct(SAFETY)} safety margin` : `pausing at ${pct(s.pause)}`}`;
+const sessionWords = s => `mode "${s.mode}": ${s.parallel} run(s) at a time, ${s.pause == null ? `pausing only at the ${pct(SAFETY)} safety margin` : `pausing at ${pct(s.pause)}`}${s.start < s.limit ? `, no new step from ${pct(s.start)}` : ''}`;
 
 /**
  * Every minute: keeps the latest usage measured (the pace's samples), ends a boost whose window renewed and, when

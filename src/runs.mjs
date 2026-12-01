@@ -661,23 +661,34 @@ export function stepAccount(run, config, load = loadConfig) {
 }
 
 /**
- * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
- * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
- * If the settings can't be read now (a file being edited), the limits the run started with. A pass not used yet
- * (limitPass) lets the run through.
+ * Whether a step goes on with work it already began (paused, or cut off after it ran) rather than starting afresh: such
+ * a step may run up to the pause; a new one only up to the start share (start_at_5h_window, src/spending.mjs).
  */
-function checkLimits(run, config) {
+export const goesOn = step => !!step && (!!step.paused || (!!step.attempt?.ran && !step.attempt.retry && step.attempt.stopped?.why !== 'done'));
+
+/** The limits a step is held by: for a new step (fresh), the 5-hour window's start share in place of its pause. */
+export const stepLimits = (limits, fresh) => (fresh && limits.start_at_5h_window ? { ...limits, pause_at_5h_window: limits.start_at_5h_window } : limits);
+
+/**
+ * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
+ * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once;
+ * a step starting afresh (not goesOn) is held from the session's start share, below the pause, so it has room to end
+ * before the window does. If the settings can't be read now (a file being edited), the limits the run started with. A
+ * pass not used yet (limitPass) lets the run through.
+ */
+function checkLimits(run, config, step) {
   const pass = limitPass(run);
   if (pass && !pass.step) return null;
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
   const { account, config: latest } = stepAccount(run, config);
-  const limits = effectiveLimits(latest, undefined, undefined, account);
+  const fresh = !goesOn(step);
+  const limits = stepLimits(effectiveLimits(latest, undefined, undefined, account), fresh);
   const usage = readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
   const w = usage[window];
   const note = limitNote(window, formatPercent(w.used));
-  return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id } };
+  return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id, ...(fresh ? { fresh: true } : {}) } };
 }
 
 /**
@@ -687,7 +698,9 @@ function checkLimits(run, config) {
  * ("account": the project's account now, its limits and usage given), it goes back as soon as that account has room,
  * the running out included. legacy: the account a wait recorded before accounts was made on.
  */
-export function limitWaitCleared(run, limits, usage, account = null, legacy = null) {
+export function limitWaitCleared(run, all, usage, account = null, legacy = null) {
+  // a new step's wait is read against the start share it waited on
+  const limits = stepLimits(all, !!run.limitWait?.fresh);
   const waitedOn = run.limitWait?.account ?? legacy;
   if (account && waitedOn && waitedOn !== account.id) return !blockingWindow(limits, usage);
   // Older runs only recorded the reason in the translated note.
@@ -1701,7 +1714,7 @@ export async function execute(run) {
       return;
     }
     // Over the limits already: wait before touching the working copy.
-    const early = checkLimits(run, config);
+    const early = checkLimits(run, config, [...(run.steps ?? []), ...(run.review ? [run.review] : [])].find(s => s.status === 'pending' || s.status === 'running'));
     if (early) return wait(early.waitUntil, early.note, early.limitWait);
     if (firstTime) {
       // The title and summary from the quick model take a few seconds: the notice waits for them, briefly.
@@ -1835,7 +1848,7 @@ export async function execute(run) {
         l.pauseRequest = 'account';
         return await pauseForUpdate();
       }
-      const limit = checkLimits(run, config);
+      const limit = checkLimits(run, config, step);
       if (limit) return wait(limit.waitUntil, limit.note, limit.limitWait);
       // A lead's review starting afresh: the final one in a level 1 run (delegated review), else a first review.
       if (step.agent === LEAD && step.role === 'review' && !step.paused) markReview(run, step, config);

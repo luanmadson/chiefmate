@@ -186,9 +186,9 @@ export function autopilotNow(settings, { config = loadConfig(), usage = readUsag
   const running = runs.filter(r => r.status === 'running').length;
   const blocked = blockInfo(settings, usage, at);
   if (blocked) return { state: 'stopped', running, ...blocked };
-  // the queue's own limits, read as checkLimits in src/runs.mjs reads them (only with a known reset ahead)
+  // the queue's own limits, read as checkLimits in src/runs.mjs reads them for a new step (only with a known reset ahead)
   const limits = effectiveLimits(config);
-  for (const [which, w, ceiling] of [['5h', usage.five_hour, limits.pause_at_5h_window], ['week', usage.seven_day, limits.pause_at_plan_week]]) {
+  for (const [which, w, ceiling] of [['5h', usage.five_hour, limits.start_at_5h_window ?? limits.pause_at_5h_window],['week', usage.seven_day, limits.pause_at_plan_week]]) {
     if (ceiling && current(w) && w.resets && w.used >= ceiling) return { state: 'stopped', running, reason: 'limits', which, used: w.used, limit: ceiling };
   }
   if (running) return { state: 'working', running };

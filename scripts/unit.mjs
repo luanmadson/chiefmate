@@ -49,11 +49,11 @@ import { startedAt } from '../src/machine.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
-  changeSession, checkSpending, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
+  changeSession, checkSpending, configuredStart, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
   unheardAnswers, untoldTalk, workLines,
@@ -1024,6 +1024,43 @@ test('a run waiting for a usage limit goes back to the queue once the limit is r
   assert.equal(cleared(0.7), true);
   assert.equal(cleared(undefined), true);
   assert.equal(limitWaitCleared({ status: 'waiting', note: 'Your account reached its limit in the middle of a step' }, {}, usage), false);
+});
+
+test('no new step starts from the start share, below the pause; a step that goes on runs up to the pause; by account, off and in a boost', async () => {
+  const at = Date.now();
+  const resets = new Date(at + 3_600_000).toISOString();
+  const config = {
+    limits: { pause_at_5h_window: 0.85 },
+    accounts: [
+      { id: 'team', name: 'Team', config_dir: path.join(os.tmpdir(), 'cm-start-team'), start_at_5h_window: 0.6 },
+      { id: 'max', name: 'Max', config_dir: path.join(os.tmpdir(), 'cm-start-max'), default: true },
+    ],
+  };
+  const { listAccounts } = await import('../src/accounts.mjs');
+  const [team, max] = listAccounts(config);
+  // the default: the pause less 15 points; an account's own share; never above the pause; "off" is the pause itself
+  assert.deepEqual([sessionNow(config, {}, at, max).start, sessionNow(config, {}, at, max).limit], [0.7, 0.85]);
+  assert.equal(sessionNow(config, {}, at, team).start, 0.6);
+  assert.equal(sessionNow({ ...config, limits: { pause_at_5h_window: 0.85, start_at_5h_window: 0.95 } }, {}, at, max).start, 0.85);
+  assert.equal(configuredStart({ limits: { start_at_5h_window: 'off' } }), null);
+  assert.equal(sessionNow({ ...config, limits: { pause_at_5h_window: 0.85, start_at_5h_window: 'off' } }, {}, at, max).start, 0.85);
+  // a boost spends all until the renewal: new steps too
+  assert.equal(sessionNow(config, { boost: { until: resets } }, at, max).start, SPEND_TO);
+  // the limits a step is held by
+  const limits = effectiveLimits(config, {}, at, max);
+  assert.equal(limits.start_at_5h_window, 0.7);
+  assert.deepEqual([stepLimits(limits, true).pause_at_5h_window, stepLimits(limits, false).pause_at_5h_window], [0.7, 0.85]);
+  // which steps go on: paused, or cut off after they ran; not a redo, a review redone after it ended, nor a new one
+  assert.deepEqual([{ paused: { why: 'limit' } }, { attempt: { ran: true } }, { attempt: { ran: true, retry: true } }, { attempt: { ran: true, stopped: { why: 'done' } } }, { status: 'pending' }, undefined].map(goesOn), [true, true, false, false, false, false]);
+  // a new step's wait at the start share is read against that share: at 75% it holds (no loop back to the queue), and it ends once the share is raised
+  const usage = { five_hour: { used: 0.75, resets }, seven_day: { used: 0.2, resets } };
+  const wait = { status: 'waiting', notBefore: resets, limitWait: { window: 'five_hour', ceiling: 0.7, account: 'max', fresh: true } };
+  assert.equal(limitWaitCleared(wait, limits, usage, max), false);
+  assert.equal(limitWaitCleared(wait, { ...limits, start_at_5h_window: 0.8 }, usage, max), true);
+  // the watch reads an account at its start share as held on purpose, not as a queue stuck
+  const { accountHold } = await import('../src/watch.mjs');
+  assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage }), 'five_hour');
+  assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage: { five_hour: { used: 0.5, resets } } }), null);
 });
 
 test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {
