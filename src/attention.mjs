@@ -40,7 +40,7 @@ const ago = (iso, span) => iso && Date.now() - Date.parse(iso) <= span;
  * 3 commit(s), 12 file(s), 1 migration(s)").
  */
 export const mainPushNotice = (p, config) => ({
-  title: p.session ? t('{session} asks to push the main branch', { session: p.sessionName ?? p.session }) : t('The manager asks to push the main branch'),
+  title: t('The manager asks to push the main branch'),
   text: t('{branch} of {project}: {count} commit(s), {files} file(s), {migrations} migration(s)', {
     branch: p.branch, project: config?.projects?.[p.project]?.name ?? p.project ?? p.repo, count: p.count ?? 0, files: p.fileCount ?? 0, migrations: p.migrationCount ?? 0,
   }),
@@ -50,30 +50,13 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], cleanups = [], login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
-  // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
-  if (lockdown?.active) {
-    add({ id: `lockdown:${lockdown.since}`, level: 'urgent', kind: 'lockdown', title: t('Emergency lockdown'), text: lockdown.reason ?? '', view: 'operations', at: lockdown.since, seenable: false });
-  }
-  for (const w of lockdown?.warnings ?? []) {
-    add({ id: `security:${w.id}`, level: 'urgent', kind: 'security', title: t('Security warning'), text: w.text, view: 'operations', at: w.at });
-  }
   // Urgent, until an answer goes through: the manager's answers keep failing (src/manager.mjs), with the error in one
   // line. "project": Chiefmate's own, whose "Work now" the notice's "Call engineering" opens with the error.
   if (managerFailing) {
     add({ id: `manager-failing:${managerFailing.since}`, level: 'urgent', kind: 'manager-failing', title: t('The manager is failing'), text: managerFailing.text, view: 'manager', project: managerFailing.project ?? null, at: managerFailing.at, seenable: false });
-  }
-  // Important, for a day: a false alarm the emergency watch (src/sentinel.mjs) released by itself.
-  const last = lockdown?.last;
-  if (!lockdown?.active && last?.releasedBy === 'sentinel' && Date.now() - Date.parse(last.until) < 24 * 3600_000) {
-    const kept = last.sentinel?.actions?.kept ?? [];
-    add({
-      id: `sentinel:${last.since}`, level: 'important', kind: 'sentinel', title: t('False alarm released by the emergency watch'),
-      text: t('{reason}. Both analysts said false alarm and every check passed. The other work went on; the task that caused it stays canceled ({runs}).', { reason: last.reason ?? '', runs: kept.join(', ') || '—' }),
-      view: 'operations', at: last.until, run: kept[0] ?? null,
-    });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
@@ -100,16 +83,11 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       view: 'operations', project: q.project, run: q.run ?? null, at: q.since, seenable: false,
     });
   }
-  // Urgent: a push the manager tried, for the owner to allow once or refuse (its card, src/decisions.mjs). The main
-  // branch, by the manager or a "Work now" session, only while its project lets it go through a card.
+  // Urgent: a push of the main branch the manager asks for (its card, src/decisions.mjs), only while its project lets it
+  // go through a card.
   for (const p of pushes) {
-    if (p.main && config?.projects?.[p.project]?.main_push !== 'card') continue;
-    const main = p.main ? mainPushNotice(p, config) : null;
-    add({ id: `push:${p.id}`, level: 'urgent', kind: 'push', title: main?.title ?? t('The manager asks to push'), text: main?.text ?? t('Branch {branch} to {repo}', { branch: p.branch, repo: p.repo }), view: 'manager', project: main ? p.project ?? null : null, at: p.at, seenable: false });
-  }
-  // Urgent: a private repository the manager asks to create from a folder (its card, src/decisions.mjs).
-  for (const r of repos) {
-    add({ id: `repo:${r.id}`, level: 'urgent', kind: 'repo', title: t('The manager asks to create a repository'), text: t('Private repository {repo}', { repo: r.repo }), view: 'manager', at: r.at, seenable: false });
+    if (!p.main || config?.projects?.[p.project]?.main_push !== 'card') continue;
+    add({ id: `push:${p.id}`, level: 'urgent', kind: 'push', ...mainPushNotice(p, config), view: 'manager', project: p.project ?? null, at: p.at, seenable: false });
   }
   // Urgent: one of the owner's repositories to archive, make private or delete, or a folder to the Recycle Bin (src/cleanup.mjs).
   for (const r of cleanups) add({ id: `cleanup:${r.id}`, level: 'urgent', kind: 'cleanup', ...cleanupNotice(r), view: 'manager', at: r.at, seenable: false });

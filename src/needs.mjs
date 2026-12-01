@@ -420,10 +420,9 @@ export function openRequests(runs = listRuns(), { settings = needsSettings(), aw
 }
 
 // ---------- The on-call: calling the owner outside the app ----------
-// An extension point, off. A channel outside the app (the owner's Telegram bot of src/escalation.mjs is the one
-// planned) would get the calls the owner can't see in the app: made while they are away, or left without an answer past
-// the longest wait. It acts only with "needs_you.on_call": true and a channel plugged in through setOnCall; neither is
-// the case yet, so nothing leaves the computer. A channel must call refuseWhileLocked (src/lockdown.mjs) before it sends.
+// An extension point, off. A channel outside the app would get the calls the owner can't see in the app: made while
+// they are away, or left without an answer past the longest wait. It acts only with "needs_you.on_call": true and a
+// channel plugged in through setOnCall; neither is the case yet, so nothing leaves the computer.
 
 let onCallChannel = null;
 

@@ -5,39 +5,34 @@
 // Cards are built from the attention notices (src/attention.mjs), so a card leaves when its notice does. "Not now"
 // marks the notice as seen (the card fades to the end of the list); every decision reaches the manager as news
 // ("owner_decided"; a merge is "merged" news, src/merge.mjs). A project whose work someone else reviews
-// ("merge_by_owner": false) shows its pull requests as waiting for that review, with no Approve. A push the manager
-// tried and the guard refused becomes a card too: the owner allows that one push (src/guard.mjs, takeGrant) or refuses it.
-// In a project whose owner lets its main branch go through a card ("main_push": "card"), so does a push of the main
-// branch, by the manager or by a "Work now" session, with what goes at a glance (commits, files, migrations).
-// So does a private repository the manager asks to create (cli.mjs repo-create; see repoCreate), and a cleanup it asks
-// for: one of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle
-// Bin (src/cleanup.mjs).
+// ("merge_by_owner": false) shows its pull requests as waiting for that review, with no Approve. In a project whose
+// owner lets its main branch go through a card ("main_push": "card"), a push of the main branch the manager asks for
+// (cli.mjs push) becomes a card, with what goes at a glance (commits, files, migrations). So does a cleanup it asks for:
+// one of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle Bin
+// (src/cleanup.mjs).
 // Every click is on record (recordDecision in src/store.mjs): who, when, from where, from what to what. What has had
 // no effect yet can be undone (undoDecision): the card comes back for another answer. A merge or a discard can't.
 // Each card carries the approval level the manager gave its run, item or question ("approval": 1, the manager
 // decides and does it; 2, the owner approves; 3, never without the owner; null, not given). The app folds the level 1
 // cards apart and counts only the others as needing the owner.
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attention.mjs';
 import { ownerAnswered } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
 import { loadConfig } from './config.mjs';
-import { GRANT_MINUTES, logPush, mainPushTarget, mainPushTargets, plainPush, pushesFile, pushFacts, readPushes, repoOf, samePath } from './guard.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
 import { discardRun, fixFor, fixState, mergeRun, prNumber, verdictOf } from './merge.mjs';
-import { refuseWhileLocked } from './lockdown.mjs';
 import { reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
 import { newsPending, reportEvent, withdrawNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { decideItem, itemUndoBlock, undoItemDecision } from './planning.mjs';
-import { sayToSession } from './sessions.mjs';
+import { GRANT_MINUTES, logPush, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, samePath, takeGrant } from './pushes.mjs';
 import { listRuns, readDecisionLog, readRun, readState, recordDecision, saveDecisionLog, UNDO_GRACE_MS } from './store.mjs';
 import { localDeliveryClone } from './workspace.mjs';
-import { clip, DATA, ensureDir, now, parseLevel, readJson, ROOT, writeJson } from './util.mjs';
+import { clip, DATA, ensureDir, now, parseLevel, readJson, writeJson } from './util.mjs';
 
 const QUESTIONS_MAX = 200;
 export const OPTIONS_MAX = 6;
@@ -155,94 +150,82 @@ const rebootYes = (q, answer) => !!q?.reboot && same(answer, q.reboot.yes);
 const staleReboot = (q, at = Date.now()) => at - Date.parse(q.at) > REBOOT_CONFIRM_MINUTES * 60_000;
 
 // ---------- The manager's pushes ----------
-// The guard refuses the manager every push. One it tried that could be allowed (a plain push of one branch, not the
-// main one, not forced) becomes a request here: the owner allows it on its card, for that repository, branch, folder
-// and source, once, within GRANT_MINUTES, or refuses it. The hook and "cli.mjs push" take the grant (src/guard.mjs).
-// The main branch, only in a project with "main_push": "card": a plain push of it alone, by the manager or by a "Work
-// now" session ("session": its id; the session takes its own grant, src/sessions.mjs), is a request like the others,
-// shown with what it carries.
+// A branch other than the main one goes at once ("cli.mjs push <folder> <branch>", or git push itself). The main
+// branch, only in a project with "main_push": "card" (a project without pull requests), and only through "cli.mjs
+// push": a request here and a card with what it carries; once the owner allows it (that repository, branch, folder and
+// commits, once, within GRANT_MINUTES), the same command sends it. The main branch of any other project never goes
+// this way: only through a merge.
 
 const PUSHES_MAX = 100;
 const PUSH_OPEN_FOR = 24 * 3600_000; // a request not answered in a day leaves the cards
 export { pushesFile };
 const cliPush = p => `node src/cli.mjs push "${p.dir.replaceAll('\\', '/')}" ${p.branch}`;
-/** A push in words, for the manager's news and a session's conversation. */
-const pushWhat = p => (p.main ? `push of the main branch ${p.branch} of ${p.project ?? p.repo} to ${p.repo}` : `push of branch ${p.branch} to ${p.repo}`);
+/** A push in words, for the manager's news. */
+const pushWhat = p => `push of the main branch ${p.branch} of ${p.project ?? p.repo} to ${p.repo}`;
 
-/** Tells the "Work now" session that asked for a push, in its conversation, what the owner did ("text" follows the name). */
-function tellSession(p, text) {
-  const owner = loadConfig().owner || 'The owner';
-  try {
-    sayToSession(p.session, `${owner} ${text}`);
-  } catch (error) {
-    console.error(`Decisions: session ${p.session}:`, error.message); // the answer stands; the session is gone
-  }
-}
+/** Whether a request still has its card: only while its project lets the main branch go through one. */
+const mainCardOn = (config, p) => config?.projects?.[p.project]?.main_push === 'card';
 
-/** Whether a request still has its card: the main branch only while its project lets it go through one. */
-const mainCardOn = (config, p) => !p.main || config?.projects?.[p.project]?.main_push === 'card';
-
-/** The requests still waiting for the owner, oldest first. */
-export const openPushes = (list = readPushes(pushesFile())) => list.filter(p => p.status === 'open' && Date.now() - Date.parse(p.at) < PUSH_OPEN_FOR);
+/** The requests still waiting for the owner, oldest first (only the main branch's, the manager's own). */
+export const openPushes = (list = readPushes(pushesFile())) => list.filter(p => p.status === 'open' && p.main && !p.session && Date.now() - Date.parse(p.at) < PUSH_OPEN_FOR);
 
 /**
- * Turns what the guard refused in the manager's answer (its log, moved to "history" once read) into push requests: one
- * per push that could be allowed, unless the same one already waits. Returns the new requests.
+ * A push request of the main branch for the owner: { dir, remote, src, branch, repo, commits, count, files, fileCount,
+ * migrations, migrationCount, tip, command, project }. Null when the same one waits (then brought up to date).
  */
-export function pushRequestsFrom(log, history = null, config = loadConfig()) {
-  if (!existsSync(log)) return [];
-  const text = readFileSync(log, 'utf8');
-  // Every refusal stays on record, not only the pushes.
-  if (history && text.trim()) appendFileSync(history, text.endsWith('\n') ? text : `${text}\n`);
-  rmSync(log, { force: true });
-  const lines = text.split('\n').filter(Boolean);
-  const targets = mainPushTargets(config);
-  const made = [];
-  for (const line of lines) {
-    let entry;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue; // a line cut by a crash
-    }
-    const command = String(entry.tool_input?.command ?? '');
-    // The main branch of a project that lets it go through a card.
-    const main = mainPushTarget(command, entry.cwd || ROOT, targets);
-    const target = main ?? plainPush(command, entry.cwd || ROOT);
-    if (!target.branch) continue;
-    const facts = main?.facts ?? pushFacts(target);
-    if (!facts.repo || (facts.main && !main)) continue;
-    const request = addPushRequest({ ...target, ...facts, command, main: !!main });
-    if (request) made.push(request);
-  }
-  return made;
-}
-
-/**
- * A push request for the owner: { dir, remote, src, branch, repo, commits, count, files, fileCount, migrations,
- * migrationCount, tip, command }, and for the main branch main: true and its project; session (and sessionName): the
- * "Work now" session that asks (none: the manager). Null when the same one waits.
- */
-export function addPushRequest({ dir, remote, src, branch, repo, commits = [], count = 0, files = [], fileCount = 0, migrations = [], migrationCount = 0, tip = '', command = '', main = false, project = null, session = null, sessionName = null }) {
+export function addPushRequest({ dir, remote, src, branch, repo, commits = [], count = 0, files = [], fileCount = 0, migrations = [], migrationCount = 0, tip = '', command = '', project = null }) {
   const list = readPushes(pushesFile());
-  const same = p => p.repo === repo && p.branch === branch && p.src === src && samePath(p.dir, dir) && (p.session ?? null) === (session ?? null);
-  // The commit the source is at goes with what the card shows: a grant of the main branch serves only that one (src/guard.mjs, grantFor).
+  const same = p => p.repo === repo && p.branch === branch && p.src === src && samePath(p.dir, dir);
+  // The commit the source is at goes with what the card shows: the grant serves only that one (src/pushes.mjs, grantFor).
   const what = { commits: commits.slice(0, 20), count, files: files.slice(0, 20), fileCount, migrations: migrations.slice(0, 20), migrationCount, tip, command: clip(command, 500) };
   const open = openPushes(list).find(same);
   if (open) {
-    // Tried again: what it would send now.
+    // Asked again: what it would send now.
     Object.assign(open, what);
     writeJson(pushesFile(), list);
     return null;
   }
-  const request = {
-    id: randomUUID().slice(0, 8), status: 'open', repo, branch, dir, remote, src, ...what,
-    ...(main ? { main: true, project } : {}), ...(session ? { session, sessionName: sessionName ?? session } : {}), at: now(),
-  };
+  const request = { id: randomUUID().slice(0, 8), status: 'open', repo, branch, dir, remote, src, ...what, main: true, project, at: now() };
   writeJson(pushesFile(), [...list, request].slice(-PUSHES_MAX));
-  const notice = main ? mainPushNotice(request, loadConfig()) : null;
-  notify(notice?.title ?? t('The manager asks to push'), notice?.text ?? t('Branch {branch} to {repo}', { branch, repo }), 'chiefmate:decisions', { urgent: true });
+  const notice = mainPushNotice(request, loadConfig());
+  notify(notice.title, notice.text, 'chiefmate:decisions', { urgent: true });
   return request;
+}
+
+/**
+ * "cli.mjs push <folder> <branch>" (to its "origin"): a branch other than the main one is pushed at
+ * once ({ pushed }); the main branch of a project with "main_push": "card" opens the owner's card ({ waiting, again })
+ * and, once allowed, is pushed once with the commits the card showed ({ pushed, main: true }); the main branch of any
+ * other project is refused. Never a forced push.
+ */
+export function pushBranch({ dir, branch, remote = 'origin', config = loadConfig() }) {
+  const folder = path.resolve(String(dir ?? ''));
+  branch = String(branch ?? '').trim();
+  if (!/^\w[\w./-]*$/.test(branch) || branch.includes('..') || branch.startsWith('refs/')) throw new Error(`"${branch}" is not a branch name.`);
+  if (!gitIn(folder, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`).ok) throw new Error(`${folder} has no branch ${branch}.`);
+  const target = { dir: folder, remote, src: branch, branch };
+  const facts = pushFacts(target);
+  const send = () => {
+    const sent = gitIn(folder, 'push', remote, `refs/heads/${branch}:refs/heads/${branch}`);
+    if (!sent.ok) throw new Error(`The push failed: ${sent.err || sent.out}`);
+  };
+  if (!facts.main) {
+    send();
+    return { pushed: { ...target, repo: facts.repo, count: facts.count } };
+  }
+  const project = mainCardProject(mainPushTargets(config), folder, facts.repo);
+  if (project == null) throw new Error(`${branch} is the main branch of ${facts.repo || folder}: it goes to GitHub only through a merge (merge --yes). Nothing was sent.`);
+  const grant = takeGrant(pushesFile(), target, facts);
+  if (grant) {
+    try {
+      send();
+    } catch (error) {
+      throw new Error(`${error.message}. The owner's grant was used: run the same command again to ask once more.`);
+    }
+    return { pushed: { ...target, repo: facts.repo, count: facts.count, project: project || null }, main: true };
+  }
+  const request = addPushRequest({ ...target, ...facts, command: cliPush(target), project: project || null });
+  return { waiting: request ?? openPushes().find(p => p.repo === facts.repo && p.branch === branch && samePath(p.dir, folder)) ?? null, again: !request };
 }
 
 /** The owner's answer to a request kept in "file": allowed (once, for GRANT_MINUTES) or refused. Returns the request. */
@@ -257,7 +240,7 @@ function answerRequest(file, open, id, allow) {
   return p;
 }
 
-/** A push or repository request answered comes back open, its grant taken back. Refused once used or past its day. */
+/** A push or cleanup request answered comes back open, its grant taken back. Refused once used or past its day. */
 function reopenRequestIn(file, open, id, was) {
   const list = readPushes(file);
   const p = list.find(x => x.id === String(id ?? ''));
@@ -272,32 +255,24 @@ function reopenRequestIn(file, open, id, was) {
 /** The owner's answer to a push request: allowed (once, for GRANT_MINUTES) or refused. Returns the request. */
 export const answerPush = (id, allow) => answerRequest(pushesFile(), openPushes, id, allow);
 
-/** The manager's line: its push requests waiting for the owner, and the pushes allowed and not used yet. */
+/** The manager's line: its push requests of the main branch waiting for the owner, and the ones allowed and not used yet. */
 export function pushesLine() {
-  const list = readPushes(pushesFile()).filter(p => !p.session);
+  const list = readPushes(pushesFile()).filter(p => p.main && !p.session);
   const open = openPushes(list);
   const allowed = list.filter(p => p.status === 'allowed' && Date.parse(p.expires) > Date.now());
-  const which = p => (p.main ? `the main branch ${p.branch}` : p.branch);
   const parts = [
-    open.length ? `waiting for the owner's card: ${open.map(p => `${which(p)} to ${p.repo}`).join('; ')}` : '',
-    allowed.length ? `allowed by the owner, once each: ${allowed.map(p => `${which(p)} to ${p.repo} from ${p.dir}, until ${formatDateTime(p.expires)} (${cliPush(p)})`).join('; ')}` : '',
+    open.length ? `waiting for the owner's card: ${open.map(p => `the main branch ${p.branch} to ${p.repo}`).join('; ')}` : '',
+    allowed.length ? `allowed by the owner, once each: ${allowed.map(p => `the main branch ${p.branch} to ${p.repo} from ${p.dir}, until ${formatDateTime(p.expires)} (${cliPush(p)})`).join('; ')}` : '',
   ].filter(Boolean);
   return parts.length ? `Your pushes: ${parts.join('. ')}.` : '';
 }
 
 // ---------- The manager's new repositories ----------
-// The guard refuses the manager "gh repo create". It asks with "cli.mjs repo-create <name> --private --from <folder>"
-// instead: a request here and a card for the owner. Once allowed (that name and folder, once, within GRANT_MINUTES),
-// the same command creates the repository, always private, in the account gh is signed in to, adds it to the folder
-// as "origin" and sends the folder's branch as its first main branch. From then on it is like any other repository:
-// its main branch only through Chiefmate's merge, other branches through a push card.
+// "cli.mjs repo-create <name> --private --from <folder>" creates the repository at once, always private, in the
+// account gh is signed in to, adds it to the folder as "origin" and sends the folder's branch as its first main branch.
+// From then on it is like any other repository: its main branch only through Chiefmate's merge.
 
-export const reposFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'repos.json');
 const REPO_NAME = /^[A-Za-z0-9_.-]{1,100}$/;
-const cliRepo = r => `node src/cli.mjs repo-create ${r.name} --private --from "${r.dir.replaceAll('\\', '/')}"`;
-
-/** The repository requests still waiting for the owner, oldest first. */
-export const openRepoRequests = (list = readPushes(reposFile())) => list.filter(r => r.status === 'open' && Date.now() - Date.parse(r.at) < PUSH_OPEN_FOR);
 
 /**
  * What creating the repository "name" from "dir" would do, checked now: { owner, name, repo, dir, branch, commits,
@@ -328,34 +303,14 @@ export function repoFacts({ name, dir }) {
   return { owner: login.out, name, repo, dir: folder, branch, commits, count };
 }
 
-/** A repository request for the owner: { request, again } (again: the same one already waited, now brought up to date). */
-export function addRepoRequest({ owner, name, repo, dir, branch, commits = [], count = 0, description = '' }) {
-  const list = readPushes(reposFile());
-  const fields = { owner, name, repo, dir, branch, commits: commits.slice(0, 20), count, description: clip(description, 300) };
-  const open = openRepoRequests(list).find(r => r.repo.toLowerCase() === repo.toLowerCase() && samePath(r.dir, dir));
-  if (open) {
-    Object.assign(open, fields);
-    writeJson(reposFile(), list);
-    return { request: open, again: true };
-  }
-  const request = { id: randomUUID().slice(0, 8), status: 'open', ...fields, at: now() };
-  writeJson(reposFile(), [...list, request].slice(-PUSHES_MAX));
-  notify(t('The manager asks to create a repository'), t('Private repository {repo}', { repo }), 'chiefmate:decisions', { urgent: true });
-  return { request, again: false };
-}
-
-/** The owner's answer to a repository request: allowed (once, for GRANT_MINUTES) or refused. Returns the request. */
-export const answerRepo = (id, allow) => answerRequest(reposFile(), openRepoRequests, id, allow);
-
 /** The owner's answer to a cleanup request (src/cleanup.mjs): allowed (once, for GRANT_MINUTES) or refused. Returns the request. */
 export const answerCleanup = (id, allow) => answerRequest(cleanupFile(), openCleanups, id, allow);
 
 /**
- * "cli.mjs repo-create": without the owner's grant, a request and its card ({ request, again }); with it, the
- * repository created, always private, the folder's "origin" and its branch sent ({ created }). Throws what refuses it.
+ * "cli.mjs repo-create": the repository created at once, always private, the folder's "origin" and its branch sent
+ * ({ created }). Throws what refuses it (public, a bad name, one that exists) or what failed.
  */
 export function repoCreate({ name, from, description = '', visibility = '' }) {
-  refuseWhileLocked(t('creating a repository'));
   if (visibility !== 'private') {
     throw new Error(visibility
       ? 'Chiefmate never creates a public or internal repository: only a private one (--private).'
@@ -363,44 +318,21 @@ export function repoCreate({ name, from, description = '', visibility = '' }) {
   }
   const facts = repoFacts({ name, dir: from });
   if (facts.problem) throw new Error(facts.problem);
-  const list = readPushes(reposFile());
-  const grant = list.find(r => r.status === 'allowed' && Date.parse(r.expires) > Date.now()
-    && r.repo.toLowerCase() === facts.repo.toLowerCase() && samePath(r.dir, facts.dir) && r.branch === facts.branch);
-  if (!grant) return addRepoRequest({ ...facts, description });
-  // Used up at once, before anything goes to GitHub.
-  Object.assign(grant, { status: 'used', used: now() });
-  writeJson(reposFile(), list);
-  const record = fields => writeJson(reposFile(), readPushes(reposFile()).map(r => (r.id === grant.id ? { ...r, ...fields } : r)));
   const fail = (what, r, next) => {
-    record({ status: 'failed', error: clip(`${what}: ${r.err || r.out}`, 500) });
     throw new Error(`${what}: ${r.err || r.out}. ${next}`);
   };
   const byHand = "Tell the owner what is left, for them to finish by hand; don't try it another way.";
-  // What the owner saw on the card: the name, the description and the folder's branch.
-  const made = gh('repo', 'create', facts.repo, '--private', ...(grant.description ? ['--description', grant.description] : []));
-  if (!made.ok) fail(`GitHub did not create ${facts.repo}`, made, 'The grant was used: run the same command again to ask the owner once more.');
+  const text = clip(description, 300);
+  const made = gh('repo', 'create', facts.repo, '--private', ...(text ? ['--description', text] : []));
+  if (!made.ok) fail(`GitHub did not create ${facts.repo}`, made, 'Check the name and try again.');
   const url = `https://github.com/${facts.repo}.git`;
   const remote = gitIn(facts.dir, 'remote', 'add', 'origin', url);
   if (!remote.ok) fail(`${facts.repo} was created (private), but the folder's remote "origin" could not be added`, remote, byHand);
   const sent = gitIn(facts.dir, 'push', '-u', 'origin', `refs/heads/${facts.branch}:refs/heads/${facts.branch}`);
   if (!sent.ok) fail(`${facts.repo} was created (private) and is the folder's "origin", but its branch ${facts.branch} could not be sent`, sent, byHand);
-  // The remote's default branch, known here too: later pushes to it are refused as pushes to the main branch.
+  // The remote's default branch, known here too: later pushes to it are pushes of the main branch.
   gitIn(facts.dir, 'remote', 'set-head', 'origin', facts.branch);
-  const created = { status: 'created', url: made.out.split('\n').find(l => /^https?:\/\//.test(l)) || `https://github.com/${facts.repo}`, created: now() };
-  record(created);
-  return { created: { ...grant, ...created } };
-}
-
-/** The manager's line: its repository requests waiting for the owner, and the ones allowed and not used yet. */
-export function reposLine() {
-  const list = readPushes(reposFile());
-  const open = openRepoRequests(list);
-  const allowed = list.filter(r => r.status === 'allowed' && Date.parse(r.expires) > Date.now());
-  const parts = [
-    open.length ? `waiting for the owner's card: ${open.map(r => `${r.repo} from ${r.dir}`).join('; ')}` : '',
-    allowed.length ? `allowed by the owner, once each: ${allowed.map(r => `${r.repo} from ${r.dir}, until ${formatDateTime(r.expires)} (${cliRepo(r)})`).join('; ')}` : '',
-  ].filter(Boolean);
-  return parts.length ? `Your new repositories: ${parts.join('. ')}.` : '';
+  return { created: { ...facts, description: text, url: made.out.split('\n').find(l => /^https?:\/\//.test(l)) || `https://github.com/${facts.repo}`, at: now() } };
 }
 
 // ---------- The cards ----------
@@ -575,8 +507,8 @@ const listed = (title, items, total, code = false) => (items?.length
   : '');
 
 // A push of the main branch: its title says at a glance what goes (commits, files, migrations).
-function mainPushCard(notice, p, config) {
-  const who = p.session ? t('the session "{name}"', { name: p.sessionName ?? p.session }) : t('the manager');
+function pushCard(notice, p, config) {
+  const who = t('the manager');
   return {
     id: notice.id, kind: 'push', level: notice.level, seen: false, at: p.at, project: p.project ?? null,
     label: t('Main branch of {project}, asked by {who}', { project: projectName(config, p.project) || p.repo, who }),
@@ -589,60 +521,23 @@ function mainPushCard(notice, p, config) {
     ].filter(Boolean).join(' '),
     recommend: '', recommendShort: '',
     detail: [listed(t('Commits'), p.commits, p.count), listed(t('Migrations'), p.migrations, p.migrationCount, true), listed(t('Files'), p.files, p.fileCount, true), `${t('Command')}: \`${p.command}\``].filter(Boolean).join('\n\n'),
-    push: p.id, approve: true, main: true, session: p.session ?? null, approval: 3,
-  };
-}
-
-function pushCard(notice, p, config) {
-  if (p.main) return mainPushCard(notice, p, config);
-  const project = Object.entries(config.projects ?? {}).find(([, x]) => x.repository && repoOf(x.repository) === p.repo)?.[0] ?? null;
-  const more = p.count > (p.commits?.length ?? 0) ? `\n- ${t('and {count} more', { count: p.count - p.commits.length })}` : '';
-  const commits = p.commits?.length ? `${t('Commits')}:\n- ${p.commits.join('\n- ')}${more}` : '';
-  return {
-    id: notice.id, kind: 'push', level: notice.level, seen: false, at: p.at, project,
-    label: t('Push by the manager to {repo}', { repo: p.repo }),
-    title: t('Send the branch {branch} to GitHub', { branch: p.branch }),
-    what: t('{count} commit(s) from {folder} go to the branch {branch} of {repo}. It is not the main branch.', { count: p.count, folder: p.dir, branch: p.branch, repo: p.repo }),
-    change: t('Only this push is allowed: this branch of this repository, from this folder, once, within {minutes} minutes. Never the main branch, never a forced push.', { minutes: GRANT_MINUTES }),
-    risk: t('The commits go to GitHub: whoever can see the repository sees them (anyone, if it is public). Nothing goes into the main branch.'),
-    recommend: '', recommendShort: '',
-    detail: [commits, `${t('Command')}: \`${p.command}\``].filter(Boolean).join('\n\n'),
-    push: p.id, approve: true,
-  };
-}
-
-function repoCard(notice, r) {
-  const more = r.count > (r.commits?.length ?? 0) ? `\n- ${t('and {count} more', { count: r.count - r.commits.length })}` : '';
-  const commits = r.commits?.length ? `${t('Commits')}:\n- ${r.commits.join('\n- ')}${more}` : '';
-  return {
-    id: notice.id, kind: 'repo', level: notice.level, seen: false, at: r.at, project: null,
-    label: t('New repository by the manager'),
-    title: t('The manager asks to create the private repository {repo} and send {folder}', { repo: r.repo, folder: r.dir }),
-    what: t('A new private repository {repo} in your GitHub account becomes the "origin" of {folder}, and its branch {branch} ({count} commit(s)) goes there as the main branch.', { repo: r.repo, folder: r.dir, branch: r.branch, count: r.count }),
-    change: t('Only this creation is allowed: this name, from this folder, once, within {minutes} minutes. The repository is always private; later pushes follow the usual rules (the main branch only through a merge).', { minutes: GRANT_MINUTES }),
-    risk: t('Everything in these commits goes to GitHub, private: only you and whoever you invite see it. Make sure no secret or personal file is in them.'),
-    recommend: '', recommendShort: '',
-    detail: [r.description ? `${t('Description')}: ${r.description}` : '', commits, `${t('Command')}: \`${cliRepo(r)}\``].filter(Boolean).join('\n\n'),
-    repoRequest: r.id, approve: true,
+    push: p.id, approve: true, main: true, approval: 3,
   };
 }
 
 /**
  * The cards, in the notices' order (not seen first, then by level and time): { id (the notice's), kind (merge,
- * decision, question, push, repo, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
+ * decision, question, push, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
  * approve, ... }.
  */
-export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), repos = openRepoRequests(), cleanups = openCleanups(), runs = null } = {}) {
+export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), cleanups = openCleanups(), runs = null } = {}) {
   const cards = [];
   // Every run, read only when a card needs to find the fix of its conflict.
   let all = runs;
   const allRuns = () => (all ??= listRuns());
   for (const n of attention) {
     try {
-      if (n.kind === 'repo') {
-        const r = repos.find(x => n.id === `repo:${x.id}`);
-        if (r) cards.push(repoCard(n, r));
-      } else if (n.kind === 'cleanup') {
+      if (n.kind === 'cleanup') {
         const r = cleanups.find(x => n.id === `cleanup:${x.id}`);
         if (r) cards.push(cleanupCard(n, r));
       } else if (n.kind === 'push') {
@@ -732,26 +627,12 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
     const what = pushWhat(p);
     if (p.status === 'allowed') logPush(pushesFile(), 'allowed', p);
     let news = null;
-    // A "Work now" session hears it in its conversation, as a message from the app; the manager, as news.
-    if (p.session) {
-      tellSession(p, p.status === 'allowed'
-        ? `allowed, on its card in the Chiefmate app, your ${what} (from ${p.dir}), once, until ${formatDateTime(p.expires)}. Run the same command again now: ${p.command}`
-        : `refused, on its card in the Chiefmate app, your ${what} (from ${p.dir}). Don't try it again.`);
-    } else if (p.status === 'allowed') {
-      reportEvent('push_allowed', `The owner allowed, from the app, your ${what} (from ${p.dir}), once, until ${formatDateTime(p.expires)}. Run it now: the same command (${p.command}) or ${cliPush(p)}.`, { urgent: true });
+    if (p.status === 'allowed') {
+      reportEvent('push_allowed', `The owner allowed, from the app, your ${what} (from ${p.dir}), once, until ${formatDateTime(p.expires)}. Run it now: ${cliPush(p)}.`, { urgent: true });
     } else {
       news = tell(`The owner refused, from the app, your ${what} (from ${p.dir}). Don't try it again.`, ref);
     }
     return { card: c.id, done: p.status, logged: log({ to: p.status, undo: { push: p.id } }, news) };
-  } else if (c.kind === 'repo' && ['approve', 'discard'].includes(action)) {
-    const r = answerRepo(c.repoRequest, action === 'approve');
-    let news = null;
-    if (r.status === 'allowed') {
-      reportEvent('repo_allowed', `The owner allowed, from the app, the private repository ${r.repo} with ${r.dir} sent to it (branch ${r.branch}), once, until ${formatDateTime(r.expires)}. Run it now: ${cliRepo(r)}.`, { urgent: true });
-    } else {
-      news = tell(`The owner refused, from the app, the private repository ${r.repo} from ${r.dir}. Don't ask for it again.`, ref);
-    }
-    return { card: c.id, done: r.status, logged: log({ to: r.status, undo: { repo: r.id } }, news) };
   } else if (c.kind === 'cleanup' && ['approve', 'discard'].includes(action)) {
     // An archive, a repository made private or deleted, a folder to the Recycle Bin: the manager makes it once, when told.
     const r = answerCleanup(c.cleanup, action === 'approve');
@@ -842,10 +723,9 @@ export function undoBlock(entry) {
       return unread ? null : 'read';
     }
     case 'push':
-    case 'repo':
     case 'cleanup': {
       const [file, open, id] = {
-        push: [pushesFile(), openPushes, entry.undo.push], repo: [reposFile(), openRepoRequests, entry.undo.repo], cleanup: [cleanupFile(), openCleanups, entry.undo.cleanup],
+        push: [pushesFile(), openPushes, entry.undo.push], cleanup: [cleanupFile(), openCleanups, entry.undo.cleanup],
       }[entry.kind];
       const p = readPushes(file).find(x => x.id === id);
       if (!p) return 'gone';
@@ -896,19 +776,14 @@ export function undoDecision(id, { by = 'owner', via = 'app' } = {}) {
   else if (entry.kind === 'plan') undoItemDecision(entry);
   else if (entry.kind === 'request') reopenRequest(entry);
   else if (entry.kind === 'question') reopenQuestion(entry.undo.question, entry.to);
-  else if (entry.kind === 'repo') reopenRequestIn(reposFile(), openRepoRequests, entry.undo.repo, entry.to);
   else if (entry.kind === 'cleanup') reopenRequestIn(cleanupFile(), openCleanups, entry.undo.cleanup, entry.to);
-  const allowed = ['push', 'repo', 'cleanup'].includes(entry.kind) && entry.to === 'allowed';
-  // A push: its grant is taken back on record, and a "Work now" session that asked hears of it in its conversation.
+  const allowed = ['push', 'cleanup'].includes(entry.kind) && entry.to === 'allowed';
+  // A push: its grant is taken back on record.
   const push = entry.kind === 'push' ? reopenRequestIn(pushesFile(), openPushes, entry.undo.push, entry.to) : null;
   if (push && allowed) logPush(pushesFile(), 'taken back', push);
   // Its news, not read yet, goes back; already read (or a permission given), the manager hears of the change.
   const withdrawn = withdrawNews(entry.news);
-  if (push?.session) {
-    tellSession(push, allowed
-      ? `took back, in the Chiefmate app, the permission for your ${pushWhat(push)} (from ${push.dir}): don't run it; it waits for their decision again.`
-      : `undid, in the Chiefmate app, the refusal of your ${pushWhat(push)} (from ${push.dir}): it waits for their decision again.`);
-  } else if (!withdrawn && (allowed || entry.news)) {
+  if (!withdrawn && (allowed || entry.news)) {
     tell(allowed
       ? `The owner took back, from the app, the permission they gave for ${entry.label} "${entry.title}": don't do it; it waits for their decision again.`
       : `The owner undid, from the app, their decision on ${entry.label} "${entry.title}" (${entry.from} → ${entry.to}): it is back to ${entry.from}, waiting for their new decision. Ignore the earlier news about it.`, null, allowed);

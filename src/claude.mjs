@@ -500,9 +500,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
 /**
  * Runs one step. Returns { promise, cancel }. The time limit is the only cap: there is no spending cap.
  * options: dir, prompt, system (the agent's instructions), model, effort, tools, disallowed, addDirs (more folders
- * the agent may read), mcpServers (the external tools from Chiefmate's settings, by name), hooks (Chiefmate's own, such
- * as the guard of a live session: see guard.mjs), env (more environment
- * variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
+ * the agent may read), mcpServers (the external tools from Chiefmate's settings, by name), hooks (Claude Code hooks of
+ * Chiefmate's own), env (more environment variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
  * the agent waits for the owner: that time doesn't count against maxMinutes), session ({ id, resume }),
  * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, the manager's when not
  * given; one missing from the settings never runs). Its usage is recorded on the account actually signed in to that

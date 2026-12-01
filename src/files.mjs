@@ -6,7 +6,7 @@ import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync,
 import os from 'node:os';
 import path from 'node:path';
 import { t } from './i18n.mjs';
-import { protectedFolders } from './lockdown.mjs';
+import { protectedFolders } from './owner.mjs';
 import { projectClone } from './sessions.mjs';
 import { decodeText, parseCsv, readXlsx } from './sheets.mjs';
 import { DATA, ROOT, WORKSPACES } from './util.mjs';
