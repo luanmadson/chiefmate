@@ -1,0 +1,23 @@
+# Design review: images in the conversations
+
+Images attached in the manager's conversation and in a live session (pasted with Ctrl+V, dragged in, or chosen with **Imagem**, which on a phone offers the gallery and the camera). The previous step made them work end to end with a plain look: a text button, chips whose refusal showed as the browser's broken picture with the reason only in a passing toast, a 28 px button to take one out, a faint gray outline while a file was dragged over, thumbnails opening in a new tab, and on a phone the chips below the suggestions, far from the field. This review gives them the app's look; the server is unchanged.
+
+Made-up data: the owner "Ana", the manager's conversation with a print of a made-up store page sent five minutes ago and a message from last month whose image was deleted after 30 days, and the packaging live session with the same print. **The print is drawn by the check itself** (`sampleScreen` in [seed.mjs](../../../scripts/phone-keyboard/seed.mjs): a header, three product cards and a red warning band); no real screen. In the field, three images pasted: the print (sent), a file named `.png` that is no image (refused by the server), and one held as going up.
+
+**How it was captured.** With [the phone check](../../../scripts/phone-keyboard/README.md), screen `images` (scene `images`), on the computer (1440×900) and an iPhone (390×844), the interface in Brazilian Portuguese, no keyboard: `node scripts/phone-keyboard/run.mjs --screens images --phones desktop,iphone --prefix after`. *Before* is the previous step's app (`--app-from`, its commit), *after* this branch. The app has one theme, dark: every color below comes from its tokens (brass `--accent` for what can be done, `--urgent` for a refusal, `--muted` and `--faint` for the rest), each over 4.5:1 on its background.
+
+| Screen | Computer | iPhone | What to check |
+|---|---|---|---|
+| The field with three images | [before](before-images-compose-desktop.png) · [after](after-images-compose-desktop.png) | [before](before-images-compose-iphone.png) · [after](after-images-compose-iphone.png) | **Imagem** has a picture icon (on the phone, the icon over the word, in the column beside the field, 44 px high). Each chip: the thumbnail and **×**. The one going up says **Enviando a imagem…**, its thumbnail dimmed with a brass bar running along its foot (still, with reduced motion). The refused one is red, a plain frame in place of the broken picture, and says why, where it stays: **Não enviada:** Só dá para anexar imagens PNG, JPEG, WebP e GIF. On the phone the chips sit right under the field, above the suggestions, and **×** is 44 px. |
+| A file dragged over the conversation | [before](before-images-drop-desktop.png) · [after](after-images-drop-desktop.png) | [before](before-images-drop-iphone.png) · [after](after-images-drop-iphone.png) | Before: a thin gray dashed line, easy to miss. After: the conversation dimmed under a brass dashed frame with **Solte aqui para anexar a imagem**. Dragging a card in the queue does not show it. |
+| The image opened whole | [after](after-images-viewer-desktop.png) | [after](after-images-viewer-iphone.png) | A click or a tap on a thumbnail opens the app's own viewer (the one of the files): **Imagem anexada**, the message's time, **Tamanho real** and **Abrir em uma aba**, and **×** (or Esc) to close. Ctrl or the middle button still open a new tab. Before, the click left the app for a new tab. |
+| An image deleted after 30 days | — | [before](before-images-gone-iphone.png) · [after](after-images-gone-iphone.png) | Before: a line in small italics under the text. After: a dashed frame where the image was, with a picture icon and **Imagem apagada depois de 30 dias.** |
+| A live session's conversation | — | [before](before-images-session-iphone.png) · [after](after-images-session-iphone.png) | The thumbnail framed like the manager's (it opens the same viewer), and the field with **Imagem**. |
+
+## Labels
+
+Checked against `ui/locales/pt-BR.json`: **Imagem**, **Anexar imagens** (the button's name for screen readers), **Imagem anexada**, **Remover imagem**, **Enviando a imagem…**, **Imagem apagada depois de 30 dias.** (from the previous step); new: **Não enviada:**, **Abrir a imagem** (a thumbnail's tooltip), **Solte aqui para anexar a imagem**; reused: **Tamanho real**, **Abrir em uma aba**.
+
+## What only a real device shows
+
+The phone's own picker (gallery, camera, files) and its photos' sizes; a real drag from the file explorer (here a drag event is sent to the page); the upload's real time on a phone network.
