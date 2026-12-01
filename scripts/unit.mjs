@@ -2517,7 +2517,11 @@ test('a live session: a wait the agent set up is told apart, shown with its reas
     'node C:/x/src/cli.mjs needs-you "Entre no site" --wait']) assert.ok(isWaitAction('Bash', { command }), command);
   assert.ok(isWaitAction('mcp__playwright__browser_wait_for', { time: 600 }));
   // Not waits: work, a pause after work, or another tool.
-  for (const command of ['npm test', 'npm run build && sleep 2', 'git push', 'node C:/x/src/cli.mjs needs-you "Entre no site"']) assert.ok(!isWaitAction('Bash', { command }), command);
+  // "waiting for"/"for later" inside a text is not a loop. A real loop after work ("npm install; while ...; sleep 1; done")
+  // still counts as a wait (the loop starts a command), so the last example keeps the loop word inside a quoted pattern.
+  for (const command of ['npm test', 'npm run build && sleep 2', 'git push', 'node C:/x/src/cli.mjs needs-you "Entre no site"',
+    'echo "waiting for the build" && npm run build && sleep 2', "git commit -m 'for later' && sleep 1",
+    'npm install | grep -c "while" ; sleep 1']) assert.ok(!isWaitAction('Bash', { command }), command);
   assert.ok(!isWaitAction('Read', { file_path: 'sleep.md' }));
 
   // The turn waits only while every action under way is a wait; since the first, with the words said before it.

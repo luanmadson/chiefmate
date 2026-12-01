@@ -2916,7 +2916,7 @@ function livePhaseLine(x) {
     const why = String(turn.waiting.said || turn.waiting.action || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
     return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
   }
-  if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn.');
+  if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
   return {
     working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),

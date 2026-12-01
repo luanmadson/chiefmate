@@ -410,7 +410,8 @@ export function describeAction(name, input = {}, dir) {
 // A wait the agent set up: a pause alone, a loop that sleeps between checks (a sign-in, a page, a build), a call to the
 // owner that waits for the answer, or the browser waiting for something. Cutting one leaves nothing half done.
 const SOLE_SLEEP = /^\s*(?:sleep|Start-Sleep|timeout(?:\.exe)?\s+\/t)\b[^;&|\n]*$/i;
-const SLEEP_LOOP = /\b(?:until|while|for)\b[\s\S]*\b(?:sleep|Start-Sleep)\b/i;
+// The loop word must start a command: "waiting for" in a message or "for later" in a commit doesn't make a loop.
+const SLEEP_LOOP = /(?:^|[;&|(]\s*)(?:until|while|for)\s[\s\S]*\b(?:sleep|Start-Sleep)\b/i;
 const OWNER_WAIT = /\bneeds-you\b[\s\S]*\s--wait\b/;
 
 /** Whether a tool call ({ name, input } of a tool_use) is only a wait (see above). */
