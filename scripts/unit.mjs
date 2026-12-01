@@ -9,7 +9,7 @@
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -55,7 +55,7 @@ import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFac
 import { clipLines, parseLevel, ROOT } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, commitsSince, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, pendingChanges, projectLibraries,
-  restoreShelf, sameRepository, shelfRef, shelveWork,
+  pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
 } from '../src/workspace.mjs';
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
@@ -1366,6 +1366,112 @@ test("a clone and its worktrees keep the scratch folder and Playwright's pages o
   write(path.join(tree, 'site', '.playwright-mcp', 'console-1.log'), 'log\n');
   write(path.join(tree, '.tmp', 'notes.md'), 'notes\n');
   assert.equal(gitIn(tree, 'status', '--porcelain', '--untracked-files=all'), '');
+});
+
+/** A working copy (only its .git folder matters here) and the store its runs' scratch is kept in. */
+function scratchCopy() {
+  const top = mkdtempSync(path.join(temp, 'scratch-'));
+  const dir = path.join(top, 'copy');
+  mkdirSync(path.join(dir, '.git'), { recursive: true });
+  return { dir, store: path.join(top, '.scratch', 'site'), has: file => existsSync(path.join(top, file)) };
+}
+
+test("a run takes the copy's scratch folder: another run's goes aside and its own comes back, a run that never left it keeps it", () => {
+  const { dir, store, has } = scratchCopy();
+  const lines = [];
+  const log = line => lines.push(line);
+  const runs = { parked: { status: 'paused' }, other: { status: 'done' } };
+  const runOf = id => runs[id] ?? null;
+  // A copy from before the marker: its scratch belongs to no known run, kept aside (not deleted) all the same.
+  write(path.join(dir, '.tmp', 'old.txt'));
+  assert.deepEqual(takeScratch({ dir, store, id: 'parked', runOf, log }), { kept: 'unknown', restored: false });
+  assert.ok(!has('copy/.tmp'));
+  assert.equal(scratchOwner(dir), 'parked');
+  const unknown = readdirSync(store).find(n => n.startsWith('unknown-'));
+  assert.ok(unknown && has(`.scratch/site/${unknown}/tmp/old.txt`));
+  // The parked run's scratch stays aside while another run uses the copy: that run starts without it.
+  write(path.join(dir, '.tmp', 'parked.txt'));
+  assert.deepEqual(takeScratch({ dir, store, id: 'other', runOf, log }), { kept: 'parked', restored: false });
+  assert.ok(!has('copy/.tmp') && has('.scratch/site/parked/tmp/parked.txt'));
+  assert.equal(scratchOwner(dir), 'other');
+  // Back to the parked run: the other run's scratch goes aside (and, that run being delivered, is deleted), its own comes back.
+  write(path.join(dir, '.tmp', 'other.txt'));
+  assert.deepEqual(takeScratch({ dir, store, id: 'parked', runOf, log }), { kept: 'other', restored: true });
+  assert.ok(has('copy/.tmp/parked.txt') && !has('copy/.tmp/other.txt'));
+  assert.ok(!has('.scratch/site/other') && !has('.scratch/site/parked') && has(`.scratch/site/${unknown}`));
+  // Resumed without leaving the copy (a pause, a retry): nothing moves.
+  assert.deepEqual(takeScratch({ dir, store, id: 'parked', runOf, log }), { kept: null, restored: false });
+  assert.ok(has('copy/.tmp/parked.txt'));
+  assert.deepEqual(lines, []);
+});
+
+test('the scratch kept aside goes once its run is delivered or after a week, a run that can still resume keeps it', () => {
+  const { store, has } = scratchCopy();
+  const lines = [];
+  const at = Date.now();
+  const runs = { delivered: { status: 'done' }, failed: { status: 'failed' }, oldFailed: { status: 'failed' }, mine: { status: 'done' } };
+  const old = new Date(at - (SCRATCH_DAYS + 1) * 86_400_000);
+  for (const name of ['delivered', 'failed', 'oldFailed', 'gone', 'unknown-1', 'unknown-2', 'mine']) write(path.join(store, name, 'tmp', 'a.txt'));
+  for (const name of ['oldFailed', 'unknown-2']) utimesSync(path.join(store, name), old, old);
+  pruneScratch({ store, skip: 'mine', runOf: id => runs[id] ?? null, log: line => lines.push(line), at });
+  assert.deepEqual(readdirSync(store).sort(), ['failed', 'gone', 'mine', 'unknown-1']);
+  assert.ok(has('.scratch/site/failed/tmp/a.txt'));
+  assert.deepEqual(lines, []);
+});
+
+test("a scratch folder that can't be moved or deleted (a file still open) never stops the run: one line in its log", async () => {
+  const { dir, store, has } = scratchCopy();
+  const busy = Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+  const real = { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync };
+  // One file held open: the whole rename fails, the other files still move.
+  const held = {
+    ...real,
+    renameSync: (from, to) => {
+      if (from.endsWith('.tmp') || from.endsWith('held.log')) throw busy;
+      renameSync(from, to);
+    },
+  };
+  write(path.join(dir, '.git', 'chiefmate-scratch'), 'old\n');
+  write(path.join(dir, '.tmp', 'held.log'));
+  write(path.join(dir, '.tmp', 'notes.md'));
+  const lines = [];
+  const log = line => lines.push(line);
+  assert.deepEqual(takeScratch({ dir, store, id: 'new', log, fs: held }), { kept: null, restored: false });
+  assert.ok(has('copy/.tmp/held.log') && !has('copy/.tmp/notes.md') && has('.scratch/site/old/tmp/notes.md'));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /\.tmp\/.*EBUSY/);
+  assert.equal(scratchOwner(dir), 'new');
+  // Nothing works at all: no throw, a line each time.
+  const broken = Object.fromEntries(['mkdirSync', 'readdirSync', 'readFileSync', 'renameSync', 'rmSync', 'statSync', 'utimesSync', 'writeFileSync'].map(name => [name, () => {
+    throw Object.assign(new Error(`EPERM: operation not permitted, ${name}`), { code: 'EPERM' });
+  }]));
+  lines.length = 0;
+  assert.deepEqual(takeScratch({ dir, store, id: 'third', log, fs: { ...broken, existsSync: () => true } }), { kept: null, restored: false });
+  pruneScratch({ store, log, fs: { ...real, rmSync: broken.rmSync }, at: Date.now() + 30 * 86_400_000 });
+  assert.equal(await withoutScratch({ dir, store, id: 'new', log, fs: { ...broken, existsSync: () => true } }, async () => 'checked'), 'checked');
+  assert.ok(lines.length >= 3 && lines.every(line => /EPERM/.test(line)), lines.join('\n'));
+  assert.ok(has('copy/.tmp/held.log') && has('.scratch/site/old/tmp/notes.md'));
+});
+
+test("the project's checks run without the run's scratch folder, which comes back after them, even when they fail", async () => {
+  const { dir, store, has } = scratchCopy();
+  write(path.join(dir, '.tmp', 'probe.mjs'), 'lint error');
+  const scratch = { dir, store, id: 'run-a' };
+  const seen = await withoutScratch(scratch, async () => {
+    const saw = existsSync(path.join(dir, '.tmp'));
+    write(path.join(dir, '.tmp', 'coverage.json')); // left by the checks themselves
+    return saw;
+  });
+  assert.equal(seen, false);
+  assert.ok(has('copy/.tmp/probe.mjs') && !has('copy/.tmp/coverage.json') && !has('.scratch/site/run-a'));
+  await assert.rejects(withoutScratch(scratch, async () => {
+    throw new Error('check crashed');
+  }), /check crashed/);
+  assert.ok(has('copy/.tmp/probe.mjs') && !has('.scratch/site/run-a'));
+  // No scratch folder: the checks just run.
+  rmSync(path.join(dir, '.tmp'), { recursive: true });
+  assert.equal(await withoutScratch(scratch, async () => 'ok'), 'ok');
+  assert.ok(!has('copy/.tmp'));
 });
 
 test("the automatic commit never takes Playwright's pages: without the exclude, staged by the step, or tracked from before", async () => {

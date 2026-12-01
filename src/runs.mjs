@@ -21,7 +21,7 @@ import {
 import { formatDate, formatDateTime, formatDuration, formatNumber, formatPercent, t } from './i18n.mjs';
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, ESCALATIONS, finalReviewLines, finalStep, LEAD, leadLines, leadPlanStep,
-  leadReviewStep, markReview, MAX_ROUNDS, memberLines, openInbox, readMemory, reviewedBy, saveMemory, settleDelegation, takeAnswers, takeMemory,
+  leadReviewStep, markReview, MAX_ROUNDS, memberLines, openInbox, readMemory, reviewedBy, saveMemory, SCRATCH_NOT_WORK, settleDelegation, takeAnswers, takeMemory,
 } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
@@ -40,7 +40,7 @@ import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.m
 import {
   advanceClone, baseBranch, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
-  runChecks, shelfRef, shelveWork, traces,
+  runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
 
 /**
@@ -104,7 +104,7 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
 - The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end.
 - If the project's playbook says to create a branch, push or open a pull request, skip that part.
-- \`.tmp/\` (your scratch folder) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
+- \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
@@ -821,7 +821,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       `You are the manager. The crew finished the work below. Before it goes to the owner for approval${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters.`,
       `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}. When the owner guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
-      `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}.`,
+      `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}. ${SCRATCH_NOT_WORK}`,
       `4. Your last message presents the work for approval${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and your recommendation (approve, approve with caveats, or do not approve).`,
     );
     // The steps register (src/tools.mjs) keeps this line: what the review had to fix in each member's work, for the
@@ -1812,6 +1812,13 @@ export async function execute(run) {
       }
       saveRun(run);
     }
+    // The crew's scratch folder (.tmp/) is this run's own: another run's goes aside, this run's own comes back.
+    const scratch = { dir, store: scratchStore(run.project), id: run.id, log };
+    const took = takeScratch({ ...scratch, runOf: readRun });
+    if (took.kept) log(took.kept === 'unknown' ? t('The scratch folder .tmp/ left in the working copy was kept aside: this run starts with an empty one.') : t('The scratch folder .tmp/ of run {id} was kept aside: this run starts with an empty one.', { id: took.kept }));
+    if (took.restored) log(t("This run's scratch folder .tmp/ was put back."));
+    // Chiefmate's checks never see the crew's scratch.
+    const checksRun = () => withoutScratch(scratch, () => runChecks(dir, project.checks));
     const base = run.base ?? project.main_branch;
     const libraries = await prepareLibraries(config, libraryIds(project), log);
     // The prompt builder's document in a library ("prompt_builder.library_file"): its copy up to date, so the steps'
@@ -1838,7 +1845,7 @@ export async function execute(run) {
           log(t("Running the project's checks"));
           l.doing = t("running the project's checks");
         }
-        const checks = delegated ? await runChecks(dir, project.checks) : [];
+        const checks = delegated ? await checksRun() : [];
         const skipped = settleDelegation(run, { delegated, checks });
         saveRun(run);
         if (skipped) {
@@ -1884,7 +1891,7 @@ export async function execute(run) {
     else {
       log(t("Running the project's checks"));
       l.doing = t("running the project's checks");
-      run.checks = await runChecks(dir, project.checks);
+      run.checks = await checksRun();
     }
     const commits = await newCommits(dir, base);
     run.commits = commits.length;
