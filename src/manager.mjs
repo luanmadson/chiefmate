@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
 import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
+import { deleteImages, takeImages, withImages } from './attachments.mjs';
 import { compactTokens, limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
@@ -416,13 +417,15 @@ export function leadFirst(from = {}, config = loadConfig()) {
  * "position" and "midAnswer". sender: an agent's (see agentSender); then the message is marked as the agent's, never
  * as the owner's, and waits for the end of the answer as the news does.
  */
-export function sendToManager(text, { sender = null } = {}) {
+export function sendToManager(text, { sender = null, images = null } = {}) {
   const message = String(text ?? '').trim();
-  if (!message) throw new Error(t('Write a message.'));
+  // The owner's images (src/attachments.mjs): ids uploaded to this conversation; a message may be only images.
+  const attached = sender ? [] : takeImages('manager', images);
+  if (!message && !attached.length) throw new Error(t('Write a message.'));
   const list = readPending();
   if (list.length >= MAX_PENDING) throw new Error(t('The queue already has {count} messages. Wait for the manager, or remove some.', { count: list.length }));
   const queued = chat.responding || list.length > 0 || held() || !!limitWait();
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(sender ? { from: 'agent', sender } : {}) };
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(attached.length ? { images: attached } : {}), ...(sender ? { from: 'agent', sender } : {}) };
   list.push(item);
   // The news gathered so far (the routine digest's too) goes with the owner's message instead of waking the manager later.
   if (!sender) {
@@ -486,10 +489,10 @@ function joinNews(list, events) {
 /** Changes a message still in the queue. Returns the queue, or null when the message is no longer there. */
 export function editPending(id, text) {
   const message = String(text ?? '').trim();
-  if (!message) throw new Error(t('Write a message.'));
   const list = readPending();
   const item = list.find(m => m.id === id);
   if (!item) return null;
+  if (!message && !item.images?.length) throw new Error(t('Write a message.'));
   if (item.from === 'chiefmate') throw new Error(t("Chiefmate's notices can't be edited, only removed."));
   if (item.from === 'agent') throw new Error(t("An agent's message can't be edited, only removed."));
   Object.assign(item, { text: message, edited: now() });
@@ -500,9 +503,12 @@ export function editPending(id, text) {
 /** Takes a message out of the queue. Returns the queue, or null when the message is no longer there. */
 export function removePending(id) {
   const list = readPending();
-  if (!list.some(m => m.id === id)) return null;
+  const item = list.find(m => m.id === id);
+  if (!item) return null;
   const rest = list.filter(m => m.id !== id);
   savePending(rest);
+  // Its images never reached anyone: they go at once.
+  deleteImages('manager', item.images);
   return rest;
 }
 
@@ -910,6 +916,11 @@ export function agentMessage(owner, items) {
 
 const isAgent = m => m.from === 'agent';
 
+/** An owner's message as the manager reads it: its text, then one line per image it carries (src/attachments.mjs). */
+const ownText = m => withImages(m.text, 'manager', m.images);
+// What the conversation keeps of a message's images: their ids, for the app's thumbnails.
+const imagesOf = m => (m.images?.length ? { images: m.images } : {});
+
 /** What woke the manager for an answer: the owner, an agent, only Chiefmate's news, or the end of an answer cut off. */
 export const answerTrigger = (items = [], resuming = null) => (items.some(m => !isNews(m) && !isAgent(m)) ? 'owner'
   : items.some(isAgent) ? 'agent' : items.some(isNews) ? 'news' : resuming ? 'resume' : 'other');
@@ -932,12 +943,12 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
   if (returned) {
     parts.push(`[System message from Chiefmate, not from ${owner}] Some of what follows waited in the queue since ${formatDateTime(returned)}: Chiefmate's own code broke before your answer to it could begin (Chiefmate's error, not yours). It reaches you now: check what changed since before you act on it.`);
   }
-  if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${mine[0].text}`);
+  if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${ownText(mine[0])}`);
   else if (mine.length) {
     // Those sent while the situation was gathered join the message that started the answer (see answer).
     const busy = mine.every(m => m.queued) ? ', sent while you were busy' : '';
     const head = mine.length === 1 ? `A message from ${owner}${busy}` : `${mine.length} messages from ${owner}${busy}, oldest first`;
-    parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${m.text}`).join('\n\n')}`);
+    parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m)}`).join('\n\n')}`);
   }
   if (agents.length) parts.push(agentMessage(owner, agents));
   if (events.length) parts.push(newsMessage(owner, events, mine.length > 0));
@@ -956,7 +967,7 @@ export function midAnswerMessage(owner, messages) {
   const one = messages.length === 1;
   return [
     `${one ? `A message from ${owner}` : `${messages.length} messages from ${owner}, oldest first`}, sent while you were answering. Chiefmate paused your answer at a safe point, after the actions under way (one still running after 2 minutes was stopped: check it before you rely on it), so that ${one ? 'it reaches' : 'they reach'} you now, in this same answer: this session, what you did and what you found are as you left them.`,
-    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${m.text}`).join('\n\n'),
+    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m)}`).join('\n\n'),
     `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause, in its place in the conversation: don't repeat it. The <situation> you got at the start of this answer may be out of date: check again what you need. Then carry on: your last text answers ${owner}'s ${one ? 'message' : 'messages'} and closes what you were doing, or says why you left it.`,
   ].join('\n\n');
 }
@@ -968,7 +979,7 @@ const newsOf = items => (items.every(m => isNews(m) || isAgent(m))
   : {});
 
 // An owner's message taken from the queue, as the conversation keeps it.
-const delivered = m => ({ at: m.at, queued: true, delivered: now(), ...(m.edited ? { edited: m.edited } : {}) });
+const delivered = m => ({ at: m.at, queued: true, delivered: now(), ...(m.edited ? { edited: m.edited } : {}), ...imagesOf(m) });
 
 /**
  * One answer of the manager, in turns of the same session: when the owner writes while it goes on, it stops at its
@@ -985,7 +996,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
   const answered = [...items];
   let asked = false; // whether Claude Code got its first turn
   try {
-    for (const m of items.filter(x => !isNews(x) && !x.cut)) addMessage(isAgent(m) ? 'agent' : 'you', m.text, { ...(isAgent(m) ? { sender: m.sender } : {}), at: m.at, ...(m.queued ? { queued: true, delivered: now() } : {}), ...(m.edited ? { edited: m.edited } : {}) });
+    for (const m of items.filter(x => !isNews(x) && !x.cut)) addMessage(isAgent(m) ? 'agent' : 'you', m.text, { ...(isAgent(m) ? { sender: m.sender } : {}), at: m.at, ...(m.queued ? { queued: true, delivered: now() } : {}), ...(m.edited ? { edited: m.edited } : {}), ...imagesOf(m) });
     const config = loadConfig();
     const manager = loadAgents(config).manager;
     if (!manager) throw new Error(t('agents/manager.md is missing.'));

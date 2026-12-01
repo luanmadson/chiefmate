@@ -430,6 +430,33 @@ try {
     const removed = await post('/api/manager/remove', { id: 'smoke1' });
     expect(removed.ok && (await removed.json()).pending?.length === 0, 'a message was not taken out of the queue');
     expect((await post('/api/manager/remove', { id: 'smoke1' })).status === 404, 'removing a message twice did not answer 404');
+    // Images attached in the conversations (src/attachments.mjs), tiny made-up bytes: the upload has the checks every
+    // command has and the owner's key, takes only an image by its bytes, and its thumbnail never leaves the folder.
+    {
+      const bytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('made-up')]);
+      const upload = (conversation, body, headers = {}) => fetch(`${base}/api/attachments?conversation=${encodeURIComponent(conversation)}`, { method: 'POST', headers: { 'content-type': 'image/png', ...headers }, body });
+      const withKey = { 'x-chiefmate': '1', ...ownerHeader };
+      expect((await upload('manager', bytes)).status === 403, 'an image went up without the x-chiefmate header');
+      const unkeyed = await upload('manager', bytes, { 'x-chiefmate': '1' });
+      expect(unkeyed.status === 403 && (await unkeyed.json()).owner === true, "an image went up without the owner's key");
+      expect((await upload('manager', bytes, { ...withKey, origin: 'http://elsewhere.example' })).status === 403, 'an image went up from another site');
+      expect((await upload('manager', Buffer.from('<svg/>'), withKey)).status === 415, 'something that is no image went up');
+      expect((await upload('session/no-such-session', bytes, withKey)).status === 404 && (await upload('../x', bytes, withKey)).status === 404, 'an image went up to a conversation that does not exist');
+      const sent = await upload('manager', bytes, withKey);
+      const image = sent.ok ? await sent.json() : {};
+      expect(/^[0-9a-f]{20}\.png$/.test(image.id ?? ''), `an image did not go up: ${sent.status}`);
+      const thumb = await fetch(`${base}/api/attachments/manager/${image.id}`);
+      expect(thumb.ok && thumb.headers.get('content-type') === 'image/png' && Buffer.from(await thumb.arrayBuffer()).equals(bytes), 'an attached image was not served back as it went');
+      for (const tried of ['/api/attachments/manager/..%2F..%2Fconfig.json', '/api/attachments/manager/%2E%2E', `/api/attachments/session/x/${image.id}`]) {
+        expect((await fetch(base + tried)).status === 404, `${tried} did not answer 404`);
+      }
+      expect((await fetch(`${base}/api/attachments/manager/${image.id}`, { headers: { 'sec-fetch-site': 'cross-site' } })).status === 403, 'another site read an attached image');
+      expect((await post('/api/manager', { message: 'x', images: ['../x.png'] })).status === 400, 'a message with an image of no upload was taken');
+      // A message in the queue taken out takes its images with it.
+      const pendingFile = path.join(data, 'manager', 'pending.json');
+      writeFileSync(pendingFile, JSON.stringify([{ id: 'smoke2', text: '', images: [image.id], at: new Date().toISOString(), queued: true }]));
+      expect((await post('/api/manager/remove', { id: 'smoke2' })).ok && !existsSync(path.join(data, 'attachments', 'manager', image.id)), "a message taken out of the queue left its image");
+    }
     // The manager's answers failing (src/manager.mjs; a record made up here): the urgent notice with the error in one
     // line, for Chiefmate's own project's "Call engineering", and the alert the watchdog reads, without the stack.
     const failuresFile = path.join(data, 'manager', 'failures.json');
