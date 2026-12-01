@@ -21,7 +21,7 @@ import {
 } from '../src/browsers.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
-import { composeMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -68,16 +68,20 @@ import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
+import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import {
   announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { devLog, startDev } from '../src/projects.mjs';
-import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
+import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
+import { codexArgs, planSession, sessionAccess, sessionArgs, sessionTurnText, windowSessionOf } from '../src/sessions.mjs';
+import {
+  attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
+} from '../src/attachments.mjs';
 import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
@@ -2509,6 +2513,155 @@ test('speech bubbles: the lines kept, who asked, the line shown now and its stat
   assert.equal(describeDoing('Bash', { command: 'node "C:/x/src/cli.mjs" say "Adjusting the screen"' }), null);
   assert.equal(describeDoing('Bash', { command: 'node C:/x/src/cli.mjs say "Adjusting the screen"' }), null);
   assert.notEqual(describeDoing('Bash', { command: 'npm test' }), null);
+});
+
+// ---------- Images attached in the conversations (src/attachments.mjs), tiny made-up bytes only ----------
+
+const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('made-up')]);
+
+test('an attached image: its kind told by its first bytes, at most 10 MB, a random id that names no other path', () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  assert.equal(imageKind(PNG_BYTES).mime, 'image/png');
+  assert.equal(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2])).mime, 'image/jpeg');
+  assert.equal(imageKind(Buffer.from('GIF89a made-up')).mime, 'image/gif');
+  assert.equal(imageKind(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 ')])).mime, 'image/webp');
+  // Text, a PDF or an SVG named ".png" is no image here.
+  for (const other of [Buffer.from('hello.png'), Buffer.from('%PDF-1.7'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), Buffer.alloc(0)]) assert.equal(imageKind(other), null);
+  assert.throws(() => saveImage('manager', Buffer.from('not an image'), data), e => e.code === 415);
+  assert.throws(() => saveImage('manager', Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]), data), e => e.code === 413);
+  assert.throws(() => saveImage('../elsewhere', PNG_BYTES, data), e => e.code === 400);
+  const saved = saveImage('session/s1', PNG_BYTES, data);
+  assert.ok(validImageId(saved.id) && saved.id.endsWith('.png') && saved.mime === 'image/png');
+  assert.ok(existsSync(path.join(data, 'attachments', 'session', 's1', saved.id)));
+  assert.notEqual(saveImage('session/s1', PNG_BYTES, data).id, saved.id);
+  // No conversation or id can leave the folder.
+  for (const name of ['session/..', 'session/../manager', 'sessions/x', 'other', '']) assert.equal(conversationDir(name, data), null, name);
+  for (const id of ['../x.png', '..\\x.png', 'abc.png', `${'a'.repeat(20)}.svg`, `${'a'.repeat(20)}.png/..`]) assert.equal(imageFile('manager', id, data), null, id);
+});
+
+test("a message's images: at most 4, each one of this conversation and still there; one taken back goes at once", () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  const ids = Array.from({ length: MAX_IMAGES + 1 }, () => saveImage('manager', PNG_BYTES, data).id);
+  assert.deepEqual(takeImages('manager', null, data), []);
+  assert.deepEqual(takeImages('manager', ids.slice(0, 2), data), ids.slice(0, 2));
+  assert.throws(() => takeImages('manager', ids, data), /4/);
+  assert.throws(() => takeImages('session/s1', ids.slice(0, 1), data), /no longer here|não está mais aqui/);
+  assert.throws(() => takeImages('manager', ['../../secrets/key.png'], data));
+  assert.throws(() => takeImages('manager', 'x', data));
+  deleteImages('manager', [ids[0], '../x.png'], data);
+  assert.equal(existsSync(imageFile('manager', ids[0], data)), false);
+  assert.equal(existsSync(imageFile('manager', ids[1], data)), true);
+});
+
+test('the images go 30 days after they came, sent or not, with the folders left empty', () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  const at = Date.now();
+  const old = saveImage('session/gone', PNG_BYTES, data).id;
+  const recent = saveImage('manager', PNG_BYTES, data).id;
+  const oldManager = saveImage('manager', PNG_BYTES, data).id;
+  const days = n => new Date(at - n * 24 * 3600_000);
+  utimesSync(imageFile('session/gone', old, data), days(31), days(31));
+  utimesSync(imageFile('manager', oldManager, data), days(30.5), days(30.5));
+  utimesSync(imageFile('manager', recent, data), days(29), days(29));
+  assert.equal(pruneAttachments({ data, at }), 2);
+  assert.equal(existsSync(path.join(data, 'attachments', 'session', 'gone')), false);
+  assert.equal(existsSync(imageFile('manager', recent, data)), true);
+  assert.equal(pruneAttachments({ data: path.join(temp, 'no-such-data'), at }), 0);
+});
+
+test("the agent gets each image's absolute path with how to open it, also in a message of images alone", () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  const id = saveImage('session/s1', PNG_BYTES, data).id;
+  const file = imageFile('session/s1', id, data);
+  const [line] = imageLines('session/s1', [id], { data });
+  assert.ok(line.includes(file) && /Read tool/.test(line) && path.isAbsolute(file));
+  assert.ok(imageLines('session/s1', [id], { tool: 'codex', data })[0].includes(file));
+  assert.equal(withImages('', 'session/s1', [id], { data }), line);
+  assert.equal(withImages('Look', 'session/s1', [id], { data }), `Look\n${line}`);
+  assert.equal(withImages('Look', 'session/s1', [], { data }), 'Look');
+  // One pruned meanwhile is told as such, by its id only.
+  assert.match(imageLines('manager', [`${'b'.repeat(20)}.png`], { data })[0], /deleted since/);
+  // The manager's message and the turn that carries an answer on: the image's line after the text, an image-only one too.
+  const gone = `${'c'.repeat(20)}.jpg`;
+  assert.match(composeMessage('Owner', [{ text: 'See this', images: [gone], at: new Date().toISOString() }]), new RegExp(`See this\\n\\[An image attached here was deleted since[^\\n]*${gone}`));
+  assert.match(composeMessage('Owner', [{ text: '', images: [gone], at: new Date().toISOString() }]), new RegExp(`Message from Owner:\\n\\[An image[^\\n]*${gone}`));
+  assert.match(midAnswerMessage('Owner', [{ text: 'And this', images: [gone], at: new Date().toISOString() }]), new RegExp(`And this\\n\\[An image[^\\n]*${gone}`));
+  // A live session's turn: Claude Code reads the path; Codex gets the line too (its file goes with -i).
+  const config = { owner: 'Owner' };
+  const real = `${'d'.repeat(20)}.png`;
+  assert.match(sessionTurnText(config, { id: 's9', tool: 'claude', firstMessage: true }, [{ id: 'm', text: '', images: [real], at: new Date().toISOString() }]), /\[An image attached here was deleted since[^\n]*dddd/);
+  assert.equal(sessionTurnText(config, { id: 's9', tool: 'claude', firstMessage: true }, [{ id: 'm', text: 'Plain', at: new Date().toISOString() }]), 'Plain');
+});
+
+test("a live session's turn reads its own conversation's images only: --add-dir of that folder, the agent in charge's data/ rules opened for it alone", () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  mkdirSync(path.join(data, 'runs'));
+  writeFileSync(path.join(data, 'config.json'), '{}');
+  saveImage('session/s1', PNG_BYTES, data);
+  saveImage('session/s2', PNG_BYTES, data);
+  saveImage('manager', PNG_BYTES, data);
+  const own = path.join(data, 'attachments', 'session', 's1');
+  // An ordinary session: the folder is added; its deny rules (pushes, the owner's key, the secrets) stay as they were.
+  const plain = sessionAccess({ id: 's1', tool: 'claude' }, null, data);
+  assert.deepEqual(plain.addDirs, [own]);
+  assert.ok(plain.disallowed.includes('Bash(git push:*)') && plain.disallowed.includes(denyRules(ownerKeyFile(), false)[0]));
+  assert.ok(!plain.disallowed.some(r => r.includes(rulePathOf(own))));
+  // A session with no image yet gets no folder.
+  assert.deepEqual(sessionAccess({ id: 's3', tool: 'claude' }, null, data).addDirs, []);
+  // The agent in charge (data/ denied whole): its folder opens, everything else of data/ stays denied.
+  const charge = { disallowed: ['Edit', ...denyRules(data), 'Read(//elsewhere/**)'], addDirs: ['/docs'] };
+  const inCharge = sessionAccess({ id: 's1', tool: 'claude', charge: true }, charge, data);
+  assert.deepEqual(inCharge.addDirs, ['/docs', own]);
+  assert.ok(!inCharge.disallowed.includes(denyRules(data)[0]) && inCharge.disallowed.includes('Edit') && inCharge.disallowed.includes('Read(//elsewhere/**)'));
+  for (const other of ['runs', path.join('attachments', 'manager'), path.join('attachments', 'session', 's2')]) {
+    assert.ok(inCharge.disallowed.includes(denyRules(path.join(data, other))[0]), `${other} is not denied`);
+  }
+  assert.ok(inCharge.disallowed.includes(denyRules(path.join(data, 'config.json'), false)[0]));
+  assert.ok(!inCharge.disallowed.some(r => r.includes(rulePathOf(own))), 'its own folder is denied');
+  // With no folder of images, the rules don't change at all.
+  assert.deepEqual(attachmentAccess('session/s3', charge.disallowed, data), { addDirs: [], disallowed: charge.disallowed });
+});
+
+// A path as the deny rules write it, without the rule around it.
+const rulePathOf = p => denyRules(p, false)[0].slice('Read('.length, -1);
+
+test('Codex gets the images with -i, each one ended before the session and the message ("exec" and "exec resume")', () => {
+  const images = ['C:\\data\\attachments\\session\\s1\\a.png', 'C:\\data\\attachments\\session\\s1\\b.jpg'];
+  const first = codexArgs({ cwd: 'C:\\work', model: 'gpt-x' }, images);
+  assert.deepEqual(first.slice(0, 6), ['exec', '-i', images[0], '-i', images[1], '--json']);
+  assert.deepEqual(first.slice(-3), ['-C', 'C:\\work', '-']);
+  const again = codexArgs({ cwd: 'C:\\work', toolSession: 'thread-1', turns: 2 }, images.slice(0, 1));
+  assert.deepEqual(again.slice(0, 5), ['exec', 'resume', '-i', images[0], '--json']);
+  assert.deepEqual(again.slice(-2), ['thread-1', '-']);
+  assert.ok(!codexArgs({ cwd: 'C:\\work' }).includes('-i'));
+});
+
+test("the upload of an image: the owner's (key on this computer), taken from afar, its body capped before it is read whole", async () => {
+  const { Readable } = await import('node:stream');
+  assert.equal(ownerOnly('/api/attachments'), true);
+  assert.equal(ownerOnly('/api/attachments', { by: 'manager' }), true);
+  assert.ok(!fromAfar('/api/attachments', {}).refused);
+  const request = (chunks, headers = {}) => Object.assign(Readable.from(chunks), { headers });
+  assert.deepEqual(await readRaw(request([Buffer.from('ab'), Buffer.from('cd')]), 4), Buffer.from('abcd'));
+  assert.equal(await readRaw(request([Buffer.from('abc'), Buffer.from('de')]), 4), null);
+  assert.equal(await readRaw(request([], { 'content-length': '5' }), 4), null);
+});
+
+test("the app reduces a big image before it goes (a screen print stays PNG), and a paste with text keeps the text", () => {
+  assert.equal(resizeTo(1920, 1080, 'image/png'), null);
+  assert.equal(resizeTo(4000, 3000, 'image/gif'), null);
+  assert.deepEqual(resizeTo(4032, 3024, 'image/jpeg'), { width: IMAGE_SIDE, height: 1500, type: 'image/jpeg' });
+  assert.deepEqual(resizeTo(3000, 6000, 'image/png'), { width: 1000, height: IMAGE_SIDE, type: 'image/png' });
+  assert.deepEqual(resizeTo(4000, 2000, 'image/webp'), { width: IMAGE_SIDE, height: 1000, type: 'image/jpeg' });
+  // A kind the server doesn't take (a phone's HEIC, a BMP) is drawn again as JPEG, even small.
+  assert.deepEqual(resizeTo(800, 600, 'image/heic'), { width: 800, height: 600, type: 'image/jpeg' });
+  const clipboard = (files, text = '') => ({ files, getData: kind => (kind === 'text/plain' ? text : '') });
+  const shot = { type: 'image/png', name: 'image.png' };
+  assert.deepEqual(pastedImages(clipboard([shot])), [shot]);
+  assert.deepEqual(pastedImages(clipboard([shot], 'A1\tB1')), []);
+  assert.deepEqual(pastedImages(clipboard([{ type: 'text/plain' }])), []);
+  assert.deepEqual(pastedImages(null), []);
+  assert.equal(imageUrl('session/s.1', 'ab.png'), '/api/attachments/session/s.1/ab.png');
 });
 
 // ---------- From another device (the remote access) ----------
