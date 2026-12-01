@@ -5974,10 +5974,13 @@ try {
       && openCalls().some(c => c.id === holding.id && !c.deferred && !c.waiting), `"Not now" undone did not bring the call back: ${JSON.stringify(laterEntry)}`);
     // Answered after its step stopped waiting: the step still at work hears it at its next safe point (src/talk.mjs),
     // at once, so that answer can't be undone.
-    Object.assign(ends.l, { talking: true, step: 1 });
+    // It goes as the next turn of the same process (deliver), so the browser keeps the sign-in the owner just made.
+    Object.assign(ends.l, { talking: true, step: 1, delivered: 0 });
+    ends.l.process.deliver = () => ++ends.l.delivered > 0;
     const lateAnswer = finishRequest(ends.run.id, holding.id, 'owner', null, 'Use the test key.');
     const lateTalk = ends.run.talk?.find(m => m.who === 'owner' && m.request === holding.id);
-    expect(lateTalk?.status === 'pending' && lateTalk.text.includes('Sign in to the bank') && lateTalk.text.includes('Use the test key.') && ends.l.interrupted === 1
+    delete ends.l.process.deliver;
+    expect(lateTalk?.status === 'pending' && lateTalk.text.includes('Sign in to the bank') && lateTalk.text.includes('Use the test key.') && ends.l.delivered === 1 && ends.l.interrupted === 0
       && !lateAnswer.logged && !lateAnswer.undo_until && readDecisionLog().some(e => e.ref === `${ends.run.id}:${holding.id}` && e.to === 'answered' && e.final),
       `an answer given after the step went on did not reach it at once, on record: ${JSON.stringify(lateTalk)}`);
     ends.l.talking = false;

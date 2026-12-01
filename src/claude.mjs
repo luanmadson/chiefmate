@@ -705,7 +705,10 @@ export function runClaude(options) {
       sum.output += usage.output_tokens ?? 0;
       sum.cacheRead += usage.cache_read_input_tokens ?? 0;
       sum.cacheWrite += usage.cache_creation_input_tokens ?? 0;
-      if (Array.isArray(event.permission_denials)) sum.denials.push(...event.permission_denials);
+      // each refusal once, should a later turn list it again
+      for (const d of Array.isArray(event.permission_denials) ? event.permission_denials : []) {
+        if (!d?.tool_use_id || !sum.denials.some(x => x.tool_use_id === d.tool_use_id)) sum.denials.push(d);
+      }
       const models = event.modelUsage ?? {};
       const reported = models[mainModel]?.contextWindow ?? Math.max(0, ...Object.values(models).map(m => m?.contextWindow || 0));
       if (reported > 0) context.window = windows[mainModel] = reported;

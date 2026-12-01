@@ -285,7 +285,8 @@ export function finishRequest(runId, id, by = 'owner', answer = null, note = nul
       id: randomUUID().slice(0, 8), at: now(), who: 'owner', step: request.step, agent: request.agent, text, via: ownerSaid ? 'manager' : 'request', request: request.id,
       ...(late ? { status: 'pending' } : { status: 'delivered', delivered: now() }),
     });
-    if (late) l.process?.interrupt?.();
+    // as a message (src/talk.mjs): the next turn of the same process, so the agent's browser keeps the sign-in just made
+    if (late && !l.process?.deliver?.()) l.process?.interrupt?.();
   }
   if (ownerSaid) noteLive(run.id, t('The manager marked "{what}" done on your word in the conversation: "{words}"', { what: clip(request.what, 120), words: ownerSaid }));
   // Parked on this request: back to the queue, ahead of the project's other runs.
