@@ -332,14 +332,17 @@ export async function keepOutOfGit(dir, lines = LOCAL_EXCLUDES) {
 /**
  * If the agent left changes without committing, Chiefmate commits them on its behalf, never Playwright's folder (not
  * even what the agent staged there). Whether it committed. Never in the middle of a Git operation or with files in
- * conflict (gitHalfway): its commit would conclude the merge, conflict markers and all.
+ * conflict (gitHalfway): its commit would conclude the merge, conflict markers and all. concludeMerge (a step that
+ * finished): a merge with every conflict resolved is concluded, a merge commit with both parents.
  */
-export async function commitPending(dir, message) {
-  if (!(await git(dir, 'status', '--porcelain'))) return false;
-  if (await gitHalfway(dir)) return false;
+export async function commitPending(dir, message, { concludeMerge = false } = {}) {
+  const half = await gitHalfway(dir);
+  const concluding = concludeMerge && half?.operation === 'merge' && !half.files.length;
+  if (half && !concluding) return false;
+  if (!concluding && !(await git(dir, 'status', '--porcelain'))) return false;
   await git(dir, 'add', '-A', '--', '.', `:(exclude,glob)${NEVER_COMMITTED}`);
   await git(dir, 'reset', '-q', '--', `:(glob)${NEVER_COMMITTED}`);
-  if ((await run('git', ['diff', '--cached', '--quiet'], dir)).code === 0) return false;
+  if (!concluding && (await run('git', ['diff', '--cached', '--quiet'], dir)).code === 0) return false;
   await git(dir, 'commit', '-m', message);
   return true;
 }

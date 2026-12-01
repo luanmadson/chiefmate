@@ -5023,12 +5023,67 @@ test('a rebase or a conflict with no operation left halfway is told with its own
   const rebase = await gitHalfway(dir);
   assert.equal(rebase.operation, 'rebase');
   assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  // Only a merge is ever concluded by the automatic commit.
+  assert.equal(await commitPending(dir, 'Chiefmate: work', { concludeMerge: true }), false);
   assert.match(halfwayNote(rebase), /git rebase --continue\) or abort it \(git rebase --abort\)/);
   const loose = halfwayNote({ operation: null, files: ['a.md', 'b.md'] });
   assert.match(loose, /in the middle of a git operation/);
   assert.match(loose, /Files still in conflict now: a\.md, b\.md\./);
   assert.doesNotMatch(loose, /--abort/);
   assert.equal(halfwayNote(null), '');
+});
+
+test('a step that finished concludes a merge it resolved, with both parents; a cut, a pause or a conflict never does', async () => {
+  const { gitHalfway } = await import('../src/workspace.mjs');
+  const { dir, git } = conflictingRun();
+  assert.throws(() => git('merge', 'main'));
+  // A file still in conflict: not even a finished step commits.
+  assert.equal(await commitPending(dir, 'Chiefmate: work', { concludeMerge: true }), false);
+  write(path.join(dir, 'doc.md'), 'Run and main\n');
+  git('add', '--', 'doc.md');
+  const before = git('rev-parse', 'HEAD').trim();
+  // Cut by the limit or paused (the default): still nothing.
+  assert.equal(await commitPending(dir, 'Chiefmate: work'), false);
+  assert.equal(git('rev-parse', 'HEAD').trim(), before);
+  assert.equal(await commitPending(dir, 'Chiefmate: work', { concludeMerge: true }), true);
+  const [, ...parents] = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ');
+  assert.deepEqual(parents, [before, git('rev-parse', 'main').trim()]);
+  assert.equal(await gitHalfway(dir), null);
+});
+
+test("a team lead's step leaves a copy the crew left halfway as it is, told to send it back, and drops its own changes otherwise", async () => {
+  const { endLeadStep, halfwayNote } = await import('../src/runs.mjs');
+  const calls = [];
+  const lines = [];
+  const log = text => lines.push(text);
+  const discard = async (dir, before) => (calls.push(['discard', dir, before]), true);
+  const keep = async (run, dir) => (calls.push(['keep', dir]), true);
+  const half = { operation: 'merge', files: ['doc.md'] };
+  assert.equal(await endLeadStep({ run: {}, dir: 'C:/copy', before: 'abc', startedHalfway: half, log, discard, keep }), false);
+  assert.deepEqual(calls, [['keep', 'C:/copy']]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /middle of a Git merge: the copy stays as the crew left it/);
+  calls.length = lines.length = 0;
+  assert.equal(await endLeadStep({ run: {}, dir: 'C:/copy', before: 'abc', startedHalfway: null, log, discard, keep }), true);
+  assert.deepEqual(calls, [['discard', 'C:/copy', 'abc']]);
+  assert.match(lines[0], /The team lead changed files/);
+  lines.length = 0;
+  assert.equal(await endLeadStep({ run: {}, dir: 'C:/copy', before: 'abc', startedHalfway: null, log, discard: async () => false, keep }), false);
+  assert.deepEqual(lines, []);
+  // The lead is never told to finish the operation itself.
+  const note = halfwayNote(half, { lead: true });
+  assert.match(note, /in the middle of a git merge/);
+  assert.match(note, /Files still in conflict now: doc\.md\./);
+  assert.match(note, /do not finish or abort it yourself: the crew must finish it \(resolve each conflict, git add the files, then git commit\)\. Send the run back to the crew with that fix/);
+  assert.doesNotMatch(note, /Before anything else/);
+});
+
+test('a run whose copy is still in the middle of a Git operation is not delivered', async () => {
+  const { halfwayDelivery } = await import('../src/runs.mjs');
+  assert.equal(halfwayDelivery(null), '');
+  assert.match(halfwayDelivery({ operation: 'merge', files: ['doc.md', 'a.md'] }), /^Not delivered: .*Git merge, with 2 file\(s\) in conflict \(doc\.md, a\.md\)\..*Retry the last step/);
+  assert.match(halfwayDelivery({ operation: 'merge', files: [] }), /Git merge that was not concluded \(no file in conflict\)/);
+  assert.match(halfwayDelivery({ operation: null, files: ['doc.md'] }), /Git operation, with 1 file\(s\)/);
 });
 
 test('a pause stops the programs a step left running in the background, and the resumed step hears it', async () => {
@@ -5062,4 +5117,8 @@ test('a pause stops the programs a step left running in the background, and the 
   assert.match(note, /stopped the programs this step had left running in the background \(node server\.js\)/);
   assert.match(note, /Start them again if you still need them/);
   assert.equal(stoppedProgramsNote(undefined), '');
+  // Told among the notes: the default line of the resumed turn stays.
+  const limit = updatedTurn([], { owner: 'The owner' }, 'limit', '', '', [note]);
+  assert.match(limit, /Check with git status and git log before you go on\.\nDuring the pause Chiefmate stopped the programs/);
+  assert.match(updatedTurn([], { owner: 'The owner' }, 'update', '', '', [note]), /Continue from where you left off\..*\nDuring the pause Chiefmate stopped/);
 });
