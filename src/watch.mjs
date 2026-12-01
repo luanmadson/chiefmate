@@ -14,6 +14,7 @@ import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { aliveNote, offOnPurpose } from './power.mjs';
 import { readState } from './store.mjs';
+import { outOfUsage } from './switch.mjs';
 import { clip, DATA, ensureDir, now, readJson, ROOT, writeJson } from './util.mjs';
 
 const MINUTE = 60_000;
@@ -115,13 +116,16 @@ export function orphansIn(list, at = Date.now(), minAge = ORPHAN_MS) {
  * Why a Claude account starts no run now, on purpose, as the queue reads it (withinAccounts in src/queue.mjs, checkLimits
  * in src/runs.mjs), or null: "identity" (its runs wait for its sign-in: its "login.hold", src/identity.mjs),
  * "parallel" (its runs at once all going on), "five_hour" (its 5-hour window at the
- * session's start share, from which no new step starts), "seven_day" (its week at its pause, or used up) or "waiting" (one of its runs already waits for a
+ * session's start share, from which no new step starts, or its usage out), "seven_day" (its week at its pause, or used up) or "waiting" (one of its runs already waits for a
  * limit). account: from the state's "accounts" (accountsStatus in src/spending.mjs); going: its runs going on; waits:
  * its runs waiting for a limit.
  */
 export function accountHold(account, { going = 0, waits = 0, at = Date.now() } = {}) {
   // its folder showing another identity, the same as another account's or no one: its runs wait for the manager
   if (account.login?.hold) return 'identity';
+  // its plan's usage ran out (src/switch.mjs): nothing of it starts until the renewal
+  const out = outOfUsage(account.usage ?? {}, at);
+  if (out) return out.window;
   if (going >= (account.session?.parallel ?? Infinity)) return 'parallel';
   const five = account.usage?.five_hour;
   // a new run's step is held from the session's start share, below its pause (src/spending.mjs)
@@ -134,11 +138,13 @@ export function accountHold(account, { going = 0, waits = 0, at = Date.now() } =
 /**
  * Why the queue holds a run on purpose (tick in src/queue.mjs), or null: "hold" (held by the owner or the manager, or
  * behind the owner's "Do now": its "hold" in the state), "focus" (its project paused, or out of the owner's focus: the
- * state's "steer", src/steer.mjs) or "terminal" (the owner's free terminal open on its project and the crew not let go
- * on, src/terminal.mjs). run: one of the state's queue; state: the /api/state.
+ * state's "steer", src/steer.mjs), "terminal" (the owner's free terminal open on its project and the crew not let go
+ * on, src/terminal.mjs) or "copy" (a paused run of its project keeps the working copy: its "waitsForCopy").
+ * run: one of the state's queue; state: the /api/state.
  */
 export function queueHold(run, state) {
   if (run.hold || run.onHold) return 'hold';
+  if (run.waitsForCopy) return 'copy';
   if ((state.steer?.projects ?? []).find(p => p.id === run.project)?.hold) return 'focus';
   if ((state.sessions?.open ?? []).some(s => s.terminal && s.project === run.project && !s.released)) return 'terminal';
   return null;
@@ -185,6 +191,16 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
       const text = `The queue is stuck: ${ready.map(r => `"${r.title}" [${r.id}] (${r.project}${on(r)})`).join(', ')} ready to start, with room for it, and nothing starts.`;
       if (lasting('queue_stuck')) add('queue_stuck', 'stuck', text, t('The queue is stuck: {count} run(s) ready and nothing starts.', { count: ready.length }));
       else add('queue_stuck', 'pending', text, '');
+    }
+    // Runs that wait, not stuck: for the working copy a paused run of their project keeps, or for their account's
+    // usage limit. Said as such (a warning once it lasts), never as a stuck queue.
+    const out = account => (account?.usage ? outOfUsage(account.usage, at) : null);
+    const waits = (state.queue ?? []).filter(r => r.status === 'queued' && (!r.notBefore || Date.parse(r.notBefore) <= at) && !running.some(x => x.project === r.project)
+      && (queueHold(r, state) === 'copy' || (!queueHold(r, state) && out(accountOf(r.project)))));
+    if (waits.length && !held) {
+      const why = r => (r.waitsForCopy ? `waits for the working copy of ${r.project}, kept by its paused run ${r.waitsForCopy}` : `waits for the account ${accountOf(r.project).name ?? accountOf(r.project).id}, at its usage limit until ${out(accountOf(r.project)).until}`);
+      const text = `The queue waits, it is not stuck: ${waits.map(r => `"${r.title}" [${r.id}] (${r.project}) ${why(r)}`).join('; ')}.`;
+      add('queue_waits', lasting('queue_waits') ? 'warn' : 'pending', text, t('The queue is waiting, not stuck: {count} run(s) wait for the working copy of a paused run or for an account at its usage limit.', { count: waits.length }));
     }
     for (const r of running) {
       const last = r.actions?.at(-1)?.at ?? r.stepStarted ?? r.started;

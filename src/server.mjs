@@ -41,7 +41,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { accountHolds, cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, copyHolders, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, consumption, overBudget, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
@@ -444,6 +444,8 @@ function buildState() {
   const doNowInForce = control.doNow;
   // the runs waiting for their account's sign-in (src/identity.mjs), by account
   const holds = accountHolds(config);
+  // by project, the paused runs that keep its working copy: the runs that wait for them say so (src/queue.mjs)
+  const holders = copyHolders(runs);
   const conversation = readConversation();
   // The runs the app lists without a title and summary of their own (older ones) get them, one at a time.
   for (const r of [...queue, ...runs.slice(0, 30)]) if (needsBrief(r)) describeLater(r.id, r);
@@ -511,7 +513,7 @@ function buildState() {
     parallel: { max: maxParallel(config) },
     // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first; and the
     // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
-    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config) })),
+    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config, holders) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).

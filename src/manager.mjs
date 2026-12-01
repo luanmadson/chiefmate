@@ -12,7 +12,7 @@ import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mj
 import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
 import { identityLines } from './identity.mjs';
-import { switchLines } from './switch.mjs';
+import { accountFor, outOfUsage, outReason, switchLines } from './switch.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
@@ -739,21 +739,26 @@ const LIMIT_CHECK_MS = 60_000;
 
 // The usage of the account the conversation runs on (src/accounts.mjs).
 const managerUsage = () => readUsage(managerAccount(loadConfig()));
+// The usage of the account an answer was cut off on (its "account", else the conversation's, as before it was kept).
+const cutUsage = cut => (cut?.account ? readUsage(findAccount(loadConfig(), cut.account)) : managerUsage());
 
 /**
- * The window the usage reader (data/usage.json, from Claude Code's rate_limit_event) says ran out: refused or at 100%,
- * with its reset still ahead. Returns { until, window } (the later reset when both ran out), or null.
+ * The account the manager's next answer takes (accountFor in src/switch.mjs): its own ("manager_account"), or, while
+ * that one is out (its plan's usage ran out, or no one signed in) and another account of the settings can answer, that
+ * one, for that answer only. The conversation goes with it (followConversation in answer()), never in the middle of one.
  */
-export function outOfUsage(usage = {}, at = Date.now()) {
-  const windows = ['five_hour', 'seven_day'];
-  const ahead = windows.filter(k => Date.parse(usage[k]?.resets ?? '') > at);
-  let out = ahead.filter(k => usage[k].status === 'rejected' || usage[k].used >= 1);
-  // A refusal with no window's own state to go by: the 5-hour window, as the runs take it.
-  if (!out.length && usage.status === 'rejected' && !windows.some(k => usage[k]?.status)) out = ahead.slice(0, 1);
-  if (!out.length) return null;
-  const window = out.reduce((a, b) => (Date.parse(usage[b].resets) > Date.parse(usage[a].resets) ? b : a));
-  return { until: usage[window].resets, window };
+export const answerAccount = (config = loadConfig(), options = {}) => accountFor(managerAccount(config), { config, ...options });
+
+// answerAccount, or null when it can't be read now (the settings being edited)
+function nextAnswer() {
+  try {
+    return answerAccount();
+  } catch {
+    return null;
+  }
 }
+
+export { outOfUsage };
 
 /**
  * Whether an answer stopped because the plan's usage ran out: Claude Code's warning (the result's "limit", from
@@ -781,18 +786,24 @@ export function limitCut(r, { actions = 0, usage = managerUsage(), at = Date.now
 /**
  * Whether the conversation cut off by the limit goes on: past the renewal, or a reading since the cut shows the usage
  * back. That reading counts once: an answer cut off again as it went on (again) waits for the renewal, so a reading
- * that only seems back (another model's calls going through, say) can't start one attempt after another.
+ * that only seems back (another model's calls going through, say) can't start one attempt after another. It goes on
+ * at once, too, when the next answer would take another account that can answer (next: answerAccount): the
+ * conversation's account was switched, or another one has usage left.
  */
-export function cutDue(cut, usage = managerUsage(), at = Date.now()) {
+export function cutDue(cut, usage = cutUsage(cut), at = Date.now(), next = undefined) {
   if (!cut) return false;
   if (!(Date.parse(cut.until) + RESUME_SLACK_MS > at)) return true;
+  if (cut.account) {
+    const n = next === undefined ? nextAnswer() : next;
+    if (n && (!n.out || n.spare) && n.account.id !== cut.account) return true;
+  }
   return !cut.again && Date.parse(usage.updated ?? '') > Date.parse(cut.at) && usage.status !== 'rejected' && !outOfUsage(usage, at);
 }
 
 /** The conversation cut off by the limit, while it waits for the renewal: { at, until, window, items }, else null. */
-export function limitWait(state = readState(), usage = managerUsage(), at = Date.now()) {
+export function limitWait(state = readState(), usage = undefined, at = Date.now(), next = undefined) {
   const cut = state.manager?.cut;
-  return cut && !cutDue(cut, usage, at) ? { at: cut.at, until: cut.until, window: cut.window ?? null, items: cut.items?.length ?? 0 } : null;
+  return cut && !cutDue(cut, usage ?? cutUsage(cut), at, next) ? { at: cut.at, until: cut.until, window: cut.window ?? null, items: cut.items?.length ?? 0 } : null;
 }
 
 // Looks again at the renewal, or sooner (LIMIT_CHECK_MS). Never keeps Chiefmate running by itself.
@@ -814,10 +825,14 @@ export function cutNotice(items, until, at = Date.now()) {
   return today ? t("The manager's notice was cut off by the usage limit; it comes back at {time}.", { time }) : t("The manager's notice was cut off by the usage limit; it comes back on {time}.", { time });
 }
 
-/** What tells the manager, as the conversation goes on after the renewal, that its previous answer was cut off. */
-export function cutMessage(owner, cut) {
+/**
+ * What tells the manager, as the conversation goes on (after the renewal, or before it on another account), that its
+ * previous answer was cut off.
+ */
+export function cutMessage(owner, cut, at = Date.now()) {
   const window = { five_hour: ', the 5-hour window', seven_day: ", the plan's week" }[cut.window] ?? '';
-  return `[System message from Chiefmate, not from ${owner}] Your previous answer was cut off at ${formatDateTime(cut.at)}: the plan's usage ran out${window} and Claude Code stopped before you finished. Now that it renewed (${formatDateTime(cut.until)}), Chiefmate resumes the conversation on its own; ${owner} did not write again. Finish that answer now, from where it stopped. What you did before the cut may be half done, or done without your seeing its result: check it before you carry on, and don't do it twice. Start with one line saying your answer had been cut off by the usage limit (after the mark of its kind, when your instructions ask for one). What it answered is below again, with whatever arrived while the usage was out.`;
+  const back = Date.parse(cut.until) > at ? 'There is usage again before its renewal (on this Claude account or another one), so' : `Now that it renewed (${formatDateTime(cut.until)}),`;
+  return `[System message from Chiefmate, not from ${owner}] Your previous answer was cut off at ${formatDateTime(cut.at)}: the plan's usage ran out${window} and Claude Code stopped before you finished. ${back} Chiefmate resumes the conversation on its own; ${owner} did not write again. Finish that answer now, from where it stopped. What you did before the cut may be half done, or done without your seeing its result: check it before you carry on, and don't do it twice. Start with one line saying your answer had been cut off by the usage limit (after the mark of its kind, when your instructions ask for one). What it answered is below again, with whatever arrived while the usage was out.`;
 }
 
 /**
@@ -981,8 +996,16 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     const model = manager.model ?? config.default_model;
     // The manager's account (src/accounts.mjs), for the whole answer and its continuations: a conversation that ran on
     // another account, or in the folder its account had before a move, is brought into this one's folder first
-    // (src/resume.mjs); one found nowhere starts afresh.
-    const account = managerAccount(config);
+    // (src/resume.mjs); one found nowhere starts afresh. While its own account is out and another can answer
+    // (answerAccount), this answer runs on that one; the owner reads it in one line, once per stretch.
+    const chosen = answerAccount(config);
+    const account = chosen.account;
+    const spare = chosen.spare ? `${chosen.from.id}>${account.id}` : null;
+    if (spare && state.manager.spare !== spare) {
+      addMessage('system', t('The account {from} {why}: the manager answers on {to} meanwhile, with the same conversation.', { from: accountLabel(chosen.from), why: outReason(chosen.out), to: accountLabel(account) }));
+    }
+    if (spare) state.manager.spare = spare;
+    else delete state.manager.spare;
     const folder = account.missing ? null : accountHome(account, os.homedir());
     chat.configDir = folder; // what runs on that folder, for the assisted sign-in (src/signin.mjs)
     if (state.manager.session && folder) {
@@ -1065,7 +1088,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     if (state.manager.session) {
       r = await attempt({ id: state.manager.session, resume: true }, opening(true));
       tally();
-      cut = limitCut(r, { actions: acted });
+      cut = limitCut(r, { actions: acted, usage: readUsage(account) });
       // Stopped at a safe point for the owner's messages (below), it carried the conversation on too.
       resumed = r.ok || !!r.text || !!cut || !!r.interrupted;
       // The old conversation is gone: start another one. Not when the answer was stopped (interrupted, over the time
@@ -1075,7 +1098,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     if (!r) {
       r = await attempt({ id: randomUUID(), resume: false }, opening(false));
       tally();
-      cut = limitCut(r, { actions: acted });
+      cut = limitCut(r, { actions: acted, usage: readUsage(account) });
     }
     // The owner wrote while it answered (sendToManager): stopped at a safe point, the answer goes on in the same session,
     // on the same account, with their messages as its next turn. What it wrote before them stays, in its place; the
@@ -1093,7 +1116,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       // Each message of the owner's gets the whole time of an answer; going on without one keeps the clock.
       r = await attempt({ id: r.session, resume: true }, midAnswerMessage(config.owner, mine), mine.length ? 0 : r.spentMs ?? 0);
       tally();
-      cut = limitCut(r, { actions: acted });
+      cut = limitCut(r, { actions: acted, usage: readUsage(account) });
     }
     const news = newsOf(answered);
     if ((r.canceled && chat.interrupting) || r.interrupted) {
@@ -1106,7 +1129,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       // messages, the agents' and the news) is kept to go again, by itself, once the usage renews (deliverPending).
       if (chat.partial) addMessage('manager', chat.partial, { model, cut: true, ...news });
       addMessage('system', cutNotice(answered, cut.until), { cut: { until: cut.until } });
-      state.manager.cut = { at: now(), until: cut.until, window: cut.window, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
+      state.manager.cut = { at: now(), until: cut.until, window: cut.window, account: account.id, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
       delete state.manager.interrupted; // this answer told it
     } else {
       addMessage('manager', r.text || t("I couldn't answer: {error}", { error: r.error }), { model, ...news, ...(r.ok ? {} : { error: r.error }) });

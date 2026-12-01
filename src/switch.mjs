@@ -12,6 +12,7 @@ import { accountLabel, findAccount, listAccounts, managerAccount, openingAccount
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { identityHold, identityStore, identityView } from './identity.mjs';
+import { readUsage } from './store.mjs';
 import { DATA, clip, now, readJson, writeJson } from './util.mjs';
 
 export const SWITCHES_FILE = path.join(DATA, 'accounts', 'switches.json');
@@ -73,6 +74,51 @@ export function switchAccount(to, target = {}, { why, by = 'manager', config = l
   const record = { at, by, what, project, from: from.missing ? null : from.id, to: account.id, why: reason, applies };
   store.write([...(store.read() ?? []), record].slice(-KEEP));
   return record;
+}
+
+/**
+ * The window the usage reader (data/usage.json, from Claude Code's rate_limit_event) says ran out: refused or at 100%,
+ * with its reset still ahead. Returns { until, window } (the later reset when both ran out), or null.
+ */
+export function outOfUsage(usage = {}, at = Date.now()) {
+  const windows = ['five_hour', 'seven_day'];
+  const ahead = windows.filter(k => Date.parse(usage[k]?.resets ?? '') > at);
+  let out = ahead.filter(k => usage[k].status === 'rejected' || usage[k].used >= 1);
+  // A refusal with no window's own state to go by: the 5-hour window, as the runs take it.
+  if (!out.length && usage.status === 'rejected' && !windows.some(k => usage[k]?.status)) out = ahead.slice(0, 1);
+  if (!out.length) return null;
+  const window = out.reduce((a, b) => (Date.parse(usage[b].resets) > Date.parse(usage[a].resets) ? b : a));
+  return { until: usage[window].resets, window };
+}
+
+/**
+ * Why an account can't answer now: no one signed in to its folder ({ why: "signed_out" }) or its plan's usage ran out
+ * ({ why: "limit", until, window }, outOfUsage). Else null: an account held for its identity or missing is not "out"
+ * (its own refusals stay as they are).
+ */
+export function accountOut(account, { usage, store = identityStore, at = Date.now() } = {}) {
+  if (!account || account.missing) return null;
+  if (identityView(account, store).state === 'signed_out') return { why: 'signed_out', until: null, window: null };
+  const out = outOfUsage(usage ?? readUsage(account), at);
+  return out ? { why: 'limit', ...out } : null;
+}
+
+/**
+ * The account one answer of the manager or one new live session takes. "account" when it can answer; when it is out
+ * (accountOut) and another account of the settings can (not refused, its usage not out), that one, this once:
+ * { account, out, spare: true, from }. own: the account is a project's own or chosen on purpose, so nothing takes its
+ * place ({ account, out } for the caller to refuse). The crew's work never comes here: it waits for its own account.
+ */
+export function accountFor(account, { config = loadConfig(), own = false, usageOf = readUsage, store = identityStore, at = Date.now() } = {}) {
+  const out = accountOut(account, { usage: account?.missing ? {} : usageOf(account), store, at });
+  if (!out || own) return { account, out, spare: false, from: null };
+  const spare = listAccounts(config).find(a => a.id !== account.id && !refusal(a, { store }) && !outOfUsage(usageOf(a), at));
+  return spare ? { account: spare, out, spare: true, from: account } : { account, out, spare: false, from: null };
+}
+
+/** Why an account is out (accountOut), in the owner's words: "is at its usage limit until 14:00" or "has no one signed in". */
+export function outReason(out) {
+  return out?.why === 'limit' ? t('is at its usage limit until {time}', { time: formatDateTime(out.until) }) : t('has no one signed in');
 }
 
 /** The latest switches, newest first. */

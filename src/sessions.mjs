@@ -16,7 +16,7 @@ import { createInterface } from 'node:readline';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
 import { browserServers } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
-import { accountEnv, accountHome, findAccount, openingAccount, sessionAccount } from './accounts.mjs';
+import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -33,7 +33,8 @@ import { updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, findWorkProfile, IDLE_MINUTES, isCommit, milestone, workContext, workSystem } from './worknow.mjs';
+import { closeWork, findWorkProfile, pauseCrew, IDLE_MINUTES, isCommit, milestone, workContext, workSystem } from './worknow.mjs';
+import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
@@ -391,8 +392,22 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // Resolved here and kept in the record: the window (Windows Terminal) doesn't get Chiefmate's environment.
   const command = toolCommand(profile.tool);
   // The Claude account it runs on, kept for its whole life (its conversation is in that account's configuration).
-  const account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
-  if (account) accountEnv(account);
+  let account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
+  let spare = null;
+  if (account) {
+    accountEnv(account);
+    // Its account out (the plan's usage ran out, or no one signed in): another one with usage left this time, told in
+    // one line; one set on purpose (a project's own, the profile's, the owner's choice) never: the session doesn't open.
+    const own = ownAccount(config, profile, chosen);
+    const pick = accountFor(account, { config, own });
+    if (pick.out && own) {
+      throw new Error(t('The Claude account {account} {why}: the session did not open. {name} keeps to its own account and never moves to another one by itself.', { account: accountLabel(account), why: outReason(pick.out), name: profile.project ? config.projects?.[profile.project]?.name ?? profile.project : profile.name }));
+    }
+    if (pick.spare) {
+      spare = t('The account {from} {why}: this session opens on {to} and stays on it.', { from: accountLabel(account), why: outReason(pick.out), to: accountLabel(pick.account) });
+      account = pick.account;
+    }
+  }
   ensureDir(SESSIONS);
   const base = `${stamp()}-${slug(profile.id)}`;
   let id = base;
@@ -405,7 +420,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // In a window, the first message always goes: it carries the manager's address (in the app, it goes with the owner's first message).
     firstMessage: prompt.blocksGiven || (mode === 'window' && !profile.charge),
     origin, created: now(), status: 'starting', requests: [], mode, ...(account ? { account: account.id } : {}), ...(profile.charge ? { charge: true, member: profile.member } : {}),
-    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run) } } : {}),
+    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
@@ -424,6 +439,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     reportEvent('needs_you', `The live session "${profile.name}" (Codex) waits for the owner to sign in to Codex ("codex login" in a terminal); it opens by itself afterwards.`);
     return session;
   }
+  if (spare) note(id, spare);
   return launch(session);
 }
 
@@ -902,6 +918,8 @@ function finishTurn(id, turn, r) {
     notify(t('Needs you: {title}', { title: session.name }), t('The agent asks to: {what}', { what: request.explain?.summary ?? request.what }), 'chiefmate:operations', { urgent: true });
   }
   saveSession(session);
+  // "Work now": the crew's runs pause once the session answered, never when it couldn't (src/worknow.mjs)
+  if (session.work?.pauseAfter?.length) pauseCrew(id, r).catch(error => console.error('Work now:', error.message));
   deliverSession(id);
 }
 
