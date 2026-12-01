@@ -1,9 +1,11 @@
 // The Claude accounts Chiefmate works with. Each one has its own Claude Code configuration folder (CLAUDE_CONFIG_DIR),
 // so its sign-in, its conversations and its usage (the plan's 5-hour window and week) are its own. Each project stays on
 // one account ("projects.<id>.account"; without it, the default one), and so do the manager's conversation
-// ("manager_account") and each live session (its profile's "account", else its project's). Chiefmate never moves work
-// to another account by itself when one runs out: moving a project, the manager's conversation or the new sessions is
-// the manager's to do when the work needs it, with a reason, the owner told (account-use, src/switch.mjs).
+// ("manager_account") and each live session (its profile's "account", else its project's). Chiefmate never moves the
+// crew's work to another account by itself when one runs out: moving a project, the manager's conversation or the new
+// sessions is the manager's to do when the work needs it, with a reason, the owner told (account-use, src/switch.mjs).
+// Only one answer of the manager, or one new live session not on an account of its own, takes another account with
+// usage left while its own is out (accountFor in src/switch.mjs), the owner told in one line.
 import os from 'node:os';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
@@ -112,6 +114,15 @@ export function openingAccount(config, profile, chosen = null) {
   const own = (profile?.project ? c.projects?.[profile.project]?.sessions_account : null) ?? c.sessions_account;
   if (own) return findAccount(c, own);
   return profile?.project ? projectAccount(c, profile.project) : findAccount(c, null);
+}
+
+/**
+ * Whether a live session's account is set on purpose, so no other one takes its place while it is out (accountFor in
+ * src/switch.mjs): the owner's choice, its profile's "account", or its project's own ("account" or "sessions_account").
+ */
+export function ownAccount(config, profile, chosen = null) {
+  const project = profile?.project ? settings(config).projects?.[profile.project] : null;
+  return !!(chosen || profile?.account || project?.sessions_account || project?.account);
 }
 
 /** A project's account: "projects.<id>.account", else the default one. */

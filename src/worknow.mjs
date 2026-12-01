@@ -342,20 +342,41 @@ export async function openWork(projectId, { tool = 'claude', choice = null, dryR
     const { profile, prompt } = sessions.planWork(config, profileId, where);
     return { dryRun: true, profile: profile.id, tool, cwd: dir, copy, crew: where.crew, prompt: prompt.text };
   }
-  const session = await sessions.openSession(profileId, { config, work: where });
-  if (choice === 'pause' && crew.length) {
-    const { pauseLive } = await import('./runs.mjs');
-    // Held while the session is open and the owner hasn't let it go on (releaseWork); otherwise, at its safe point,
-    // the run goes back to the queue (src/runs.mjs).
-    const holdWhile = run => () => {
-      const s = sessions.readSession(session.id);
-      return s?.status !== 'ended' && (s?.work?.held ?? []).includes(run);
-    };
-    const paused = crew.filter(c => pauseLive(c.run, 'owner', { holdWhile: holdWhile(c.run) }));
-    sessions.updateWork(session.id, { held: paused.map(c => c.run), titles: Object.fromEntries(paused.map(c => [c.run, c.title])) });
-  }
+  // The crew's runs pause only once the session answered (pauseCrew, from its first turn that went through): a session
+  // that can't answer (its account out of usage, say) never stops the crew.
+  const session = await sessions.openSession(profileId, { config, work: { ...where, pause: choice === 'pause' && crew.length > 0 } });
   tellManager(openedNews(config, sessions.readSession(session.id) ?? session, where.crew), config);
   return sessions.readSession(session.id) ?? session;
+}
+
+/**
+ * After a turn of a "Work now" session that still has the crew's runs to pause (its "pauseAfter", set when it opened
+ * with "pause"): the turn went through (ok), so they pause now at a safe point; it ended on the plan's usage limit, so
+ * they are let go and the owner reads why in the session; another failure keeps them for the next turn. Returns
+ * "paused", "let_go" or "kept". Runs after the turn's record is saved; pause and update stand in for the tests.
+ */
+export async function pauseCrew(id, r, { sessions = null, pause = null } = {}) {
+  sessions ??= await import('./sessions.mjs');
+  const session = sessions.readSession(id);
+  const runs = session?.work?.pauseAfter ?? [];
+  if (!runs.length) return null;
+  const titles = session.work.titles ?? {};
+  if (!r?.ok && !r?.limit) return 'kept';
+  sessions.updateWork(id, { pauseAfter: [] });
+  if (!r.ok) {
+    sessions.noteSession(id, t("This session couldn't answer ({why}), so the crew's task was not paused and goes on: {titles}.", { why: clip(r.error || r.limit?.text || t('usage limit'), 200), titles: runs.map(run => `"${titles[run] ?? run}"`).join(', ') }), { error: true });
+    return 'let_go';
+  }
+  pause ??= (await import('./runs.mjs')).pauseLive;
+  // Held while the session is open and the owner hasn't let it go on (releaseWork); otherwise, at its safe point,
+  // the run goes back to the queue (src/runs.mjs).
+  const holdWhile = run => () => {
+    const s = sessions.readSession(id);
+    return s?.status !== 'ended' && (s?.work?.held ?? []).includes(run);
+  };
+  const paused = session.status === 'ended' ? [] : runs.filter(run => pause(run, 'owner', { holdWhile: holdWhile(run) }));
+  sessions.updateWork(id, { held: paused, titles });
+  return 'paused';
 }
 
 /**
@@ -368,6 +389,8 @@ export async function releaseWork(id) {
   const session = sessions.readSession(id);
   if (!session?.work) throw new Error(t('Session not found.'));
   const held = session.work.held ?? [];
+  // the runs not paused yet (the session hasn't answered) are let go too
+  if (session.work.pauseAfter?.length) sessions.updateWork(id, { pauseAfter: [] });
   if (!held.length) return [];
   sessions.updateWork(id, { held: [] });
   const { resume } = await import('./queue.mjs');
