@@ -2912,7 +2912,8 @@ function livePhaseLine(x) {
   if (x.status === 'login') return t('Sign in to Codex ("codex login" in a terminal): the session starts by itself afterwards.');
   const turn = x.phase === 'working' ? x.turn ?? {} : {};
   if (turn.waiting) {
-    const why = String(turn.waiting.said || turn.waiting.action || '').replace(/\s+/g, ' ').trim();
+    // its last period off: the sentence around it ends with one
+    const why = String(turn.waiting.said || turn.waiting.action || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
     return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
   }
   if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn.');
@@ -2987,6 +2988,7 @@ function drawLive() {
   const actions = [
     system,
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
+    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt" data-live-interrupt title="${esc(t('Interrupt stops the agent now; the conversation goes on.'))}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
@@ -2995,7 +2997,7 @@ function drawLive() {
   const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.queued, waitKey(x), system, language()]), head);
+  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.queued, waitKey(x), online, system, language()]), head);
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -6686,18 +6688,22 @@ $('#live-text').addEventListener('keydown', event => {
 $('#live-feed').addEventListener('toggle', event => {
   if (event.target.matches?.('[data-live-first]')) liveChat.firstOpen = event.target.open;
 }, true);
-$('#live-interrupt').addEventListener('click', async () => {
-  $('#live-interrupt').disabled = true;
+// Interrupt: the field's button, or the one beside End on the phone.
+async function interruptLive(button) {
+  button.disabled = true;
   try {
     await api('/api/session/interrupt', { id: liveChat.id });
     await pollLive();
   } catch (error) {
     toast(error.message);
   } finally {
-    $('#live-interrupt').disabled = false;
+    button.disabled = false;
   }
-});
+}
+$('#live-interrupt').addEventListener('click', () => interruptLive($('#live-interrupt')));
 $('#live-body').addEventListener('click', async event => {
+  const stop = event.target.closest('[data-live-interrupt]');
+  if (stop && liveChat.id) return interruptLive(stop);
   // The band of asks: the group or an ask's details fold and unfold; the focus stays on the toggle drawn again.
   const fold = event.target.closest('[data-ask-fold]')?.dataset.askFold;
   if (fold) {
