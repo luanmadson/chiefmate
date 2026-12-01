@@ -838,10 +838,11 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo())
   const head = `[System message from Chiefmate, not from ${owner}] ${events.length === 1 ? 'An event' : `${events.length} events`} ${owner} should know about${events.length > 1 ? ', oldest first' : ''}:`;
   const lines = events.map(e => `- [${formatDateTime(e.at)}] ${e.kind}: ${e.text}`);
   // Routine news alone, gathered for its digest (src/news.mjs, ROUTINE_EVENTS): nothing in it asks for action now.
+  const actions = [events.some(e => e.kind === 'plan_proposed') && 'the triage of the proposals below', events.some(e => e.kind === 'pr_ready') && `the merges the team lead's verdict leaves to you`].filter(Boolean).join(' and ');
   const ask = alongside
     ? `Answer ${owner}'s message(s) and, in the same reply, tell ${owner} about these events in a few lines.`
     : events.every(e => e.digest)
-      ? `These are routine events, gathered for a digest: none asks for action now. Write ${owner} one short notice for all of them, beginning with [done] or [info] as your instructions say: one line per event or group, no headings, no greeting. Check the records only when a line would be wrong without it, and don't queue or change anything because of this digest alone, except the triage of the proposals below.`
+      ? `These are routine events, gathered for a digest: nothing here is urgent. Write ${owner} one short notice for all of them, beginning with [done] or [info] as your instructions say: one line per event or group, no headings, no greeting. Check the records only when a line would be wrong without it, and don't queue or change anything because of this digest alone${actions}.`
       : `Write ${owner} a short, clear notice in the conversation: what happened and, when something needs ${owner}, what to do. A few lines, no headings, no greeting, beginning with the mark of its kind ([report], [alarm], [failure], [needs-you], [done] or [info], as your instructions say). Check the records when the situation is not enough, but don't queue or change anything because of this notice alone.`;
   // The changes a notice asks for: the triage of new proposals, which is the manager's job (the decision stays the
   // owner's), and, with the autopilot on, the next item of a project whose queue emptied.
