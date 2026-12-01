@@ -4284,6 +4284,138 @@ test("the manager's answer cut off: it waits for the renewal, says when it comes
   assert.ok(!composeMessage('Owner', [{ text: 'Hi', at: cutIso(0) }]).includes('cut off'), 'a message with nothing cut off said it was');
 });
 
+test("an account out of usage or signed out: the manager's answer and a new session take another with usage left, never a project's own; the cut answer goes on there", async () => {
+  const { accountFor, accountOut, outReason } = await import('../src/switch.mjs');
+  const { identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const { listAccounts, ownAccount } = await import('../src/accounts.mjs');
+  const config = {
+    owner: 'Ana', default_account: 'team', manager_account: 'team',
+    projects: { site: { name: 'Site' }, own: { name: 'Own', account: 'team' }, mine: { name: 'Mine', sessions_account: 'team' } },
+    accounts: [{ id: 'team', name: 'Team', config_dir: path.join(temp, 'fb-team') }, { id: 'max', name: 'Max', config_dir: path.join(temp, 'fb-max') }, { id: 'off', name: 'Off', config_dir: path.join(temp, 'fb-off') }],
+  };
+  const store = memoryStore();
+  const quiet = { config, store, tell: () => {} };
+  noteIdentity('team', identityRead(authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team')), quiet);
+  noteIdentity('max', identityRead(authStatus('luca@example.com', 'org-max', 'Example Max', 'max')), quiet);
+  noteIdentity('off', identityRead(JSON.stringify({ loggedIn: false })), quiet);
+  const [team, max, off] = listAccounts(config);
+  const usages = { team: usageOut, max: usageLeft, off: usageLeft };
+  const o = { config, store, at: cutAt, usageOf: a => usages[a.id] ?? {} };
+
+  // Team out until its renewal: Max takes it this once, and the owner reads which account, why and until when.
+  const pick = accountFor(team, o);
+  assert.deepEqual([pick.account.id, pick.spare, pick.from.id, pick.out.why, pick.out.until], ['max', true, 'team', 'limit', cutIso(5)]);
+  assert.ok(outReason(pick.out).includes(formatDateTime(cutIso(5))), outReason(pick.out));
+  // an account with usage left keeps its own work
+  assert.deepEqual(accountFor(max, o), { account: max, out: null, spare: false, from: null });
+  // no one signed in counts as out; the signed-out account is never the one taken
+  const signedOut = accountFor(off, o);
+  assert.deepEqual([signedOut.account.id, signedOut.out.why, outReason(signedOut.out)], ['max', 'signed_out', 'has no one signed in']);
+  const none = accountFor(team, { ...o, usageOf: a => (a.id === 'off' ? usageLeft : usageOut) });
+  assert.deepEqual([none.account.id, none.spare, none.out.why], ['team', false, 'limit'], 'a signed-out account or one out of usage was taken');
+  // a renewed window is not out
+  assert.equal(accountOut(team, { usage: usageOut, store, at: cutAt + 6 * 60_000 }), null);
+  // a project's own account (account or sessions_account), the profile's or the owner's choice: never another one
+  assert.deepEqual([{ project: 'site' }, { project: 'own' }, { project: 'mine' }, { account: 'team' }, {}].map(p => ownAccount(config, p)), [false, true, true, true, false]);
+  assert.equal(ownAccount(config, {}, 'team'), true);
+  const own = accountFor(team, { ...o, own: true });
+  assert.deepEqual([own.account.id, own.spare, own.out.why], ['team', false, 'limit']);
+
+  // The answer cut off on Team goes on at once on Max, or on the account the conversation was switched to; with no
+  // account free it waits; cut off again on Max, it waits for a renewal.
+  const cut = { at: cutIso(0), until: cutIso(5), window: 'five_hour', account: 'team', items: [] };
+  assert.equal(cutDue(cut, usageOut, cutAt, pick), true, 'the cut answer waited with Max free');
+  assert.equal(cutDue(cut, usageOut, cutAt, none), false, 'the cut answer went on with no account free');
+  assert.equal(cutDue(cut, usageOut, cutAt, { account: max, out: null, spare: false, from: null }), true, "the conversation's account was switched and it still waited");
+  assert.equal(cutDue({ ...cut, account: 'max', again: true }, usageOut, cutAt, pick), false, 'cut off again on Max, it went on there again');
+  assert.equal(limitWait({ manager: { cut } }, usageOut, cutAt, pick), null);
+  assert.ok(limitWait({ manager: { cut } }, usageOut, cutAt, none), 'the app showed no wait with no account free');
+  // told the usage is back before its renewal, not that it renewed
+  const early = { ...cut, until: new Date(Date.now() + 3600_000).toISOString() };
+  const told = composeMessage('Owner', [{ id: 'a', text: 'Hi', at: cutIso(-2), cut: true }], null, early);
+  assert.ok(told.includes('There is usage again before its renewal (on this Claude account or another one), so Chiefmate resumes the conversation on its own; Owner did not write again.') && !told.includes('Now that it renewed'), told);
+});
+
+test('"Do now": a run that cannot start now (a paused run keeps its working copy, its account at the limit or waiting for a sign-in, the free terminal open) holds no other project run, and says why', async () => {
+  const { doNowBlock, doNowBlockText } = await import('../src/queue.mjs');
+  const at = Date.parse('2026-11-29T23:00:00Z');
+  const config = { owner: 'Ana', projects: { chiefmate: {}, site: {} } };
+  const run = (id, project, extra = {}) => ({ id, project, title: `Run ${id}`, status: 'queued', ...extra });
+  const paused = run('p', 'chiefmate', { status: 'paused', prepared: true, shelf: 'refs/chiefmate/shelf/p' });
+  const target = run('t', 'chiefmate');
+  const other = run('o', 'site');
+  const o = { holds: new Map(), config, at, terminal: () => false };
+  // the working copy kept by a paused run of its project
+  const copy = doNowBlock(target, { ...o, runs: [paused, target, other] });
+  assert.deepEqual(copy, { why: 'copy', run: 'p', title: 'Run p' });
+  const d = { run: 't', project: 'chiefmate', scope: 'all', title: 'Run t', by: 'owner' };
+  assert.equal(heldByDoNow(other, d), true);
+  assert.equal(heldByDoNow(other, { ...d, blocked: copy }), false, 'a Do now that cannot start held another project run');
+  assert.equal(heldByDoNow(run('x', 'chiefmate'), { ...d, blocked: copy }), true, 'its own project runs went ahead of it');
+  assert.equal(holdOf(other, { ...d, blocked: copy }), null, 'the app still showed it held by the Do now');
+  assert.match(doNowBlockText(copy, config), /"Run p" \[p\] of its project is paused and keeps the working copy; it starts once that run resumes and ends/);
+  // its account's usage limit (a start time set by hand is no block)
+  const until = new Date(at + 3600_000).toISOString();
+  assert.deepEqual(doNowBlock(run('t', 'chiefmate', { status: 'waiting', notBefore: until, limitWait: { window: 'five_hour', account: 'main' } }), { ...o, runs: [] }), { why: 'limit', until });
+  assert.equal(doNowBlock(run('t', 'chiefmate', { status: 'waiting', notBefore: until }), { ...o, runs: [] }), null);
+  // its account's sign-in, and the owner's free terminal
+  assert.deepEqual(doNowBlock(target, { ...o, runs: [target], holds: new Map([['main', { account: 'main', state: 'signed_out' }]]) }), { why: 'sign_in', account: 'main' });
+  assert.deepEqual(doNowBlock(target, { ...o, runs: [target], terminal: p => p === 'chiefmate' }), { why: 'session' });
+  assert.match(doNowBlockText({ why: 'session' }, config), /Ana's free terminal is open on its project/);
+  // free to start, or already going: nothing blocks it
+  assert.equal(doNowBlock(target, { ...o, runs: [target, other] }), null);
+  assert.equal(doNowBlock({ ...target, status: 'running' }, { ...o, runs: [paused, target] }), null);
+});
+
+test("the watchdog: a run waiting for a paused run's working copy or for an account at its usage limit is a wait, said as such, never a stuck queue", () => {
+  const at = cutAt;
+  const memory = { free: 8, total: 16 };
+  const seen = { queue_stuck: new Date(at - 20 * 60_000).toISOString(), queue_waits: new Date(at - 20 * 60_000).toISOString() };
+  const base = { running: [], parallel: { max: 3 }, update: { waiting: 0, installing: null, mode: 'pause' }, sessions: { open: [] }, computer: { chiefmate: { ram: 1 } } };
+  const queued = (id, project, marks = {}) => ({ id, title: id, project, status: 'queued', hold: null, onHold: false, ...marks });
+  assert.equal(queueHold(queued('q1', 'a', { waitsForCopy: 'r7' }), base), 'copy');
+  assert.equal(accountHold({ id: 'team', usage: usageOut }, { at }), 'five_hour');
+  assert.equal(accountHold({ id: 'team', usage: usageLeft }, { at }), null);
+  const accounts = [{ id: 'team', name: 'Team', projects: ['b'], usage: usageOut }, { id: 'max', name: 'Max', projects: ['a', 'c'], usage: usageLeft }];
+  const state = { ...base, accounts, queue: [queued('q1', 'a', { waitsForCopy: 'r7' }), queued('q2', 'b')] };
+  const problems = findProblems({ health: true, state, memory, seen, at });
+  assert.ok(!problems.some(p => p.id === 'queue_stuck'), JSON.stringify(problems));
+  const wait = problems.find(p => p.id === 'queue_waits');
+  assert.ok(wait?.level === 'warn' && wait.text.includes('"q1" [q1] (a) waits for the working copy of a, kept by its paused run r7') && wait.text.includes(`"q2" [q2] (b) waits for the account Team, at its usage limit until ${cutIso(5)}`), JSON.stringify(wait));
+  // not lasting yet: nothing said; a run held by nothing next to them is still stuck
+  assert.equal(findProblems({ health: true, state, memory, seen: {}, at }).find(p => p.id === 'queue_waits')?.level, 'pending');
+  const stuck = findProblems({ health: true, state: { ...state, queue: [...state.queue, queued('q3', 'c')] }, memory, seen, at }).find(p => p.id === 'queue_stuck');
+  assert.ok(stuck?.text.includes('[q3]') && !/\[q[12]\]/.test(stuck.text), JSON.stringify(stuck));
+});
+
+test('"Work now": the crew run pauses only once the session answered; a turn ended by the usage limit lets it go on, the owner told why', async () => {
+  const { pauseCrew } = await import('../src/worknow.mjs');
+  const make = () => {
+    const rec = { id: 's1', status: 'open', work: { held: [], pauseAfter: ['r1'], titles: { r1: 'Fix' } } };
+    const notes = [];
+    return { rec, notes, sessions: { readSession: () => structuredClone(rec), updateWork: (id, fields) => Object.assign(rec.work, fields), noteSession: (id, text) => notes.push(text) } };
+  };
+  const paused = [];
+  const pause = (run, why, { holdWhile }) => (paused.push({ run, why, holdWhile }), true);
+  // a turn that broke for another reason: kept for the next turn, nothing paused
+  const a = make();
+  assert.equal(await pauseCrew('s1', { ok: false, error: 'crashed' }, { sessions: a.sessions, pause }), 'kept');
+  assert.deepEqual([paused.length, a.rec.work.pauseAfter], [0, ['r1']]);
+  // the session answered: the run pauses, held while the session is open
+  assert.equal(await pauseCrew('s1', { ok: true }, { sessions: a.sessions, pause }), 'paused');
+  assert.deepEqual([paused.map(p => [p.run, p.why]), a.rec.work.held, a.rec.work.pauseAfter], [[['r1', 'owner']], ['r1'], []]);
+  assert.equal(paused[0].holdWhile(), true);
+  a.rec.status = 'ended';
+  assert.equal(paused[0].holdWhile(), false);
+  assert.equal(await pauseCrew('s1', { ok: true }, { sessions: a.sessions, pause }), null, 'it paused twice');
+  // the first turn ended on the usage limit: nothing paused, the owner reads why
+  const b = make();
+  const limit = 'You have hit your session limit, resets 3pm';
+  assert.equal(await pauseCrew('s1', { ok: false, error: limit, limit: { text: limit } }, { sessions: b.sessions, pause }), 'let_go');
+  assert.deepEqual([paused.length, b.rec.work.pauseAfter, b.rec.work.held], [1, [], []]);
+  assert.ok(b.notes[0].includes(limit) && b.notes[0].includes('"Fix"') && b.notes[0].includes('was not paused'), b.notes[0]);
+});
+
 test('a delivery that no longer merges: git merge-tree tells it, with its files, and touches no files', async () => {
   const dir = mkdtempSync(path.join(temp, 'merge-check-'));
   const git = (...args) => gitIn(dir, ...args);

@@ -2746,5 +2746,18 @@
   "Unknown area \"{area}\": choose one of {list}.": "Área desconhecida \"{area}\": escolha uma de {list}.",
   "Group by one of {list}.": "Agrupe por um de {list}.",
   "Choose between 1 and 90 days.": "Escolha entre 1 e 90 dias.",
-  "Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area or --level.": "Nada a alterar: informe --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area ou --level."
+  "Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area or --level.": "Nada a alterar: informe --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area ou --level.",
+  "is at its usage limit until {time}": "está no limite de uso até {time}",
+  "has no one signed in": "está sem login",
+  "The account {from} {why}: the manager answers on {to} meanwhile, with the same conversation.": "A conta {from} {why}: enquanto isso, o gerente responde pela {to}, na mesma conversa.",
+  "The Claude account {account} {why}: the session did not open. {name} keeps to its own account and never moves to another one by itself.": "A conta Claude {account} {why}: a sessão não abriu. {name} usa só a própria conta e nunca passa sozinho para outra.",
+  "The account {from} {why}: this session opens on {to} and stays on it.": "A conta {from} {why}: esta sessão abre na {to} e fica nela.",
+  "This session couldn't answer ({why}), so the crew's task was not paused and goes on: {titles}.": "Esta sessão não conseguiu responder ({why}); por isso a tarefa da equipe não foi pausada e continua: {titles}.",
+  "usage limit": "limite de uso",
+  "The queue is waiting, not stuck: {count} run(s) wait for the working copy of a paused run or for an account at its usage limit.": "A fila está esperando, não travada: {count} execução(ões) esperam a cópia de trabalho de uma execução pausada ou uma conta no limite de uso.",
+  "after the paused run of its project": "depois da execução pausada do projeto",
+  "it can’t start yet: “{title}” is paused and keeps the working copy of {project}. It starts once that run resumes and ends; the other runs go on meanwhile.": "ainda não pode começar: “{title}” está pausada e guarda a cópia de trabalho de {project}. Começa quando essa execução retomar e terminar; enquanto isso, as outras seguem.",
+  "it can’t start yet: its Claude account is at its usage limit until {time}. It starts then by itself; the other runs go on meanwhile.": "ainda não pode começar: a conta Claude dela está no limite de uso até {time}. Começa sozinha nessa hora; enquanto isso, as outras seguem.",
+  "it can’t start yet: the Claude account {account} waits for a sign-in. It starts once the sign-in is checked; the other runs go on meanwhile.": "ainda não pode começar: a conta Claude {account} espera um login. Começa quando o login for conferido; enquanto isso, as outras seguem.",
+  "it can’t start yet: your free terminal is open on {project}. It starts once you close it or let the crew go on; the other runs go on meanwhile.": "ainda não pode começar: o seu terminal livre está aberto em {project}. Começa quando você fechá-lo ou deixar a equipe seguir; enquanto isso, as outras seguem."
 }
