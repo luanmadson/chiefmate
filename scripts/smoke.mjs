@@ -121,7 +121,8 @@ try {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
-    // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded,
+    // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded (but
+    // the one sentence of Needs you, In progress and Planning),
     // and the band at the top kept for what needs the owner (no info notices there).
     const styles = await (await fetch(`${base}/style.css`)).text();
     const phoneCss = [];

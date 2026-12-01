@@ -1906,13 +1906,6 @@ const ownerNeed = i => (i.kind === 'needs' && !(i.request?.run && i.request.defe
 /** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
 
-/** Everything that waits for you, from the projects' pulse (plus what has no project), each with its level for the mark. */
-function needsItems() {
-  const pulse = online ? state?.pulse : null;
-  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
-  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items].map(n => ({ ...n, level: n.urgent ? 'urgent' : 'important' }));
-}
-
 /** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others. */
 function navSections() {
   const carded = cardedIds();
@@ -1926,6 +1919,13 @@ function navSections() {
     const items = view === 'decisions' ? needsItems() : list.filter(i => i.view === view && !ownerNeed(i));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
+}
+
+/** Everything that waits for you, from the projects' pulse (plus what has no project; never a level 1 card), each with its level for the mark. */
+function needsItems() {
+  const pulse = online ? state?.pulse : null;
+  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
+  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items].map(n => ({ ...n, level: n.urgent ? 'urgent' : 'important' }));
 }
 
 /** A mark beside each section in the menu: the color of its most urgent notice and how many there are (urgent pulses). */
