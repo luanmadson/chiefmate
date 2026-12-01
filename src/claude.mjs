@@ -463,7 +463,8 @@ const windows = {};
 export const contextWindow = model => windows[model] ?? (/\[1m\]/i.test(model ?? '') ? 1_000_000 : 200_000);
 
 /** The context a turn filled: the input it read, fresh or from the cache. */
-const contextOf = usage => (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0);
+/** A turn's context, in tokens, from its usage. */
+export const contextOf = usage => (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0);
 
 /** Ends the process and everything it started (on Windows, the whole tree). */
 function stop(child) {

@@ -55,8 +55,8 @@ import { HELD_WHILE_AWAY, NEWS_EVENTS, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
 import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
-  bringConversation, carryConversation, checkLines, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
-  unheardAnswers, untoldTalk, workLines,
+  bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
+  sessionEnd, unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -1084,6 +1084,42 @@ test("a step's auto-compact window: 300k by default, the agent's over the projec
     if (before === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
     else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = before;
   }
+});
+
+test("a step back from a pause past the prompt cache with a long context starts a new session told what it did, the run's commits included", () => {
+  // the rule: an hour and 150k tokens by default; the project's over the installation's; off
+  assert.deepEqual(coldRule({}, {}), { after: 3_600_000, above: 150_000 });
+  assert.deepEqual(coldRule({ cold_resume: { above_tokens: 200000 } }, {}), { after: 3_600_000, above: 200_000 });
+  assert.deepEqual(coldRule({ cold_resume: { above_tokens: 200000 } }, { cold_resume: { after_minutes: 30 } }), { after: 1_800_000, above: 150_000 });
+  assert.equal(coldRule({ cold_resume: false }, {}), null);
+  assert.equal(coldRule({}, { cold_resume: 'off' }), null);
+  // the session's end, from the step's log: its last turn's context, a subagent's left out
+  const file = path.join(temp, 'cold-step.jsonl');
+  const usage = (read, written) => ({ input_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: written });
+  const events = [
+    { type: 'assistant', message: { usage: usage(90_000, 5_000) } },
+    { type: 'assistant', message: { usage: usage(170_000, 2_000) } },
+    { type: 'assistant', parent_tool_use_id: 'sub', message: { usage: usage(20_000, 0) } },
+    { type: 'user', message: { content: [] } },
+  ];
+  writeFileSync(file, `${events.map(e => JSON.stringify(e)).join('\n')}\nnot json\n`);
+  const twoHoursAgo = (Date.now() - 2 * 3_600_000) / 1000;
+  utimesSync(file, twoHoursAgo, twoHoursAgo);
+  const end = sessionEnd(file);
+  assert.equal(end.context, 172_005);
+  assert.deepEqual(sessionEnd(path.join(temp, 'no-such-step.jsonl')), { context: 0, at: null });
+  const rule = coldRule({}, {});
+  assert.equal(coldResume({ rule, context: end.context, since: end.at }), true);
+  assert.equal(coldResume({ rule, context: end.context, since: Date.now() - 30 * 60_000 }), false, 'within the cache: the same session');
+  assert.equal(coldResume({ rule, context: 80_000, since: end.at }), false, 'a short context: the same session');
+  assert.equal(coldResume({ rule: null, context: end.context, since: end.at }), false, 'off');
+  assert.equal(coldResume({ rule, context: end.context, since: null }), false, 'nothing known: the same session');
+  // its first turn says why the session is new and lists the run's commits
+  const work = { commits: [{ sha: 'abc1234', subject: 'First part', files: ['a.js'] }], pending: [], run: true };
+  const section = resumeSection({ stopped: { why: 'limit' }, lost: 'cold', work, seen: readAttempt(file) }).join('\n');
+  assert.match(section, /left for over an hour with a long context/);
+  assert.match(section, /on this run's branch \(the steps before yours included\)/);
+  assert.match(section, /abc1234 First part: a\.js/);
 });
 
 test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {

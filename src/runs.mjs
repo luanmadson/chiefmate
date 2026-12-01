@@ -29,7 +29,7 @@ import { notify } from './notify.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  bringConversation, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+  bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -1062,10 +1062,10 @@ async function signInFirst(l, run, index, tool) {
  * A step's work in the working copy, for its resumption (workLines in src/resume.mjs): its commits since it first
  * started (step.attempt.head; a step from before that record, the run's since its start) and what is uncommitted.
  */
-async function stepWork(dir, step, run, base) {
-  const from = step.attempt?.head ?? run.baseCommit;
+async function stepWork(dir, step, run, base, { whole = false } = {}) {
+  const from = (whole ? null : step.attempt?.head) ?? run.baseCommit;
   const commits = from ? await commitsSince(dir, from, base).catch(() => []) : [];
-  return { commits, pending: await pendingChanges(dir).catch(() => []), run: !step.attempt?.head };
+  return { commits, pending: await pendingChanges(dir).catch(() => []), run: whole || !step.attempt?.head };
 }
 
 /** Notes the commit Chiefmate just made of what a step left uncommitted, so its resumption knows it for one. */
@@ -1146,11 +1146,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(latest, os.homedir()) }) : null;
   const moved = !!brought && !!ranIn && !sameFolder(ranIn, home);
   const notCarried = moved && brought.status === 'missing';
-  const resumable = !!paused && !notCarried;
   // A step that ran before and goes on in a new session is told what it did: one from before that record ran before
   // when its log holds something; one whose record was dropped (a review redone) starts afresh.
   const logFile = path.join(runDir(run.id), `${prior?.log ?? name}.jsonl`);
   const ranBefore = !!prior?.ran || (!('attempt' in step) && existsSync(logFile) && statSync(logFile).size > 0);
+  // Back from a pause longer than the prompt cache lasts with a long context: going on would reread it all at the
+  // price of writing it, so it starts a new session told what it did, the run's commits included (src/resume.mjs).
+  const ended = paused && !notCarried && tool === 'claude' ? sessionEnd(logFile) : null;
+  const cold = !!ended && ranBefore && coldResume({ rule: coldRule(latest, latest.projects?.[run.project] ?? project), context: ended.context, since: ended.at ?? Date.parse(paused.at ?? '') });
+  const resumable = !!paused && !notCarried && !cold;
   const head = prior ? prior.head : ranBefore ? null : await headCommit(dir).catch(() => null);
   step.attempt = { ...prior, at: prior?.at ?? (ranBefore ? step.started : null) ?? now(), head, log: prior?.log ?? name, autos: prior?.autos ?? [] };
   step.costActivity ??= legacyStepCosts(step);
@@ -1262,7 +1266,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // conversation with the owner and the manager (src/resume.mjs), whose answers to its calls it now has.
   const freshTurn = async lostWhy => {
     if (!ranBefore) return prompt;
-    const work = await stepWork(dir, step, run, base);
+    const work = await stepWork(dir, step, run, base, { whole: lostWhy === 'cold' });
     const seen = readAttempt(logFile, { dir, checks: project.checks });
     const conversation = conversationLines(run, index + 1, { owner, cli: cliCommand(), skip: told.map(m => m.id) });
     markTold((run.requests ?? []).filter(r => r.step === index + 1 && r.status === 'done'));
@@ -1280,7 +1284,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
   } else if (ranBefore) {
-    turn = await freshTurn(notCarried ? 'carry' : prior?.retry ? 'retry' : null);
+    turn = await freshTurn(notCarried ? 'carry' : cold ? 'cold' : prior?.retry ? 'retry' : null);
+    if (cold) logAction(l, { type: 'action', text: t('Back after a long pause with a long context ({tokens} tokens): a new session, told what the step did, costs less than rereading it all', { tokens: formatNumber(ended.context) }) });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back, in a new session, with a summary of what I had done; going on where I stopped.") });
     logAction(l, { type: 'action', text: t('The step goes on in a new session, told what it did before') });
   }
