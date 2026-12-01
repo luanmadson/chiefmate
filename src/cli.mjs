@@ -333,6 +333,10 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
   node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
   node src/cli.mjs history [n]                  the latest runs
+  node src/cli.mjs deliveries [--project <id>] [--new]
+                                                the studies, documents and results the crew delivered, newest first:
+                                                project, title, date, who made it and whether the owner has read it
+                                                (read only)
   node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--purpose crew,review,...] [--json]
                                                 who and what took the plan over the last days (7 by default): each
                                                 group's share of the weighted tokens and its points of each account's
@@ -896,7 +900,7 @@ async function sessionCommand() {
     const text = rest.filter(x => !x.startsWith('--')).slice(2).join(' ');
     if (!second || !text.trim()) throw new Error('Use: node src/cli.mjs session say <id> "<message>"');
     const m = await api('/api/session/say', { id: second, text, by: manager ? 'manager' : 'owner' });
-    console.log(m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
+    console.log(m.midTurn ? `Queued (${m.position} waiting): it reaches the agent at its next safe point, in the turn going on.` : m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
     return;
   }
   if (!first) {
@@ -1640,6 +1644,20 @@ async function main() {
       }
       console.log(JSON.stringify(result, null, 2));
       break;
+    }
+    case 'deliveries': {
+      const project = option('--project');
+      if (project && !Object.hasOwn(loadConfig().projects ?? {}, project)) throw new Error('Project not found.');
+      const query = new URLSearchParams({ ...(project ? { project } : {}), ...(has('--new') ? { new: '1' } : {}) });
+      const view = await apiOr(`/api/deliveries${query.size ? `?${query}` : ''}`, undefined, async () => {
+        const { localDeliveries } = await import('./deliveries.mjs');
+        return localDeliveries({ project, onlyNew: has('--new') });
+      });
+      if (!view.entries.length) console.log(has('--new') ? 'No new delivery.' : 'No delivery yet.');
+      for (const e of view.entries) {
+        console.log(`${e.status === 'new' ? 'NEW ' : '    '}${e.project}  ${e.title}  ${e.date ? formatDateTime(e.date) : '-'}  ${e.by.length ? e.by.join(', ') : '-'}  [${e.path}]`);
+      }
+      return;
     }
     case 'history':
       for (const r of listRuns().slice(0, Number(rest[0]) || 10)) {

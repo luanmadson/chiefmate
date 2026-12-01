@@ -695,6 +695,20 @@ try {
     expect((await fetch(`${base}/api/files/run/smoke-feed`)).ok, "a run's files did not answer");
     expect((await fetch(`${base}/api/files/run/..%2Fsmoke-feed`)).status === 404, "a run's files answered a made-up id");
 
+    // The deliveries (src/deliveries.mjs): listed with no key, from the phone too; refused to another site; marking them
+    // read is the owner's, with its keys checked.
+    const deliveryList = await fetch(`${base}/api/deliveries`);
+    const deliveryView = await deliveryList.json();
+    expect(deliveryList.status === 200 && Array.isArray(deliveryView.entries) && typeof deliveryView.counts?.new === 'number' && Array.isArray(deliveryView.projects)
+      && deliveryList.headers.get('cache-control') === 'no-store', `the deliveries did not answer: ${deliveryList.status} ${JSON.stringify(deliveryView).slice(0, 200)}`);
+    expect((await fetch(`${base}/api/deliveries?project=no-such-project`)).status === 404, 'the deliveries answered a made-up project');
+    expect((await ask(port, '/api/deliveries', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, 'the deliveries answered another site');
+    expect((await ask(remote.port, '/api/deliveries', tailnet)).status === 200, 'the deliveries refused the remote access with an allowed login');
+    expect((await keyless('/api/deliveries/read', { all: true })).status === 403, 'deliveries were marked read without the owner\'s key');
+    expect((await post('/api/deliveries/read', { keys: ['../x'] })).status === 400, 'deliveries were marked read with a made-up key');
+    const allRead = await post('/api/deliveries/read', { all: true });
+    expect(allRead.status === 200 && (await allRead.json()).counts?.new === 0, 'marking every delivery read did not answer');
+
     // The watchdog: its news for the manager (never delivered here) and a look that changes nothing.
     expect((await post('/api/watchdog', { text: 'smoke' })).status === 200, "the watchdog's news was refused");
     const cli = (args, env = {}) => execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), ...args], { env: { ...process.env, CHIEFMATE_PORT: String(port), ...env }, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
@@ -4742,6 +4756,15 @@ try {
     "  if (prompt.includes('already there') && args.includes('--session-id')) { process.stderr.write('Error: Session ID ' + id + ' is already in use.'); process.exit(1); }",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+    // A wait it sets up (a loop checking for a sign-in), or an action that works for 1.5 s; the turn's end only after 20 s.
+    "  if (prompt.includes('WAIT-LOOP') || prompt.includes('SLOW-ACTION')) {",
+    "    const loop = prompt.includes('WAIT-LOOP');",
+    "    say({ type: 'assistant', message: { content: [{ type: 'text', text: loop ? 'Sign in on the page; I wait up to 10 minutes.' : 'Running the tests.' }] } });",
+    "    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Bash', input: { command: loop ? 'until test -f signed-in; do sleep 5; done' : 'npm test' } }] } });",
+    "    if (!loop) setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'ok' }] } }), 1500);",
+    "    setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: id, num_turns: 2 }), 20000);",
+    "    return;",
+    "  }",
     "  say({ type: 'assistant', message: { content: [{ type: 'text', text: (args.includes('--resume') ? 'Again: ' : 'First: ') + prompt.split('\\n')[0] }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git status' } }] } });",
     "  say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });",
     "  const denials = prompt.includes('push it') ? [{ tool_name: 'Bash', tool_use_id: 't2', tool_input: { command: 'git push origin main' } }] : [];",
@@ -4819,6 +4842,36 @@ try {
     expect(called().at(-1).prompt.includes('interrupted your previous turn') && sessions.readSession(s.id).status === 'open', 'after an interruption, the next message did not tell the agent');
     const line = sessions.sessionsLine(liveConfig, noMachine);
     expect(line.includes(`[${s.id}]`) && line.includes('session log') && line.includes('Last said'), `the manager's line about the sessions is incomplete: ${line}`);
+
+    // A message sent mid-turn reaches the agent at its next safe point, in the same session: a wait it set up (a loop
+    // checking for a sign-in) is shown with its reason and cut at once; an action that works is waited for.
+    sessions.sayToSession(s.id, 'Sign in please. WAIT-LOOP');
+    for (let i = 0; i < 50 && !sessions.turnOf(s.id)?.waiting; i++) await new Promise(r => setTimeout(r, 100));
+    const waiting = sessions.turnOf(s.id)?.waiting;
+    expect(waiting?.said?.includes('I wait up to 10 minutes') && waiting.action.includes('until test -f'), `a wait the agent set up is not shown with its reason: ${JSON.stringify(sessions.turnOf(s.id))}`);
+    expect(sessions.sessionsLine(liveConfig, noMachine).includes('the agent is waiting since'), "the manager's line does not say the agent waits");
+    const before = called().length;
+    const pressed = Date.now();
+    const reached = sessions.sayToSession(s.id, 'I signed in. OWNER-SIGNED');
+    expect(reached.midTurn && reached.queued, `a message sent mid-turn was not on its way into the turn: ${JSON.stringify(reached)}`);
+    for (let i = 0; i < 100 && called().length === before; i++) await new Promise(r => setTimeout(r, 50));
+    const carriedOn = called()[before];
+    expect(carriedOn && Date.now() - pressed < 4000, `the wait was not cut at once for the message (${Date.now() - pressed} ms)`);
+    expect(carriedOn?.args[carriedOn.args.indexOf('--resume') + 1] === sid && carriedOn.prompt.includes('sent while you were working') && carriedOn.prompt.includes('OWNER-SIGNED'),
+      `the message did not reach the agent in the same session: ${carriedOn?.prompt}`);
+    await idle(s.id);
+    const owners = sessions.sessionHistory(s.id).items.filter(e => e.kind === 'owner');
+    expect(owners.at(-1)?.midTurn && owners.at(-1).text.includes('OWNER-SIGNED') && !sessions.readSession(s.id).midTurn, 'the history does not mark the message that reached the agent mid-turn');
+    sessions.sayToSession(s.id, 'Run the tests. SLOW-ACTION');
+    for (let i = 0; i < 50 && !sessions.turnOf(s.id)?.last; i++) await new Promise(r => setTimeout(r, 100));
+    const slow = called().length;
+    const sentSlow = Date.now();
+    const onItsWay = sessions.sayToSession(s.id, 'And then stop. OWNER-STOP');
+    expect(onItsWay.midTurn && !sessions.turnOf(s.id)?.waiting && sessions.turnOf(s.id)?.reaching, 'a message sent while an action works is not on its way, or the action passes for a wait');
+    for (let i = 0; i < 200 && called().length === slow; i++) await new Promise(r => setTimeout(r, 50));
+    const gap = Date.now() - sentSlow;
+    expect(gap >= 1000 && gap < 8000 && called()[slow]?.prompt.includes('OWNER-STOP'), `the message did not wait for the action under way, or never came (${gap} ms)`);
+    await idle(s.id);
 
     // An update pauses the turn at a safe point; it carries on by itself, in the same session (here at once: no update runs).
     sessions.sayToSession(s.id, 'Please take long again');

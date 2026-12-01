@@ -19,7 +19,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
-import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
+import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
@@ -33,6 +33,10 @@ import {
 import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { startedAt } from '../src/machine.mjs';
+import {
+  buildIndex, codePath, countsOf, deliveryKey, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead, metaFile, oneLine, pickDeliveries, readableName, runCandidates,
+  studyFolders, tableSummary, withStatus,
+} from '../src/deliveries.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
@@ -52,7 +56,7 @@ import {
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
-import { clipLines, parseLevel, ROOT } from '../src/util.mjs';
+import { clipLines, parseLevel, readJson, ROOT } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, commitsSince, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, pendingChanges, projectLibraries,
   pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
@@ -73,11 +77,14 @@ import {
   announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
+import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
+import { docImage, mdTable } from '../ui/docs.js';
+import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
-import { connectionOwner, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
+import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { planSession, sessionArgs, windowSessionOf } from '../src/sessions.mjs';
+import { midTurnText, planSession, sessionArgs, waitingOf, windowSessionOf } from '../src/sessions.mjs';
 import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
@@ -355,6 +362,28 @@ test('app: a path in a text becomes a link, from the user folder too, with / or 
   assert.deepEqual(linkOf(inline('Sem caminho aqui: 1/2 e https://example.com/a.html')), []);
 });
 
+test('app: a document in the viewer gets tables, headings by level and its images; the conversation stays as it was', () => {
+  const { md } = runInNewContext(`${between('// ---------- Text and formats', 'const clockTime')} ({ md });`, {
+    mdTable, docImage, t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), baseName: p => p.split(/[\\/]/).pop(),
+    fileUrl: (what, ref) => `/api/files/${what}?${new URLSearchParams(ref)}`,
+  });
+  const text = '# Title\n\n## Part\n\n| A | B |\n|---|--:|\n| x | 1 |\n\n![Chart](img/c.png) and ![Web](https://example.com/w.png)';
+  const chat = md(text);
+  assert.match(chat, /<h4>Title<\/h4><h4>Part<\/h4><pre>\| A \| B \|/);
+  assert.doesNotMatch(chat, /<img|<table/);
+  const doc = md(text, { doc: { run: 'r1', file: 'docs/study.md' } });
+  assert.match(doc, /<h2>Title<\/h2><h3>Part<\/h3><div class="doc-table"><table><thead><tr><th>A<\/th><th class="align-right">B<\/th>/);
+  assert.match(doc, /<img class="doc-image" loading="lazy" src="\/api\/files\/raw\?run=r1&amp;file=docs%2Fimg%2Fc.png" alt="Chart">/);
+  assert.match(doc, /<a class="doc-remote" href="https:\/\/example.com\/w.png"[^>]*>Image on the web, not loaded: Web<\/a>/);
+  assert.doesNotMatch(doc, /<img[^>]+https?:/, 'an image on the web is never loaded');
+  // Any other scheme is plain text, in a paragraph and in a table cell alike; an http(s) one in a cell is still a link.
+  const bad = md('![x](JaVaScRiPt:void0) ![](data:text/html,hi)\n\n| A | B |\n|---|---|\n| ![y](vbscript:go) | ![z](file:///C:/a.png) |\n| ![w](https://example.com/w.png) | ![](< javascript:void0>) |', { doc: { path: 'C:\\a\\b.md' } });
+  assert.doesNotMatch(bad, /href="(?!https:\/\/example\.com\/w\.png")/i);
+  assert.doesNotMatch(bad, /src="(?:javascript|data|vbscript|file):/i);
+  for (const s of ['[x]', '[data:text/html,hi]', '[y]', '[z]', '[&lt; javascript:void0&gt;]']) assert.ok(bad.includes(`<span class="hint">${s}</span>`), s);
+  assert.match(bad, /<td><a class="doc-remote" href="https:\/\/example.com\/w.png"[^>]*>Image on the web, not loaded: w<\/a><\/td>/);
+});
+
 function openUi({ here = true, answer }) {
   const nodes = Object.fromEntries(['path-dialog', 'path-dialog-title', 'path-dialog-text', 'path-dialog-path'].map(id => [id, { open: false, showModal() { this.open = true; } }]));
   const sent = [];
@@ -526,6 +555,321 @@ test("a run's files: what its branch created or changed, never a protected one",
   for (const file of ['.env.production', 'gone.md', '../old.txt', 'C:/x.txt']) {
     await assert.rejects(viewFile('raw', { run: run.id, file }, { config: runConfig, readRun }), e => e.code === 403 || e.code === 404, `${file} was read`);
   }
+});
+
+// ---------- Deliveries (src/deliveries.mjs) ----------
+
+test("deliveries: a run's candidates, added before changed, meta and code files left out", () => {
+  const files = [
+    { file: 'README.md', status: 'M' }, { file: 'CHANGELOG.md', status: 'A' }, { file: 'docs/AGENTS.md', status: 'A' }, { file: 'CLAUDE.md', status: 'M' },
+    { file: 'src/notes.md', status: 'A' }, { file: 'node_modules/x/readme.md', status: 'A' }, { file: '.github/report.md', status: 'A' }, { file: 'app.js', status: 'A' },
+    { file: 'docs/playbook.md', status: 'M' }, { file: 'gone.md', status: 'D' }, { file: 'reports/gains.csv', status: 'A' }, { file: 'reports/gains.md', status: 'A' },
+    { file: 'reports/scan.pdf', status: 'A' }, { file: 'docs/README.md', status: 'A' }, { file: 'secrets/plan.md', status: 'A' },
+  ].map(f => ({ ...f, kind: kindOf(path.posix.basename(f.file)) }));
+  const candidates = runCandidates(files);
+  assert.deepEqual(candidates.map(c => `${c.status} ${c.file}`), ['M docs/playbook.md', 'A reports/gains.csv', 'A reports/gains.md', 'A reports/scan.pdf', 'A docs/README.md']);
+  // The added markdown leads, the run's other deliveries come with it; the playbook, only changed, is no delivery.
+  const picked = pickDeliveries(candidates);
+  assert.equal(picked.main.file, 'docs/README.md');
+  assert.deepEqual(pickDeliveries(candidates.filter(c => c.file !== 'docs/README.md')).main.file, 'reports/gains.md');
+  assert.deepEqual(picked.companions.map(c => c.file), ['reports/gains.md', 'reports/gains.csv', 'reports/scan.pdf']);
+  const changed = candidates.filter(c => c.status === 'M');
+  assert.equal(pickDeliveries(changed), null);
+  assert.equal(pickDeliveries(changed, { known: f => f === 'docs/playbook.md' }).main.file, 'docs/playbook.md');
+  assert.equal(pickDeliveries(changed, { inFolder: folderTest(['docs']) }).main.file, 'docs/playbook.md');
+  assert.ok(metaFile('LICENSE') && metaFile('readme.txt') && metaFile('sub/CLAUDE.md') && !metaFile('sub/README.md'));
+  assert.ok(codePath('tests/x.md') && codePath('.tmp/a.md') && !codePath('docs/x.md') && !codePath('x.md'));
+});
+
+test('deliveries: study folders, with * within one segment and nothing outside the copy', () => {
+  assert.deepEqual(studyFolders({ deliveries: { folders: ['tasks', 'Docs*/research/', './notes', '../up', 'a/../b', 'C:/x', '**/x', '', 7, 'a\\b'] } }), ['tasks', 'Docs*/research', 'notes', 'a/b']);
+  assert.deepEqual(studyFolders({}), []);
+  const inside = folderTest(['tasks', 'Docs*/research']);
+  assert.ok(inside('tasks/a.md') && inside('tasks/deep/b.csv') && inside('DocsTeam/research/c.md') && inside('Docs/research/c.md'));
+  assert.ok(!inside('tasks.md') && !inside('other/tasks/a.md') && !inside('DocsTeam/x/research/c.md') && !inside('DocsTeam/research'));
+  const base = path.join(temp, 'deliveries-globs');
+  for (const f of ['DocsTeam/research/a.md', 'DocsTeam/research/sub/b.csv', 'DocsTeam/research/sub/c.js', 'DocsTeam/research/.hidden/d.md', 'DocsTeam/research/node_modules/e.md',
+    'DocsTeam/research/1/2/3/4/5/deep.md', 'DocsTeam/research/secret/f.md', 'DocsOld/research/g.pdf', 'DocsOld/other/h.md', 'Notes/research/i.md']) write(path.join(base, f));
+  const found = expandFolder(base, 'Docs*/research').map(d => path.relative(base, d).split(path.sep).join('/')).sort();
+  assert.deepEqual(found, ['DocsOld/research', 'DocsTeam/research']);
+  assert.deepEqual(folderFiles(path.join(base, 'DocsTeam', 'research'), base), ['DocsTeam/research/a.md', 'DocsTeam/research/sub/b.csv']);
+  assert.equal(folderFiles(path.join(base, 'DocsTeam', 'research'), base, 1).length, 1);
+});
+
+test("deliveries: a markdown's title and one-line summary, a table's rows and columns, a readable name", () => {
+  const facts = markdownFacts('---\ntitle: x\n---\n<!-- note\nmore -->\n# Gains **and** savings #\n\n![chart](a.png)\n\n| a | b |\n|---|---|\n\nA made-up record of [gains](x.md) and `savings`\nover the year.\n\nSecond paragraph.');
+  assert.deepEqual(facts, { title: 'Gains and savings', summary: 'A made-up record of gains and savings over the year.' });
+  assert.deepEqual(markdownFacts('Study of tea\n============\n\n- first item\n- second'), { title: 'Study of tea', summary: 'first item; second' });
+  assert.deepEqual(markdownFacts('```\n# not a title\n```\nPlain text only.'), { title: null, summary: 'Plain text only.' });
+  const long = markdownFacts(`# T\n\n${'word '.repeat(60)}`).summary;
+  assert.ok(long.length <= 140 && long.endsWith('…'), long);
+  assert.equal(oneLine('short'), 'short');
+  assert.equal(readableName('reports/gains-and_savings.md'), 'Gains and savings');
+  assert.equal(readableName('report-2026-03-01.csv'), 'Report 2026-03-01');
+  assert.equal(tableSummary([['Date', 'Item', 'Value'], ['01/03/2026', 'Tea', '12,50'], ['02/03/2026', 'Bus', '-4,40']], 3), '2 row(s) and 3 column(s): Date, Item, Value');
+  assert.match(tableSummary([['a', 'b', 'c', 'd', 'e']], 1), /: a, b, c, d, …$/);
+  assert.equal(fileFacts('x.csv', 'table', Buffer.from('Name;Value\nTea;1\n')).summary, '1 row(s) and 2 column(s): Name, Value');
+});
+
+test('deliveries: the index from runs and study folders, new -> read -> changed -> new, nothing written in the project', async () => {
+  const repo = path.join(temp, 'deliveries-clone');
+  const dataDir = path.join(temp, 'deliveries-data');
+  const git = (args, env = {}) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args],
+    { cwd: repo, windowsHide: true, encoding: 'utf8', env: { ...process.env, ...env } }).trim();
+  write(path.join(repo, 'README.md'), '# Demo');
+  write(path.join(repo, 'docs', 'playbook.md'), '# Playbook');
+  write(path.join(repo, 'tasks', 'old-study.md'), '# Old study\n\nWritten before any run.');
+  write(path.join(repo, 'tasks', 'data.csv'), 'a,b\n1,2\n');
+  write(path.join(repo, 'DocsTeam', 'research', 'inner', 'deep.md'), 'No heading here.');
+  git(['init', '-q', '-b', 'main']);
+  git(['add', '-A']);
+  git(['commit', '-qm', 'base']);
+  write(path.join(repo, 'reports', 'gains.md'), '# Gains and savings\n\nA made-up record of what was saved.');
+  write(path.join(repo, 'reports', 'gains.csv'), 'Date;Value\n01/03/2026;12,50\n');
+  write(path.join(repo, 'README.md'), '# Demo, changed');
+  git(['add', '-A']);
+  git(['commit', '-qm', 'run a']);
+  git(['branch', 'run-a']);
+  git(['checkout', '-qb', 'run-d']);
+  write(path.join(repo, 'notes', 'only-branch.md'), '# Only on the branch\n\nNot merged yet.');
+  git(['add', '-A']);
+  git(['commit', '-qm', 'run d']);
+  git(['checkout', '-q', 'main']);
+  const hour = 3600e3;
+  const at = h => new Date(Date.now() - h * hour).toISOString();
+  const steps = (...agents) => agents.map(([agent, role]) => ({ agent, status: 'done', ...(role ? { role } : {}) }));
+  const runs = [
+    { id: 'r-c', project: 'demo9', status: 'done', discarded: { at: at(1) }, branch: 'run-c', created: at(2), ended: at(1), steps: steps(['generalist']) },
+    { id: 'r-d', project: 'demo9', status: 'done', branch: 'run-d', title: 'Branch run', created: at(3), ended: at(2), steps: steps(['generalist']) },
+    { id: 'r-b', project: 'demo9', status: 'done', branch: 'run-b', created: at(4), ended: at(3), steps: steps(['lead', 'plan'], ['designer'], ['manager']) },
+    { id: 'r-x', project: 'demo9', status: 'failed', branch: 'run-x', created: at(4), ended: at(4), steps: [] },
+    { id: 'r-a', project: 'demo9', status: 'done', branch: 'run-a', title: 'Gains', summary: 'The run summary.', created: at(6), ended: at(5), steps: steps(['lead', 'plan'], ['generalist'], ['designer'], ['lead', 'review']) },
+  ];
+  const changes = {
+    'r-a': [['A', 'reports/gains.md'], ['A', 'reports/gains.csv'], ['M', 'README.md'], ['A', 'src/notes.md']],
+    'r-b': [['M', 'docs/playbook.md'], ['M', 'tasks/data.csv']],
+    'r-c': [['A', 'discarded.md']],
+    'r-d': [['A', 'notes/only-branch.md']],
+  };
+  const asked = [];
+  const filesOf = async run => {
+    asked.push(run.id);
+    return { available: true, dir: repo, branch: run.branch, files: (changes[run.id] ?? []).map(([status, file]) => ({ status, file, kind: kindOf(path.posix.basename(file)) })) };
+  };
+  const config = { projects: { demo9: { name: 'Demo nine', local_clone: repo, main_branch: 'main', deliveries: { folders: ['tasks', 'Docs*/research'] } } } };
+  const nameOf = (project, id) => ({ generalist: 'Max', designer: 'Ana', lead: 'Sam' })[id] ?? id;
+  const options = { config, runs, data: dataDir, workspaces: path.join(temp, 'deliveries-workspaces'), filesOf, nameOf };
+  // What is under the project's folder (its .git too): nothing of it may change while the index is built or read.
+  const snapshot = () => {
+    const list = [];
+    const walk = dir => {
+      for (const d of readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, d.name);
+        if (d.isDirectory()) walk(full);
+        else list.push(`${path.relative(repo, full)} ${statSync(full).size} ${statSync(full).mtimeMs}`);
+      }
+    };
+    walk(repo);
+    return list.sort();
+  };
+  const before = snapshot();
+  const index = await buildIndex(options);
+  const byPath = Object.fromEntries(index.entries.map(e => [e.path, e]));
+  assert.deepEqual(Object.keys(byPath).sort(), ['DocsTeam/research/inner/deep.md', 'notes/only-branch.md', 'reports/gains.md', 'tasks/data.csv', 'tasks/old-study.md']);
+  const gains = byPath['reports/gains.md'];
+  assert.equal(gains.title, 'Gains and savings');
+  assert.equal(gains.summary, 'A made-up record of what was saved.');
+  assert.deepEqual(gains.by, ['Max', 'Ana']);
+  assert.equal(gains.run, 'r-a');
+  assert.equal(gains.kind, 'markdown');
+  assert.equal(gains.ref.path, realpathSync(path.join(repo, 'reports', 'gains.md')));
+  assert.deepEqual(gains.companions.map(c => [c.path, c.kind, c.ref.path]), [['reports/gains.csv', 'table', realpathSync(path.join(repo, 'reports', 'gains.csv'))]]);
+  assert.equal(gains.key, deliveryKey('demo9', 'reports/gains.md'));
+  assert.ok(Date.parse(gains.date) >= Date.parse(runs[4].ended));
+  // A study folder's file changed by a run keeps the run's facts; one no run delivered has no one.
+  assert.deepEqual([byPath['tasks/data.csv'].run, byPath['tasks/data.csv'].by, byPath['tasks/data.csv'].summary], ['r-b', ['Ana'], '1 row(s) and 2 column(s): a, b']);
+  assert.deepEqual([byPath['tasks/old-study.md'].run, byPath['tasks/old-study.md'].by, byPath['tasks/old-study.md'].source], [null, [], 'folder']);
+  assert.deepEqual([byPath['DocsTeam/research/inner/deep.md'].title, byPath['DocsTeam/research/inner/deep.md'].summary], ['Deep', 'No heading here.']);
+  // Only on the run's branch: opened from it.
+  assert.deepEqual(byPath['notes/only-branch.md'].ref, { run: 'r-d', file: 'notes/only-branch.md' });
+  assert.equal(byPath['notes/only-branch.md'].title, 'Only on the branch');
+  assert.equal(byPath['notes/only-branch.md'].date, runs[1].ended);
+  // Each done run picked once, kept in Chiefmate's data; never a discarded or failed one.
+  const store = JSON.parse(readFileSync(path.join(dataDir, 'deliveries.json'), 'utf8'));
+  assert.deepEqual(Object.keys(store.runs).sort(), ['r-a', 'r-b', 'r-d']);
+  const picks = asked.length;
+  await buildIndex(options);
+  assert.deepEqual(asked.slice(picks), ['r-d'], 'a done run was picked again'); // only its branch looked at, for the file it alone has
+  // New until opened, read after, new again once it changes.
+  const status = (idx, key) => withStatus(idx, readJson(path.join(dataDir, 'deliveries.json'), {}).read ?? {}).find(e => e.key === key).status;
+  assert.equal(status(index, gains.key), 'new');
+  assert.equal(countsOf(index.entries, {}).new, 5);
+  assert.equal(markRead(index.entries, { keys: [gains.key, 'ffffffffffffffff'] }, { data: dataDir }).marked, 1);
+  assert.equal(status(index, gains.key), 'read');
+  assert.deepEqual(countsOf(index.entries, readJson(path.join(dataDir, 'deliveries.json'), {}).read), { total: 5, new: 4, projects: { demo9: { total: 5, new: 4 } } });
+  assert.deepEqual(snapshot(), before, 'the index or the read state wrote in the project');
+  write(path.join(repo, 'reports', 'gains.md'), '# Gains and savings\n\nUpdated.');
+  git(['commit', '-qam', 'later'], { GIT_COMMITTER_DATE: `${Math.floor((Date.now() + hour) / 1000)} +0000` });
+  const changed = snapshot();
+  const again = await buildIndex(options);
+  assert.equal(status(again, gains.key), 'new');
+  assert.equal(again.entries.find(e => e.key === gains.key).summary, 'Updated.');
+  assert.equal(markRead(again.entries, { project: 'demo9', all: true }, { data: dataDir }).marked, 5);
+  assert.equal(countsOf(again.entries, readJson(path.join(dataDir, 'deliveries.json'), {}).read).new, 0);
+  assert.deepEqual(snapshot(), changed, 'the index or the read state wrote in the project');
+  // Without saving (the command line with the server off), nothing is written in Chiefmate's data either.
+  const quiet = path.join(temp, 'deliveries-quiet');
+  await buildIndex({ ...options, data: quiet, save: false });
+  assert.equal(existsSync(quiet), false);
+});
+
+test('deliveries: the read route is the owner\'s, its keys and project checked', () => {
+  assert.equal(ownerOnly('/api/deliveries/read', { keys: ['0123456789abcdef'] }), true);
+  const projects = { demo9: {} };
+  assert.deepEqual(deliveriesReadBody({ keys: ['0123456789abcdef', '0123456789abcdef'] }, projects), { keys: ['0123456789abcdef'] });
+  assert.deepEqual(deliveriesReadBody({ all: true, project: 'demo9' }, projects), { all: true, project: 'demo9' });
+  assert.deepEqual(deliveriesReadBody({ all: true }, projects), { all: true, project: null });
+  for (const body of [{ all: true, project: 'other' }, { keys: [] }, { keys: ['../x'] }, { keys: 'abc' }, {}, { keys: Array(501).fill('0123456789abcdef') }]) {
+    assert.ok(deliveriesReadBody(body, projects).error, JSON.stringify(body).slice(0, 60));
+  }
+});
+
+// The app's side (ui/deliveries.js): the list shown, newest first, with the ones opened here marked read.
+test('deliveries in the app: filtered by project, newest first, opened ones read, chips and companions', () => {
+  const entries = [
+    { key: 'a', project: 'demo9', date: '2026-03-01T10:00:00Z', status: 'new', ref: { path: 'C:/x/a.md' }, name: 'a.md', kind: 'markdown', companions: [{ ref: { path: 'C:/x/a.csv' }, name: 'a.csv', kind: 'table' }] },
+    { key: 'b', project: 'other', date: '2026-04-01T10:00:00Z', status: 'read' },
+    { key: 'c', project: 'demo9', date: null, status: 'new' },
+    { key: 'd', project: 'demo9', date: '2026-05-01T10:00:00Z', status: 'new' },
+  ];
+  assert.deepEqual(deliveriesOf(entries).map(e => e.key), ['d', 'b', 'a', 'c']);
+  const mine = deliveriesOf(entries, { project: 'demo9', read: new Set(['d']) });
+  assert.deepEqual(mine.map(e => [e.key, e.status]), [['d', 'read'], ['a', 'new'], ['c', 'new']]);
+  assert.deepEqual(listCounts(mine), { total: 3, new: 2 });
+  assert.equal(entries[3].status, 'new', 'the entries themselves are left as they were');
+  const chips = projectChips([{ id: 'other', name: 'Other' }, { id: 'demo9', name: 'Demo' }, { id: 'empty', name: 'Empty' }], entries);
+  assert.deepEqual(chips.map(c => [c.id, c.new, c.total]), [['demo9', 3, 3], ['other', 0, 1]]);
+  assert.deepEqual(relatedOf(entries[0]).map(r => r.name), ['a.md', 'a.csv']);
+  assert.equal(deliveriesProject('#deliveries/demo%209'), 'demo 9');
+  assert.equal(deliveriesProject('#deliveries'), null);
+});
+
+// ---------- A table's chart (ui/charts.js): Brazilian formats, the chart offered, points and totals ----------
+
+test('charts: numbers in Brazilian and English formats, with currency, sign and percent', () => {
+  const n = s => parseNumber(s)?.value ?? null;
+  assert.deepEqual(parseNumber('R$ 1.234,56'), { value: 1234.56, currency: 'BRL', percent: false });
+  assert.equal(n('-50,00'), -50);
+  assert.equal(n('R$ -1.000,00'), -1000);
+  assert.equal(n('-R$ 30,00'), -30);
+  assert.equal(n('(30,00)'), -30);
+  assert.deepEqual(parseNumber('12%'), { value: 12, currency: null, percent: true });
+  assert.equal(n('12,5%'), 12.5);
+  assert.equal(n('1.500'), 1500);
+  assert.equal(n('1.234.567'), 1234567);
+  assert.equal(n('12.5'), 12.5);
+  assert.equal(n('0.125'), 0.125);
+  assert.equal(n('1,234.56'), 1234.56);
+  assert.equal(n('US$ 10.00'), 10);
+  for (const s of ['', 'abc', '01/02/2026', '2026-01-05', '03/2026', '12,', 'R$', '1.2.3,4,5']) assert.equal(parseNumber(s), null, s);
+});
+
+test('charts: dates as dd/mm/yyyy, yyyy-mm-dd and mm/yyyy, impossible ones refused', () => {
+  assert.deepEqual(parseDate('05/03/2026'), { year: 2026, month: 3, day: 5, key: '2026-03-05' });
+  assert.equal(parseDate('2026-03-05').key, '2026-03-05');
+  assert.equal(parseDate('2026-03-05T10:00:00Z').key, '2026-03-05');
+  assert.equal(parseDate('5-3-2026').key, '2026-03-05');
+  assert.deepEqual(parseDate('03/2026'), { year: 2026, month: 3, day: null, key: '2026-03' });
+  assert.equal(parseDate('2026-11').key, '2026-11');
+  for (const s of ['31/02/2026', '13/2026', '2026-13-01', '12,50', 'March', '']) assert.equal(parseDate(s), null, s);
+});
+
+test('charts: offered only with a number and a date or category; summed by month, by category, the rest in "other"', () => {
+  const head = ['Data', 'Descrição', 'Tipo', 'ID', 'Valor'];
+  const rows = [head,
+    ['05/01/2026', 'Plano de celular', 'Economia', '1', 'R$ 40,00'],
+    ['20/01/2026', 'Trabalho extra', 'Ganho', '2', 'R$ 1.200,00'],
+    ['03/04/2026', 'Seguro do carro', 'Economia', '3', 'R$ 85,50'],
+    ['10/04/2026', 'Taxa bancária', 'Gasto', '4', '-R$ 12,30'],
+    ['', '', '', '', ''],
+    ['sem data', 'Ajuste', 'Gasto', '5', 'R$ 5,00'],
+  ];
+  const offer = chartOffer(rows);
+  assert.deepEqual(offer.values.map(v => v.name), ['Valor'], 'an ID column is not a value');
+  assert.deepEqual(offer.groups.map(g => g.name), ['Data', 'Tipo', 'Descrição'], 'dates first, then the category that repeats');
+  const byMonth = chartData(rows, { value: offer.values[0], group: offer.groups[0] });
+  assert.equal(byMonth.unit, 'month');
+  assert.deepEqual(byMonth.points.map(p => [p.key, Math.round(p.value * 100) / 100]), [['2026-01', 1240], ['2026-02', 0], ['2026-03', 0], ['2026-04', 73.2]]);
+  assert.deepEqual({ ...byMonth.totals, value: Math.round(byMonth.totals.value * 100) / 100 },
+    { value: 1313.2, currency: 'BRL', percent: false, rows: 4, skipped: 1, from: '2026-01-05', to: '2026-04-10' });
+  const byKind = chartData(rows, { value: offer.values[0], group: offer.groups[1] });
+  assert.equal(byKind.kind, 'category');
+  assert.deepEqual(byKind.points.map(p => p.key), ['Ganho', 'Economia', 'Gasto']);
+  // A few days close together: by day.
+  const days = chartData([['Dia', 'Valor'], ['01/03/2026', '10'], ['02/03/2026', '5'], ['02/03/2026', '1']], { value: { index: 1 }, group: { index: 0, type: 'date' } });
+  assert.equal(days.unit, 'day');
+  assert.deepEqual(days.points.map(p => [p.key, p.value]), [['2026-03-01', 10], ['2026-03-02', 6]]);
+  // Percentages are averaged, not summed.
+  assert.equal(chartData([['Mês', 'Taxa'], ['01/2026', '10%'], ['01/2026', '20%']], { value: { index: 1 }, group: { index: 0, type: 'date' } }).totals.value, 15);
+  // More than 12 categories: 11 and the rest summed.
+  const many = [['Item', 'Valor'], ...Array.from({ length: 15 }, (_, i) => [`Item ${i}`, String(i + 1)]), ['Item 0', '1']];
+  const top = chartData(many, { value: { index: 1 }, group: { index: 0, type: 'category' } });
+  assert.equal(top.points.length, 12);
+  assert.deepEqual(top.points.at(-1), { key: null, value: 4 + 3 + 2 + 2, rows: 5, other: 4 });
+  // Nothing to draw: no number, or nothing to group by.
+  assert.equal(chartOffer([['Nome', 'Cidade'], ['Ana', 'Recife'], ['Sam', 'Natal']]), null);
+  assert.equal(chartOffer([['Valor'], ['10'], ['20']]), null);
+  assert.equal(chartOffer([['Data', 'Valor']]), null);
+});
+
+test('charts: the axis, the labels and the SVG drawn with the app\'s classes, nothing from the network', () => {
+  assert.deepEqual(niceTicks(0, 1337), [0, 500, 1000, 1500]);
+  assert.ok(niceTicks(-120, 300).includes(0));
+  assert.equal(formatValue(1234.5, { currency: 'BRL' }).replace(/\s/g, ' '), 'R$ 1.234,50');
+  assert.equal(formatValue(12.5, { percent: true }), '12,5%');
+  assert.equal(pointLabel('2026-03', 'month'), 'mar 2026');
+  assert.equal(pointLabel('2026-03-05', 'day'), '05/03');
+  const data = { kind: 'time', unit: 'month', points: [{ key: '2026-01', value: 100 }, { key: '2026-02', value: -20 }], totals: { currency: 'BRL', percent: false } };
+  const svg = chartSvg(data, { width: 360, label: p => pointLabel(p.key, 'month'), title: 'Valor <por mês>' });
+  assert.match(svg, /^<svg class="chart" viewBox="0 0 360 260"/);
+  assert.equal((svg.match(/class="chart-bar/g) ?? []).length, 2);
+  assert.match(svg, /chart-bar negative/);
+  assert.match(svg, /aria-label="Valor &lt;por mês&gt;"/);
+  assert.doesNotMatch(svg, /https?:|<image|<script/);
+  const bars = chartSvg({ ...data, kind: 'category', unit: null, points: [{ key: '<b>x</b>', value: 3 }] }, { width: 360 });
+  assert.match(bars, /&lt;b&gt;x&lt;\/b&gt;/, 'a category\'s name is escaped');
+  // The viewer's switch: offered only with a chart, the totals line first.
+  const ui = { t: (s, v = {}) => s.replace(/\{(\w+)\}/g, (m, k) => v[k] ?? m), esc: s => String(s), locale: 'pt-BR', table: () => '<table/>', sheets: () => '' };
+  assert.equal(tableViewHtml({ rows: [['Nome'], ['Ana']] }, { mode: 'chart' }, ui), '<table/>');
+  const html = tableViewHtml({ rows: [['Data', 'Valor'], ['01/2026', 'R$ 10,00'], ['02/2026', 'R$ 5,00']] }, { mode: 'chart', width: 600 }, ui);
+  assert.ok(html.indexOf('chart-totals') < html.indexOf('<svg'));
+  assert.match(html, /Total of Valor: R\$\s15,00/);
+  assert.match(html, /data-viewer-mode="table"/);
+  assert.match(tableViewHtml({ rows: [['Data', 'Valor'], ['01/2026', '1']] }, { mode: 'table' }, ui), /<table\/>$/);
+});
+
+// ---------- A document in the viewer (ui/docs.js): its tables and its images, nothing loaded from the web ----------
+
+test('documents: a Markdown table with its alignment, and where its images are', () => {
+  assert.deepEqual(mdTable(['| Mês | Valor |', '|:---|---:|', '| jan | R$ 10,00 |', '| fev \\| mar |']), {
+    head: ['Mês', 'Valor'], align: ['left', 'right'], rows: [['jan', 'R$ 10,00'], ['fev | mar', '']],
+  });
+  assert.equal(mdTable(['| a | b |', '| c | d |']), null, 'no separator line: shown as written');
+  assert.deepEqual(docImage('img/chart.png', { path: 'C:\\work\\demo\\study\\notes.md' }), { ref: { path: 'C:\\work\\demo\\study\\img\\chart.png' } });
+  assert.deepEqual(docImage('../shared/a%20b.png', { path: '/home/demo/study/notes.md' }), { ref: { path: '/home/demo/shared/a b.png' } });
+  assert.deepEqual(docImage('img/chart.png', { run: 'r1', file: 'docs/study/notes.md' }), { ref: { run: 'r1', file: 'docs/study/img/chart.png' } });
+  assert.deepEqual(docImage('/assets/logo.png', { run: 'r1', file: 'docs/notes.md' }), { ref: { run: 'r1', file: 'assets/logo.png' } });
+  assert.equal(docImage('../../../x.png', { run: 'r1', file: 'docs/notes.md' }), null, 'never above the copy');
+  for (const src of ['https://example.com/a.png', 'http://example.com/a.png', ' HTTPS://example.com/a.png']) assert.ok(docImage(src, { path: 'C:\\a\\b.md' }).remote, src);
+  assert.deepEqual(docImage('//cdn.example.com/a.png', { path: 'C:\\a\\b.md' }), { remote: 'https://cdn.example.com/a.png' });
+  assert.deepEqual(docImage('C:/work/img/a.png', { run: 'r1', file: 'docs/notes.md' }), { ref: { path: 'C:/work/img/a.png' } }, 'a drive path stays local');
+});
+
+test('documents: an image address with a scheme other than http(s) never becomes a link', () => {
+  const docs = [{ path: 'C:\\a\\b.md' }, { run: 'r1', file: 'docs/b.md' }];
+  const bad = ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', '   javascript:alert(1)', '<javascript:alert(1)>', '< JavaScript:alert(1)>',
+    'data:text/html,<script>alert(1)</script>', 'data:image/png;base64,AAAA', 'vbscript:msgbox(1)', 'file:///C:/a.png', 'https:evil'];
+  for (const doc of docs) for (const src of bad) assert.equal(docImage(src, doc), null, src);
 });
 
 // ---------- Dictation (ui/voice.js), with a made-up recognizer and field ----------
@@ -2509,6 +2853,39 @@ test('speech bubbles: the lines kept, who asked, the line shown now and its stat
   assert.equal(describeDoing('Bash', { command: 'node "C:/x/src/cli.mjs" say "Adjusting the screen"' }), null);
   assert.equal(describeDoing('Bash', { command: 'node C:/x/src/cli.mjs say "Adjusting the screen"' }), null);
   assert.notEqual(describeDoing('Bash', { command: 'npm test' }), null);
+});
+
+test('a live session: a wait the agent set up is told apart, shown with its reason, and cut for a message sent mid-turn', () => {
+  // Waits: a pause alone, a loop that sleeps between checks, a call to the owner that waits, the browser waiting.
+  for (const command of ['sleep 60', 'Start-Sleep -Seconds 30', 'until curl -sf http://localhost:3000; do sleep 5; done', 'for i in $(seq 1 120); do test -f done.txt && break; sleep 5; done',
+    'node C:/x/src/cli.mjs needs-you "Entre no site" --wait']) assert.ok(isWaitAction('Bash', { command }), command);
+  assert.ok(isWaitAction('mcp__playwright__browser_wait_for', { time: 600 }));
+  // Not waits: work, a pause after work, or another tool.
+  // "waiting for"/"for later" inside a text is not a loop. A real loop after work ("npm install; while ...; sleep 1; done")
+  // still counts as a wait (the loop starts a command), so the last example keeps the loop word inside a quoted pattern.
+  for (const command of ['npm test', 'npm run build && sleep 2', 'git push', 'node C:/x/src/cli.mjs needs-you "Entre no site"',
+    'echo "waiting for the build" && npm run build && sleep 2', "git commit -m 'for later' && sleep 1",
+    'npm install | grep -c "while" ; sleep 1']) assert.ok(!isWaitAction('Bash', { command }), command);
+  assert.ok(!isWaitAction('Read', { file_path: 'sleep.md' }));
+
+  // The turn waits only while every action under way is a wait; since the first, with the words said before it.
+  const turn = { calls: new Map(), said: { at: '2026-12-01T10:00:00.000Z', text: 'Sign in on the open page; I wait up to 10 minutes.' } };
+  assert.equal(waitingOf(turn), null);
+  turn.calls.set('t1', { at: '2026-12-01T10:00:05.000Z', text: 'Ran: until ...', wait: true });
+  assert.deepEqual(waitingOf(turn), { since: '2026-12-01T10:00:05.000Z', action: 'Ran: until ...', said: 'Sign in on the open page; I wait up to 10 minutes.' });
+  turn.calls.set('t2', { at: '2026-12-01T10:00:06.000Z', text: 'Ran: npm test', wait: false });
+  assert.equal(waitingOf(turn), null);
+  // Words said after the wait began are not its reason.
+  assert.equal(waitingOf({ calls: new Map([['t1', { at: '2026-12-01T10:00:05.000Z', text: 'Ran: sleep 60', wait: true }]]), said: { at: '2026-12-01T10:01:00.000Z', text: 'later' } }).said, null);
+
+  // The turn that carries the messages on: in order, with who wrote them, the wait cut, and a plain go-on when taken back.
+  const text = midTurnText('Sam', [
+    { at: '2026-12-01T10:03:00.000Z', text: 'I signed in. OWNER-ONE' },
+    { at: '2026-12-01T10:03:10.000Z', text: 'Then run the tests. OWNER-TWO', by: 'manager' },
+  ], m => (m.by === 'manager' ? ', written by the manager' : ''));
+  assert.match(text, /^2 messages from Sam, oldest first, sent while you were working\. Chiefmate paused your turn at a safe point/);
+  assert.ok(text.indexOf('OWNER-ONE') < text.indexOf('OWNER-TWO') && text.includes(', written by the manager]') && text.includes('was cut at once') && text.includes('check it again before waiting more'));
+  assert.match(midTurnText('Sam', []), /took it back before it reached you/);
 });
 
 // ---------- From another device (the remote access) ----------
@@ -5104,4 +5481,158 @@ test("a session in the installation's folder offers the restart and the way back
   for (const piece of ["This folder is Chiefmate's running installation", 'only with Ana', 'offer Ana to restart Chiefmate', 'remind Ana to bring the installation back to main (`git switch main`, then `git pull`)']) assert.ok(here.includes(piece), piece);
   assert.ok(!sessionPrompt(config, profile, { dir: temp, copy: false }).text.includes('running installation'), 'another folder');
   assert.ok(!sessionPrompt(config, { ...profile, terminal: {} }, { dir: ROOT, copy: false }).text.includes('running installation'), 'the free terminal says it among its rules');
+});
+
+test('a pause in the middle of a merge commits nothing, keeps the copy and tells the step the conflicts as they are now', async () => {
+  const { gitHalfway } = await import('../src/workspace.mjs');
+  const { halfwayNote, keepHalfway } = await import('../src/runs.mjs');
+  const { dir, git } = conflictingRun();
+  const before = git('rev-parse', 'HEAD');
+  assert.throws(() => git('merge', 'main'));
+  write(path.join(dir, 'notes.md'), 'Work in progress\n');
+  // The automatic commit of a pause would conclude the merge with the conflict markers: it is refused.
+  assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  assert.equal(git('rev-parse', 'HEAD'), before);
+  assert.ok(existsSync(path.join(dir, '.git', 'MERGE_HEAD')));
+  assert.deepEqual(await gitHalfway(dir), { operation: 'merge', files: ['doc.md'] });
+  // The run keeps the copy as it is while it waits (no other run of the project prepares it), the paused step marked.
+  const run = { prepared: true, status: 'waiting' };
+  const step = { paused: { why: 'limit' } };
+  const lines = [];
+  assert.equal(await keepHalfway(run, dir, step, text => lines.push(text)), true);
+  assert.deepEqual(run.halfway.files, ['doc.md']);
+  assert.equal(step.paused.halfway, true);
+  assert.equal(holdsCopy(run), true);
+  assert.equal(holdsCopy({ prepared: true, status: 'waiting' }), false);
+  assert.match(lines[0], /merge.*1 file\(s\) in conflict.*nothing was committed/);
+  const note = halfwayNote(await gitHalfway(dir));
+  assert.match(note, /in the middle of a git merge/);
+  assert.match(note, /Files still in conflict now: doc\.md\./);
+  assert.match(note, /then git commit\) or abort it \(git merge --abort\)/);
+  // The resumed turn after the limit never claims the work was committed.
+  const turn = updatedTurn([], { owner: 'The owner' }, 'limit', note, '', [], { halfway: true });
+  assert.doesNotMatch(turn, /committed on your branch/);
+  assert.match(turn, /committed nothing and kept the working copy as you left it/);
+  assert.match(turn, /Files still in conflict now: doc\.md/);
+  assert.match(updatedTurn([], { owner: 'The owner' }, 'limit'), /committed on your branch/);
+  assert.doesNotMatch(updatedTurn([], { owner: 'The owner' }, 'park', '', '', [], { halfway: true }), /was committed on your branch/);
+  // Resolved but not concluded: still no automatic commit, and the step is told no file is in conflict.
+  write(path.join(dir, 'doc.md'), 'Run and main\n');
+  git('add', '--', 'doc.md');
+  assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  assert.match(halfwayNote(await gitHalfway(dir)), /No file is in conflict now, but the operation is not concluded/);
+  // Concluded by the step: the run forgets it, and the automatic commit works again.
+  git('commit', '-q', '--no-edit');
+  assert.equal(await keepHalfway(run, dir, null), false);
+  assert.equal(run.halfway, undefined);
+  assert.equal(await commitPending(dir, 'Chiefmate: work'), true);
+  assert.equal(await gitHalfway(dir), null);
+});
+
+test('a rebase or a conflict with no operation left halfway is told with its own way out', async () => {
+  const { gitHalfway } = await import('../src/workspace.mjs');
+  const { halfwayNote } = await import('../src/runs.mjs');
+  const { dir, git } = conflictingRun();
+  assert.throws(() => git('rebase', '--merge', 'main'));
+  const rebase = await gitHalfway(dir);
+  assert.equal(rebase.operation, 'rebase');
+  assert.equal(await commitPending(dir, 'Chiefmate: pause'), false);
+  // Only a merge is ever concluded by the automatic commit.
+  assert.equal(await commitPending(dir, 'Chiefmate: work', { concludeMerge: true }), false);
+  assert.match(halfwayNote(rebase), /git rebase --continue\) or abort it \(git rebase --abort\)/);
+  const loose = halfwayNote({ operation: null, files: ['a.md', 'b.md'] });
+  assert.match(loose, /in the middle of a git operation/);
+  assert.match(loose, /Files still in conflict now: a\.md, b\.md\./);
+  assert.doesNotMatch(loose, /--abort/);
+  assert.equal(halfwayNote(null), '');
+});
+
+test('a step that finished concludes a merge it resolved, with both parents; a cut, a pause or a conflict never does', async () => {
+  const { gitHalfway } = await import('../src/workspace.mjs');
+  const { dir, git } = conflictingRun();
+  assert.throws(() => git('merge', 'main'));
+  // A file still in conflict: not even a finished step commits.
+  assert.equal(await commitPending(dir, 'Chiefmate: work', { concludeMerge: true }), false);
+  write(path.join(dir, 'doc.md'), 'Run and main\n');
+  git('add', '--', 'doc.md');
+  const before = git('rev-parse', 'HEAD').trim();
+  // Cut by the limit or paused (the default): still nothing.
+  assert.equal(await commitPending(dir, 'Chiefmate: work'), false);
+  assert.equal(git('rev-parse', 'HEAD').trim(), before);
+  assert.equal(await commitPending(dir, 'Chiefmate: work', { concludeMerge: true }), true);
+  const [, ...parents] = git('rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ');
+  assert.deepEqual(parents, [before, git('rev-parse', 'main').trim()]);
+  assert.equal(await gitHalfway(dir), null);
+});
+
+test("a team lead's step leaves a copy the crew left halfway as it is, told to send it back, and drops its own changes otherwise", async () => {
+  const { endLeadStep, halfwayNote } = await import('../src/runs.mjs');
+  const calls = [];
+  const lines = [];
+  const log = text => lines.push(text);
+  const discard = async (dir, before) => (calls.push(['discard', dir, before]), true);
+  const keep = async (run, dir) => (calls.push(['keep', dir]), true);
+  const half = { operation: 'merge', files: ['doc.md'] };
+  assert.equal(await endLeadStep({ run: {}, dir: 'C:/copy', before: 'abc', startedHalfway: half, log, discard, keep }), false);
+  assert.deepEqual(calls, [['keep', 'C:/copy']]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /middle of a Git merge: the copy stays as the crew left it/);
+  calls.length = lines.length = 0;
+  assert.equal(await endLeadStep({ run: {}, dir: 'C:/copy', before: 'abc', startedHalfway: null, log, discard, keep }), true);
+  assert.deepEqual(calls, [['discard', 'C:/copy', 'abc']]);
+  assert.match(lines[0], /The team lead changed files/);
+  lines.length = 0;
+  assert.equal(await endLeadStep({ run: {}, dir: 'C:/copy', before: 'abc', startedHalfway: null, log, discard: async () => false, keep }), false);
+  assert.deepEqual(lines, []);
+  // The lead is never told to finish the operation itself.
+  const note = halfwayNote(half, { lead: true });
+  assert.match(note, /in the middle of a git merge/);
+  assert.match(note, /Files still in conflict now: doc\.md\./);
+  assert.match(note, /do not finish or abort it yourself: the crew must finish it \(resolve each conflict, git add the files, then git commit\)\. Send the run back to the crew with that fix/);
+  assert.doesNotMatch(note, /Before anything else/);
+});
+
+test('a run whose copy is still in the middle of a Git operation is not delivered', async () => {
+  const { halfwayDelivery } = await import('../src/runs.mjs');
+  assert.equal(halfwayDelivery(null), '');
+  assert.match(halfwayDelivery({ operation: 'merge', files: ['doc.md', 'a.md'] }), /^Not delivered: .*Git merge, with 2 file\(s\) in conflict \(doc\.md, a\.md\)\..*Retry the last step/);
+  assert.match(halfwayDelivery({ operation: 'merge', files: [] }), /Git merge that was not concluded \(no file in conflict\)/);
+  assert.match(halfwayDelivery({ operation: null, files: ['doc.md'] }), /Git operation, with 1 file\(s\)/);
+});
+
+test('a pause stops the programs a step left running in the background, and the resumed step hears it', async () => {
+  const { startedSince, stopLeftovers, stillRunning } = await import('../src/machine.mjs');
+  const { stoppedProgramsNote } = await import('../src/runs.mjs');
+  const at = Date.parse('2026-12-01T10:00:00Z');
+  const iso = ms => new Date(ms).toISOString();
+  const list = [
+    { pid: 10, parent: 1, name: 'claude.exe', cmd: 'claude -p', started: iso(at - 600_000) },
+    { pid: 11, parent: 10, name: 'node.exe', cmd: 'node playwright-mcp', started: iso(at - 590_000) },
+    { pid: 12, parent: 11, name: 'chrome.exe', cmd: 'chrome', started: iso(at + 1000) }, // the MCP server's browser
+    { pid: 20, parent: 10, name: 'bash.exe', cmd: 'bash -c "npm run dev"', started: iso(at + 500) },
+    { pid: 21, parent: 20, name: 'node.exe', cmd: 'node server.js', started: iso(at + 900) },
+    { pid: 30, parent: 99, name: 'node.exe', cmd: 'node other.js', started: iso(at + 900) }, // not the step's
+  ];
+  const found = startedSince(10, at - 2000, list);
+  assert.deepEqual(found.map(p => p.pid).sort(), [20, 21]);
+  // The bash went away and Windows gave its id to another program: only the server, still the same one, is stopped.
+  const now = [list[0], { ...list[3], started: iso(at + 50_000) }, list[4]];
+  assert.deepEqual(stillRunning(found, now).map(p => p.pid), [21]);
+  const killed = [];
+  const stopped = await stopLeftovers(found, { read: async () => now, kill: pid => killed.push(pid) });
+  assert.deepEqual(killed, [21]);
+  assert.deepEqual(stopped.map(p => p.name), ['node.exe']);
+  // With both alive, only the top one is stopped (its tree goes with it).
+  killed.length = 0;
+  await stopLeftovers(found, { read: async () => list, kill: pid => killed.push(pid) });
+  assert.deepEqual(killed, [20]);
+  assert.deepEqual(await stopLeftovers([], { read: async () => assert.fail('nothing to read') }), []);
+  const note = stoppedProgramsNote([{ name: 'node.exe', command: 'node server.js' }]);
+  assert.match(note, /stopped the programs this step had left running in the background \(node server\.js\)/);
+  assert.match(note, /Start them again if you still need them/);
+  assert.equal(stoppedProgramsNote(undefined), '');
+  // Told among the notes: the default line of the resumed turn stays.
+  const limit = updatedTurn([], { owner: 'The owner' }, 'limit', '', '', [note]);
+  assert.match(limit, /Check with git status and git log before you go on\.\nDuring the pause Chiefmate stopped the programs/);
+  assert.match(updatedTurn([], { owner: 'The owner' }, 'update', '', '', [note]), /Continue from where you left off\..*\nDuring the pause Chiefmate stopped/);
 });

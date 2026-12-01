@@ -29,6 +29,7 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
+import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
 import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
@@ -279,6 +280,35 @@ async function filesRoute(req, res, url) {
   } catch (error) {
     return reply(res, typeof error.code === 'number' ? error.code : 400, { error: error.message, ...(error.reason ? { reason: error.reason } : {}) });
   }
+}
+
+/**
+ * The deliveries (src/deliveries.mjs), read only: GET /api/deliveries[?project=<id>][&new=1], the studies, documents
+ * and results the crew delivered, newest first, each opening in the file viewer. Refused when another site asks, as
+ * the file viewer.
+ */
+async function deliveriesRoute(req, res, url) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const config = loadConfig();
+  const project = url.searchParams.get('project') || null;
+  if (project && !Object.hasOwn(config.projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  return reply(res, 200, await deliveriesView({ project, onlyNew: url.searchParams.get('new') === '1', config }));
+}
+
+/**
+ * The owner's "read" on deliveries (POST /api/deliveries/read): { keys: [...] } (at most 500), or { project, all: true }
+ * (every one of a project; with no project, every one). The keys and the project are checked first.
+ */
+export function deliveriesReadBody(body, projects) {
+  if (body?.all === true) {
+    const project = body.project == null || body.project === '' ? null : String(body.project);
+    if (project && !Object.hasOwn(projects ?? {}, project)) return { error: t('Project not found.') };
+    return { all: true, project };
+  }
+  const keys = body?.keys;
+  if (!Array.isArray(keys) || !keys.length || keys.length > 500 || !keys.every(validKey)) return { error: t('Give the deliveries to mark: "keys", or "all" with a project.') };
+  return { keys: [...new Set(keys)] };
 }
 
 /**
@@ -564,6 +594,8 @@ function buildState() {
     // The power mode (src/power.mjs): on, standby or stopping, shown at the top of the app.
     power: powerInfo(),
     notifications: readNotifications().slice(-8).reverse(),
+    // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
+    deliveries: deliveryCounts(),
   };
 }
 
@@ -817,6 +849,11 @@ export function startServer() {
   checkLogin({ force: true });
   if (process.env.CHIEFMATE_SMOKE) setInterval(checkLogin, 60 * 60_000).unref();
   else watchSignIns();
+  // The deliveries' index, built in the background soon after the start and every 10 minutes, so the state's counts
+  // are there before the owner opens the list (which builds it again when it is older than 30 seconds).
+  const deliveriesBuild = () => deliveriesIndex({ maxAge: 60_000 }).catch(error => console.error(`Deliveries: ${error.message}`));
+  setTimeout(deliveriesBuild, 20_000).unref();
+  setInterval(deliveriesBuild, 10 * 60_000).unref();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();
@@ -869,6 +906,7 @@ export function startServer() {
           return data ? reply(res, 200, data) : reply(res, 404, { error: t('Run not found.') });
         }
         if (url.pathname.startsWith('/api/files/')) return await filesRoute(req, res, url);
+        if (url.pathname === '/api/deliveries') return await deliveriesRoute(req, res, url);
         // The app's prompt builder: the document and the project's last choice ("?project=<id>").
         if (url.pathname === '/api/prompt-builder') {
           const config = loadConfig();
@@ -1062,6 +1100,12 @@ export function startServer() {
             if (typeof error.code !== 'number') throw error;
             return reply(res, error.code, { error: error.message, ...(error.reason ? { reason: error.reason } : {}), ...(error.tried ? { tried: error.tried } : {}) });
           }
+        case '/api/deliveries/read': {
+          // The owner opened deliveries, or marked them read (src/deliveries.mjs): the owner's, with the key.
+          const asked = deliveriesReadBody(body, loadConfig().projects);
+          if (asked.error) return reply(res, 400, { error: asked.error });
+          return reply(res, 200, await readDeliveries(asked));
+        }
         case '/api/project/open':
           // "app": "folder" (the file manager) or "vscode", in your own clone of the project.
           return reply(res, 200, openProjectApp(String(body.project ?? ''), String(body.app ?? ''), { dryRun: !!body.dryRun }));

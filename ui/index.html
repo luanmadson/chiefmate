@@ -42,6 +42,7 @@
       <a href="#operations" data-view="operations"><span data-t="Operations">Operations</span><span class="counter" id="counter-operations"></span></a>
       <a href="#planning" data-view="planning" class="nav-extra"><span data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span></a>
       <a href="#projects" data-view="projects"><span data-t="Projects">Projects</span><span class="counter" id="counter-projects"></span></a>
+      <a href="#deliveries" data-view="deliveries"><span data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span></a>
       <div class="nav-group" data-t="More">More</div>
       <a href="#radar" data-view="radar" class="nav-extra"><span data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span></a>
       <a href="#missions" data-view="missions" class="nav-extra"><span data-t="Missions">Missions</span></a>
@@ -202,6 +203,16 @@
         <div id="computer"></div>
       </section>
 
+      <section class="view" id="view-deliveries">
+        <div class="view-header">
+          <div>
+            <h1 data-t="Deliveries">Deliveries</h1>
+            <p data-t="The studies, documents and results the crew delivered, newest first. Open one to read it here, formatted, with its tables and charts.">The studies, documents and results the crew delivered, newest first. Open one to read it here, formatted, with its tables and charts.</p>
+          </div>
+        </div>
+        <div id="deliveries-view"></div>
+      </section>
+
       <section class="view" id="view-project">
         <div class="project-head">
           <div class="project-head-top">
@@ -216,6 +227,7 @@
         <div id="project-overview" class="project-tab">
           <div id="project-summary"></div>
           <div id="project-open"></div>
+          <div id="project-deliveries"></div>
           <div id="project-facts"></div>
           <div id="project-computer"></div>
         </div>
@@ -554,6 +566,7 @@
       <div id="viewer-tools" class="viewer-tools"></div>
       <button type="button" id="viewer-close" class="viewer-close" aria-label="Close" data-t-label="Close">&times;</button>
     </div>
+    <div id="viewer-related" class="viewer-related tabs" hidden></div>
     <div id="viewer-body" class="viewer-body"></div>
   </dialog>
   <dialog id="path-dialog" class="confirm" aria-labelledby="path-dialog-title">

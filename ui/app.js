@@ -9,6 +9,9 @@ import {
   announce, blinkTitle, callKey, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
+import { docImage, mdTable } from './docs.js';
+import { tableViewHtml } from './charts.js';
+import { Deliveries, deliveriesProject } from './deliveries.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -239,11 +242,24 @@ const ABS_IN_TEXT = /(^|[\s(“"'])([A-Za-z]:[\\/](?![\\/])[^\s<>"'`|*?]+)/g;
 const REL_IN_TEXT = new RegExp(`(^|[\\s(“"'])(${REL})(?=$|[\\s),.;:!?”"'])`, 'giu');
 const fileLink = (p, label) => `<a class="file-link" role="button" tabindex="0" data-file="${esc(p)}">${label}</a>`;
 
-function inline(s) {
+/**
+ * A document's image (md() with "doc", in the viewer): from the same copy or run branch through the viewer; one on the
+ * web is never loaded, only linked (nothing leaves the computer unless the owner opens it); any other scheme is plain text.
+ */
+function docImageHtml(alt, src, doc) {
+  const where = docImage(src, doc);
+  if (where?.remote) return `<a class="doc-remote" href="${esc(where.remote)}" target="_blank" rel="noopener noreferrer">${esc(t('Image on the web, not loaded: {name}', { name: alt || baseName(where.remote) }))}</a>`;
+  if (!where) return `<span class="hint">[${esc(alt || src)}]</span>`;
+  return `<img class="doc-image" loading="lazy" src="${esc(fileUrl('raw', where.ref))}" alt="${esc(alt)}">`;
+}
+
+/** A line's formatting: code, paths, links, bold; doc (a document's place in the viewer): its images too. */
+function inline(s, doc = null) {
   // Code and paths first, kept aside so the rest of the formatting doesn't touch them.
   const kept = [];
   const keep = html => `\u0000${kept.push(html) - 1}\u0000`;
   const text = String(s ?? '').replace(/\u0000/g, '')
+    .replace(doc ? /!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g : /(?!)/g, (m, alt, src) => keep(docImageHtml(alt, src, doc)))
     .replace(/`([^`]+)`/g, (m, c) => keep(ABS_PATH.test(c) || REL_PATH.test(c) || NAME_PATH.test(c) ? fileLink(c, `<code>${esc(c)}</code>`) : `<code>${esc(c)}</code>`))
     .replace(/\[([^\]\n\u0000]+)\]\((#(?:log|project)\/(?:[\w.-]|%[\da-f]{2})+)\)/gi, (_, label, href) => keep(`<a href="${esc(href)}">${esc(label)}</a>`))
     .replace(ABS_IN_TEXT, (m, before, p) => {
@@ -260,23 +276,24 @@ function inline(s) {
     .replace(/\u0000(\d+)\u0000/g, (m, i) => kept[Number(i)]);
 }
 
-/** Simple markdown: paragraphs, headings, lists, code and tables (shown as fixed text). */
-function md(text) {
+/** Simple markdown: paragraphs, headings, lists, code and tables (shown as fixed text).
+ * doc (a document in the viewer: its { path } or { run, file }): headings by level, tables as tables, and its images. */
+function md(text, { doc = null } = {}) {
   const parts = [];
   let paragraph = [];
   let list = null;
   let code = null;
   let table = null;
   const closeParagraph = () => {
-    if (paragraph.length) parts.push(`<p>${paragraph.map(inline).join('<br>')}</p>`);
+    if (paragraph.length) parts.push(`<p>${paragraph.map(l => inline(l, doc)).join('<br>')}</p>`);
     paragraph = [];
   };
   const closeList = () => {
-    if (list) parts.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
+    if (list) parts.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i, doc)}</li>`).join('')}</${list.tag}>`);
     list = null;
   };
   const closeTable = () => {
-    if (table) parts.push(`<pre>${esc(table.join('\n'))}</pre>`);
+    if (table) parts.push(docTableHtml(doc && mdTable(table), doc) ?? `<pre>${esc(table.join('\n'))}</pre>`);
     table = null;
   };
   for (const line of String(text ?? '').replace(/\r/g, '').split('\n')) {
@@ -301,7 +318,8 @@ function md(text) {
     const heading = line.match(/^#{1,6}\s+(.*)$/);
     if (heading) {
       closeParagraph(); closeList();
-      parts.push(`<h4>${inline(heading[1])}</h4>`);
+      const level = doc ? Math.min(line.match(/^#+/)[0].length + 1, 5) : 4; // "#" -> h2 ... "####" and deeper -> h5
+      parts.push(`<h${level}>${inline(heading[1], doc)}</h${level}>`);
       continue;
     }
     const item = line.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/);
@@ -327,6 +345,13 @@ function md(text) {
   if (code) parts.push(`<pre>${esc(code.join('\n'))}</pre>`);
   closeParagraph(); closeList(); closeTable();
   return parts.join('');
+}
+
+/** A document's table (mdTable in ui/docs.js) in a box of its own that scrolls sideways on a narrow screen; null: none. */
+function docTableHtml(table, doc) {
+  if (!table) return null;
+  const cell = (tag, c, i) => `<${tag}${table.align[i] ? ` class="align-${table.align[i]}"` : ''}>${inline(c, doc)}</${tag}>`;
+  return `<div class="doc-table"><table><thead><tr>${table.head.map((c, i) => cell('th', c, i)).join('')}</tr></thead><tbody>${table.rows.map(r => `<tr>${r.map((c, i) => cell('td', c, i)).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 const clockTime = iso => (iso ? new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) : '');
@@ -715,7 +740,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project (also shown in the project's "builder" tab).
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'builder', 'log', 'usage', 'project', 'session'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'usage', 'project', 'session'];
 const pageProject = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[0]) : null);
 const PROJECT_TABS = ['overview', 'charge', 'live', 'manager', 'crew', 'tasks', 'planning', 'files', 'context', 'builder'];
 const pageTab = () => {
@@ -730,7 +755,13 @@ const builderTarget = () => (builderHash() ? builderProjectOf() : pageProject() 
 const pageSession = () => (location.hash.startsWith('#session/') ? decodeURIComponent(location.hash.slice('#session/'.length)) : null);
 const pageLiveSession = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[2] ?? '') : '');
 const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
-const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'manager');
+const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
+  : VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'manager');
+// The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
+const deliveries = new Deliveries({
+  api, t, esc, locale, draw, toast, openFile, view: currentView,
+  project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+});
 const touchScreen = () => matchMedia('(pointer: coarse)').matches;
 const phoneQuery = matchMedia('(max-width: 600px)'); // the phone layout of ui/style.css
 /** In a message field, Enter sends and Shift+Enter starts a new line; on a touch screen, Enter starts a new line and the Send button sends. */
@@ -861,6 +892,7 @@ function showView() {
   if (!(view === 'project' && pageTab() === 'manager')) placeChat();
   if (view !== 'session' && !(view === 'project' && ['live', 'charge'].includes(pageTab()))) stopLive();
   if (view === 'session' && state) drawSessionPage();
+  if (state) deliveries.draw(state.deliveries);
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
   // A project's page lights Projects; a session's page, Operations (where the sessions are listed).
   const section = { project: 'projects', session: 'operations' }[view] ?? view;
@@ -2790,6 +2822,8 @@ function drawOperations() {
 
 function sessionState(x) {
   if (x.status === 'login') return [t('Waiting for you to sign in'), 'warn'];
+  // A wait the agent set up (a sign-in, a page): how long, at a glance.
+  if (x.mode === 'app' && x.phase === 'working' && x.turn?.waiting) return [t('Waiting for {time}', { time: elapsed(x.turn.waiting.since) }), 'warn'];
   if (x.mode === 'app') {
     return {
       working: [t('Working'), 'info'], paused: [t('Paused for an update'), 'info'], permission: [t('Asks your permission'), 'warn'], waiting: [t('Your turn'), 'ok'], ended: [t('Ended'), 'neutral'],
@@ -2801,6 +2835,11 @@ function sessionState(x) {
 }
 
 const sessionWhere = x => (x.project ? projectName(x.project) : x.folder ?? x.cwd ?? '');
+
+/** The messages waiting in a session's queue, as a tag beside its state ('' with none). */
+const queueTag = x => (x.queued ? ` <span class="tag">${esc(t('{count} in the queue', { count: x.queued }))}</span>` : '');
+// What the draw keys need so a session's wait shows its minutes as they pass.
+const waitKey = x => (x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching);
 
 /** What the owner's free terminal does to the crew of its project (src/terminal.mjs), in one line, or ''. */
 function terminalCrewLine(x) {
@@ -2815,7 +2854,7 @@ function terminalCrewLine(x) {
 function sessionTable(open) {
   const rows = open.map(x => `<tr>
       <td><span class="primary">${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
-      <td>${stateHtml(sessionState(x))}</td>
+      <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
       <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
       <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
       <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}${x.terminal && x.project && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
@@ -2841,7 +2880,7 @@ function drawSessions() {
       ${sessionTable(s.open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : `<p class="hint">${esc(t('No session profiles yet: add them under "sessions" in the settings (see the README).'))}</p>`}
     </div>`;
-  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held]), profiles]), html);
+  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held, x.queued, waitKey(x), language()]), profiles]), html);
 }
 
 // ---------- A live session's conversation, in the app ----------
@@ -2903,8 +2942,15 @@ async function pollLive() {
 /** A session's phase, in words, for the line above the conversation. */
 function livePhaseLine(x) {
   if (x.status === 'login') return t('Sign in to Codex ("codex login" in a terminal): the session starts by itself afterwards.');
+  const turn = x.phase === 'working' ? x.turn ?? {} : {};
+  if (turn.waiting) {
+    // its last period off: the sentence around it ends with one
+    const why = String(turn.waiting.said || turn.waiting.action || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+    return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
+  }
+  if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
   return {
-    working: t('The agent is working. Your messages wait in the queue and go when it finishes this turn.'),
+    working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),
     permission: t('The agent asks your permission for something: see below.'),
     waiting: t('Your turn: the agent waits for your message.'),
@@ -2929,7 +2975,7 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc(clockTime(e.sent ?? e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'request') {
@@ -2947,7 +2993,8 @@ function liveFeedHtml(x) {
   if (!liveChat.items.length) html += `<div class="msg system">${esc(liveChat.data ? t('No messages yet. Write below to start.') : t('Loading…'))}</div>`;
   if (x.phase === 'working') {
     const last = x.turn?.last;
-    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(t('working…'))} · ${ticking(x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
+    const wait = x.turn?.waiting;
+    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
   }
   return html;
 }
@@ -2973,19 +3020,20 @@ function drawLive() {
   const actions = [
     system,
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
+    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt" data-live-interrupt title="${esc(t('Interrupt stops the agent now; the conversation goes on.'))}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
   const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>` : '';
   const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
-    <div class="live-facts">${stateHtml(sessionState(x))}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
-    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, system, language()]), head);
+    <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
+    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
+  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.queued, waitKey(x), online, system, language()]), head);
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, !!d, language()]), liveFeedHtml(x))) {
+  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language()]), liveFeedHtml(x))) {
     if (atBottom || !liveChat.scrolled) {
       box.scrollTop = box.scrollHeight;
       liveChat.scrolled = !!d;
@@ -3000,11 +3048,12 @@ function drawLive() {
 
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
-  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
+  const reachesNow = x.tool !== 'codex' && x.phase === 'working';
+  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
       <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div></div>`).join('')}`;
-  draw('#live-queue', JSON.stringify([x.id, queue, language()]), queue.length ? queued : '');
+  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
@@ -3022,7 +3071,7 @@ function drawProjectLive(id) {
   const profiles = (state.sessions?.profiles ?? []).filter(p => p.project === id && !open.some(x => x.profile === p.id));
   const noClone = noCloneAttr(projectPage.data?.id === id ? projectPage.data : null);
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
-      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}
+      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   const html = `<div class="live-list">
       ${open.map(card).join('')}
@@ -3030,7 +3079,7 @@ function drawProjectLive(id) {
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length ? '' : `<p class="hint">${esc(t("A conversation with Claude Code or Codex here in the app, in your clone of the project: you see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."))}</p>`}`;
-  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
+  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
   if (!chosen) {
     stopLive();
     return;
@@ -3058,7 +3107,8 @@ async function sendLive() {
     const m = await api('/api/session/say', { id: liveChat.id, text });
     $('#live-text').value = '';
     fitField($('#live-text'));
-    if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
+    if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
+    else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
     refresh();
   } catch (error) {
@@ -4738,7 +4788,7 @@ function drawProjectSessions(id) {
       ${sessionTable(open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : ''}
     </div>`;
-  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started]), profiles]), html);
+  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.queued, waitKey(x), language()]), profiles]), html);
 }
 
 // ---------- A project's Context tab ----------
@@ -6535,6 +6585,7 @@ async function refresh() {
     drawProjectPage();
     refreshProjectPage();
   }
+  deliveries.draw(state.deliveries);
   if (currentView() === 'builder') {
     placeBuilder(false);
     if (builder.project !== builderProjectOf() || !builder.data) openBuilder(builderProjectOf());
@@ -6670,18 +6721,22 @@ $('#live-text').addEventListener('keydown', event => {
 $('#live-feed').addEventListener('toggle', event => {
   if (event.target.matches?.('[data-live-first]')) liveChat.firstOpen = event.target.open;
 }, true);
-$('#live-interrupt').addEventListener('click', async () => {
-  $('#live-interrupt').disabled = true;
+// Interrupt: the field's button, or the one beside End on the phone.
+async function interruptLive(button) {
+  button.disabled = true;
   try {
     await api('/api/session/interrupt', { id: liveChat.id });
     await pollLive();
   } catch (error) {
     toast(error.message);
   } finally {
-    $('#live-interrupt').disabled = false;
+    button.disabled = false;
   }
-});
+}
+$('#live-interrupt').addEventListener('click', () => interruptLive($('#live-interrupt')));
 $('#live-body').addEventListener('click', async event => {
+  const stop = event.target.closest('[data-live-interrupt]');
+  if (stop && liveChat.id) return interruptLive(stop);
   // The band of asks: the group or an ask's details fold and unfold; the focus stays on the toggle drawn again.
   const fold = event.target.closest('[data-ask-fold]')?.dataset.askFold;
   if (fold) {
@@ -7093,7 +7148,9 @@ document.addEventListener('click', async event => {
 // Files and from a project's Files tab. A reference is { path } on the disk or { run, file } in a run's branch, with
 // "run" and "project" as the places to look for a relative path.
 
-const viewer = { info: null, gallery: [], index: -1, zoom: false, sheet: 0, token: 0 };
+// related: the files that came together (a delivery and its companions, ui/deliveries.js), shown above the file to open
+// next; table: the open table's mode ('chart' or 'table') and its chosen columns (ui/charts.js).
+const viewer = { info: null, gallery: [], index: -1, zoom: false, sheet: 0, token: 0, related: [], table: { mode: 'chart', value: null, group: null, data: null } };
 const fileUrl = (what, ref, extra = {}) =>
   `/api/files/${what}?${new URLSearchParams(Object.entries({ ...ref, ...extra }).filter(([k, v]) => ['path', 'run', 'file', 'project', 'sheet'].includes(k) && v !== undefined && v !== null && v !== ''))}`;
 const sameRef = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
@@ -7108,7 +7165,9 @@ function fileSize(n) {
   return `${(n / 1024 ** 2).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
 }
 
-async function openFile(ref, { gallery = null } = {}) {
+async function openFile(ref, { gallery = null, related = null } = {}) {
+  // Files that came together stay above the viewer while one of them is open; any other file leaves them.
+  viewer.related = related ?? (viewer.related.some(r => sameRef(r.ref, ref)) ? viewer.related : []);
   const token = ++viewer.token;
   let info;
   try {
@@ -7122,7 +7181,7 @@ async function openFile(ref, { gallery = null } = {}) {
   if (token !== viewer.token) return;
   const list = gallery ?? (info.gallery ?? []).map(g => ({ path: g.path, name: g.name }));
   const index = list.findIndex(g => sameRef(g, info.ref));
-  Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index });
+  Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index, table: { mode: 'chart', value: null, group: null, data: null } });
   if (!$('#viewer').open) $('#viewer').showModal();
   drawViewer(token);
 }
@@ -7184,6 +7243,15 @@ function drawViewer(token = viewer.token) {
     // With its own app (an HTML page shown as a page, not as its code), on this computer only.
     info.ref.path && offered('file-open') ? `<button type="button" class="button secondary small" data-viewer="computer">${esc(t('Open on the computer'))}</button>` : '',
   ].join('');
+  // A delivery's files: the one open marked, the others a click away.
+  const related = viewer.related.length > 1
+    ? `<span class="hint">${esc(t('Files of this delivery:'))}</span>${viewer.related.map((r, i) => {
+      const here = sameRef(r.ref, info.ref) || r.name === info.name;
+      return `<button type="button" class="tab${here ? ' active' : ''}"${here ? ' aria-current="true"' : ''} data-viewer-related="${i}">${esc(r.name)}</button>`;
+    }).join('')}`
+    : '';
+  $('#viewer-related').innerHTML = related;
+  $('#viewer-related').hidden = !related;
   const body = $('#viewer-body');
   body.dataset.kind = info.kind;
   body.scrollTop = 0;
@@ -7207,21 +7275,34 @@ function drawViewer(token = viewer.token) {
     api(fileUrl('text', info.ref)).then(data => {
       if (token !== viewer.token) return;
       const note = data.truncated ? `<p class="hint viewer-note">${esc(t('Only the beginning of this file is shown.'))}</p>` : '';
-      body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text)}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
+      body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text, { doc: info.ref })}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
     }, failed);
   } else if (info.kind === 'table') {
     body.innerHTML = loading;
-    api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => token === viewer.token && (body.innerHTML = tableHtml(data)), failed);
+    api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => {
+      if (token !== viewer.token) return;
+      viewer.table.data = data;
+      drawTableView();
+    }, failed);
   } else {
     body.innerHTML = `<div class="empty">${esc(t('This kind of file is not shown here.'))}<br><span class="hint">${esc(info.ref.path ?? info.ref.file)}</span></div>`;
   }
 }
 
+/** The open table, as a chart or as a table (tableViewHtml in ui/charts.js: the chart only when the table offers one). */
+function drawTableView() {
+  const body = $('#viewer-body');
+  const { data, mode, value, group } = viewer.table;
+  body.innerHTML = tableViewHtml(data, { mode, value, group, width: body.clientWidth - 32 }, { t, esc, locale: locale(), table: tableHtml, sheets: sheetTabs });
+}
+
+const sheetTabs = data => (data.sheets.length > 1
+  ? `<div class="tabs viewer-sheets">${data.sheets.map((s, i) => `<button type="button" class="tab${i === data.sheet ? ' active' : ''}" data-viewer-sheet="${i}">${esc(s)}</button>`).join('')}</div>`
+  : '');
+
 /** A table's preview: the sheets as tabs, the first row as the fixed header, a note when only the first rows are shown. */
 function tableHtml(data) {
-  const tabs = data.sheets.length > 1
-    ? `<div class="tabs viewer-sheets">${data.sheets.map((s, i) => `<button type="button" class="tab${i === data.sheet ? ' active' : ''}" data-viewer-sheet="${i}">${esc(s)}</button>`).join('')}</div>`
-    : '';
+  const tabs = sheetTabs(data);
   if (!data.rows.length) return `${tabs}<div class="empty">${esc(t('This table is empty.'))}</div>`;
   const width = Math.max(1, ...data.rows.map(r => r.length));
   const [head, ...rows] = data.rows;
@@ -7328,11 +7409,16 @@ function drawProjectFiles(id) {
 }
 
 document.addEventListener('click', event => {
-  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-browse-root]');
+  if (deliveries.click(event)) return;
+  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root]');
   if (!el) return;
   event.preventDefault();
   const inViewer = !!el.closest('#viewer');
-  if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
+  if (el.dataset.viewerMode) {
+    viewer.table.mode = el.dataset.viewerMode;
+    drawTableView();
+  } else if (el.dataset.viewerRelated) openFile(viewer.related[Number(el.dataset.viewerRelated)].ref);
+  else if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
   else if (el.dataset.viewer === 'computer') openOnComputer(viewer.info.ref.path);
   else if (el.dataset.viewer === 'zoom') {
     // Without drawing again: the image is not read a second time.
@@ -7365,6 +7451,13 @@ document.addEventListener('keydown', event => {
   if (!$('#viewer').open) return;
   if (event.key === 'ArrowRight') stepGallery(1);
   if (event.key === 'ArrowLeft') stepGallery(-1);
+});
+// A table's chart: the column to plot and the one to group by.
+$('#viewer-body').addEventListener('change', event => {
+  const pick = event.target.closest('[data-chart-value], [data-chart-group]');
+  if (!pick) return;
+  viewer.table[pick.matches('[data-chart-value]') ? 'value' : 'group'] = Number(pick.value);
+  drawTableView();
 });
 $('#viewer-close').addEventListener('click', () => $('#viewer').close());
 $('#viewer').addEventListener('close', () => {
