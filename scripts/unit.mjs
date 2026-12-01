@@ -3007,6 +3007,24 @@ test("the owner's words for a call: found only in their own messages of the last
   assert.equal(needsSettings({ needs_you: { park_after_minutes: 30 } }).parkAfterMinutes, 30);
 });
 
+test('the manager settles a call itself only as data, an action it did or a level 1 choice; level 2 or 3 stays with the owner', async () => {
+  const { settleBlock } = await import('../src/needs.mjs');
+  const toAct = { what: 'Which folder holds the backups?' };
+  const question = { what: 'Blue or green button?', options: ['Blue', 'Green'] };
+  assert.equal(settleBlock({ what: 'The backups are in D:/backup (from the settings)', as: 'data' }, toAct), null, 'data the manager has');
+  assert.equal(settleBlock({ what: 'I lifted the hold and resumed the run', as: 'action' }, toAct), null, 'an action the manager did');
+  assert.equal(settleBlock({ what: 'Blue, as the rest of the page', as: 'choice', level: '1' }, question), null, 'a level 1 choice within the run');
+  assert.equal(settleBlock({ what: 'Blue', as: 'choice', level: 1 }, toAct), null);
+  assert.match(settleBlock({ what: 'Blue', as: 'choice', level: 2 }, question), /level 2 call stays with the owner/, 'a level 2 question is refused');
+  assert.match(settleBlock({ what: 'Delete it', as: 'choice', level: '3' }, question), /level 3 call stays with the owner/, 'a level 3 question is refused');
+  assert.match(settleBlock({ what: 'Here it is', as: 'data', level: 2 }, toAct), /level 2/, 'data the manager itself calls level 2 is refused too');
+  assert.match(settleBlock({ what: 'Blue', as: 'choice' }, question), /--level 1/, 'a choice without its level is refused');
+  assert.match(settleBlock({ what: 'Blue', as: 'data' }, question), /question with options is a choice/, 'a question with options passed off as data');
+  assert.match(settleBlock({ what: 'Done', as: 'guess' }, toAct), /data, action or choice/);
+  assert.match(settleBlock({ what: 'Done', as: 'data', level: 'high' }, toAct), /1, 2 or 3/);
+  assert.match(settleBlock({ what: '  ', as: 'data' }, toAct), /--resolved/, 'nothing said of what was done');
+});
+
 test('a parked step resumes with what the owner answered, and knows its working copy was shared', async () => {
   const { pauseAbout, updatedTurn } = await import('../src/runs.mjs');
   const run = { requests: [
@@ -3014,7 +3032,11 @@ test('a parked step resumes with what the owner answered, and knows its working 
     { id: 'b', what: 'Resend or SES?', status: 'done', by: 'owner', answer: 'SES', note: 'cheaper' },
     { id: 'c', what: 'Sign in', status: 'open' },
     { id: 'd', what: 'Confirm', status: 'done', by: 'owner' },
+    { id: 'e', what: 'Which port?', status: 'done', by: 'manager', resolved: { what: 'Port 4321', as: 'data' } },
   ] };
+  assert.match(pauseAbout(run, { why: 'park', request: 'e' }), /manager settled your request "Which port\?" itself, without the owner: Port 4321/);
+  const { decisionLines } = await import('../src/resume.mjs');
+  assert.match(decisionLines([run.requests[4]], 'Ana')[1], /The manager settled it itself, without Ana: "Port 4321"\.$/, "a call the manager settled is not told as the owner's answer");
   assert.match(pauseAbout(run, { why: 'park', request: 'a' }), /conversation with the manager.*"liberei"/);
   assert.match(pauseAbout(run, { why: 'park', request: 'b' }), /SES — cheaper/);
   assert.match(pauseAbout(run, { why: 'park', request: 'c' }), /not answered/);

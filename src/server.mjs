@@ -31,7 +31,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
-import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait } from './needs.mjs';
+import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
 import { quarantineList, releaseQuarantine } from './quarantine.mjs';
 import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
@@ -952,11 +952,13 @@ export function startServer() {
           return reply(res, 200, setMaxWait(body.max_wait_minutes));
         case '/api/calls': {
           // The manager's handling of the open calls (cli.mjs calls): list them, mark one done on the owner's words in
-          // its conversation (only while it answers, src/needs.mjs), or park a run that waits for the owner.
+          // its conversation (only while it answers, src/needs.mjs), settle one itself, or park a run that waits for the owner.
           const action = String(body.action ?? 'list');
           if (action === 'list') return reply(res, 200, { calls: openCalls() });
           if (action === 'done') {
             if (body.by !== 'manager') return reply(res, 403, { error: t("Only the manager, while it answers the owner, marks a call done on the owner's word.") });
+            // Settled by the manager itself (data, an action it did, a level 1 choice), not on the owner's word.
+            if (body.resolved != null) return reply(res, 200, settleByManager(body.run, String(body.id ?? ''), { what: body.resolved, as: body.as, level: body.level ?? null }));
             return reply(res, 200, confirmByOwnerWords(body.run, String(body.id ?? ''), body.ownerSaid, { conversation: readConversation(), answering: chat.responding }));
           }
           if (action === 'park') {
