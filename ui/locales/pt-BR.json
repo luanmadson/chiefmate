@@ -587,6 +587,7 @@
   "Back on the board.": "De volta ao quadro.",
   "Item #{id} added.": "Item #{id} adicionado.",
   "Your message was delivered: the agent goes on in the same session": "Sua mensagem foi entregue: o agente continua na mesma sessão",
+  "Your message was delivered: the agent goes on with its browser and its background commands still running": "Sua mensagem foi entregue: o agente continua, com o navegador e os comandos em segundo plano ainda rodando",
   "Write your message to the agent.": "Escreva sua mensagem para o agente.",
   "No agent is at work on this run now: a message only goes to a step going on.": "Nenhum agente está trabalhando nesta execução agora: a mensagem só vai para uma etapa em andamento.",
   "the owner": "o dono",
