@@ -416,7 +416,7 @@ export function proposeItem({ project, title, summary, agent, priority, by, run 
   board.next = Math.max(board.next, item.id) + 1;
   saveBoard(board);
   if (item.proposed_by !== 'manager') {
-    reportEvent('plan_proposed', `New proposal on the planning board: #${item.id} ${item.project}: "${item.title}" (proposed by ${item.proposed_by}${item.proposed_run ? ` in run ${item.proposed_run}` : ''}${item.agent ? `, suggested agent ${item.agent}` : ''}, ${item.priority} priority)${item.description ? `. ${clip(item.description, 200)}` : ''}`);
+    reportEvent('plan_proposed', `New proposal on the planning board: #${item.id} ${item.project}: "${item.title}" (proposed by ${item.proposed_by}${item.proposed_run ? ` in run ${item.proposed_run}` : ''}${item.agent ? `, suggested agent ${item.agent}` : ''}, ${item.priority} priority)${item.description ? `. ${clip(item.description, 200)}` : ''}`, { routine: item.priority === 'low' });
   }
   return item;
 }
