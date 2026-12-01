@@ -1514,7 +1514,7 @@ try {
     // Back from the account's limit past the prompt cache with a long context (the rule's hour shortened here): a new
     // session, told what it did, with its instruction and the run's commits. Every call got the auto-compact window.
     writeFileSync(plan, JSON.stringify(['long', 'done']));
-    await execute(makeRun('resume-cold'));
+    await execute({ ...makeRun('resume-cold'), steps: [{ agent: 'generalist', status: 'pending', part: 'Finish the order page.' }] });
     const coldPaused = readRun('resume-cold').steps[0].paused;
     saveConfig({ ...settings('b'), cold_resume: { after_minutes: 0.001, above_tokens: 150000 } });
     await new Promise(r => setTimeout(r, 100));
@@ -1522,7 +1522,7 @@ try {
     const cold = madeCalls().at(-1);
     expect(coldPaused?.why === 'limit' && !cold.resume && cold.id !== coldPaused.session && readRun('resume-cold').status === 'done',
       `the step back from a long pause with a long context did not go on in a new session: ${JSON.stringify({ paused: coldPaused ?? null, resume: cold.resume, status: readRun('resume-cold').status })}`);
-    for (const text of ['left for over an hour with a long context', 'Smoke test.', "on this run's branch (the steps before yours included)"]) {
+    for (const text of ['left for over an hour with a long context', '## Your part', 'Finish the order page.', "on this run's branch (the steps before yours included)"]) {
       expect(cold.prompt.includes(text), `the step back from a long pause was not told: ${text}`);
     }
     expect(madeCalls().every(c => c.compact === '300000'), `a step's Claude Code did not get the auto-compact window: ${JSON.stringify(madeCalls().map(c => c.compact))}`);
