@@ -1606,6 +1606,17 @@ const approvedLine = run => (run.ownerApproved
   : '');
 
 /**
+ * Whether a run's end asks nothing of the manager now, so its news waits for the digest (src/news.mjs): no failed
+ * check, nothing the final summary asks of the owner, not a fix the owner already approved, and either no changes or
+ * a level 1 review delegated to its team lead.
+ */
+export function routineEnd(run, { changes = true, failed = 0 } = {}) {
+  const needs = String(run.outcome?.needs ?? '').trim();
+  if (run.ownerApproved || failed || (needs && !/^(n[aã]o|no|none|nothing|nada)\b/i.test(needs))) return false;
+  return !changes || !!reviewedBy(run)?.delegated;
+}
+
+/**
  * For the manager's news of a run delivered: who reviewed it. In a delegated review (src/leads.mjs), the team lead's
  * verdict is all the manager gets, to decide the merge; after an escalation, why the manager reviewed it. body: the
  * text that goes to the owner.
@@ -1899,7 +1910,7 @@ export async function execute(run) {
       Object.assign(run, { status: 'done', ended: now() });
       saveRun(run);
       notify(t('Chiefmate finished'), t('{title}: no changes to review.', { title: run.title }));
-      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}`);
+      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}`, { routine: routineEnd(run, { changes: false }) });
       return;
     }
     const failed = run.checks.filter(c => !c.ok).length;
@@ -1941,7 +1952,7 @@ export async function execute(run) {
       });
       saveRun(run);
       notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), 'chiefmate:log');
-      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`);
+      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
       return;
     }
 
@@ -1954,7 +1965,7 @@ export async function execute(run) {
     Object.assign(run, { status: 'done', ended: now(), result });
     saveRun(run);
     notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
-    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} waits for the owner's approval. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`);
+    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} waits for the owner's approval. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
   } catch (error) {
     if (error?.name === 'AbortError' && l.pauseRequest && !l.cancelRequest) {
       log(t('Preparation stopped for the update: it starts over when the run resumes'));

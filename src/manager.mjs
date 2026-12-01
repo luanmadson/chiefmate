@@ -7,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { agentsView, teamLines } from './agents.mjs';
 import { staleLine } from './attention.mjs';
 import { accountHome, accountLabel, findAccount, listAccounts, managerAccount, manyAccounts, projectAccount, sameFolder, sharedAccounts } from './accounts.mjs';
-import { limitWarning, loginLine, runClaude } from './claude.mjs';
+import { compactTokens, limitWarning, loginLine, runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectEfforts, projectLead } from './config.mjs';
 import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
@@ -17,7 +17,7 @@ import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t 
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
 import { autopilotLine, weekLine } from './autopilot.mjs';
-import { awayInfo, awayLine } from './news.mjs';
+import { awayInfo, awayLine, takeNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { backupLine, computerLine, planLine } from './plan.mjs';
 import { openQuestions, pushesFile, pushesLine, pushRequestsFrom, questionsLine, reposLine } from './decisions.mjs';
@@ -60,9 +60,18 @@ export const chat = {
   responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, configDir: null,
 };
 
-// Above this share of the context window, the conversation is renewed with a summary as soon as the manager is free.
+// Above this share of the context window, or past "manager_renew_tokens" (RENEW_TOKENS by default; "off": the share
+// alone), the conversation is renewed with a summary as soon as the manager is free: every answer rereads it all.
 // Below it, Claude Code compacts the conversation on its own when it needs to.
 const RENEW_AT = 0.75;
+export const RENEW_TOKENS = 250_000;
+
+/** The share of a context window past which the conversation is renewed: RENEW_AT, or sooner at manager_renew_tokens. */
+export function renewShare(window, config = {}) {
+  const set = compactTokens(config?.manager_renew_tokens);
+  const tokens = set === undefined ? RENEW_TOKENS : set;
+  return tokens && window > 0 ? Math.min(RENEW_AT, tokens / window) : RENEW_AT;
+}
 const MANAGER_DIR = path.join(DATA, 'manager');
 const HANDOFF_FILE = path.join(MANAGER_DIR, 'handoff.md');
 const NOTES_FILE = path.join(MANAGER_DIR, 'notes.md');
@@ -134,14 +143,14 @@ function contextLine() {
       ? `; ${l.agent} at work on ${l.project} fills ${share(l.context)}, ${l.context.compactions ?? 0} compaction(s)`
       : `; ${l.agent} at work on ${l.project}: not measured yet`))
     .join('');
-  return `Context: ${mine}${agents}. Above ${formatPercent(RENEW_AT)}, Chiefmate renews this conversation with a short summary you write; below that, Claude Code compacts it on its own.`;
+  return `Context: ${mine}${agents}. Above ${formatPercent(renewShare(c?.window, loadConfig()))}, Chiefmate renews this conversation with a short summary you write; below that, Claude Code compacts it on its own.`;
 }
 
 /** The conversation's context, for the app. */
 export function managerContext() {
   const m = readState().manager ?? {};
   const c = (chat.responding && !chat.renewing && chat.context) || m.context || {};
-  return { ...c, renewing: chat.renewing, renewed: m.renewed ?? null, renewAt: RENEW_AT };
+  return { ...c, renewing: chat.renewing, renewed: m.renewed ?? null, renewAt: renewShare(c.window, loadConfig()) };
 }
 
 /** The calendar week's project costs (src/costs.mjs); a failed reading never keeps the manager from answering. */
@@ -319,6 +328,33 @@ export function situation(libraries = []) {
   return lines.join('\n');
 }
 
+// The last situation the conversation got in full or as changes: { at, text, session, compactions }.
+const SITUATION_FILE = path.join(MANAGER_DIR, 'situation.json');
+// A line's key: the words before its first colon, to tell a changed line from one gone.
+const lineKey = line => line.split(':')[0].slice(0, 60);
+
+/**
+ * The situation for a turn that answers no message of the owner's: only the lines that changed since the one the
+ * conversation last got (base), and the ones gone, so the same context isn't sent again. Null (the whole situation
+ * goes) when there is nothing to compare with: another session, a compaction since, or no base.
+ */
+export function situationChanges(snapshot, base, { session, compactions = 0 } = {}) {
+  if (!base?.text || !session || base.session !== session || (base.compactions ?? 0) !== compactions) return null;
+  const before = new Set(base.text.split('\n'));
+  const lines = snapshot.split('\n');
+  const changed = lines.filter(l => !before.has(l));
+  const keys = new Set(changed.map(lineKey));
+  const now = new Set(lines);
+  const gone = [...before].filter(l => !now.has(l) && !keys.has(lineKey(l)));
+  return [
+    `<situation changes-since="${formatDateTime(base.at)}">`,
+    `Only what changed since the situation you got at ${formatDateTime(base.at)}; every other line of it still holds.`,
+    ...changed,
+    ...(gone.length ? ['No longer in the situation:', ...gone.map(l => `- ${clip(l, 160)}`)] : []),
+    '</situation>',
+  ].join('\n');
+}
+
 // A mission's approval level on its line in the situation: its runs get it when no other is given.
 function missionLevelText(mission) {
   try {
@@ -397,6 +433,11 @@ export function sendToManager(text, { sender = null } = {}) {
   const queued = chat.responding || list.length > 0 || held() || isLocked() || !!limitWait();
   const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(sender ? { from: 'agent', sender } : {}) };
   list.push(item);
+  // The news gathered so far (the routine digest's too) goes with the owner's message instead of waking the manager later.
+  if (!sender) {
+    const news = takeNews();
+    if (news.length) joinNews(list, news);
+  }
   savePending(list);
   deliverPending(sender ? {} : { owner: true });
   const midAnswer = !sender && reachesNow() && pauseAnswer();
@@ -433,6 +474,14 @@ function takeOwnMessages() {
 export function deliverNews(events) {
   if (!events?.length) return null;
   const list = readPending();
+  const item = joinNews(list, events);
+  savePending(list);
+  deliverPending();
+  return item;
+}
+
+// Joins events to the news item of the queue (one at most), or adds one. Returns the item.
+function joinNews(list, events) {
   let item = list.find(m => m.from === 'chiefmate');
   if (item) item.events = [...item.events, ...events].slice(-MAX_NEWS);
   else {
@@ -440,8 +489,6 @@ export function deliverNews(events) {
     list.push(item);
   }
   item.text = item.events.map(e => `${e.kind}: ${e.text}`).join('\n');
-  savePending(list);
-  deliverPending();
   return item;
 }
 
@@ -800,9 +847,12 @@ const isNews = m => m.from === 'chiefmate';
 export function newsMessage(owner, events, alongside = false, away = awayInfo()) {
   const head = `[System message from Chiefmate, not from ${owner}] ${events.length === 1 ? 'An event' : `${events.length} events`} ${owner} should know about${events.length > 1 ? ', oldest first' : ''}:`;
   const lines = events.map(e => `- [${formatDateTime(e.at)}] ${e.kind}: ${e.text}`);
+  // Routine news alone, gathered for its digest (src/news.mjs, ROUTINE_EVENTS): nothing in it asks for action now.
   const ask = alongside
     ? `Answer ${owner}'s message(s) and, in the same reply, tell ${owner} about these events in a few lines.`
-    : `Write ${owner} a short, clear notice in the conversation: what happened and, when something needs ${owner}, what to do. A few lines, no headings, no greeting, beginning with the mark of its kind ([report], [alarm], [failure], [needs-you], [done] or [info], as your instructions say). Check the records when the situation is not enough, but don't queue or change anything because of this notice alone.`;
+    : events.every(e => e.digest)
+      ? `These are routine events, gathered for a digest: none asks for action now. Write ${owner} one short notice for all of them, beginning with [done] or [info] as your instructions say: one line per event or group, no headings, no greeting. Check the records only when a line would be wrong without it, and don't queue or change anything because of this digest alone, except the triage of the proposals below.`
+      : `Write ${owner} a short, clear notice in the conversation: what happened and, when something needs ${owner}, what to do. A few lines, no headings, no greeting, beginning with the mark of its kind ([report], [alarm], [failure], [needs-you], [done] or [info], as your instructions say). Check the records when the situation is not enough, but don't queue or change anything because of this notice alone.`;
   // The changes a notice asks for: the triage of new proposals, which is the manager's job (the decision stays the
   // owner's), and, with the autopilot on, the next item of a project whose queue emptied.
   const triage = events.some(e => e.kind === 'plan_proposed')
@@ -955,13 +1005,19 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     const libraries = await chatLibraries(config);
     await processes(60_000).catch(() => {}); // the projects running on this computer, for the situation
     const snapshot = gather(libraries);
+    const snapshotAt = now();
     // The first turn: the situation and the message. The owner's messages sent while the situation was gathered join it
-    // (unless it was interrupted meanwhile: then they wait in the queue for the next message).
-    const opening = () => {
+    // (unless it was interrupted meanwhile: then they wait in the queue for the next message). Going on in the same
+    // session with no message of the owner's, only what changed in the situation goes (situationChanges).
+    const opening = resume => {
       const early = chat.interrupting ? [] : takeOwnMessages();
       for (const m of early) addMessage('you', m.text, delivered(m));
       answered.push(...early);
-      return `<situation>\n${snapshot}\n</situation>\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming)}`;
+      const owner = answered.some(m => !isNews(m) && !isAgent(m));
+      const changes = resume && !owner && !state.manager.handoff
+        ? situationChanges(snapshot, readJson(SITUATION_FILE, null), { session: state.manager.session, compactions: state.manager.context?.compactions ?? 0 })
+        : null;
+      return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming)}`;
     };
     // What the guard refuses in this answer, read when it ends; and whether the owner allowed a push (the guard decides which).
     // A log left by an answer cut short goes to the history first, with its push requests.
@@ -1028,7 +1084,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       if (r.context?.used) filled = r.context;
     };
     if (state.manager.session) {
-      r = await attempt({ id: state.manager.session, resume: true }, opening());
+      r = await attempt({ id: state.manager.session, resume: true }, opening(true));
       tally();
       cut = limitCut(r, { actions: acted });
       // Stopped at a safe point for the owner's messages (below), it carried the conversation on too.
@@ -1038,7 +1094,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       if (!resumed && !r.canceled) r = null;
     }
     if (!r) {
-      r = await attempt({ id: randomUUID(), resume: false }, opening());
+      r = await attempt({ id: randomUUID(), resume: false }, opening(false));
       tally();
       cut = limitCut(r, { actions: acted });
     }
@@ -1095,6 +1151,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
           compactions: (before.compactions ?? 0) + compacted, compacted: compacted ? now() : before.compacted ?? null,
         };
       }
+      // What the next answer's changes are measured against; after a compaction, the next one gets it all again.
+      if (r.ok || r.text) writeJson(SITUATION_FILE, compacted ? null : { at: snapshotAt, text: snapshot, session: r.session, compactions: state.manager.context?.compactions ?? 0 });
     }
     // Only the manager's part: the rest of the state (the schedule's) may have changed during the answer.
     const fresh = readState();
@@ -1156,7 +1214,7 @@ const HANDOFF_PROMPT = `Chiefmate is about to renew this conversation because it
 Your reply is the handoff itself, with nothing before or after it.`;
 
 /**
- * Renews the conversation once its context passes RENEW_AT and the manager is free: the manager writes a short
+ * Renews the conversation once its context passes renewShare and the manager is free: the manager writes a short
  * summary (data/manager/handoff.md), and the next message starts a new conversation with it and the notes.
  * If the summary fails, the conversation carries on and Claude Code's own compaction still works.
  */
@@ -1164,9 +1222,9 @@ async function renewIfFull() {
   const state = readState();
   const c = state.manager?.context;
   const session = state.manager?.session;
-  // Not while an answer cut off by the usage limit waits: it goes on first, in this conversation.
-  if (!session || !c?.used || !c.window || c.used / c.window < RENEW_AT || chat.responding || held() || state.manager?.cut) return;
   const config = loadConfig();
+  // Not while an answer cut off by the usage limit waits: it goes on first, in this conversation.
+  if (!session || !c?.used || !c.window || c.used / c.window < renewShare(c.window, config) || chat.responding || held() || state.manager?.cut) return;
   const manager = loadAgents(config).manager;
   if (!manager) return;
   Object.assign(chat, { responding: true, renewing: true, interrupting: false, partial: '', actions: [], since: now() });
