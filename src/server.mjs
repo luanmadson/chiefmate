@@ -13,7 +13,7 @@ import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests 
 import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
-import { accountHome, findAccount, sessionAccount } from './accounts.mjs';
+import { accountHome, findAccount, listAccounts, sessionAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
@@ -46,6 +46,7 @@ import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
 import { accountHolds, cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
+import { accountSamples, consumption, overBudget, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
@@ -59,7 +60,7 @@ import {
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
 import { talkTo } from './talk.mjs';
-import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, stepsOf } from './store.mjs';
+import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
@@ -308,7 +309,18 @@ const brief = body => ({
   // The model and effort of the run's crew steps (--model, --effort); none: each member's own (src/effort.mjs).
   model: typeof body.model === 'string' && body.model.trim() ? body.model : null,
   effort: typeof body.effort === 'string' && body.effort.trim() ? body.effort : null,
+  // What the run is for (--area; src/consumption.mjs); none: its mission's, else its board item's.
+  area: typeof body.area === 'string' && body.area.trim() ? body.area : !body.mission && body.plan != null && body.plan !== '' ? planItemArea(body.plan) : null,
 });
+
+/** The area of a board item (src/planning.mjs), for its run; none when the item has none or is not found. */
+function planItemArea(id) {
+  try {
+    return planItem(id).area ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** A run's task, short, for "waiting for <who>: <task>". */
 const shortTask = r => clip(r.title, 70);
@@ -520,7 +532,7 @@ function buildState() {
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
-    usage: { limits: config.limits ?? {}, account: usage, tools: toolsUsage(runs) },
+    usage: { limits: config.limits ?? {}, account: shownUsage(usage), tools: toolsUsage(runs) },
     accounts,
     // the manager's latest switches of an account (src/switch.mjs), newest first, for each account's card
     accountSwitches: accounts.length > 1 ? latestSwitches(undefined, 10) : [],
@@ -1391,6 +1403,19 @@ export function startServer() {
         case '/api/costs': {
           const { projects } = loadConfig();
           return reply(res, 200, projectCosts({ projects, weeks: body.weeks, project: body.project, sessions: listSessions() }));
+        }
+        case '/api/consumption': {
+          // The consumption by purpose, area, project or agent (src/consumption.mjs), for the app's Usage section:
+          // { by, days, total, rows, answers, accounts, names (account id: name), over (the areas past usage_budget) }.
+          const config = loadConfig();
+          const days = body.days ?? 7;
+          const reach = Date.now() - (Number(days) + 7) * 86_400_000;
+          if (!Number.isFinite(reach)) throw new Error(t('Choose between 1 and 90 days.'));
+          const entries = spendSince(reach, { runs: listRuns() });
+          const samples = accountSamples(config, reach);
+          const result = consumption({ by: body.by ?? 'purpose', days, entries, samples });
+          const areas = result.by === 'area' ? result : consumption({ by: 'area', days, entries, samples });
+          return reply(res, 200, { ...result, names: Object.fromEntries(listAccounts(config).map(a => [a.id, a.name])), over: overBudget(areas, config.usage_budget ?? {}) });
         }
         case '/api/costs/expense':
           return reply(res, 200, changeExpense(body, { projects: loadConfig().projects, by: 'owner' }));

@@ -729,6 +729,7 @@ export async function callRescuer(found, config = loadConfig(), settings = watch
     tools: ['Read', 'Grep', 'Glob', cli('rescue:*'), cli('status'), cli('history:*'), cli('report:*'), cli('ram'), cli('watch --dry-run:*'), 'Bash(git status:*)', 'Bash(git log:*)'],
     disallowed: [...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder()), 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch', 'Agent', 'Task'],
     env: { CHIEFMATE_RESCUER: '1' },
+    spend: { purpose: 'rescuer', trigger: by },
     onEvent: e => {
       if (e.type !== 'action') return;
       if (/rescue\s/.test(e.text)) actions.push(clip(e.text, 160));

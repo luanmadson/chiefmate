@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
 import { loadConfig } from './config.mjs';
+import { recordSpend, spendEntry } from './consumption.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
 import { reportEvent } from './news.mjs';
@@ -474,6 +475,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * given; one missing from the settings never runs). Its usage is recorded on the account actually signed in to that
  * folder (usageAccount in src/identity.mjs: another account when the folder shows that one's identity, none when it
  * shows an identity no account has); the "usage" event's "account" is that one's id, or null.
+ * spend: how the consumption ledger files the call ({ purpose, project, area, run, step, agent, trigger }, see
+ * src/consumption.mjs; none: one of Chiefmate's short calls).
  *
  * Nothing of the user's own Claude Code configuration reaches the agent, by the owner's decision and with no option to
  * turn it on: no user settings, hooks, plugins or skills (--setting-sources project,local), no ~/.claude/CLAUDE.md or
@@ -536,6 +539,7 @@ export function runClaude(options) {
   let rejected = false; // the account's usage refused a call (rate_limit_event)
   let said = null; // the agent's own last words, not Claude Code's
   let mainModel = model;
+  let charged; // the account the usage readings went to (spentOn), for the consumption ledger
   const context = { used: 0, window: contextWindow(model), compactions: 0 };
 
   // The time limit counts only the time the agent works: while it waits for the owner, the clock stops.
@@ -614,6 +618,7 @@ export function runClaude(options) {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
       // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it
       const spent = spentOn(account);
+      charged = spent ?? null;
       if (spent) {
         recordUsage(event.rate_limit_info, spent);
         twinCheck();
@@ -669,6 +674,13 @@ export function runClaude(options) {
       else if (interrupted) result.error = null;
       else if (!final) result.error = t('Claude Code ended without a result (exit code {code}). {output}', { code, output: clip(stderr, 600) });
       else if (final.is_error) result.error = t('Ended with an error ({kind}). {output}', { kind: final.subtype ?? '?', output: clip(final.result ?? '', 600) });
+      // every call goes to the consumption ledger (src/consumption.mjs), tagged by its caller ("spend"; none: a short call)
+      if (options.spend !== false) {
+        recordSpend(spendEntry({
+          spend: options.spend ?? {}, result, account: (charged === undefined ? spentOn(account) : charged)?.id ?? null,
+          model: mainModel, effort: options.effort ?? null, resumed: !!options.session?.resume,
+        }));
+      }
       resolve(result);
     });
   });

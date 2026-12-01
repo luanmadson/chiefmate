@@ -19,6 +19,7 @@ import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, tak
 import { accountEnv, accountHome, findAccount, openingAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
+import { recordSpend, spendEntry } from './consumption.mjs';
 import { costActivity } from './costs.mjs';
 import { API, guardHooks, mainPushTarget, mainPushTargets, PUSH, publishing, pushesFile, readPushes } from './guard.mjs';
 import { formatDateTime, t } from './i18n.mjs';
@@ -795,6 +796,7 @@ export function deliverSession(id) {
       addDirs: charge?.addDirs ?? [], hooks: guardHooks({ log: guardLog(id), allowed: charge ? [] : session.allowed ?? [], who: 'session', noMain: !!session.work, ...mainCard }),
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
+      spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
     });
     Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: () => run.interrupt() });
     return run.promise.then(r => {
@@ -1259,7 +1261,10 @@ function runCodex({ session, prompt, log, onEvent }) {
       out.end();
       const ok = finished && !failure && !canceled;
       const error = canceled ?? failure ?? (ok ? null : t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: 'Codex', code, output: clip(stderr.trim(), 600) }));
-      resolve({ ok, canceled: !!canceled, error, session: thread ?? session.toolSession ?? null, tokens });
+      const result = { ok, canceled: !!canceled, error, session: thread ?? session.toolSession ?? null, tokens };
+      // the consumption ledger, as a live session's Claude Code turn (src/consumption.mjs)
+      recordSpend(spendEntry({ spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' }, result, tool: 'codex', resumed: !!session.toolSession }));
+      resolve(result);
     });
   });
   return { promise, cancel, pid: child.pid };

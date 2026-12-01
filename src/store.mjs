@@ -77,6 +77,19 @@ export const stepsOf = run => [...(run.steps ?? []), ...(run.review ? [run.revie
 /** An account's usage (src/accounts.mjs; the default one when none is given). */
 export const readUsage = (account = defaultAccount()) => readJson(usageFile(account), {});
 
+/**
+ * An account's usage as shown to the owner and the manager: a window whose renewal already passed with no reading
+ * since is "expired" (used: null, the old share kept as "last"), never shown as if it still held.
+ */
+export function shownUsage(usage = {}, at = Date.now()) {
+  const shown = { ...usage };
+  for (const kind of ['five_hour', 'seven_day']) {
+    const w = usage[kind];
+    if (typeof w?.used === 'number' && w.resets && Date.parse(w.resets) <= at) shown[kind] = { ...w, used: null, last: w.used, expired: true };
+  }
+  return shown;
+}
+
 /** Keeps what Claude Code reports in the rate_limit_event of every run, as the usage of the account it ran on. */
 export function recordUsage(info, account = defaultAccount()) {
   const windows = info?.unifiedWindows ?? {};

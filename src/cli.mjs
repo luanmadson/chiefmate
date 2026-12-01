@@ -18,10 +18,10 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area') });
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -98,6 +98,8 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
                                                 (mission, task and ask also take --model <alias or id> and
                                                 --effort <level>: the model and effort of the run's crew steps,
+                                                and --area product|app|accounts|security|continuity|conflicts|routine:
+                                                what the run is for, for costs --by area;
                                                 docs/effort.md; never the final review's, the leads' or a sensitive
                                                 project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
@@ -138,7 +140,7 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
                                                 in_progress, waiting_owner, done, discarded
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
-                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
+                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link)
   node src/cli.mjs plan done <n>                marks item n as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
@@ -223,9 +225,9 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs queue hold <run>             holds a run in the queue without canceling it; queue release <run>
                                                 lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
-                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--level 1|2|3|none]
+                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--area ..|""] [--level 1|2|3|none]
                                                 changes a run still in the queue: more instructions for its steps, its
-                                                title, summary, agent (of its crew steps), tool, model, effort or approval level
+                                                title, summary, agent (of its crew steps), tool, model, effort, area or approval level
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
   node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
@@ -326,6 +328,10 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
   node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
   node src/cli.mjs history [n]                  the latest runs
+  node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--purpose crew,review,...] [--json]
+                                                who and what took the plan over the last days (7 by default): each
+                                                group's share of the weighted tokens and its points of each account's
+                                                windows, never money; the crew may run it too
   node src/cli.mjs costs [--project <id>] [--weeks n]
                                                 weekly project costs as JSON (8 weeks by default)
   node src/cli.mjs costs add --project <id> --name "<name>" --amount <value> --currency <code>
@@ -687,9 +693,9 @@ async function requestCommand() {
 async function planCommand() {
   const planning = await import('./planning.mjs');
   // The options that take a value.
-  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
+  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
-  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
   const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
@@ -1336,7 +1342,7 @@ async function editCommand() {
   notInStep('edit');
   const [id] = words();
   if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ...');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), level: option('--level') };
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level') };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).`);
 }
@@ -1699,6 +1705,21 @@ async function main() {
       return;
     case 'costs': {
       const manager = !!process.env.CHIEFMATE_MANAGER;
+      // The consumption by purpose, area, project or agent (src/consumption.mjs): shares and plan points, never money,
+      // so the crew may read it too.
+      if (has('--by')) {
+        const by = option('--by');
+        const days = option('--days') ?? 7;
+        const { accountSamples, consumption, consumptionTable, spendSince } = await import('./consumption.mjs');
+        const { listAccounts } = await import('./accounts.mjs');
+        const config = loadConfig();
+        const reach = Date.now() - (Number(days) + 7) * 86_400_000; // a week more: the windows that began before the period
+        const purposes = option('--purpose')?.split(',').map(p => p.trim()).filter(Boolean) ?? null;
+        const result = consumption({ by, days, purposes, entries: Number.isFinite(reach) ? spendSince(reach, { runs: listRuns() }) : [], samples: Number.isFinite(reach) ? accountSamples(config, reach) : {} });
+        if (has('--json')) return console.log(JSON.stringify(result, null, 2));
+        console.log(consumptionTable(result, Object.fromEntries(listAccounts(config).map(a => [a.id, a.name]))));
+        return;
+      }
       if (forAgent() && !manager) throw new Error("Project costs are available to the owner and the manager.");
       const { changeExpense, projectCosts } = await import('./costs.mjs');
       const { projects } = loadConfig();
@@ -1733,8 +1754,12 @@ async function main() {
       const { effortChangeLine, runEffortChanges } = await import('./effort.mjs');
       const changes = runEffortChanges(run).map(e => `- ${effortChangeLine(e)}`);
       if (changes.length) console.log(`Effort changed during the run:\n${changes.join('\n')}\n`);
+      const { runArea, stepUsageLine } = await import('./consumption.mjs');
+      if (runArea(run)) console.log(`Area: ${runArea(run)}\n`);
       for (const step of stepsOf(run)) {
-        console.log(`## ${step.agent} (${step.status}, ${formatDuration(step.durationMs)}, ${step.model ?? ''}${step.started && 'effort' in step ? `, effort ${step.effort ?? 'default'}` : ''})\n${fullReport(step) || step.error || '(no report)'}\n`);
+        // what the step consumed (tokens, cache, context, compactions, subagents, resumptions), for the crew too
+        const usage = stepUsageLine(step);
+        console.log(`## ${step.agent} (${step.status}, ${formatDuration(step.durationMs)}, ${step.model ?? ''}${step.started && 'effort' in step ? `, effort ${step.effort ?? 'default'}` : ''})\n${usage ? `${usage}\n\n` : ''}${fullReport(step) || step.error || '(no report)'}\n`);
       }
       return;
     }

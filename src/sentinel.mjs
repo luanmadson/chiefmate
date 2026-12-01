@@ -365,10 +365,10 @@ export async function askAnalyst({ tool, prompt, config = loadConfig() }) {
   try {
     let r;
     if (tool === 'codex') {
-      r = await runTool('codex', { dir, prompt, effort: 'xhigh', readOnly: true, guardLog: path.join(dir, 'guard.jsonl'), log: path.join(dir, 'analyst.jsonl'), maxMinutes: ANALYST_MINUTES }).promise;
+      r = await runTool('codex', { dir, prompt, effort: 'xhigh', readOnly: true, guardLog: path.join(dir, 'guard.jsonl'), log: path.join(dir, 'analyst.jsonl'), maxMinutes: ANALYST_MINUTES, spend: { purpose: 'analyst' } }).promise;
     } else {
       const model = config.crew?.manager?.model ?? loadAgents(config).manager?.model ?? 'opus';
-      r = await runClaude({ dir, prompt, model, effort: 'max', noTools: true, tools: [], disallowed: [], maxMinutes: ANALYST_MINUTES, attribution: config.attribution !== false }).promise;
+      r = await runClaude({ dir, prompt, model, effort: 'max', noTools: true, tools: [], disallowed: [], maxMinutes: ANALYST_MINUTES, attribution: config.attribution !== false, spend: { purpose: 'analyst' } }).promise;
     }
     if (!r.ok && !r.text) return { tool, verdict: 'uncertain', confidence: 0, reason: '', error: clip(String(r.error ?? 'failed'), 300) };
     return { tool, ...parseVerdict(r.text), error: null };

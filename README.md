@@ -544,6 +544,7 @@ Run it again whenever you change a mission's schedule. To remove everything it c
 | `library` | Reference libraries: git repositories the manager and the crew may read, such as your personal documentation. Each has a `name`, a `repository`, a `main_branch` and a sentence `about` it, and optionally `local_clone`, your own clone of it, where the live sessions of its folders open. A project uses one with `"library": ["<id>"]`, or with `"docs": "<id>/<folder>"` for its personal documentation, which then takes precedence over the instructions inside the project's own repository |
 | `max_parallel` | How many runs of different projects may go on at once (3 by default): the session's runs at a time, set in Usage (1 to 4). Within a project, one at a time |
 | `sessions` | The live sessions' profiles: `name`, `tool` (`claude` or `codex`), `project`, `library_folder` or `cwd`, `prompt_blocks` and optionally `model` and `mcp` (see "Live sessions") |
+| `usage_budget` | A ceiling per area of runs, in points of an account's plan week over the last 7 days (`{ "security": 10 }`): past it, an alert in the manager's situation (see "Consumption by purpose"). None: no alert |
 | `limits` | When runs pause: `pause_at_5h_window` (the session's pause, set in Usage; `null`, off: only the 85% safety margin) and `pause_at_plan_week`, as shares of your account's usage (0.85 is 85%) |
 | `plan_resets` | The plan's free resets, which Claude Code doesn't report: `[{ "kind": "full", "expires": "<ISO date>", "used": false, "note": "...", "account": "<id>" }]` (`account`: its Claude account; without it, Claude Code's own configuration). Easier from the Usage section or `node src/cli.mjs reset-grant` |
 | `mcp_servers` | External tools (MCP servers) the crew may use, in Claude Code's format: `{ "playwright": { "command": "npx", "args": ["@playwright/mcp@latest"] } }`. Nothing is released until a project or an agent lists it in `mcp` |
@@ -721,6 +722,24 @@ node src/cli.mjs costs remove <expense-id>
 ```
 
 The report returns JSON for 8 weeks by default (1 to 52). It expresses money amounts as hundredths of the stated currency. The due date is the first charge. Monthly and yearly charges fall on the last day of shorter months. Scheduled amounts are grouped by currency and do not track payment. Removing an entry also removes its occurrences from the report. Entries stay in the installation's `data/project-expenses/`. The manager sees the current calendar week's summary in its situation.
+
+### Consumption by purpose
+
+Every call Chiefmate makes to a model goes to one ledger (`data/manager/consumption/<YYYY-MM>.jsonl`): when, on which account and model, its tokens (input, output, read from and written to the cache), its context and compactions, and who spent it: the crew's steps (`crew`), the manager's final reviews (`review`), the team leads (`lead`), the manager's conversation (`manager`, with what woke it: your messages, an agent's, or only Chiefmate's news), the live sessions (`live`), the rescuer (`rescuer`), the analysts of the emergency watch (`analyst`) and Chiefmate's own short calls, such as titles and summaries (`short`). Run steps from before the ledger count from their runs' records.
+
+Each run has an **area**: `product`, `app` (the app and its usability), `accounts` (accounts and usage), `security` (security and emergency), `continuity` (rescue and continuity), `conflicts` (pull request conflicts) or `routine`. Whoever queues it chooses with `--area` on `task`, `ask` and `mission`; without it, the run takes its mission's `area` (in the mission's settings) or its board item's (`plan set <n> --area ...`). A conflict's fix is `conflicts` and a scheduled mission `routine` when nothing else says. `edit <run> --area ...` corrects a run still in the queue.
+
+```text
+node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--purpose crew,review,...] [--json]
+```
+
+It shows each group's share of the total (tokens weighed by model and kind, in the proportions of the list prices: an output token weighs five input tokens, a cache read a twentieth; never money), and its points of each account's 5-hour windows and plan week: each window's reading shared out among the calls on that account inside it, by weighted tokens (an estimate). Each row also tells how much of the context came from the cache, the mean context of a call, compactions, subagents and resumed calls; by purpose, the manager's answers are split by what woke it. 7 days by default (1 to 90). `--purpose` keeps only some purposes (`--purpose crew,review,lead`: the runs' work and reviews), the shares then among them. The crew may run it too: it shows no money.
+
+`usage_budget` in the settings sets a ceiling per area, in points of an account's plan week over the last 7 days (`{ "security": 10, "continuity": 5 }`). The manager's situation carries a line with the three largest consumers by purpose, area and project over 7 days, and an alert for each area past its ceiling. With no ceiling there is no alert. The app's `/api/consumption` (`{ by, days }`) returns the same table, with the account names and the areas past their ceiling.
+
+`node src/cli.mjs report <run>` shows the run's area and, for each step, its tokens, how much of the context came from the cache, the context at its end, its compactions and subagents, and how many times it went on after a stop.
+
+A usage reading whose renewal already passed, with no reading since, shows as **renewed, no new reading yet** in the app and in the manager's situation, not as its old share; the week's pace is never computed from it.
 
 ### Talking while the manager answers
 

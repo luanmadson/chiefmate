@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
 import { reportEvent } from './news.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
@@ -302,6 +303,12 @@ function applyFields(item, fields) {
     if (value) item[field] = value;
     else delete item[field];
   }
+  // What its task is for ("" clears it; src/consumption.mjs): its run gets it unless given another.
+  if (has('area')) {
+    const area = parseArea(fields.area);
+    if (area) item.area = area;
+    else delete item.area;
+  }
   if (has('level')) item.level = parseLevel(fields.level);
   if (has('status')) {
     const status = parseStatus(fields.status);
@@ -582,7 +589,7 @@ async function startNext() {
   for (const item of next.values()) {
     try {
       if (!config.projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings`);
-      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null }));
+      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null, area: item.area ?? null }));
     } catch (error) {
       // Back to "to do", with the reason, so it doesn't hold the project's turn.
       console.error(`Planning: item #${item.id} could not start:`, error.message);
@@ -594,7 +601,7 @@ async function startNext() {
 
 /** The app's commands: { action: add | set | archive | restore | propose | triage | approve | later | discard | reorder, id, ...fields }. */
 export async function changePlan(body = {}) {
-  const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
+  const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':
       return addItem(fields);

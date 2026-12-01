@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
+import { recordSpend, spendEntry } from './consumption.mjs';
 import { t } from './i18n.mjs';
 import { clip, DATA, ensureDir, now, ROOT } from './util.mjs';
 
@@ -837,6 +838,8 @@ export function runTool(tool, options) {
       else if (interrupted) result.error = null;
       else if (failure) result.error = t('Ended with an error ({kind}). {output}', { kind: name, output: clip(failure, 600) });
       else if (!ok) result.error = t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: name, code, output: clip(stderr.trim(), 600) });
+      // the consumption ledger, as runClaude does (no Claude account: another tool's own plan)
+      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
       resolve(result);
     });
   });
