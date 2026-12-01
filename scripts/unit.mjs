@@ -21,7 +21,7 @@ import {
 } from '../src/browsers.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
-import { composeMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -44,15 +44,16 @@ import {
 } from '../src/spending.mjs';
 import { DIGEST_MINUTES, digestMs, HELD_WHILE_AWAY, isRoutine, NEWS_EVENTS, newsDue, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
   sessionEnd, unheardAnswers, untoldTalk, workLines,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
-  agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
-  hasLevels, levelSummary, namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, stepTokens, toolAvailable, toolEffort, toolModel,
+  agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexPlan, codexStepArgs, correctionLine, fixKindOf, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
+  hasLevels, levelSummary, namedCorrections, parseTool, qualityRecords, qualitySummary, rereadRecords, retouchLine, runTools, stepRecords, stepsByTool, stepTokens,
+  sumRecords, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
@@ -72,6 +73,7 @@ import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
+import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import {
   announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
@@ -81,10 +83,13 @@ import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, par
 import { docImage, mdTable } from '../ui/docs.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
-import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, remoteRefusal, tailnetSource } from '../src/server.mjs';
+import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { midTurnText, planSession, sessionArgs, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { codexArgs, midTurnText, planSession, sessionAccess, sessionArgs, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import {
+  attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
+} from '../src/attachments.mjs';
 import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
@@ -1390,6 +1395,10 @@ test('no new step starts from the start share, below the pause; a step that goes
   const wait = { status: 'waiting', notBefore: resets, limitWait: { window: 'five_hour', ceiling: 0.7, account: 'max', fresh: true } };
   assert.equal(limitWaitCleared(wait, limits, usage, max), false);
   assert.equal(limitWaitCleared(wait, { ...limits, start_at_5h_window: 0.8 }, usage, max), true);
+  // its note says the start share and the pause (item 386); a step held at the pause itself, or by the week, only its share
+  assert.match(limitWaitNote('five_hour', 0.72, 0.7, 0.85), /72%: .*70%.*85%/);
+  assert.doesNotMatch(limitWaitNote('five_hour', 0.86, 0.85, 0.85), /:/);
+  assert.doesNotMatch(limitWaitNote('seven_day', 0.92, 0.7, 0.85), /:/);
   // the watch reads an account at its start share as held on purpose, not as a queue stuck
   const { accountHold } = await import('../src/watch.mjs');
   assert.equal(accountHold({ session: { parallel: 3, limit: 0.85, start: 0.7 }, usage }), 'five_hour');
@@ -1944,8 +1953,8 @@ test("the tools' quality: one record per step on Codex or Grok, and the summary 
   const clean = qualityRecords(run('a'));
   assert.equal(clean.length, 1);
   assert.deepEqual([clean[0].tool, clean[0].kind, clean[0].chosen, clean[0].checks, clean[0].corrected, clean[0].note], ['codex', 'task', 'task', true, false, '']);
-  const fixed = qualityRecords(run('b'), ['Chiefmate: manager review']);
-  assert.deepEqual([fixed[0].corrected, fixed[0].note], [true, 'Chiefmate: manager review']);
+  const fixed = qualityRecords({ ...run('b'), review: { status: 'done', report: 'Approve.' } }, ['Chiefmate: manager review']);
+  assert.deepEqual([fixed[0].corrected, fixed[0].note], [true, 'Chiefmate: manager review'], 'with no line, its commits count');
   const said = qualityRecords({ ...run('c'), review: { status: 'done', report: 'Corrections: the test was wrong' } });
   assert.deepEqual([said[0].corrected, said[0].note], [true, 'the test was wrong']);
   const failed = qualityRecords({ ...run('d'), status: 'failed', checks: [], review: { status: 'pending' }, steps: [{ agent: 'writer', status: 'failed', tool: 'grok', durationMs: 60000 }] });
@@ -2600,6 +2609,53 @@ test("agents: each one's record from every crew step, the corrections member by 
   assert.match(lines, /Inactive, taking no new work: .*Promoter \[promoter\]/);
 });
 
+test('agents: only a real error the review fixed counts against the record, never a retouch', () => {
+  // An older line is read by its words; what they can't tell stays a correction, marked unclear.
+  for (const [kind, said] of [
+    ['none', 'none'], ['none', 'none (reworded a heading)'], ['none', 'No fixes needed'], ['none', 'nenhuma (troquei uma palavra)'],
+    ['none', 'No real errors; reworded a heading'], ['none', 'no bugs found'], ['none', 'No factual errors'], ['none', 'No: the work was right'], ['error', 'no error handling for the empty file'],
+    ['error', 'missing alt text on two images (minor)'], ['error', 'did not implement item 386'],
+    ['error', 'no source for the date'], ['error', 'the price was wrong'], ['error', 'a check failed'], ['error', 'fixed a typo and a broken link'],
+    ['retouch', 'reworded two labels'], ['retouch', 'added an optional caveat'], ['retouch', 'formatting of the table'], ['retouch', 'troquei uma palavra'],
+    [null, 'two images without alt text'], [null, 'Chiefmate: manager review'],
+  ]) assert.equal(fixKindOf(said), kind, said);
+  const run = (report, extra = {}) => ({
+    id: 'r', project: 'shop', kind: 'task', title: 'Task', status: 'done', checks: [],
+    steps: [{ agent: 'generalist', status: 'done' }, { agent: 'ana', status: 'done' }], review: { agent: 'manager', status: 'done', report }, ...extra,
+  });
+  const read = (r, commits = []) => stepRecords(r, commits).map(x => [x.agent, x.corrected, x.note, !!x.split, !!x.unclear]);
+  assert.deepEqual(read(run('Corrections: generalist: reworded two labels; ana: the price was wrong')),
+    [['generalist', false, '', false, false], ['ana', true, 'the price was wrong', false, false]], 'an older line, member by member');
+  assert.deepEqual(read(run('Corrections: none (added an optional caveat)'), ['Chiefmate: manager review']),
+    [['generalist', false, '', false, false], ['ana', false, '', false, false]], '"none" with a comment never counts, even with commits');
+  assert.deepEqual(read(run('Approve.'), ['Chiefmate: manager review'])[0], ['generalist', true, 'Chiefmate: manager review', false, true], 'commits with no line: unclear, still corrected');
+  assert.deepEqual(read(run('Approve.'), ['Reword the intro'])[0], ['generalist', false, '', false, false], 'commits that only polish');
+  // The line asked now: the review sorted the fixes itself.
+  assert.equal(retouchLine('Corrections: none\n**Retouches:** a word'), 'a word');
+  assert.deepEqual(read(run('Corrections: ana: a style choice\nRetouches: generalist: reworded two labels')),
+    [['generalist', false, '', true, false], ['ana', true, 'a style choice', true, false]], 'what the review calls a correction counts');
+  assert.deepEqual(read(run('Corrections: none\nRetouches: generalist: reworded two labels'), ['Chiefmate: manager review']).map(x => x[1]), [false, false]);
+  assert.deepEqual(read(run('Retouches: a word'), ['Chiefmate: manager review'])[0], ['generalist', true, 'Chiefmate: manager review', false, true], 'only a Retouches line: an older review, not an error');
+  assert.deepEqual(rereadRecords([{ run: 'r', agent: 'ana', status: 'done', run_status: 'done', corrected: true, note: 'x' }, { run: 'r', agent: 'generalist', status: 'done', run_status: 'done', corrected: true, note: 'x' }],
+    [run('Corrections: Ana: wrong date; Bruno: none')], () => ({ ana: 'Ana', generalist: 'Bruno' })).map(x => x.corrected), [true, false], 'a line by name, reread with the names');
+  // A delegated review: the lead gives each fix its kind; an older fix is read by its words.
+  const delegated = fixes => read(run('', { review: { agent: 'manager', delegated: true, status: 'pending' }, steps: [{ agent: 'generalist', status: 'done' }, ...fixes] }))[0].slice(1);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Wrong total', fixKind: 'retouch' }]), [false, '', true, false]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Align the logo', fixKind: 'error' }]), [true, 'Align the logo', true, false]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Reword the heading' }]), [false, '', false, false]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Add the missing test' }]), [true, 'Add the missing test', false, false]);
+
+  // The register's older records: from their run when it is there, else from their note.
+  const kept = { run: 'gone', agent: 'ana', status: 'done', run_status: 'done', corrected: true };
+  const again = rereadRecords([
+    { ...kept, note: 'reworded a label' }, { ...kept, note: 'the link was broken' }, { ...kept, note: 'Chiefmate: manager review' },
+    { ...kept, note: 'a word', split: true }, { ...kept, run: 'r', agent: 'generalist', note: 'Chiefmate: manager review' }, { ...kept, corrected: null, note: '' },
+  ], [run('Corrections: none', { review: { status: 'done', report: 'Corrections: none', commits: ['Chiefmate: manager review'] } })]);
+  assert.deepEqual(again.map(x => [x.corrected, !!x.unclear]), [[false, false], [true, false], [true, true], [true, false], [false, false], [null, false]]);
+  const sum = sumRecords(again);
+  assert.deepEqual([sum.count, sum.clean, sum.corrected, sum.unclear], [6, 3, 3, 1]);
+});
+
 test("agents: the memory stays the agent's in each project, within its ceiling; a rank is the manager's proposal and the owner's answer", () => {
   assert.deepEqual(takeAgentMemory('Report.\n\n~~~agent-memory\n- the owner likes short PRs\n~~~\n'), { memory: '- the owner likes short PRs', report: 'Report.' });
   assert.deepEqual(takeAgentMemory('No block here.'), { memory: null, report: 'No block here.' });
@@ -2886,6 +2942,159 @@ test('a live session: a wait the agent set up is told apart, shown with its reas
   assert.match(text, /^2 messages from Sam, oldest first, sent while you were working\. Chiefmate paused your turn at a safe point/);
   assert.ok(text.indexOf('OWNER-ONE') < text.indexOf('OWNER-TWO') && text.includes(', written by the manager]') && text.includes('was cut at once') && text.includes('check it again before waiting more'));
   assert.match(midTurnText('Sam', []), /took it back before it reached you/);
+});
+
+// ---------- Images attached in the conversations (src/attachments.mjs), tiny made-up bytes only ----------
+
+const PNG_BYTES = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('made-up')]);
+
+test('an attached image: its kind told by its first bytes, at most 10 MB, a random id that names no other path', () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  assert.equal(imageKind(PNG_BYTES).mime, 'image/png');
+  assert.equal(imageKind(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2])).mime, 'image/jpeg');
+  assert.equal(imageKind(Buffer.from('GIF89a made-up')).mime, 'image/gif');
+  assert.equal(imageKind(Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 ')])).mime, 'image/webp');
+  // Text, a PDF or an SVG named ".png" is no image here.
+  for (const other of [Buffer.from('hello.png'), Buffer.from('%PDF-1.7'), Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'), Buffer.alloc(0)]) assert.equal(imageKind(other), null);
+  assert.throws(() => saveImage('manager', Buffer.from('not an image'), data), e => e.code === 415);
+  assert.throws(() => saveImage('manager', Buffer.concat([PNG_BYTES, Buffer.alloc(MAX_IMAGE_BYTES)]), data), e => e.code === 413);
+  assert.throws(() => saveImage('../elsewhere', PNG_BYTES, data), e => e.code === 400);
+  const saved = saveImage('session/s1', PNG_BYTES, data);
+  assert.ok(validImageId(saved.id) && saved.id.endsWith('.png') && saved.mime === 'image/png');
+  assert.ok(existsSync(path.join(data, 'attachments', 'session', 's1', saved.id)));
+  assert.notEqual(saveImage('session/s1', PNG_BYTES, data).id, saved.id);
+  // No conversation or id can leave the folder.
+  for (const name of ['session/..', 'session/../manager', 'sessions/x', 'other', '']) assert.equal(conversationDir(name, data), null, name);
+  for (const id of ['../x.png', '..\\x.png', 'abc.png', `${'a'.repeat(20)}.svg`, `${'a'.repeat(20)}.png/..`]) assert.equal(imageFile('manager', id, data), null, id);
+});
+
+test("a message's images: at most 4, each one of this conversation and still there; one taken back goes at once", () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  const ids = Array.from({ length: MAX_IMAGES + 1 }, () => saveImage('manager', PNG_BYTES, data).id);
+  assert.deepEqual(takeImages('manager', null, data), []);
+  assert.deepEqual(takeImages('manager', ids.slice(0, 2), data), ids.slice(0, 2));
+  assert.throws(() => takeImages('manager', ids, data), /4/);
+  assert.throws(() => takeImages('session/s1', ids.slice(0, 1), data), /no longer here|não está mais aqui/);
+  assert.throws(() => takeImages('manager', ['../../secrets/key.png'], data));
+  assert.throws(() => takeImages('manager', 'x', data));
+  deleteImages('manager', [ids[0], '../x.png'], data);
+  assert.equal(existsSync(imageFile('manager', ids[0], data)), false);
+  assert.equal(existsSync(imageFile('manager', ids[1], data)), true);
+});
+
+test('the images go 30 days after they came, sent or not, with the folders left empty', () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  const at = Date.now();
+  const old = saveImage('session/gone', PNG_BYTES, data).id;
+  const recent = saveImage('manager', PNG_BYTES, data).id;
+  const oldManager = saveImage('manager', PNG_BYTES, data).id;
+  const days = n => new Date(at - n * 24 * 3600_000);
+  utimesSync(imageFile('session/gone', old, data), days(31), days(31));
+  utimesSync(imageFile('manager', oldManager, data), days(30.5), days(30.5));
+  utimesSync(imageFile('manager', recent, data), days(29), days(29));
+  assert.equal(pruneAttachments({ data, at }), 2);
+  assert.equal(existsSync(path.join(data, 'attachments', 'session', 'gone')), false);
+  assert.equal(existsSync(imageFile('manager', recent, data)), true);
+  assert.equal(pruneAttachments({ data: path.join(temp, 'no-such-data'), at }), 0);
+});
+
+test("the agent gets each image's absolute path with how to open it, also in a message of images alone", () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  const id = saveImage('session/s1', PNG_BYTES, data).id;
+  const file = imageFile('session/s1', id, data);
+  const [line] = imageLines('session/s1', [id], { data });
+  assert.ok(line.includes(file) && /Read tool/.test(line) && path.isAbsolute(file));
+  assert.ok(imageLines('session/s1', [id], { tool: 'codex', data })[0].includes(file));
+  assert.equal(withImages('', 'session/s1', [id], { data }), line);
+  assert.equal(withImages('Look', 'session/s1', [id], { data }), `Look\n${line}`);
+  assert.equal(withImages('Look', 'session/s1', [], { data }), 'Look');
+  // One pruned meanwhile is told as such, by its id only.
+  assert.match(imageLines('manager', [`${'b'.repeat(20)}.png`], { data })[0], /deleted since/);
+  // The manager's message and the turn that carries an answer on: the image's line after the text, an image-only one too.
+  const gone = `${'c'.repeat(20)}.jpg`;
+  assert.match(composeMessage('Owner', [{ text: 'See this', images: [gone], at: new Date().toISOString() }]), new RegExp(`See this\\n\\[An image attached here was deleted since[^\\n]*${gone}`));
+  assert.match(composeMessage('Owner', [{ text: '', images: [gone], at: new Date().toISOString() }]), new RegExp(`Message from Owner:\\n\\[An image[^\\n]*${gone}`));
+  assert.match(midAnswerMessage('Owner', [{ text: 'And this', images: [gone], at: new Date().toISOString() }]), new RegExp(`And this\\n\\[An image[^\\n]*${gone}`));
+  // A live session's turn: Claude Code reads the path; Codex gets the line too (its file goes with -i).
+  const config = { owner: 'Owner' };
+  const real = `${'d'.repeat(20)}.png`;
+  assert.match(sessionTurnText(config, { id: 's9', tool: 'claude', firstMessage: true }, [{ id: 'm', text: '', images: [real], at: new Date().toISOString() }]), /\[An image attached here was deleted since[^\n]*dddd/);
+  assert.equal(sessionTurnText(config, { id: 's9', tool: 'claude', firstMessage: true }, [{ id: 'm', text: 'Plain', at: new Date().toISOString() }]), 'Plain');
+  // A message that reaches the agent mid-turn carries its images' lines too.
+  const mid = sessionTurnText(config, { id: 's9', tool: 'claude', firstMessage: true, midTurn: new Date().toISOString() }, [{ id: 'm', text: 'Look', images: [real], at: new Date().toISOString() }]);
+  assert.match(mid, /sent while you were working/);
+  assert.match(mid, /Look\n\[An image attached here was deleted since[^\n]*dddd/);
+});
+
+test("a live session's turn reads its own conversation's images only: --add-dir of that folder, the agent in charge's data/ rules opened for it alone", () => {
+  const data = mkdtempSync(path.join(temp, 'attach-'));
+  mkdirSync(path.join(data, 'runs'));
+  writeFileSync(path.join(data, 'config.json'), '{}');
+  saveImage('session/s1', PNG_BYTES, data);
+  saveImage('session/s2', PNG_BYTES, data);
+  saveImage('manager', PNG_BYTES, data);
+  const own = path.join(data, 'attachments', 'session', 's1');
+  // An ordinary session: the folder is added; its deny rules (pushes, the owner's key, the secrets) stay as they were.
+  const plain = sessionAccess({ id: 's1', tool: 'claude' }, null, data);
+  assert.deepEqual(plain.addDirs, [own]);
+  assert.ok(plain.disallowed.includes('Bash(git push:*)') && plain.disallowed.includes(denyRules(ownerKeyFile(), false)[0]));
+  assert.ok(!plain.disallowed.some(r => r.includes(rulePathOf(own))));
+  // A session with no image yet gets no folder.
+  assert.deepEqual(sessionAccess({ id: 's3', tool: 'claude' }, null, data).addDirs, []);
+  // The agent in charge (data/ denied whole): its folder opens, everything else of data/ stays denied.
+  const charge = { disallowed: ['Edit', ...denyRules(data), 'Read(//elsewhere/**)'], addDirs: ['/docs'] };
+  const inCharge = sessionAccess({ id: 's1', tool: 'claude', charge: true }, charge, data);
+  assert.deepEqual(inCharge.addDirs, ['/docs', own]);
+  assert.ok(!inCharge.disallowed.includes(denyRules(data)[0]) && inCharge.disallowed.includes('Edit') && inCharge.disallowed.includes('Read(//elsewhere/**)'));
+  for (const other of ['runs', path.join('attachments', 'manager'), path.join('attachments', 'session', 's2')]) {
+    assert.ok(inCharge.disallowed.includes(denyRules(path.join(data, other))[0]), `${other} is not denied`);
+  }
+  assert.ok(inCharge.disallowed.includes(denyRules(path.join(data, 'config.json'), false)[0]));
+  assert.ok(!inCharge.disallowed.some(r => r.includes(rulePathOf(own))), 'its own folder is denied');
+  // With no folder of images, the rules don't change at all.
+  assert.deepEqual(attachmentAccess('session/s3', charge.disallowed, data), { addDirs: [], disallowed: charge.disallowed });
+});
+
+// A path as the deny rules write it, without the rule around it.
+const rulePathOf = p => denyRules(p, false)[0].slice('Read('.length, -1);
+
+test('Codex gets the images with -i, each one ended before the session and the message ("exec" and "exec resume")', () => {
+  const images = ['C:\\data\\attachments\\session\\s1\\a.png', 'C:\\data\\attachments\\session\\s1\\b.jpg'];
+  const first = codexArgs({ cwd: 'C:\\work', model: 'gpt-x' }, images);
+  assert.deepEqual(first.slice(0, 6), ['exec', '-i', images[0], '-i', images[1], '--json']);
+  assert.deepEqual(first.slice(-3), ['-C', 'C:\\work', '-']);
+  const again = codexArgs({ cwd: 'C:\\work', toolSession: 'thread-1', turns: 2 }, images.slice(0, 1));
+  assert.deepEqual(again.slice(0, 5), ['exec', 'resume', '-i', images[0], '--json']);
+  assert.deepEqual(again.slice(-2), ['thread-1', '-']);
+  assert.ok(!codexArgs({ cwd: 'C:\\work' }).includes('-i'));
+});
+
+test("the upload of an image: the owner's (key on this computer), taken from afar, its body capped before it is read whole", async () => {
+  const { Readable } = await import('node:stream');
+  assert.equal(ownerOnly('/api/attachments'), true);
+  assert.equal(ownerOnly('/api/attachments', { by: 'manager' }), true);
+  assert.ok(!fromAfar('/api/attachments', {}).refused);
+  const request = (chunks, headers = {}) => Object.assign(Readable.from(chunks), { headers });
+  assert.deepEqual(await readRaw(request([Buffer.from('ab'), Buffer.from('cd')]), 4), Buffer.from('abcd'));
+  assert.equal(await readRaw(request([Buffer.from('abc'), Buffer.from('de')]), 4), null);
+  assert.equal(await readRaw(request([], { 'content-length': '5' }), 4), null);
+});
+
+test("the app reduces a big image before it goes (a screen print stays PNG), and a paste with text keeps the text", () => {
+  assert.equal(resizeTo(1920, 1080, 'image/png'), null);
+  assert.equal(resizeTo(4000, 3000, 'image/gif'), null);
+  assert.deepEqual(resizeTo(4032, 3024, 'image/jpeg'), { width: IMAGE_SIDE, height: 1500, type: 'image/jpeg' });
+  assert.deepEqual(resizeTo(3000, 6000, 'image/png'), { width: 1000, height: IMAGE_SIDE, type: 'image/png' });
+  assert.deepEqual(resizeTo(4000, 2000, 'image/webp'), { width: IMAGE_SIDE, height: 1000, type: 'image/jpeg' });
+  // A kind the server doesn't take (a phone's HEIC, a BMP) is drawn again as JPEG, even small.
+  assert.deepEqual(resizeTo(800, 600, 'image/heic'), { width: 800, height: 600, type: 'image/jpeg' });
+  const clipboard = (files, text = '') => ({ files, getData: kind => (kind === 'text/plain' ? text : '') });
+  const shot = { type: 'image/png', name: 'image.png' };
+  assert.deepEqual(pastedImages(clipboard([shot])), [shot]);
+  assert.deepEqual(pastedImages(clipboard([shot], 'A1\tB1')), []);
+  assert.deepEqual(pastedImages(clipboard([{ type: 'text/plain' }])), []);
+  assert.deepEqual(pastedImages(null), []);
+  assert.equal(imageUrl('session/s.1', 'ab.png'), '/api/attachments/session/s.1/ab.png');
 });
 
 // ---------- From another device (the remote access) ----------
@@ -3593,7 +3802,7 @@ test("delegated review: in a level 1 run the lead's approval is final once the c
   assert.doesNotMatch(step.report, /chiefmate-review/, 'the decision block is taken out of the text that goes to the owner');
   assert.equal(awaitsDelegation(run), true);
   const prompt = leadLines({ run, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site, owner: 'Someone', lang: 'en' }).join('\n');
-  for (const part of ['~~~chiefmate-review', "Team lead's verdict", '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
+  for (const part of ['~~~chiefmate-review', "Team lead's verdict", '"kind": "error"', '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
   assert.doesNotMatch(prompt, /The mission's final review/, "a task has no mission's review");
   // A mission's run (scheduled ones get the mission's level 1): the lead's final review carries the mission's own review.
   const missionRun = levelOne({ kind: 'mission', mission: 'weekly', instruction: null, review: { agent: 'manager', part: 'Open five sources per article.', status: 'pending' } });
@@ -3614,10 +3823,10 @@ test("delegated review: in a level 1 run the lead's approval is final once the c
 
 test('delegated review: the lead sends the work back with what to fix, the crew fixes it and the lead reviews again, at most twice', () => {
   const run = levelOne();
-  const first = leadReview(run, { decision: 'return', fixes: [{ agent: 'Designer', task: 'Align the logo' }, { agent: 'nobody', task: 'x' }], note: 'The logo is off' });
+  const first = leadReview(run, { decision: 'return', fixes: [{ agent: 'Designer', task: 'Align the logo', kind: 'error' }, { agent: 'nobody', task: 'x' }], note: 'The logo is off' });
   assert.deepEqual([first.decision, first.why], ['return', null]);
   assert.deepEqual(run.steps.map(s => `${s.agent}${s.fix ? `/fix${s.fix}` : ''}${s.role ? `/${s.role}${s.round ?? ''}` : ''}`), ['generalist', 'lead/review', 'designer/fix1', 'lead/review2']);
-  assert.deepEqual([run.steps[2].part, run.steps[2].by], ['Align the logo', 'lead']);
+  assert.deepEqual([run.steps[2].part, run.steps[2].by, run.steps[2].fixKind], ['Align the logo', 'lead', 'error'], 'a fix keeps its kind, for the record');
   assert.deepEqual(run.lead.reviews[0].dropped, ['nobody: x (not in the crew)']);
   assert.equal(awaitsDelegation(run), false, 'nothing approved yet');
   const lead = leadCrew.lead;
@@ -5340,6 +5549,57 @@ test('consumption: only some purposes, the shares among them', async () => {
   assert.match(c.consumptionTable(r), /only crew, review/);
 });
 
+test('plan usage by project: each account, the period chosen, the manager and live sessions counted', async () => {
+  const c = await import('../src/consumption.mjs');
+  const at = new Date(2026, 10, 30, 12).getTime(); // a Monday, noon, local time
+  const hour = 3_600_000;
+  const call = (purpose, project, account, hoursAgo, output) => ({ purpose, project, account, model: 'opus', at: new Date(at - hoursAgo * hour).toISOString(), tokens: { output } });
+  const entries = [
+    call('crew', 'a', 'max', 1, 300), call('live', 'a', 'max', 2, 100), call('manager', null, 'max', 1, 100), call('short', null, null, 2.5, 100),
+    call('crew', 'b', 'team', 2, 500),
+    call('crew', 'b', 'max', 24 * 8, 400), // in the plan week before
+    { ...call('crew', 'a', null, 1, 900), tool: 'codex' }, // another tool: no plan of Claude's
+  ];
+  const iso = ms => new Date(ms).toISOString();
+  const samples = {
+    max: { five_hour: [{ used: 0.3, resets: iso(at + 2 * hour) }], seven_day: [{ used: 0.4, resets: iso(at + 3 * 24 * hour) }, { used: 0.2, resets: iso(at - 4 * 24 * hour) }] },
+    team: { five_hour: [{ used: 0.5, resets: iso(at + hour) }] },
+  };
+  const base = { at, entries, samples, accounts: ['max', 'team'], legacy: 'max' };
+  // The 5-hour window: its reading shared out by weighted tokens, the manager and the legacy short call on the main account.
+  const w = c.planUsage({ ...base, period: 'window' });
+  assert.equal(w.unit, 'five_hour');
+  const max = w.accounts.find(a => a.id === 'max');
+  assert.deepEqual(max.rows.map(r => [r.key, r.points]), [['a', 20], ['@manager', 5], ['@other', 5]]);
+  assert.deepEqual(max.rows[0].parts, { crew: 15, live: 5, manager: 0, other: 0 });
+  assert.deepEqual([max.used, max.left, max.unattributed, max.step], [30, 70, 0, 'hour']);
+  assert.equal(max.rows[0].series.reduce((s, n) => s + n, 0), 20);
+  assert.deepEqual(w.accounts.find(a => a.id === 'team').rows.map(r => [r.key, r.points]), [['b', 50]]);
+  // This plan week: the week's reading; the week before is its own, with what was left.
+  const week = c.planUsage({ ...base, period: 'week' }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([week.used, week.left, week.step], [40, 60, 'day']);
+  assert.deepEqual(week.rows.map(r => r.key), ['a', '@manager', '@other']);
+  const last = c.planUsage({ ...base, period: 'lastweek' }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([last.used, last.left, last.rows.map(r => [r.key, r.points])], [20, 80, [['b', 20]]]);
+  // A reading with no call of Chiefmate's in it: the whole of it unattributed.
+  const team = c.planUsage({ ...base, period: 'week', entries: entries.filter(e => e.account !== 'team'), samples: { ...samples, team: { seven_day: [{ used: 0.1, resets: iso(at + 24 * hour) }] } } }).accounts.find(a => a.id === 'team');
+  assert.deepEqual([team.used, team.unattributed], [10, 10]);
+  // Work with no reading of the plan: left out of the figures, and said.
+  const unread = c.planUsage({ ...base, period: '7d', samples: {} }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([unread.unmeasured, unread.measured, unread.rows.length], [100, false, 0]);
+  // Longer periods add up their windows and have nothing left to show; past 31 days, by week.
+  const month = c.planUsage({ ...base, period: 'month' }).accounts.find(a => a.id === 'max');
+  assert.deepEqual([month.used, month.left], [60, null]);
+  const custom = c.planUsage({ ...base, period: 'custom', from: '2026-09-01', to: '2026-11-30' }).accounts.find(a => a.id === 'max');
+  assert.equal(custom.step, 'week');
+  assert.throws(() => c.planUsage({ ...base, period: 'custom', from: '2026-01-01', to: '2026-11-30' }), /92 days/);
+  assert.throws(() => c.planUsage({ ...base, period: 'custom', from: '2026-02-30', to: '2026-03-02' }), /92 days/);
+  assert.throws(() => c.planUsage({ ...base, period: 'year' }), /periods/);
+  // The screen offers each period the count knows.
+  const html = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8');
+  assert.deepEqual([...html.matchAll(/data-plan-period="([^"]+)"/g)].map(m => m[1]), c.PLAN_PERIODS);
+});
+
 test('routine news waits for a digest; what cannot wait goes in a minute (item 382)', () => {
   const at = Date.parse('2026-11-30T12:00:00Z');
   const iso = ms => new Date(at + ms).toISOString();
@@ -5635,4 +5895,125 @@ test('a pause stops the programs a step left running in the background, and the 
   const limit = updatedTurn([], { owner: 'The owner' }, 'limit', '', '', [note]);
   assert.match(limit, /Check with git status and git log before you go on\.\nDuring the pause Chiefmate stopped the programs/);
   assert.match(updatedTurn([], { owner: 'The owner' }, 'update', '', '', [note]), /Continue from where you left off\..*\nDuring the pause Chiefmate stopped/);
+});
+
+// ---------- Each project's pulse (src/pulse.mjs): the project tabs and Operations' cards ----------
+
+/** A made-up app state with one project in each state a tab shows. */
+function pulseState(change = {}) {
+  const at = m => new Date(Date.UTC(2026, 11, 1, 10, m)).toISOString();
+  const projects = ['site', 'mobile', 'shop', 'docs', 'notes', 'blog', 'lab'].map(id => ({ id, name: id.toUpperCase() }));
+  return {
+    projects,
+    sessions: {
+      open: [
+        { id: 's1', name: 'Menu', tool: 'claude', project: 'site', mode: 'app', status: 'open', phase: 'working', turn: { since: at(50) }, started: at(10), lastTurn: { at: at(40) } },
+        { id: 's2', name: 'Login', tool: 'codex', project: 'mobile', mode: 'app', status: 'open', phase: 'waiting', turn: null, started: at(5), lastTurn: { at: at(30) }, charge: true },
+        { id: 's3', name: 'Research', tool: 'claude', project: null, mode: 'window', status: 'open', alive: true, started: at(1) },
+      ],
+      recent: [{ id: 's0', project: 'lab', status: 'ended', started: at(0), ended: at(2) }],
+    },
+    charge: { mobile: { name: 'Sam' } },
+    running: [{ id: 'r1', project: 'shop', title: 'Photos', agent: 'designer', step: 1, steps: [{}, {}], started: at(20), stepStarted: at(45) }],
+    queue: [{ id: 'r2', project: 'notes', title: 'PDF', created: at(15), status: 'queued' }],
+    history: [],
+    decisions: [
+      { id: 'decide:1', kind: 'decision', project: 'docs', item: 1, title: 'Search', at: at(25), level: 'important', approval: 2, seen: false },
+      { id: 'decide:2', kind: 'decision', project: 'docs', item: 2, title: 'Settled by the manager', at: at(26), approval: 1, seen: false },
+      { id: 'pr:r9', kind: 'merge', project: 'docs', item: null, title: 'Seen: not now', at: at(27), approval: 2, seen: true },
+      { id: 'pr:r8', kind: 'merge', project: 'docs', item: null, title: 'On hold', at: at(27), approval: 2, seen: false, hold: { kind: 'conflict' } },
+      { id: 'question:7', kind: 'question', project: null, title: 'Which day?', at: at(28), approval: 2, seen: false },
+    ],
+    needs: [],
+    planning: { items: [{ id: 1, project: 'docs', status: 'triaged', recommend: 'now' }, { id: 3, project: 'lab', status: 'waiting_owner', archived: true }] },
+    steer: { projects: projects.map(p => ({ id: p.id, hold: p.id === 'blog' ? 'paused' : null })) },
+    ...change,
+  };
+}
+
+test("each project's pulse: one word per project, by precedence, with its live sessions, crew, queue and hold", async () => {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const pulse = projectPulse(pulseState());
+  const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
+  assert.deepEqual(Object.fromEntries(pulse.projects.map(p => [p.id, p.state])), {
+    site: 'agent_working', shop: 'agent_working', mobile: 'owner_live', docs: 'needs_owner', notes: 'queued', lab: 'idle', blog: 'paused',
+  });
+  assert.deepEqual(by.site.live, [{ id: 's1', name: 'Menu', tool: 'Claude Code', agent: null, charge: false, mode: 'app', phase: 'working', turn: 'agent', since: '2026-12-01T10:50:00.000Z' }]);
+  assert.equal(by.mobile.live[0].turn, 'owner');
+  assert.equal(by.mobile.live[0].agent, 'Sam', 'the agent in charge of the project talks in its session');
+  assert.equal(by.mobile.live[0].tool, 'Codex');
+  assert.deepEqual(by.shop.crew, [{ run: 'r1', title: 'Photos', agent: 'designer', step: 1, steps: 2 }]);
+  assert.equal(by.notes.queued, 1);
+  assert.equal(by.blog.hold, 'paused');
+  // the latest activity first; a project with none at the end
+  assert.deepEqual(pulse.projects.map(p => p.id), ['site', 'shop', 'mobile', 'docs', 'notes', 'lab', 'blog']);
+  assert.equal(by.lab.lastActivity, '2026-12-01T10:02:00.000Z', 'an ended session of the project counts');
+  assert.equal(by.blog.lastActivity, null);
+});
+
+test("each project's pulse: what waits for the owner adds up to the Decisions counter, the calls, the board and the sessions' requests", async () => {
+  const { countedCard, projectPulse } = await import('../src/pulse.mjs');
+  const state = pulseState({
+    needs: [
+      { id: 'q1', run: 'r1', project: 'shop', title: 'Photos', at: '2026-12-01T10:46:00.000Z', waiting: true },
+      { id: 'q2', run: 'r1', project: 'shop', title: 'Photos', at: '2026-12-01T10:47:00.000Z', deferred: { at: 'x' } }, // left for later: not counted
+      { id: 'p1', session: 's2', project: 'mobile', kind: 'permission', title: 'Login', at: '2026-12-01T10:48:00.000Z' },
+    ],
+    planning: { items: [{ id: 1, project: 'docs', status: 'triaged', recommend: 'now' }, { id: 4, project: 'lab', status: 'waiting_owner', title: 'Check the panel', updated: '2026-12-01T09:00:00.000Z' }] },
+  });
+  const pulse = projectPulse(state);
+  const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
+  // the docs' card to decide counts; level 1, "not now" and on hold don't (as in the Decisions counter)
+  assert.deepEqual(by.docs.needs, { count: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, item: 1 }] });
+  assert.deepEqual(by.shop.needs.kinds, { call: 1 });
+  assert.equal(by.shop.needs.urgent, true);
+  assert.equal(by.shop.state, 'needs_owner', 'a call outranks the crew at work');
+  assert.deepEqual(by.mobile.needs.kinds, { permission: 1 });
+  assert.equal(by.mobile.state, 'needs_owner');
+  assert.deepEqual(by.lab.needs.kinds, { board: 1 });
+  assert.deepEqual(pulse.other.kinds, { question: 1 }, 'a question with no project');
+  const decisionsCounter = state.decisions.filter(countedCard).length;
+  const calls = state.needs.filter(n => n.run && !n.deferred).length;
+  assert.equal(pulse.total, decisionsCounter + calls + 1 + 1, "Decisions + calls + the board item with no card + the session's request");
+  assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count, pulse.other.count));
+  assert.equal(pulse.board, 2, 'the board item with no card and the docs proposal (not the calls, the question or the request)');
+});
+
+test("each project's pulse: Planning's count of board items waiting in Needs you follows Needs you's rule", async () => {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const at = '2026-12-01T10:00:00.000Z';
+  const card = (id, item, change = {}) => ({ id, kind: 'decision', project: 'site', item, title: `Item ${item}`, at, approval: 2, seen: false, ...change });
+  const pulse = projectPulse({
+    projects: [{ id: 'site', name: 'Site' }],
+    decisions: [
+      card('decide:10', 10), // a proposal to decide: counted
+      card('plan:11:pr', 11, { kind: 'merge' }), // the merge card of an item waiting for the owner: counted
+      card('decide:12', 12, { approval: 1 }), // level 1, the manager settles it: not counted
+      card('decide:13', 13, { seen: true }), // "not now": not counted
+      card('plan:14:pr', 14, { kind: 'merge', hold: { kind: 'conflict' } }), // on hold: not counted
+      card('question:1', null, { kind: 'question' }), // no board item: Needs you only
+    ],
+    needs: [{ id: 'q1', run: 'r1', project: 'site', title: 'A call', at }],
+    planning: { items: [
+      { id: 10, project: 'site', status: 'triaged' }, { id: 11, project: 'site', status: 'waiting_owner' },
+      { id: 12, project: 'site', status: 'triaged' }, { id: 13, project: 'site', status: 'triaged' },
+      { id: 14, project: 'site', status: 'waiting_owner' },
+      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: a board need, counted
+      { id: 16, project: 'site', status: 'triaged' }, // no card at all: nothing to decide in Needs you
+    ] },
+  });
+  const needs = pulse.projects[0].needs;
+  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null], ['plan:15', 15]]);
+  assert.equal(pulse.board, 3);
+  assert.equal(pulse.total, 5);
+});
+
+test("each project's pulse: whose turn it is in a live session", async () => {
+  const { sessionTurn } = await import('../src/pulse.mjs');
+  const app = phase => sessionTurn({ mode: 'app', status: 'open', phase });
+  assert.deepEqual(['working', 'paused', 'waiting', 'permission', 'login'].map(app), ['agent', 'agent', 'owner', 'owner', 'owner']);
+  assert.equal(sessionTurn({ mode: 'app', status: 'starting', phase: 'waiting' }), 'opening');
+  assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: true }), null, 'a window: its turn is not seen');
+  assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: false }), 'opening');
+  assert.equal(sessionTurn({ mode: 'window', status: 'login' }), 'owner');
 });

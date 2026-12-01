@@ -24,10 +24,14 @@ export function t(text, values = {}) {
   return template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
 }
 
-/** Translates the page's fixed texts: data-t (the text), data-t-placeholder, data-t-title and data-t-label (aria-label). */
+/**
+ * Translates the page's fixed texts: data-t (the text), data-t-placeholder, data-t-title, data-t-label (aria-label) and
+ * data-t-short (data-short: a short name the phone's style shows).
+ */
 export function translatePage(root = document) {
   for (const el of root.querySelectorAll('[data-t]')) el.textContent = t(el.dataset.t);
   for (const el of root.querySelectorAll('[data-t-placeholder]')) el.placeholder = t(el.dataset.tPlaceholder);
   for (const el of root.querySelectorAll('[data-t-title]')) el.title = t(el.dataset.tTitle);
   for (const el of root.querySelectorAll('[data-t-label]')) el.setAttribute('aria-label', t(el.dataset.tLabel));
+  for (const el of root.querySelectorAll('[data-t-short]')) el.dataset.short = t(el.dataset.tShort);
 }

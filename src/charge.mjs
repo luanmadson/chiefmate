@@ -157,7 +157,7 @@ export async function answerRequest(id, action, { note = '', by = 'manager', rec
   if (!r) throw new Error(t('Request {id} not found.', { id }));
   if (FINAL.includes(r.status)) throw new Error(t('Request {id} was already answered: {status}.', { id: r.id, status: r.status }));
   // Taken to the owner: their card decides it, not another answer of the manager's.
-  if (r.status === 'owner' && by !== 'owner') throw new Error(t('Request {id} waits for the owner in Decisions.', { id: r.id }));
+  if (r.status === 'owner' && by !== 'owner') throw new Error(t('Request {id} waits for the owner in Needs you.', { id: r.id }));
   const why = clip(note, 600);
   const approval = level == null || level === '' ? r.level ?? null : parseLevel(level);
   if (!why && by === 'manager' && action !== 'approve') throw new Error(t('Say why, with --note "<one line>".'));
@@ -224,7 +224,7 @@ function answerLine(r, owner) {
   return {
     approved: t('{who} authorized request #{id}: the work is in the queue for the crew.', { who, id: r.id }),
     waiting: t('{who} put request #{id} on hold.', { who, id: r.id }),
-    owner: t('The manager took request #{id} to you: answer it in Decisions.', { id: r.id }),
+    owner: t('The manager took request #{id} to you: answer it in Needs you.', { id: r.id }),
     forwarded: t('{who} forwarded request #{id}.', { who, id: r.id }),
     'in-progress': t('{who} linked request #{id} to work already in progress.', { who, id: r.id }),
     rejected: t('{who} refused request #{id}.', { who, id: r.id }),

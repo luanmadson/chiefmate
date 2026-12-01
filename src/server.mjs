@@ -8,18 +8,20 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
+import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
-import { accountHome, findAccount, listAccounts, sessionAccount } from './accounts.mjs';
+import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
+import { projectPulse } from './pulse.mjs';
 import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
@@ -44,7 +46,7 @@ import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
 import { accountHolds, cancel, cancelQueued, copyHolders, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
-import { accountSamples, consumption, overBudget, spendSince } from './consumption.mjs';
+import { accountSamples, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
@@ -52,7 +54,7 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, removeQueued, resumeSession, sayToSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, resumeSession, sayToSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
@@ -148,6 +150,66 @@ function readBody(req) {
       }
     });
   });
+}
+
+/**
+ * A request's raw body, up to "limit" bytes: the bytes, or null when it is bigger (what is over is read and dropped,
+ * so the browser gets the answer). One that says beforehand it is bigger is not read at all.
+ */
+export function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    if (Number(req.headers?.['content-length']) > limit) return resolve(null);
+    const chunks = [];
+    let size = 0;
+    req.on('data', d => {
+      size += d.length;
+      if (size <= limit) chunks.push(d);
+    });
+    req.on('end', () => resolve(size > limit ? null : Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * An image the owner attaches in a conversation of the app (src/attachments.mjs), sent as the raw body to
+ * POST /api/attachments?conversation=manager|session/<id>, after the checks every command has (x-chiefmate, origin) and
+ * the owner's: their key on this computer, the remote access's own checks from another device. Answers { id, size, mime }.
+ */
+async function uploadImage(req, res, url, remote) {
+  if (!remote && ownerOnly(url.pathname) && !isOwner(req.headers)) {
+    return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true }, { connection: 'close' });
+  }
+  if (remote && fromAfar(url.pathname, {}).refused) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') }, { connection: 'close' });
+  const conversation = String(url.searchParams.get('conversation') ?? '');
+  const session = conversation.match(/^session\/(.+)$/);
+  if (session ? readSession(session[1])?.mode !== 'app' : conversation !== 'manager') {
+    return reply(res, 404, { error: session ? t('Session not found.') : t('Unknown conversation.') }, { connection: 'close' });
+  }
+  const bytes = await readRaw(req, MAX_IMAGE_BYTES);
+  if (!bytes) return reply(res, 413, { error: t('The image is too big: at most {size} MB.', { size: MAX_IMAGE_BYTES / 1024 / 1024 }) }, { connection: 'close' });
+  try {
+    return reply(res, 200, saveImage(conversation, bytes));
+  } catch (error) {
+    if (typeof error.code !== 'number') throw error;
+    return reply(res, error.code, { error: error.message });
+  }
+}
+
+/** An attached image for the app's thumbnails, refused when another site asks (as the file viewer's reads). */
+function serveImage(req, res, conversation, id) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const file = imageFile(conversation, id);
+  let content;
+  try {
+    content = file ? readFileSync(file) : null;
+  } catch {
+    content = null;
+  }
+  // Gone after 30 days (or never there): the app shows its placeholder.
+  if (!content) return reply(res, 404, { error: t('Image deleted after 30 days.') });
+  res.writeHead(200, { ...SAFE_HEADERS, 'content-type': imageMime(id), 'cache-control': 'private, max-age=86400' });
+  res.end(content);
 }
 
 const summary = run => ({
@@ -495,7 +557,7 @@ function buildState() {
   const failing = managerFailing();
   const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
-  return {
+  const state = {
     now: now(),
     version: VERSION,
     started: STARTED,
@@ -597,6 +659,9 @@ function buildState() {
     // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
     deliveries: deliveryCounts(),
   };
+  // Each project's pulse, read from the state above (src/pulse.mjs): the project tabs and Operations' cards.
+  state.pulse = projectPulse(state);
+  return state;
 }
 
 function validLimits(body) {
@@ -843,7 +908,12 @@ export function startServer() {
   const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   checkClaude();
-  setInterval(checkClaude, 10 * 60_000);
+  // The images attached in the conversations go 30 days after they came: now, then once a day (src/attachments.mjs).
+  pruneDue();
+  setInterval(() => {
+    checkClaude();
+    pruneDue();
+  }, 10 * 60_000);
   // Claude Code's sign-in, and who is signed in to each account's folder (src/identity.mjs): at the start, every 10
   // minutes, and at once when an account's sign-in file changes (watchSignIns; not in the smoke test's server).
   checkLogin({ force: true });
@@ -907,6 +977,9 @@ export function startServer() {
         }
         if (url.pathname.startsWith('/api/files/')) return await filesRoute(req, res, url);
         if (url.pathname === '/api/deliveries') return await deliveriesRoute(req, res, url);
+        // An image attached in a conversation (src/attachments.mjs): /api/attachments/manager/<id>, or session/<id>/<id>.
+        const image = url.pathname.match(/^\/api\/attachments\/(manager|session\/[\w.-]+)\/([^/]+)$/);
+        if (image) return serveImage(req, res, image[1], decodeURIComponent(image[2]));
         // The app's prompt builder: the document and the project's last choice ("?project=<id>").
         if (url.pathname === '/api/prompt-builder') {
           const config = loadConfig();
@@ -940,6 +1013,8 @@ export function startServer() {
       if (req.headers['x-chiefmate'] !== '1' || (!remote && origin && !allowed.has(origin.replace(/^https?:\/\//, '')))) {
         return reply(res, 403, { error: 'request refused' });
       }
+      // An image is a raw body of up to 10 MB, past readBody's cap for JSON: read on its own, with the same checks.
+      if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
       let body = await readBody(req);
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.
       if (!remote && ownerOnly(url.pathname, body) && !isOwner(req.headers)) {
@@ -1083,7 +1158,8 @@ export function startServer() {
           // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
           return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });
         case '/api/session/say':
-          return reply(res, 200, sayToSession(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's.
+          return reply(res, 200, sayToSession(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
         case '/api/session/interrupt':
           return reply(res, 200, { interrupted: interruptSession(String(body.id ?? '')) });
         case '/api/session/resume':
@@ -1223,7 +1299,8 @@ export function startServer() {
             const item = toLead(lead.project, { kind: 'message', text: body.message, sender, run: lead.run, step: lead.step, agent: lead.agent });
             return reply(res, 202, { ok: true, id: item.id, lead: lead.name, project: lead.project });
           }
-          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender }) });
+          // The owner's images ("images": ids uploaded to /api/attachments) go with the message; an agent's take none.
+          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images }) });
         }
         case '/api/defect': {
           // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager;
@@ -1393,6 +1470,18 @@ export function startServer() {
           const result = consumption({ by: body.by ?? 'purpose', days, entries, samples });
           const areas = result.by === 'area' ? result : consumption({ by: 'area', days, entries, samples });
           return reply(res, 200, { ...result, names: Object.fromEntries(listAccounts(config).map(a => [a.id, a.name])), over: overBudget(areas, config.usage_budget ?? {}) });
+        }
+        case '/api/plan-usage': {
+          // What each project took of each account's plan in a period (src/consumption.mjs planUsage), for the chart
+          // atop Usage → Project costs: the period's windows reach back up to 92 days, plus a week for their readings.
+          const config = loadConfig();
+          const reach = Date.now() - 100 * 86_400_000;
+          const list = listAccounts(config);
+          const result = planUsage({
+            period: body.period ?? 'week', from: body.from, to: body.to, entries: spendSince(reach, { runs: listRuns() }),
+            samples: accountSamples(config, reach), accounts: list.map(a => a.id), legacy: legacyAccount(config)?.id ?? null,
+          });
+          return reply(res, 200, { ...result, names: Object.fromEntries(list.map(a => [a.id, a.name])) });
         }
         case '/api/costs/expense':
           return reply(res, 200, changeExpense(body, { projects: loadConfig().projects, by: 'owner' }));

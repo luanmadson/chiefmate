@@ -221,6 +221,121 @@ export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries
   };
 }
 
+export const PLAN_PERIODS = ['window', 'week', 'lastweek', '7d', 'month', 'custom'];
+// Each purpose's part in a project's usage: the crew's work (steps, reviews, team leads), live sessions, the manager's
+// conversation, and Chiefmate's short calls (titles, summaries).
+const PART = { crew: 'crew', review: 'crew', lead: 'crew', rescuer: 'crew', analyst: 'crew', live: 'live', manager: 'manager', short: 'other' };
+const MANAGER = '@manager';
+const OTHER = '@other';
+const localDayStart = ms => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();
+const addDays = (ms, n) => { const d = new Date(ms); d.setDate(d.getDate() + n); return d.getTime(); };
+const parseDay = text => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(text ?? ''));
+  const d = m && new Date(+m[1], m[2] - 1, +m[3]);
+  return d && d.getDate() === +m[3] ? d.getTime() : NaN;
+};
+
+/** The time buckets of a period: by hour (the 5-hour window), by day, or by week (Monday) past 31 days. */
+function buckets(from, to, period) {
+  if (period === 'window') {
+    const list = [];
+    for (let ms = from - (from % HOUR); ms < to; ms += HOUR) list.push(ms);
+    return { step: 'hour', list };
+  }
+  const weekly = to - from > 31 * DAY;
+  let ms = localDayStart(from);
+  if (weekly) ms = addDays(ms, -((new Date(ms).getDay() + 6) % 7));
+  const list = [];
+  for (; ms < to; ms = addDays(ms, weekly ? 7 : 1)) list.push(ms);
+  return { step: weekly ? 'week' : 'day', list };
+}
+
+/**
+ * What each project took of each Claude account's plan in a period, for the Usage section's chart: { period, unit
+ * ('five_hour' or 'seven_day'), accounts: [{ id, from, to, used, left, measured, unmeasured, step, buckets, rows }] }.
+ * period: the current 5-hour window, the current plan week, the one before, the last 7 days, this calendar month, or
+ * from..to (YYYY-MM-DD, both included, up to 92 days). Each window's reading on an account is shared out by weighted
+ * tokens among the calls on that account inside it (the crew's, live sessions', the manager's conversation, Chiefmate's
+ * short calls; an estimate), and each call's share counts in the period where it was made. Each row: { key (a project, or
+ * '@manager' and '@other' for the calls tied to none), points, parts: { crew, live, manager, other }, series (points per
+ * bucket) }, largest first. used and left: the account's reading of a period that is one window (5 hours, a plan week);
+ * else used is the rows' sum and left null. unattributed: the part of the reading with no call of Chiefmate's in the
+ * period (Claude used elsewhere, or before the ledger). unmeasured: the share of the period's weighted tokens with no reading.
+ */
+export function planUsage({ period = 'week', from, to, at = Date.now(), entries = [], samples = {}, accounts = [], legacy = null } = {}) {
+  if (!PLAN_PERIODS.includes(period)) throw new Error(t('Choose one of the periods: {list}.', { list: PLAN_PERIODS.join(', ') }));
+  let customFrom, customTo;
+  if (period === 'custom') {
+    customFrom = parseDay(from);
+    customTo = Number.isFinite(parseDay(to)) ? addDays(parseDay(to), 1) : NaN;
+    if (!Number.isFinite(customFrom) || !Number.isFinite(customTo) || customTo <= customFrom || customTo - customFrom > 92 * DAY) {
+      throw new Error(t('Choose a start and an end date, at most 92 days apart.'));
+    }
+  }
+  const unit = period === 'window' ? 'five_hour' : 'seven_day';
+  const span = SPANS[unit];
+  const claude = entries.map(e => ({ ...e, account: e.account ?? legacy, ms: Date.parse(e.at), weight: weigh(e.tokens, e.model) }))
+    .filter(e => (e.tool ?? 'claude') === 'claude' && e.account && Number.isFinite(e.ms) && e.ms <= at && e.weight > 0);
+  const ids = [...new Set([...accounts, ...Object.keys(samples), ...claude.map(e => e.account)])];
+  const round = n => Math.round(n * 10) / 10;
+  return {
+    period, unit, at: new Date(at).toISOString(),
+    accounts: ids.map(id => {
+      const list = (samples[id]?.[unit] ?? []).map(s => ({ ...s, end: Date.parse(s.resets) })).filter(s => Number.isFinite(s.end) && Number.isFinite(s.used));
+      const current = list.find(s => s.end - span <= at && at < s.end);
+      // the period's bounds on this account, and its reading when the period is one of its windows
+      let start, end, reading = null;
+      if (period === 'window' || period === 'week') {
+        [start, end, reading] = current ? [current.end - span, at, current] : [at - span, at, null];
+      } else if (period === 'lastweek') {
+        const close = current ? current.end - span : at - span;
+        reading = list.find(s => Math.abs(s.end - close) < HOUR) ?? null;
+        [start, end] = [(reading?.end ?? close) - span, reading?.end ?? close];
+      } else if (period === '7d') [start, end] = [at - 7 * DAY, at];
+      else if (period === 'month') [start, end] = [new Date(new Date(at).getFullYear(), new Date(at).getMonth(), 1).getTime(), at];
+      else [start, end] = [customFrom, Math.min(customTo, at)];
+      const mine = claude.filter(e => e.account === id);
+      // each call's points: its share of the reading of the window it falls in
+      const points = new Map();
+      for (const s of list) {
+        const inside = mine.filter(e => e.ms > s.end - span && e.ms <= s.end);
+        const whole = inside.reduce((sum, e) => sum + e.weight, 0);
+        for (const e of inside) points.set(e, (s.used * 100 * e.weight) / whole);
+      }
+      const { step, list: times } = buckets(start, end, period);
+      const rows = new Map();
+      let weighted = 0;
+      let unmeasured = 0;
+      for (const e of mine.filter(x => x.ms >= start && x.ms < end)) {
+        weighted += e.weight;
+        if (!points.has(e)) {
+          unmeasured += e.weight;
+          continue;
+        }
+        const key = e.project ?? (e.purpose === 'manager' ? MANAGER : OTHER);
+        const r = rows.get(key) ?? rows.set(key, { key, points: 0, parts: { crew: 0, live: 0, manager: 0, other: 0 }, series: times.map(() => 0) }).get(key);
+        const p = points.get(e);
+        r.points += p;
+        r.parts[PART[e.purpose] ?? 'other'] += p;
+        let i = times.length - 1;
+        while (i > 0 && times[i] > e.ms) i--;
+        r.series[i] += p;
+      }
+      const sum = [...rows.values()].reduce((n, r) => n + r.points, 0);
+      const used = reading ? reading.used * 100 : sum;
+      return {
+        id, from: new Date(start).toISOString(), to: new Date(end).toISOString(),
+        used: round(used), left: reading ? round(Math.max(0, 100 - used)) : null, unattributed: round(Math.max(0, used - sum)), measured: !!reading || list.some(s => s.end > start && s.end - span < end),
+        unmeasured: weighted ? round((unmeasured / weighted) * 100) : 0, step, buckets: times.map(ms => new Date(ms).toISOString()),
+        rows: [...rows.values()].map(r => ({
+          key: r.key, points: round(r.points),
+          parts: Object.fromEntries(Object.entries(r.parts).map(([k, v]) => [k, round(v)])), series: r.series.map(round),
+        })).sort((a, b) => b.points - a.points),
+      };
+    }),
+  };
+}
+
 /**
  * The manager's answers in a period, by what woke it (the owner, an agent, Chiefmate's news): how many, the mean weighted
  * tokens and context of one, and their share of the total.

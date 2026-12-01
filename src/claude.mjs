@@ -425,7 +425,7 @@ export function isWaitAction(name, input = {}) {
 const CODE_FILE = /\.(m?[jt]sx?|c[jt]s|py|rb|go|rs|java|kt|cs|php|swift|c|cc|cpp|h|css|scss|html?|vue|svelte|sh|ps1|vbs|sql)$/i;
 const TEST_COMMAND = /\b(test|tests|smoke|check|lint|pytest|jest|vitest|mocha|tsc|eslint|phpunit)\b/i;
 
-/** What the agent is doing now, in plain words and one short line, for the owner (Operations, focus, the manager); null: no change. */
+/** What the agent is doing now, in plain words and one short line, for the owner (In progress, focus, the manager); null: no change. */
 export function describeDoing(name, input = {}, dir) {
   const file = input.file_path ? path.basename(input.file_path) : '';
   const kind = f => (CODE_FILE.test(f) ? 'code' : /\.(md|txt|rst|adoc)$/i.test(f) ? 'docs' : 'file');

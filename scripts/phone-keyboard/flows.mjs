@@ -428,6 +428,68 @@ export const FLOWS = {
       return result;
     },
   },
+  // Images in the conversations (the images scene: a made-up print sent, one deleted after 30 days): three pasted in
+  // the manager's field (one ready, one refused, one still going up), a file dragged over the conversation, the image
+  // opened whole, the deleted one's placeholder, and a live session's conversation with its print.
+  images: {
+    scene: 'images',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page }) {
+      await open('#manager');
+      await sleep(1500);
+      // The upload of "sending.png" never ends, so its chip stays as it is while going up.
+      await page.eval(`(() => {
+        const send = window.fetch;
+        window.fetch = (url, init) => init?.body?.name === 'sending.png' ? new Promise(() => {}) : send(url, init);
+      })()`);
+      const paste = (name, real) => page.eval(`(async () => {
+        const bytes = ${real} ? await (await fetch(document.querySelector('a.msg-image img').src)).blob() : new Blob(['not an image']);
+        const data = new DataTransfer();
+        data.items.add(new File([bytes], ${JSON.stringify(name)}, { type: 'image/png' }));
+        document.querySelector('#message').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+      })()`);
+      await paste('print.png', true);
+      await sleep(800);
+      await paste('notes.png', false);
+      await sleep(800);
+      await paste('sending.png', true);
+      await sleep(800);
+      await page.eval("document.querySelector('#message').value = 'E este outro aviso, também é do frete?'");
+      await page.eval("document.querySelector('#manager-form').scrollIntoView({ block: 'end' })");
+      await sleep(300);
+      const compose = (await measure({})).small;
+      await capture('images-compose');
+      // A file dragged over the conversation, not dropped yet.
+      await page.eval(`(() => {
+        const data = new DataTransfer();
+        data.items.add(new File(['x'], 'print.png', { type: 'image/png' }));
+        document.querySelector('#manager-form').dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+      })()`);
+      await sleep(300);
+      await capture('images-drop');
+      await page.eval("document.querySelector('#manager-form').dispatchEvent(new DragEvent('dragleave', { bubbles: true }))");
+      // The image opened whole in the app's viewer (before it had one, a new tab: not captured).
+      let viewer = false;
+      if (await page.eval("!!document.querySelector('.button.attach svg')")) {
+        await page.eval("document.querySelector('a.msg-image img').click()");
+        await sleep(600);
+        viewer = await page.eval("document.querySelector('#viewer').open");
+        await capture('images-viewer');
+        await page.eval("document.querySelector('#viewer').close()");
+      }
+      await page.eval("document.querySelector('.msg-image.gone, .msg-image')?.scrollIntoView({ block: 'center' })");
+      await sleep(300);
+      await capture('images-gone');
+      await open('#session/pesquisa-embalagens');
+      await sleep(1500);
+      await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })");
+      await sleep(300);
+      const live = (await measure({})).small;
+      await capture('images-session');
+      const chips = await page.eval("[...document.querySelectorAll('#manager-form .image-chip')].map(c => c.className)").catch(() => null);
+      return { viewer, chips, small: [...new Set([...compose, ...live])] };
+    },
+  },
   // A project's conversation with the agent in charge (its In charge tab).
   'project-charge': {
     scene: 'none',
@@ -444,6 +506,55 @@ export const FLOWS = {
       const typed = await measure({ field: '#live-text', send: '#live-send' });
       await capture('project-charge');
       return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'project-charge-closed' }) };
+    },
+  },
+  // The projects scene (seedProjects): one made-up project in each state a tab shows. The title bar with its project
+  // tabs (on a phone, the strip scrolled to its middle and its end too; with an older app, its project switcher
+  // unfolded), then each section and one project's page, from the top.
+  'project-tabs': {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page, afterReading }) {
+      const small = [];
+      const shot = async (name, hash, at = null) => {
+        await open(hash);
+        await afterReading();
+        if (at) await page.eval(`document.querySelector(${JSON.stringify(at)})?.scrollIntoView({ block: 'start' })`);
+        await sleep(400);
+        small.push(...(await measure({})).small);
+        await capture(name);
+      };
+      await open('#operations');
+      await afterReading();
+      // the switcher unfolded as a list (a select's own menu is not drawn in a capture)
+      const switcher = await page.eval(`(() => {
+        const s = document.querySelector('#project-jump');
+        if (!s || !s.getClientRects().length) return null;
+        s.size = Math.min(s.options.length, 9);
+        Object.assign(s.style, { height: 'auto', position: 'absolute', top: '4px', zIndex: '50' });
+        return [...s.options].map(o => o.textContent.trim());
+      })()`);
+      await sleep(300);
+      small.push(...(await measure({})).small);
+      await capture('titlebar');
+      // a strip wider than the screen: its middle and its end, so every tab is seen
+      const scroll = `document.querySelector('.pstrip-tabs')`;
+      const wide = await page.eval(`(() => { const s = ${scroll}; return s ? s.scrollWidth - s.clientWidth : 0; })()`);
+      if (wide > 40) {
+        for (const [name, share] of [['tabs-middle', 0.5], ['tabs-end', 1]]) {
+          await page.eval(`${scroll}.scrollLeft = ${Math.round(wide * share)}`);
+          await sleep(300);
+          await capture(name);
+        }
+        await page.eval(`${scroll}.scrollLeft = 0`);
+      }
+      await shot('conversation', '#manager');
+      await shot('decisions', '#decisions');
+      await shot('operations', '#operations');
+      await shot('planning', '#planning');
+      await shot('projects', '#projects');
+      await shot('project', '#project/site');
+      return { switcher, small: [...new Set(small)] };
     },
   },
 };

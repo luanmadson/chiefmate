@@ -12,6 +12,7 @@ import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './t
 import { docImage, mdTable } from './docs.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
+import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -35,6 +36,20 @@ async function api(route, body) {
       ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: JSON.stringify(body) }
       : { cache: 'no-store' },
   );
+  return answerOf(r, owner);
+}
+
+/** An image attached in a conversation ("manager", or "session/<id>"), sent as it is: { id, size, mime }. */
+async function uploadImage(conversation, blob) {
+  const owner = onThisComputer() ? localStorage.getItem(OWNER_KEY) : null;
+  const r = await fetch(`/api/attachments?conversation=${encodeURIComponent(conversation)}`, {
+    method: 'POST', headers: { 'content-type': blob.type || 'application/octet-stream', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: blob,
+  });
+  return answerOf(r, owner);
+}
+
+/** A command's answer: its data, or the error to show (without the owner's key here, a window to pair opens). */
+async function answerOf(r, owner) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 403 && data.owner) {
     // No key here, or one Chiefmate no longer has: a window with a new pairing code opens.
@@ -755,8 +770,11 @@ const builderTarget = () => (builderHash() ? builderProjectOf() : pageProject() 
 const pageSession = () => (location.hash.startsWith('#session/') ? decodeURIComponent(location.hash.slice('#session/'.length)) : null);
 const pageLiveSession = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[2] ?? '') : '');
 const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
+// The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
+const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
+const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
 const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
-  : VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'manager');
+  : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
 const deliveries = new Deliveries({
   api, t, esc, locale, draw, toast, openFile, view: currentView,
@@ -902,7 +920,7 @@ function showView() {
   // Another page: the call bar folds back to its first call (an answer being written keeps its draft).
   [callsOpen, callAnswer] = [false, null];
   if (state) drawAlerts();
-  $('#project-jump').value = pageProject() ?? '';
+  if (state) drawProjectStrip();
   // Not on a touch screen: the keyboard would cover half of it at every visit.
   if (view === 'manager' && !touchScreen()) setTimeout(() => $('#message').focus(), 0);
   if (view === 'project' && state) {
@@ -961,16 +979,84 @@ phoneQuery.addEventListener('change', () => {
 const projectLink = (id, label = projectName(id)) =>
   state?.projects.some(p => p.id === id) ? `<a class="project-link" href="#project/${encodeURIComponent(id)}" title="${esc(t("Open the project's page"))}">${esc(label)}</a>` : esc(label);
 
-/** The selector at the top: every project, to go straight to its page. */
-function drawProjectJump() {
-  const options = `<option value="">${esc(t('Projects…'))}</option>${state.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name ?? p.id)}</option>`).join('')}`;
-  if (draw('#project-jump', options, options)) $('#project-jump').value = pageProject() ?? '';
+// ---------- The project tabs: one per project under the title bar, each with its pulse (src/pulse.mjs) ----------
+
+// Each state's mark, in line art on a 12 px grid; never the color alone: the tab also says it in words.
+const TAB_MARKS = {
+  needs: '<rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/><path d="M6 3.4v3.6M6 8.2v.6" stroke="var(--on-accent)" stroke-width="1.5"/>',
+  yours: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
+  working: '<circle cx="6" cy="6" r="3.6" fill="currentColor"/>',
+  queued: '<path d="M1.5 3.2h9M1.5 6h9M1.5 8.8h5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+  paused: '<path d="M4 2.2v7.6M8 2.2v7.6" fill="none" stroke="currentColor" stroke-width="1.7"/>',
+  idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+};
+const OPEN_STATES = ['needs_owner', 'owner_live', 'agent_working'];
+
+/**
+ * A project's tab in words: [the mark, the short word on the tab, the whole sentence for its label and title]. The mark
+ * shows the work going on (an agent working, the owner's turn) even when something also waits for the owner, whose
+ * count the tab shows apart.
+ */
+function tabLook(p) {
+  const working = p.live.filter(agentsTurn);
+  const yours = p.live.filter(s => !agentsTurn(s));
+  const crew = p.crew.map(r => (r.agent ? agentName(r.agent, p.id) : t('preparing')));
+  const doing = [
+    ...yours.map(liveLine),
+    ...working.map(liveLine),
+    ...p.crew.map(r => t('Crew at work: {who}, {title}', { who: r.agent ? agentName(r.agent, p.id) : t('preparing'), title: r.title })),
+  ];
+  const waits = p.queued ? t('In the queue: {count}', { count: p.queued }) : '';
+  const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
+  const needs = p.needs.count ? t('Needs you: {count}', { count: p.needs.count }) : '';
+  const word = p.needs.count ? t('Needs you')
+    : yours.some(s => s.turn === 'owner') ? t('Your turn')
+      // a session in its own window (turn null): Chiefmate can't see whose turn it is
+      : yours.length ? t('Live session')
+      : working.length ? t("Agent's turn")
+        : crew.length ? t('Crew: {who}', { who: crew.join(', ') })
+          : p.queued ? waits
+            : p.hold ? held
+              : t('Idle');
+  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.queued ? 'queued' : p.hold ? 'paused' : 'idle';
+  const sentence = [needs, ...doing, doing.length ? '' : waits, held].filter(Boolean).join('; ') || t('Idle');
+  return [mark, word, `${p.name}: ${sentence}`];
 }
-$('#project-jump').addEventListener('change', event => {
-  const id = event.target.value;
-  if (id) location.hash = `#project/${encodeURIComponent(id)}`;
-  event.target.blur();
-});
+
+function tabHtml(p) {
+  const [mark, word, sentence] = tabLook(p);
+  const current = pageProject() === p.id;
+  const count = p.needs.count ? `<span class="ptab-count"${p.needs.urgent ? ' data-urgent' : ''} aria-hidden="true">${p.needs.count}</span>` : '';
+  return `<a class="ptab" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-mark="${mark}"${p.needs.urgent ? ' data-urgent' : ''}${current ? ' aria-current="page"' : ''} aria-label="${esc(sentence)}" title="${esc(sentence)}">
+      <svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>
+      <span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(p.name)}</span><span class="ptab-state">${esc(word)}</span></span>${count}
+    </a>`;
+}
+
+/**
+ * The tabs: what is open (something waits for you, your live session, an agent or the crew at work) first, the latest
+ * activity first (the pulse's order); then the others; "All projects" at the end opens the Projects section.
+ */
+function drawProjectStrip() {
+  const pulse = online ? state.pulse : null;
+  const strip = $('#project-strip');
+  strip.hidden = !pulse?.projects.length;
+  if (strip.hidden) return;
+  const open = pulse.projects.filter(p => OPEN_STATES.includes(p.state));
+  const rest = pulse.projects.filter(p => !OPEN_STATES.includes(p.state));
+  const html = `<div class="pstrip-tabs">${open.map(tabHtml).join('')}${open.length && rest.length ? '<span class="pstrip-sep" aria-hidden="true"></span>' : ''}${rest.map(tabHtml).join('')}</div>
+    <a class="pstrip-all" href="#projects"${currentView() === 'projects' ? ' aria-current="page"' : ''}><span class="long">${esc(t('All projects'))}</span><span class="short">${esc(t('All'))}</span></a>`;
+  if (draw('#project-strip', JSON.stringify([pulse.projects, pageProject(), currentView(), language()]), html)) showCurrentTab();
+}
+
+/** The current project's tab in view, when the strip scrolls sideways (a phone, many projects). */
+function showCurrentTab() {
+  const tab = $(`#project-strip .ptab[aria-current="page"]`);
+  const box = tab?.parentElement;
+  if (!tab || !box) return;
+  const left = tab.offsetLeft - box.offsetLeft;
+  if (left < box.scrollLeft || left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
+}
 
 // ---------- Fixed parts: presence, counters and the status bar ----------
 
@@ -1233,17 +1319,20 @@ function steerUntilIso(choice = steerUntil) {
   return new Date(d.getTime() + Number(choice) * 3600_000).toISOString();
 }
 
-/** A project's activity: who works there now, its queue, its memory and its live sessions. */
+/** A project's activity: who works there now, its live sessions open (its pulse), its queue and its memory. */
 function steerActivity(id) {
   const runs = going().filter(a => a.project === id);
   const queued = (state.queue ?? []).filter(r => r.project === id).length;
   const machine = state.computer?.projects.find(p => p.id === id);
-  return { runs, queued, ram: machine?.ram ?? 0, session: !!machine?.session, measured: !!state.computer?.supported };
+  const live = liveOf(id);
+  return { runs, queued, live, ram: machine?.ram ?? 0, session: live.length > 0 || !!machine?.session, measured: !!state.computer?.supported };
 }
 
-/** The card's state, in words and color: working, paused by you, waiting for the focus, queued or stopped. */
+/** The card's state, in words and color: working (the crew, or an agent's turn live), your turn live, paused by you, waiting for the focus, queued or stopped. */
 function steerState(p, act) {
-  if (act.runs.length) return [t('Working now'), 'ok', 'working'];
+  if (act.runs.length || act.live.some(agentsTurn)) return [t('Working now'), 'ok', 'working'];
+  if (act.live.some(s => s.turn === 'owner')) return [t('Your turn'), 'accent', 'live'];
+  if (act.live.length) return [t('Live session'), 'accent', 'live'];
   if (p.hold === 'paused') return [t('Paused by you'), 'warn', 'paused'];
   if (p.hold === 'all') return [t('Paused: everything is paused'), 'warn', 'paused'];
   if (p.hold === 'focus') return [t('Waiting for the focus to end'), 'neutral', 'waiting'];
@@ -1254,11 +1343,14 @@ function steerState(p, act) {
 function steerCard(p) {
   const act = steerActivity(p.id);
   const [label, level, kind] = steerState(p, act);
+  // what waits for you there, as its tab says: a way to Needs you
+  const needs = pulseOf(p.id)?.needs.count ?? 0;
   const who = act.runs.map(a => {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
     return `<div class="steer-who"${opensPanel(a.id)}>${liveDot()}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
-  }).join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
+  }).concat(act.live.map(s => `<div class="steer-who">${agentsTurn(s) ? liveDot() : ''}<a href="${esc(sessionHash({ ...s, project: p.id }))}">${esc(liveLine(s))}</a><span class="hint"> · ${esc(s.name)}</span></div>`))
+    .join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
   const meta = [];
   // what waits behind the work going on, and what happens to it
   if (act.runs.length && act.queued) meta.push(t('In the queue: {count}', { count: act.queued }));
@@ -1275,6 +1367,7 @@ function steerCard(p) {
   return `<article class="steer-card" data-state="${kind}">
     <div class="steer-card-head"><span class="steer-name">${projectLink(p.id)}</span><span class="state state-${level}">${esc(label)}</span></div>
     ${who}
+    ${needs ? `<a class="steer-needs" href="#needs-you">${esc(t('Needs you: {count}', { count: needs }))}</a>` : ''}
     <div class="steer-meta hint">${meta.map(esc).join(' · ')}</div>
     <div class="steer-options" role="group" aria-label="${esc(t('{project}: active, paused or in focus', { project: projectName(p.id) }))}">${buttons}</div>
   </article>`;
@@ -1312,7 +1405,7 @@ function drawSteer() {
   }
   draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight()]), top);
   const cards = s.projects.map(steerCard).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, going().map(a => [a.id, a.project, a.agent, a.title]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -1377,7 +1470,19 @@ document.addEventListener('change', event => {
   $('[data-steer-apply]').disabled = !steerPick.chosen.size;
 });
 
+/** In progress's line of usage: the account's 5-hour window and week, with the way to Usage. */
+function drawProgressUsage() {
+  const account = online ? state.usage?.account : null;
+  const html = account
+    ? `${esc([account.five_hour?.used, account.seven_day?.used].some(x => typeof x === 'number')
+      ? t('Usage: 5-hour window {five}, week {week}.', { five: percent(account.five_hour?.used), week: percent(account.seven_day?.used) })
+      : t('Usage: not read yet.'))} <a href="#usage">${esc(t('See Usage'))}</a>`
+    : '';
+  draw('#progress-usage', html, html);
+}
+
 function drawCounters() {
+  drawProgressUsage();
   const runs = going().length;
   const count = online ? state.queue.length : 0;
   const waiting = count ? t('{count} in the queue', { count }) : '';
@@ -1692,7 +1797,7 @@ function callHtml(c, count) {
     `<button type="button" class="button secondary small" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}">${esc(t('Open'))}</button>`,
     question ? '' : `<button type="button" class="button small" data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}">${esc(t('I did it'))}</button>`,
     `<button type="button" class="button${question && !answering ? '' : ' secondary'} small" data-call-answer="${esc(key)}" aria-expanded="${answering}">${esc(t('Answer here'))}</button>`,
-    `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Operations for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
+    `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in the In progress section for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
   ].join('');
   // A long text shows its first lines; "See more" (shown by markLongCalls when the text is cut) opens it whole.
   const whole = callsWhole.has(key);
@@ -1837,25 +1942,39 @@ function bandItems(view = currentView()) {
   const phone = phoneQuery.matches;
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
-  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'project' && ofProject(pageProject())(i)));
+  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && ownerNeed(i)) || (view === 'project' && ofProject(pageProject())(i)));
   return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i));
 }
 
-/** The notices that have a decision card: they count in the Decisions tab, not in their own section's. */
+/**
+ * A notice listed in Needs you with no card: a call or a live session's request (not left for later), or a board item
+ * waiting for your action. In Progress and Planning leave them there; the call bar still shows the calls everywhere.
+ */
+const ownerNeed = i => (i.kind === 'needs' && !(i.request?.run && i.request.deferred)) || (i.view === 'planning' && i.kind !== 'decision');
+
+/** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
 
-/** Each section of the menu with what needs you there: the decision cards for Decisions, the notices for the others. */
+/** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others. */
 function navSections() {
   const carded = cardedIds();
   const list = attnItems().filter(i => !carded.has(i.id));
   return [...document.querySelectorAll('.nav a[data-view]')].map(a => {
     const view = a.dataset.view;
     const name = a.firstElementChild?.textContent ?? '';
-    // Decisions counts what needs you: the cards of level 1 are the manager's to settle, and a card with no Approve now
-    // (a failed Approve, a conflict) waits for its fix.
-    const items = view === 'decisions' ? decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold) : list.filter(i => i.view === view);
+    // Needs you counts everything that waits for you, as the projects' tabs do (the pulse's needs, src/pulse.mjs): the
+    // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls,
+    // a live session's requests and the board's items waiting for your action. Planning's own notices are there.
+    const items = view === 'decisions' ? needsItems() : list.filter(i => i.view === view && !ownerNeed(i));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
+}
+
+/** Everything that waits for you, from the projects' pulse (plus what has no project; never a level 1 card), each with its level for the mark. */
+function needsItems() {
+  const pulse = online ? state?.pulse : null;
+  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
+  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items].map(n => ({ ...n, level: n.urgent ? 'urgent' : 'important' }));
 }
 
 /** A mark beside each section in the menu: the color of its most urgent notice and how many there are (urgent pulses). */
@@ -1898,11 +2017,16 @@ function drawStatusbar() {
     return `<span class="${cls}"${title}><span class="sb-long">${esc(name)}</span><span class="sb-short">${esc(short)}</span> <span class="num">${percent(w?.used)}</span>${renews ? ` · ${esc(renews)}` : ''}</span>`;
   };
   const left5h = spare(account.five_hour, now, t);
+  // With more than one account, each one's 5-hour window and week, short (its name in full on a computer)
+  const accounts = state.accounts ?? [];
+  const perAccount = accounts.length > 1 ? accounts.map(a => {
+    const title = t('{account}: 5-hour window {window}, plan week {week}.', { account: a.name, window: percent(a.usage?.five_hour?.used), week: percent(a.usage?.seven_day?.used) });
+    return `<span class="sb-account" title="${esc(title)}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('5 h'))} <span class="num">${percent(a.usage?.five_hour?.used)}</span> · ${esc(t('Week'))} <span class="num">${percent(a.usage?.seven_day?.used)}</span></span>`;
+  }) : null;
   const right = [
     `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
     left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
-    usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour),
-    usage('sb-week', t("Plan's week"), t('Week'), account.seven_day),
+    ...(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]),
     `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
   ].join('');
   const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;
@@ -2020,21 +2144,32 @@ function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
   const yours = cards.filter(c => !managerSettles(c));
-  // What you can decide first; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
-  const fresh = [...yours.filter(c => !c.seen && !c.hold), ...yours.filter(c => !c.seen && c.hold)];
+  // What you can decide first, the urgent ones on top; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
+  const now = yours.filter(c => !c.seen && !c.hold);
+  const fresh = [...now.filter(c => c.level === 'urgent'), ...now.filter(c => c.level !== 'urgent'), ...yours.filter(c => !c.seen && c.hold)];
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const fold = (key, title, list) => (list.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${list.map(decisionCardHtml).join('')}</details>` : '');
   const rest = fold('later', t('Left for later ({count})', { count: later.length }), later)
     + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
   const log = decisionLogNow();
-  const html = (cards.length
-    ? `${fresh.some(c => !c.hold) ? '' : `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>`}${fresh.map(decisionCardHtml).join('')}${rest}`
-    : `<div class="panel empty">${esc(t('Nothing waits for your decision. New pull requests, proposals and questions from the manager show up here.'))}</div>`)
+  // With no card: a live session's request (urgent, on top), the board's items waiting for your action (under the cards);
+  // the crew's calls are in the call bar above, said in one line.
+  const carded = cardedIds();
+  const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i));
+  const calls = attnItems().filter(inCallBar).length;
+  const urgent = others.filter(i => i.level === 'urgent');
+  const after = others.filter(i => i.level !== 'urgent');
+  const callLine = calls ? `<p class="needs-calls hint">${esc(t('{count} call(s) from the crew: in the bar at the top of the page.', { count: calls }))}</p>` : '';
+  const nothing = !fresh.some(c => !c.hold) && !others.length && !calls;
+  const html = callLine + attnList(urgent, t('Requests')) + (cards.length
+    ? `${nothing ? `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>` : ''}${fresh.map(decisionCardHtml).join('')}`
+    : nothing ? `<div class="panel empty">${esc(t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>` : '')
+    + attnList(after, t('Also waiting for you')) + (cards.length ? rest : '')
     + decisionHistoryHtml(log);
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
-  if (draw('#decisions', JSON.stringify([cards, log, language()]), html)) {
+  if (draw('#decisions', JSON.stringify([cards, others, calls, log, language()]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
   }
 }
@@ -2173,6 +2308,157 @@ const senderName = s => {
   return agent;
 };
 
+const IMAGE_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><circle cx="5.5" cy="6" r="1.3"/><path d="M1.5 12.5l4-4 3 3 2-2 4 4"/></svg>';
+
+/**
+ * The thumbnails of a message's images (conversation: "manager" or "session/<id>"), each opening the image whole in the
+ * app's viewer (a new tab with Ctrl or the middle button). One deleted after 30 days becomes a short line in its place
+ * (see the "error" listener below).
+ */
+function imagesHtml(conversation, ids) {
+  if (!ids?.length) return '';
+  return `<div class="msg-images">${ids.map(id => `<a class="msg-image" href="${esc(imageUrl(conversation, id))}" target="_blank" rel="noopener" data-attachment title="${esc(t('Open the image'))}"><img src="${esc(imageUrl(conversation, id))}" alt="${esc(t('Attached image'))}" loading="lazy"></a>`).join('')}</div>`;
+}
+
+/** An attached image, whole, in the file viewer (#viewer): fit to the screen or at its size, and a tab of its own. */
+function openAttachment(link) {
+  viewer.token++;
+  Object.assign(viewer, { info: { kind: 'image', name: t('Attached image'), ref: {} }, zoom: false, sheet: 0, gallery: [], index: -1 });
+  $('#viewer-name').textContent = t('Attached image');
+  $('#viewer-name').title = '';
+  $('#viewer-facts').textContent = link.closest('.msg')?.querySelector('.msg-meta')?.textContent ?? '';
+  $('#viewer-tools').innerHTML = `<button type="button" class="button secondary small" data-viewer="zoom" aria-pressed="false">${esc(t('Actual size'))}</button><a class="button secondary small" href="${esc(link.href)}" target="_blank" rel="noopener">${esc(t('Open in a tab'))}</a>`;
+  const body = $('#viewer-body');
+  body.dataset.kind = 'image';
+  body.innerHTML = `<div class="viewer-stage"><img src="${esc(link.href)}" alt="${esc(t('Attached image'))}" data-viewer="zoom"></div>`;
+  if (!$('#viewer').open) $('#viewer').showModal();
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[data-attachment]');
+  // Ctrl, Shift or the middle button: the browser's own new tab or window.
+  if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openAttachment(link);
+});
+
+// ---------- Images attached to a message (ui/images.js; src/attachments.mjs on the server) ----------
+
+// Each message field's images before it goes: its conversation, and the chips { key, url, status, id, error }. Each
+// image goes up as soon as it is chosen, pasted or dropped; the message then carries the ids.
+const attachments = {
+  manager: { field: '#message', conversation: () => 'manager', list: [], box: null },
+  live: { field: '#live-text', conversation: () => (liveChat.id ? `session/${liveChat.id}` : null), list: [], box: null },
+};
+let imageKeys = 0;
+
+/** The image as it goes: reduced when its long side is over IMAGE_SIDE (a PNG stays PNG); refused when unreadable. */
+async function fitImage(file) {
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    // Not one the browser draws: one of the kinds taken goes as it is (the server checks its bytes).
+    if (IMAGE_TYPES.includes(file.type)) return file;
+    throw new Error(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+  }
+  const target = resizeTo(bitmap.width, bitmap.height, file.type);
+  if (!target) {
+    bitmap.close?.();
+    return file;
+  }
+  const canvas = document.createElement('canvas');
+  Object.assign(canvas, { width: target.width, height: target.height });
+  const context = canvas.getContext('2d');
+  if (target.type === 'image/jpeg') {
+    context.fillStyle = '#fff'; // JPEG has no transparency
+    context.fillRect(0, 0, target.width, target.height);
+  }
+  context.drawImage(bitmap, 0, 0, target.width, target.height);
+  bitmap.close?.();
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, target.type, 0.88));
+  if (!blob) throw new Error(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+  return blob;
+}
+
+/** Adds images to a message field (which: "manager" or "live"), up to MAX_IMAGES, each sent up at once. */
+async function addImages(which, files) {
+  const a = attachments[which];
+  const conversation = a.conversation();
+  if (!conversation) return;
+  for (const file of files) {
+    if (a.list.length >= MAX_IMAGES) {
+      toast(t('At most {count} images per message.', { count: MAX_IMAGES }));
+      break;
+    }
+    if (!String(file.type).startsWith('image/')) {
+      toast(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+      continue;
+    }
+    const chip = { key: `i${++imageKeys}`, url: URL.createObjectURL(file), status: 'uploading', id: null, error: null };
+    a.list.push(chip);
+    drawImageChips(which);
+    try {
+      const blob = await fitImage(file);
+      if (blob.size > MAX_IMAGE_BYTES) throw new Error(t('The image is too big: at most {size} MB.', { size: MAX_IMAGE_BYTES / 1024 / 1024 }));
+      const saved = await uploadImage(conversation, blob);
+      Object.assign(chip, { status: 'ready', id: saved.id });
+    } catch (error) {
+      Object.assign(chip, { status: 'error', error: error.message });
+      toast(error.message);
+    }
+    // Taken out meanwhile, or the field moved to another session's conversation: it stays out.
+    if (a.list.includes(chip) && a.conversation() === conversation) drawImageChips(which);
+  }
+}
+
+/** The ids of the images ready to go with the message, or null (with a word) while one is still going up. */
+function readyImages(which) {
+  const list = attachments[which].list;
+  if (list.some(c => c.status === 'uploading')) {
+    toast(t('Wait: an image is still being sent.'));
+    return null;
+  }
+  return list.filter(c => c.status === 'ready').map(c => c.id);
+}
+
+function clearImages(which) {
+  const a = attachments[which];
+  for (const c of a.list) URL.revokeObjectURL(c.url);
+  a.list = [];
+  drawImageChips(which);
+}
+
+/** The chips of the images about to go, each with its state in words (going up, not sent and why) and a button to take it out. */
+function drawImageChips(which) {
+  const a = attachments[which];
+  if (!a.box) return;
+  a.box.hidden = !a.list.length;
+  const state = c => (c.status === 'uploading' ? `<span class="image-state">${esc(t('Sending the image…'))}</span>`
+    : c.status === 'error' ? `<span class="image-state"><strong>${esc(t('Not sent:'))}</strong> ${esc(c.error)}</span>` : '');
+  a.box.innerHTML = a.list.map(c => `<span class="image-chip ${c.status}">
+      <span class="image-thumb"><img src="${esc(c.url)}" alt="${esc(t('Attached image'))}"></span>${state(c)}
+      <button type="button" class="image-remove" data-image-remove="${esc(c.key)}" aria-label="${esc(t('Remove image'))}" title="${esc(t('Remove image'))}">×</button></span>`).join('');
+}
+
+// An image that no longer loads: in a message (deleted after 30 days), its placeholder; in a chip (a file that is no
+// image), a plain frame instead of the browser's broken picture.
+document.addEventListener('error', event => {
+  if (event.target?.tagName !== 'IMG') return;
+  const thumb = event.target.closest('.image-thumb');
+  if (thumb) {
+    thumb.classList.add('broken');
+    thumb.innerHTML = IMAGE_ICON;
+    return;
+  }
+  const link = event.target.closest('[data-attachment]');
+  if (!link) return;
+  const gone = document.createElement('span');
+  gone.className = 'msg-image gone';
+  gone.innerHTML = `${IMAGE_ICON}<span>${esc(t('Image deleted after 30 days.'))}</span>`;
+  link.replaceWith(gone);
+}, true);
+
 let chatScrolled = false;
 function drawChat() {
   const g = state.manager;
@@ -2209,7 +2495,7 @@ function drawChat() {
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
     // The manager's mark is not shown: its kind is.
     const text = you ? m.text : takeMark(m.text).text;
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div></div>`;
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
@@ -2297,7 +2583,7 @@ function drawChatQueue() {
     : `<div class="queued-msg" data-pending="${esc(m.id)}">
       <div class="msg-head"><span class="tag">${esc(g.responding && g.midAnswer ? t('on its way') : t('queued'))}</span><span class="msg-meta">${esc([clockTime(m.at), m.edited ? t('edited') : ''].filter(Boolean).join(' · '))}</span>
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
-      <div class="msg-body">${md(m.text)}</div>
+      <div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
   return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
 }
@@ -2802,8 +3088,9 @@ function drawOperations() {
     for (const key of Object.keys(signatures)) if (key.startsWith('#op-')) delete signatures[key];
   }
   // What needs you in the crew's work (requests, failed runs, pull requests, finished tasks), above the runs.
-  const carded = cardedIds(); // the pull requests waiting for you are in Decisions
-  const notices = attnList(attnItems().filter(i => ['operations', 'log'].includes(i.view) && !carded.has(i.id)), t('Waiting for you'), { archived: true });
+  // the pull requests, calls and requests waiting for you are in Needs you
+  const carded = cardedIds();
+  const notices = attnList(attnItems().filter(i => ['operations', 'log'].includes(i.view) && !carded.has(i.id) && !ownerNeed(i)), t('Notices'), { archived: true });
   draw('#op-attention', notices, notices);
   drawQueue();
   drawSessions();
@@ -2914,6 +3201,7 @@ function openLive(id) {
     Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false });
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
     $('#live-text').value = '';
+    clearImages('live'); // they were for the other session's conversation
     liveChat.timer = setInterval(pollLive, 1500);
     pollLive();
   }
@@ -2975,7 +3263,7 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'request') {
@@ -3052,7 +3340,7 @@ function drawLive() {
   const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
-      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div></div>`).join('')}`;
+      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
   draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
@@ -3092,7 +3380,7 @@ function drawProjectLive(id) {
 function drawSessionPage() {
   const id = pageSession();
   const x = allSessions().find(s => s.id === id);
-  const html = `<div class="view-header"><div><h1>${esc(x?.name ?? t('Live session'))}</h1><p>${esc(t('A conversation with the agent, here in the app.'))} <a href="#operations">${esc(t('All the sessions, in Operations'))}</a></p></div></div>`;
+  const html = `<div class="view-header"><div><h1>${esc(x?.name ?? t('Live session'))}</h1><p>${esc(t('A conversation with the agent, here in the app.'))} <a href="#operations">${esc(t('All the sessions, in the In progress section'))}</a></p></div></div>`;
   draw('#session-page', JSON.stringify([id, x?.name, language()]), html);
   placeLive($('#view-session'));
   openLive(id);
@@ -3100,13 +3388,15 @@ function drawSessionPage() {
 
 async function sendLive() {
   const text = $('#live-text').value;
-  if (!text.trim() || !liveChat.id) return;
+  const images = readyImages('live');
+  if (!images || (!text.trim() && !images.length) || !liveChat.id) return;
   stopDictation($('#live-text'));
   $('#live-send').disabled = true;
   try {
-    const m = await api('/api/session/say', { id: liveChat.id, text });
+    const m = await api('/api/session/say', { id: liveChat.id, text, ...(images.length ? { images } : {}) });
     $('#live-text').value = '';
     fitField($('#live-text'));
+    clearImages('live');
     if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
     else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
@@ -3894,6 +4184,7 @@ function accountsPanel() {
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
       <div class="hint">${esc(t('{mode}: {count} run(s) at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
+      ${startLine(s)}
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
       ${readLine}
@@ -3997,6 +4288,11 @@ function sessionSentence(sp) {
   return own ? own[2] : t('Custom: {count} run(s) at a time, {pause}.', { count: s.parallel, pause: pause(s.pause) });
 }
 
+/** From what share no new step starts (src/spending.mjs, startShare), when below the pause: why a run waits at 72%. */
+const startLine = s => (s?.start != null && s.limit != null && s.start < s.limit
+  ? `<div class="hint">${esc(t('No new step starts from {start} of the window; a step going on goes on up to the pause at {pause}.', { start: percent(s.start), pause: percent(s.limit) }))}</div>`
+  : '');
+
 /** What will be left of the session when it renews, roughly (src/spending.mjs, forecast). */
 function sessionEstimate(f, week) {
   if (!f) return t('The estimate of what will be left comes once the session is measured (every run reports it).');
@@ -4034,6 +4330,7 @@ function drawSpending() {
         </select></label>
       </div>
       <p class="autopilot-now">${esc(sessionSentence(sp))}${s.boost ? ` <button type="button" class="button secondary small" data-session-boost="off">${esc(t('End now'))}</button>` : ''}</p>
+      ${startLine(s)}
       <p class="hint">${esc(sessionEstimate(sp.forecast, sp.week_holds))}</p>
       ${sp.offer ? `<p class="hint state-warn">${esc(t('Little time is left and much of the session would go unused.'))}</p>
       <div class="actions left"><button type="button" class="button small" data-session-boost="on">${esc(t('Spend all until {time}', { time: clockTime(sp.offer.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss>${esc(t('Not now'))}</button></div>` : ''}
@@ -4235,9 +4532,25 @@ const expanded = new Set();
 function projectState(p) {
   if (p.agent) return [p.running ? t('Crew at work, and running on this computer') : t('Crew at work'), 'info'];
   if (p.running) return [t('Running on this computer'), 'ok'];
-  if (p.session) return [t('Live session'), 'info'];
+  // a live session in the app has a process only while a turn goes on: its pulse says it is open
+  if (p.session || liveOf(p.id).length) return [t('Live session'), 'info'];
   if (p.queued) return [t('In the queue'), 'neutral'];
   return [t('Stopped'), 'neutral'];
+}
+
+/** A project's pulse (src/pulse.mjs): its live sessions, crew, queue, what waits for you and its hold; null offline. */
+const pulseOf = id => (online ? state.pulse?.projects.find(p => p.id === id) ?? null : null);
+/** A project's live sessions open, each with its agent or tool and whose turn it is. */
+const liveOf = id => pulseOf(id)?.live ?? [];
+/** A live session where the agent works: a turn going on, or the session opening. */
+const agentsTurn = s => s.turn === 'agent' || s.turn === 'opening';
+/** "Live session: Claude Code, agent's turn": who works in the session and whose turn it is. */
+function liveLine(s) {
+  const who = s.agent ? `${t(s.agent)} (${s.tool ?? '?'})` : s.tool ?? '?';
+  if (s.turn === 'agent') return t("Live session: {who}, agent's turn", { who });
+  if (s.turn === 'owner') return t('Live session: {who}, your turn', { who });
+  if (s.turn === 'opening') return t('Live session: {who}, opening', { who });
+  return t('Live session: {who}, in its own window', { who });
 }
 
 /** A project's processes: name (and whose), PID, memory and command line. */
@@ -4431,14 +4744,18 @@ function drawProjectStatus(id, info) {
   const runs = going().filter(a => a.project === id);
   const queued = online ? queueOrder().filter(r => r.project === id).length : 0;
   const c = state.computer?.projects.find(x => x.id === id);
+  const work = workSession(id);
+  // the live sessions open, but "Work now" (its own line): who works there and whose turn it is
+  const live = liveOf(id).filter(s => s.id !== work?.id);
   const status = runs.length ? `${liveDot()} ${stateHtml([t('Running: {task}', { task: runs[0].title }), 'info'])}`
+    : live.length ? `${live.some(agentsTurn) ? liveDot() : ''} ${stateHtml([liveLine(live.find(agentsTurn) ?? live[0]), 'accent'])}`
     : queued ? stateHtml([t('In the queue ({count})', { count: queued }), 'info'])
+    : work ? ''
     : stateHtml([t('Stopped'), 'neutral']);
   const branch = info?.branch ? (info.branch === 'HEAD' ? t('no branch (detached)') : info.branch) : null;
-  const work = workSession(id);
   const html = [
     ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${work.phase === 'working' ? liveDot() : ''} ${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
-    `<span class="project-status-run">${status}</span>`,
+    ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
     `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
     `<span>${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
   ].join('<span class="sep" aria-hidden="true">·</span>');
@@ -4601,9 +4918,11 @@ function drawProjectSummary(id, p, info) {
   const last = info?.history?.[0];
   const items = projectOpenItems(id, p);
   const card = (tab, label, body) => `<a class="summary-card" href="${projectHash(id, tab)}"><span class="label">${esc(label)}</span>${body}</a>`;
+  // no crew at work but a live session open: the session, with whose turn it is (its pulse), never "no one working"
+  const liveNow = liveOf(id)[0];
   const crewNow = runs.length
     ? `<span class="primary">${liveDot()} ${esc(runs[0].title)}</span><span class="hint">${esc(stepLine(runs[0]))}</span>`
-    : `<span class="primary">${esc(t('No one working on it'))}</span><span class="hint">${esc(queued ? t('{count} in the queue', { count: queued }) : t('Nothing in the queue'))}</span>`;
+    : `<span class="primary">${liveNow ? `${agentsTurn(liveNow) ? `${liveDot()} ` : ''}${esc(liveLine(liveNow))}` : esc(t('No one working on it'))}</span><span class="hint">${esc(queued ? t('{count} in the queue', { count: queued }) : t('Nothing in the queue'))}</span>`;
   const result = last
     ? `<span class="primary">${esc(last.title)}</span><span class="hint">${stateHtml(runLabel(last))} · <span class="num">${shortDate(last.created)}</span></span>`
     : `<span class="primary">${esc(info ? t('No runs yet') : t('Loading…'))}</span>`;
@@ -5027,7 +5346,7 @@ function contextFormHtml(d) {
       <label><span>${esc(t('Notes for the project'))} <code>projects.${esc(d.project.id)}.notes</code></span><textarea name="notes" rows="4">${esc(d.settings.notes)}</textarea></label>
       ${b.used ? `<p class="hint">${esc(t("The prompt builder is used for this project, so these notes don't go to the crew; each member's notes below do."))}</p>` : ''}
       <fieldset><legend>${esc(t('Main branch to GitHub'))}</legend>
-        <label class="option"><input type="checkbox" name="mainPush"${d.settings.mainPush ? ' checked' : ''}> ${esc(t('Through a card: the manager or a "Work now" session sends it once you allow it in Decisions'))} <code>projects.${esc(d.project.id)}.main_push</code></label>
+        <label class="option"><input type="checkbox" name="mainPush"${d.settings.mainPush ? ' checked' : ''}> ${esc(t('Through a card: the manager or a "Work now" session sends it once you allow it in Needs you'))} <code>projects.${esc(d.project.id)}.main_push</code></label>
         <p class="hint">${esc(t('For a project without pull requests. A plain push of the main branch becomes a card with what goes (commits, files, migrations); your click lets that push go once, within 30 minutes. Off, they never send it. A forced push or a deleted branch is always refused.'))}</p>
       </fieldset>
       <div class="label" style="margin-top:12px">${esc(t('Each member'))}</div>
@@ -5716,13 +6035,11 @@ const planItemsNow = () => state?.planning?.items ?? [];
 const CLOSED_ITEMS = ['done', 'discarded'];
 const openItem = i => !i.archived && !CLOSED_ITEMS.includes(i.status);
 const byRank = (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.id - b.id;
-const waitingItems = () => planItemsNow().filter(i => !i.archived && i.status === 'waiting_owner');
 // The manager's triaged proposals, in the owner's order: what the owner decides with "Do", "Later" or "Discard".
 const decisionItems = () => planItemsNow().filter(i => !i.archived && i.status === 'triaged').sort(byRank);
 const approvedItems = () => planItemsNow().filter(i => !i.archived && i.status === 'approved').sort(byRank);
 const recommendLabel = r => ({ now: t('Do now'), later: t('Later'), discard: t('Discard') })[r] ?? r ?? '';
 const firstLine = text => String(text ?? '').split('\n').find(l => l.trim())?.trim() ?? '';
-let discarding = null; // the decision being discarded: its reason is asked in place
 let dragging = null; // the decision being dragged: the panel is not redrawn meanwhile
 
 /** The projects in the settings, then any other name the items use (from the board the manager kept before). */
@@ -5801,19 +6118,13 @@ function visibleItems() {
 function drawPlanning(force = false) {
   if (!state?.planning) return;
   const items = planItemsNow();
-  const waiting = waitingItems();
   const deciding = decisionItems();
   const approved = approvedItems();
-  // The menu shows how many wait for you with the attention mark (drawNavAttention).
-  const needs = waiting.length + deciding.length;
-  $('#counter-planning').parentElement.title = needs ? t('{count} item(s) waiting for you', { count: needs }) : '';
+  // The board's items waiting for you, counted as Needs you counts them (the pulse: not level 1, "not now" or on hold).
+  const needs = (online ? state.pulse?.board : null) ?? needsItems().filter(n => n.item != null).length;
 
-  // First, what needs you: the decisions (in your order, which you can drag), then the other notices.
-  const decision = i => discarding === i.id
-    ? `<li class="plan-decision" data-item="${i.id}"><div class="plan-decision-text"><span class="primary">#${i.id} ${esc(i.title)}</span>
-        <label class="plan-reason"><span>${esc(t('Why discard it? (optional, one line)'))}</span><input type="text" maxlength="200" data-discard-reason></label></div>
-        <div class="plan-decide"><button type="button" class="button danger" data-plan-decide="discard" data-confirm>${esc(t('Discard'))}</button><button type="button" class="button secondary" data-plan-decide="cancel">${esc(t('Cancel'))}</button></div></li>`
-    : `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
+  // The proposals in your order, which you can drag; each is decided by its card in Needs you.
+  const decision = i => `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
         <span class="plan-grip" aria-hidden="true">⋮⋮</span>
         ${face(member(i.agent, i.project), 'still', 22)}
         <div class="plan-decision-text">
@@ -5822,13 +6133,18 @@ function drawPlanning(force = false) {
           <span class="hint">${projectLink(i.project)} · ${esc(t('for {agent}', { agent: agentName(i.agent, i.project) }))} · ${esc(priorityLabel(i.priority))}</span>
           <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('Manager: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
         </div>
-        <div class="plan-decide"><button type="button" class="button" data-plan-decide="approve">${esc(t('Do'))}</button><button type="button" class="button secondary" data-plan-decide="later">${esc(t('Later'))}</button><button type="button" class="button danger" data-plan-decide="discard">${esc(t('Discard'))}</button></div>
       </li>`;
-  const decisions = deciding.length
-    ? `<div class="panel plan-decisions"><div class="label">${esc(t('Decide ({count})', { count: deciding.length }))}</div>
-      <p class="hint">${esc(t('Proposals from the crew, triaged by the manager. "Do" makes a task for the agent shown; one at a time per project, in this order.'))}</p>
-      <ol>${deciding.map(decision).join('')}</ol></div>`
+  // What waits for you on the board is decided in Needs you: here one line that leads there and, with two proposals or
+  // more, their order (by dragging; one at a time per project, in this order).
+  const order = deciding.length > 1
+    ? `<details class="plan-order" data-keep-open="plan-order"><summary>${esc(t('Order of the proposals ({count})', { count: deciding.length }))}</summary>
+      <p class="hint">${esc(t('Drag to change the order: once approved, they run one at a time per project, in this order.'))}</p>
+      <ol>${deciding.map(decision).join('')}</ol></details>`
     : '';
+  const line = needs
+    ? `<p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
+    : '';
+  const decisions = line || order ? `<div class="panel plan-decisions">${line}${order}</div>` : '';
   const turn = approved.length
     ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">#${i.id}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';
@@ -5838,22 +6154,19 @@ function drawPlanning(force = false) {
   const undo = recent.length
     ? `<div class="plan-turn plan-undo hint">${esc(t('Decided just now:'))} ${recent.map(e => `<span><span class="num">#${esc(e.ref)}</span> ${esc(e.title)} (${esc(decisionWord(e.to))}) <button type="button" class="button secondary small" data-undo="${esc(e.id)}">${esc(t('Undo'))}</button></span>`).join(' ')}</div>`
     : '';
-  // The other notices of the board (pull requests, items waiting for your action) as attention notices; the
-  // proposals to decide are in the Decide block.
-  const notices = attnList(attnItems().filter(i => i.view === 'planning' && i.kind !== 'decision'), t('Waiting for you'));
-  const highlight = decisions + turn + undo + notices;
+  const highlight = decisions + turn + undo;
   if (!$('#planning-waiting').contains(document.activeElement) && !dragging) draw('#planning-waiting', highlight, highlight);
 
   // Quick filters: the proposals, what waits for you and what was discarded, each with its count.
   const count = status => items.filter(i => !i.archived && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) : i.status === status)).length;
-  const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['waiting', t('Needs you'), count('waiting')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
+  const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
     .map(([key, label, n]) => `<button type="button" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
   draw('#planning-quick', quick, quick);
 
   const projects = planProjects();
   const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')], ...projects], planFilter.project)}</select></label>
     <label><span>${esc(t('Priority'))}</span><select data-plan-filter="priority">${planOptions([['', t('All priorities')], ...state.planning.priorities.map(p => [p, priorityLabel(p)])], planFilter.priority)}</select></label>
-    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Needs you')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
+    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
     <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Recently updated')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 
@@ -5894,31 +6207,6 @@ $('#planning-quick').addEventListener('click', event => {
   drawPlanning(true);
 });
 
-// The decisions: "Do", "Later" and "Discard" (which asks for a reason in place), and the order, by dragging.
-$('#planning-waiting').addEventListener('click', async event => {
-  const button = event.target.closest('[data-plan-decide]');
-  const row = button?.closest('[data-item]');
-  if (!row) return;
-  const id = Number(row.dataset.item);
-  const decision = button.dataset.planDecide;
-  if (decision === 'cancel' || (decision === 'discard' && !('confirm' in button.dataset))) {
-    discarding = decision === 'cancel' ? null : id;
-    delete signatures['#planning-waiting'];
-    drawPlanning(true);
-    $('#planning-waiting [data-discard-reason]')?.focus();
-    return;
-  }
-  const reason = row.querySelector('[data-discard-reason]')?.value ?? '';
-  for (const b of row.querySelectorAll('button')) b.disabled = true;
-  discarding = null;
-  const done = { approve: t('Approved: it becomes a task for its agent, in its turn.'), later: t('Left for later. It is under "Future".'), discard: t('Discarded. It is under "Discarded", where you can restore it.') }[decision];
-  if (document.activeElement) document.activeElement.blur();
-  // The band "Done: … Undo" for a decision that can be undone; an approved task starts once it is gone.
-  await changeItem({ action: decision, id, reason }, ({ item }) => (item?.logged ? showUndo(item.logged, decisionWord({ approve: 'approved', later: 'later', discard: 'discarded' }[decision]), `#${item.id} ${item.title}`) : toast(done)));
-});
-$('#planning-waiting').addEventListener('keydown', event => {
-  if (event.key === 'Enter' && event.target.matches('[data-discard-reason]')) event.target.closest('[data-item]').querySelector('[data-confirm]').click();
-});
 $('#planning-waiting').addEventListener('dragstart', event => {
   const row = event.target.closest('.plan-decision[draggable]');
   if (!row) return;
@@ -6391,20 +6679,11 @@ const costMoney = (currency, value) => new Intl.NumberFormat(locale(), {
   style: 'currency', currency, currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2,
 }).format(value / 100);
 const costMoneyTotals = expenses => Object.entries(expenses).map(([code, value]) => costMoney(code, value)).join(' · ') || '—';
-const costEstimate = (usage, kind, source) => usage[kind]?.[source] != null
-  ? t('{value} pp', { value: costNumber(usage[kind][source]) }) : '—';
 const costDate = date => new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(date));
 
 function costWeek(row) {
   return esc(t('{runs} runs · {agents} h of agent work · {sessions} live sessions · {turns} h in app turns · {windows} h with terminal windows open', {
     runs: row.runs, agents: costNumber(row.agentHours), sessions: row.sessions, turns: costNumber(row.liveHours), windows: costNumber(row.windowHours),
-  }));
-}
-
-function costUsage(usage) {
-  return esc(t('5-hour / plan week · agents {agent5h} / {agentWeek} · live {live5h} / {liveWeek}', {
-    agent5h: costEstimate(usage, 'five_hour', 'agents'), agentWeek: costEstimate(usage, 'seven_day', 'agents'),
-    live5h: costEstimate(usage, 'five_hour', 'live'), liveWeek: costEstimate(usage, 'seven_day', 'live'),
   }));
 }
 
@@ -6424,7 +6703,6 @@ function costProject(row, max) {
     <h3>${esc(row.name)}</h3>
     ${costChart(row.weeks, max)}
     <p>${costWeek(current)}</p>
-    <p>${esc(t('Estimated usage in current windows'))} · ${costUsage(row.currentUsage)}</p>
     <p>${esc(t('Scheduled this week: {total}', { total: costMoneyTotals(current.expenses) }))}</p>
     <details data-cost-project="${esc(row.project)}">
       <summary>${esc(t('Weekly details and expenses'))}</summary>
@@ -6432,7 +6710,6 @@ function costProject(row, max) {
         ${row.weeks.map(w => `<li>
           <strong>${esc(costDate(w.from))}</strong>
           <span>${costWeek(w)}</span>
-          <span>${costUsage(w.usage)}</span>
           <span>${esc(t('Scheduled expenses: {total}', { total: costMoneyTotals(w.expenses) }))}</span>
         </li>`).join('')}
       </ul>
@@ -6446,6 +6723,158 @@ function costProject(row, max) {
   </article>`;
 }
 
+// Each project's own color, the same wherever the app shows it: the projects' order in the settings, on eight hues
+// checked for color blindness against the dark panels; the manager's conversation and short calls in gray.
+const PROJECT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+function projectColor(id) {
+  if (String(id).startsWith('@')) return 'var(--faint)';
+  const i = (state?.projects ?? []).findIndex(p => p.id === id);
+  return i < 0 ? 'var(--muted)' : PROJECT_COLORS[i % PROJECT_COLORS.length];
+}
+
+let planPeriod = 'week';
+let planCustom = null;
+let planLoading = false;
+let planSignature;
+const planOpen = new Set();
+const planPercent = v => `${costNumber(Math.round(v * 10) / 10)}%`;
+const planName = key => (key === '@manager' ? t("The manager's conversation") : key === '@other' ? t("Chiefmate's short calls") : projectName(key));
+
+/** The chart's period, in words: which window or dates it covers. */
+function planRange(a, period) {
+  const day = iso => new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(iso));
+  const until = new Date(Date.parse(a.to) - 1).toISOString();
+  if (period === 'window') return t('from {from} to now', { from: clockTime(a.from) });
+  return day(a.from) === day(until) ? day(a.from) : t('{from} to {to}', { from: day(a.from), to: day(until) });
+}
+
+/** One project's evolution in the period (by hour, day or week) and its split by who used it. */
+function planDetail(a, r) {
+  const max = Math.max(...r.series, 0.1);
+  const label = iso => (a.step === 'hour' ? clockTime(iso) : new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(iso)));
+  const by = { hour: t('By hour'), day: t('By day'), week: t('By week (from Monday)') }[a.step];
+  const cols = r.series.map((v, i) => `<span style="height:${Math.max(v ? 4 : 0, Math.round((v / max) * 100))}%;background:${projectColor(r.key)}" title="${esc(`${label(a.buckets[i])}: ${planPercent(v)}`)}"></span>`).join('');
+  const described = r.series.map((v, i) => `${label(a.buckets[i])}: ${planPercent(v)}`).join('; ');
+  const parts = [['crew', t("The crew's tasks")], ['live', t('Live sessions')], ['manager', t("The manager's conversation")], ['other', t('Short calls (titles, summaries)')]]
+    .filter(([k]) => r.parts[k] > 0).map(([k, name]) => `<li><span>${esc(name)}</span><span class="num">${esc(planPercent(r.parts[k]))}</span></li>`).join('');
+  return `<div class="plan-detail">
+    <div class="label">${esc(by)}</div>
+    <div class="plan-evolution" role="img" aria-label="${esc(described)}">${cols}</div>
+    <div class="plan-axis"><span>${esc(label(a.buckets[0]))}</span><span>${esc(label(a.buckets.at(-1)))}</span></div>
+    ${parts ? `<div class="label">${esc(t('Who used it'))}</div><ul class="plan-parts">${parts}</ul>` : ''}
+  </div>`;
+}
+
+/** One account's block: the total used and left, a bar per project (largest first) and the notes on the estimate. */
+function planAccount(a, data, many) {
+  const one = ['window', 'week', 'lastweek'].includes(data.period);
+  const unit = data.unit === 'five_hour' ? t('of the 5-hour window') : t("of a plan week");
+  const scale = Math.max(100, ...a.rows.map(r => r.points));
+  const total = one && a.left != null
+    ? t('{used} used · {left} left', { used: planPercent(a.used), left: planPercent(a.left) })
+    : t('{used} used in all', { used: planPercent(a.used) });
+  // the whole window at a glance: each project's part, what Chiefmate didn't record, and what is left
+  const stack = one && a.left != null ? `<div class="plan-stack" aria-hidden="true">${[
+    ...a.rows.map(r => `<span style="width:${r.points}%;background:${projectColor(r.key)}"></span>`),
+    a.unattributed ? `<span class="outside" style="width:${a.unattributed}%"></span>` : '',
+  ].join('')}</div>` : '';
+  const bars = a.rows.map(r => {
+    const open = planOpen.has(`${a.id}|${r.key}`);
+    return `<li>
+      <button type="button" class="plan-bar" data-plan-key="${esc(`${a.id}|${r.key}`)}" aria-expanded="${open}">
+        <span class="plan-name"><i style="background:${projectColor(r.key)}"></i>${esc(planName(r.key))}</span>
+        <span class="plan-track"><span style="width:${Math.max(r.points ? 0.6 : 0, (r.points / scale) * 100)}%;background:${projectColor(r.key)}"></span></span>
+        <span class="plan-value num">${esc(planPercent(r.points))}</span>
+      </button>
+      ${open ? planDetail(a, r) : ''}
+    </li>`;
+  }).join('');
+  const notes = [
+    t('Estimate: each reading of the plan is shared out among the calls Chiefmate recorded on this account, by their tokens.'),
+    a.unattributed >= 0.5 ? t('{value} of the reading has no call recorded by Chiefmate (Claude used in your terminal or on claude.ai, or before Chiefmate kept this record).', { value: planPercent(a.unattributed) }) : '',
+    a.unmeasured >= 1 ? t('{value} of the work in this period has no reading of the plan, so it is not in the figures.', { value: planPercent(a.unmeasured) }) : '',
+    !a.measured ? t('No reading of the plan for this period yet.') : '',
+    one ? '' : t('Over more than one window the figures add up: 100% is a whole plan week.'),
+  ].filter(Boolean).map(n => `<li>${esc(n)}</li>`).join('');
+  return `<div class="plan-account">
+    ${many ? `<h3>${esc(data.names?.[a.id] ?? a.id)}</h3>` : ''}
+    <p class="plan-total"><strong>${esc(total)}</strong> <span class="muted">${esc(unit)} · ${esc(planRange(a, data.period))}</span></p>
+    ${stack}
+    ${bars ? `<ul class="plan-bars">${bars}</ul>` : `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`}
+    <ul class="plan-notes hint">${notes}</ul>
+  </div>`;
+}
+
+let planData;
+function paintPlanUsage() {
+  if (!planData) return;
+  const list = planData.accounts.filter((a, _, all) => all.length === 1 || a.rows.length || a.measured);
+  $('#plan-usage-body').innerHTML = list.map(a => planAccount(a, planData, list.length > 1)).join('')
+    || `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`;
+}
+
+let planAgain = false;
+async function drawPlanUsage() {
+  // a period chosen while a load goes on is loaded right after it
+  if (planLoading) {
+    planAgain = true;
+    return;
+  }
+  planLoading = true;
+  planAgain = false;
+  const status = $('#plan-usage-status');
+  try {
+    const data = await api('/api/plan-usage', { period: planPeriod, ...(planPeriod === 'custom' ? planCustom : {}) });
+    status.textContent = '';
+    const signature = JSON.stringify(data.accounts) + data.period;
+    if (signature !== planSignature) {
+      planData = data;
+      planSignature = signature;
+      paintPlanUsage();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    planLoading = false;
+    if (planAgain) drawPlanUsage();
+  }
+}
+
+function choosePlanPeriod(period) {
+  planPeriod = period;
+  for (const b of document.querySelectorAll('[data-plan-period]')) {
+    b.classList.toggle('active', b.dataset.planPeriod === period);
+    b.setAttribute('aria-pressed', String(b.dataset.planPeriod === period));
+  }
+  const form = $('#plan-custom');
+  form.hidden = period !== 'custom';
+  if (period === 'custom' && !planCustom) {
+    const day = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    form.elements.from.value ||= day(Date.now() - 13 * 86_400_000);
+    form.elements.to.value ||= day(Date.now());
+    return form.elements.from.focus();
+  }
+  drawPlanUsage();
+}
+
+$('#plan-usage').addEventListener('click', event => {
+  const period = event.target.closest('[data-plan-period]');
+  if (period) return choosePlanPeriod(period.dataset.planPeriod);
+  const bar = event.target.closest('[data-plan-key]');
+  if (!bar) return;
+  const key = bar.dataset.planKey;
+  if (!planOpen.delete(key)) planOpen.add(key);
+  paintPlanUsage();
+  $(`[data-plan-key="${CSS.escape(key)}"]`)?.focus();
+});
+
+$('#plan-custom').addEventListener('submit', event => {
+  event.preventDefault();
+  planCustom = Object.fromEntries(new FormData(event.target));
+  planSignature = null;
+  drawPlanUsage();
+});
+
 async function drawProjectCosts(force = false) {
   if (costsLoading) {
     costsReload ||= force;
@@ -6453,6 +6882,7 @@ async function drawProjectCosts(force = false) {
   }
   if (!force && Date.now() - costsReadAt < 60_000) return;
   costsLoading = true;
+  drawPlanUsage();
   const status = $('#costs-status');
   if (!costsSignature) status.textContent = t('Loading project costs…');
   try {
@@ -6471,7 +6901,7 @@ async function drawProjectCosts(force = false) {
       costsSignature = signature;
     }
     status.textContent = projects.length
-      ? t('Bars: agent and app turn hours per week, oldest to newest; the current week is filled. Usage is an estimate in percentage points, from recorded Claude tokens.')
+      ? t('Below, each project: agent and app turn hours per week, oldest to newest (the current week filled), and its expenses.')
       : t('No project costs yet.');
   } catch (error) {
     status.textContent = error.message;
@@ -6580,7 +7010,7 @@ async function refresh() {
   drawPlan();
   drawPlanning();
   drawRadar();
-  drawProjectJump();
+  drawProjectStrip();
   if (currentView() === 'project') {
     drawProjectPage();
     refreshProjectPage();
@@ -6600,16 +7030,19 @@ async function refresh() {
 
 async function sendMessage(text) {
   const typed = text.trim();
-  if (!typed) return;
+  // The images attached (a message may be only images); none while one is still going up.
+  const images = readyImages('manager');
+  if (!images || (!typed && !images.length)) return;
   // From a project's Manager tab, the message says which project it is about.
   const about = $('#project-manager').contains($('#message')) ? pageProject() : null;
   const message = about ? `${t('About the project {project}:', { project: projectName(about) })}
 ${typed}` : typed;
   stopDictation($('#message'));
   try {
-    const sent = await api('/api/manager', { message });
+    const sent = await api('/api/manager', { message, ...(images.length ? { images } : {}) });
     $('#message').value = '';
     fitField($('#message'));
+    clearImages('manager');
     // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
     // queue waits for the renewal (its head says when).
     if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
@@ -7053,7 +7486,7 @@ document.addEventListener('click', async event => {
       const r = await api('/api/needs-you/later', { run: target.dataset.callLater, id: target.dataset.request });
       // "Not now" can be taken back from the band: the call is back in the bar (src/needs.mjs, reopenRequest).
       if (r?.logged) showUndo(r.logged, decisionWord('later'), firstLine(r.what ?? ''));
-      else toast(t('Left for later: it stays in Operations, and the agent goes on with what it can.'));
+      else toast(t('Left for later: it stays in the In progress section, and the agent goes on with what it can.'));
     } else if (target.hasAttribute('data-calls-more')) {
       callsOpen = !callsOpen;
       drawAlerts(true);
@@ -7709,6 +8142,66 @@ document.addEventListener('keydown', event => {
 });
 // Another page: the dictation stops there
 window.addEventListener('hashchange', () => dictations.forEach((d, field) => stopDictation(field)));
+
+// Images in the two conversations' fields: a button to attach (the phone offers its gallery and camera: no
+// "capture"), a paste of an image (a screen print), and a drop on the conversation; the chips sit under the field.
+for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-column')], ['live', $('#live-body')]]) {
+  const a = attachments[which];
+  const field = $(a.field);
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button secondary attach';
+  button.innerHTML = `${IMAGE_ICON}<span data-t="Image">${esc(t('Image'))}</span>`;
+  button.dataset.tLabel = 'Attach images';
+  button.dataset.tTitle = 'Attach images';
+  button.setAttribute('aria-label', t('Attach images'));
+  button.title = t('Attach images');
+  input.style.display = 'none'; // the app's own input styles would show it despite "hidden"
+  dictations.get(field).button.before(button);
+  field.form.append(input);
+  a.box = document.createElement('div');
+  a.box.className = 'compose-images';
+  a.box.hidden = true;
+  field.after(a.box);
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    addImages(which, [...input.files]);
+    input.value = '';
+  });
+  a.box.addEventListener('click', event => {
+    const key = event.target.closest('[data-image-remove]')?.dataset.imageRemove;
+    const chip = a.list.find(c => c.key === key);
+    if (!chip) return;
+    URL.revokeObjectURL(chip.url);
+    a.list = a.list.filter(c => c !== chip);
+    drawImageChips(which);
+  });
+  field.addEventListener('paste', event => {
+    const files = pastedImages(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    addImages(which, files);
+  });
+  // Files dragged from the computer; the queue's own dragging (queueDrag) is left to its handlers.
+  const withFiles = event => !queueDrag && [...(event.dataTransfer?.types ?? [])].includes('Files');
+  zone.addEventListener('dragover', event => {
+    if (!withFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    zone.dataset.drop = t('Drop here to attach the image');
+    zone.classList.add('dropping-images');
+  });
+  zone.addEventListener('dragleave', event => {
+    if (!zone.contains(event.relatedTarget)) zone.classList.remove('dropping-images');
+  });
+  zone.addEventListener('drop', event => {
+    zone.classList.remove('dropping-images');
+    if (!withFiles(event)) return;
+    event.preventDefault();
+    addImages(which, [...event.dataTransfer.files]);
+  });
+}
 
 pairOwner();
 showView();

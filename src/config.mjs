@@ -208,12 +208,15 @@ function parseValue(raw) {
 
 /**
  * The crew: one agent per file in agents/, sorted by "order".
- * {{owner}} and {{language}} in the instructions are filled in from the settings, and "crew" in the settings
- * adjusts an agent for this installation only: { "writer": { "model": "...", "max_minutes": 90, "extra_instructions": "..." } }.
+ * {{owner}} and {{language}} in the instructions are filled in from the settings, {{needs_you}} with the app's section
+ * "Needs you" as the owner sees it (ui/locales), and "crew" in the settings adjusts an agent for this installation
+ * only: { "writer": { "model": "...", "max_minutes": 90, "extra_instructions": "..." } }.
  */
 export function loadAgents(config = loadConfig()) {
+  const lang = config.language || 'en';
+  const needsYou = (lang.startsWith('en') ? null : readJson(path.join(ROOT, 'ui', 'locales', `${lang}.json`), {})['Needs you']) ?? 'Needs you';
   const fill = text =>
-    text.replaceAll('{{owner}}', config.owner || 'the owner').replaceAll('{{language}}', languageName(config.language || 'en'));
+    text.replaceAll('{{owner}}', config.owner || 'the owner').replaceAll('{{language}}', languageName(lang)).replaceAll('{{needs_you}}', needsYou);
   const agents = {};
   for (const file of readdirSync(AGENTS_DIR).filter(f => f.endsWith('.md'))) {
     const text = readFileSync(path.join(AGENTS_DIR, file), 'utf8');

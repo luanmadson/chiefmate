@@ -249,7 +249,7 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs request <id> approve|hold|ask-owner|forward|in-progress|reject [--note "<why>"]
                      [--project <id>] [--run <id>] [--recommend approve|hold|reject] [--title "..."] [--summary "..."]
                                                 approve queues work (use --project to choose where); hold leaves it waiting;
-                                                ask-owner opens a card in Decisions; forward links to a project or run;
+                                                ask-owner opens a card in Needs you; forward links to a project or run;
                                                 in-progress links to an active run; reject refuses it. --note is required
                                                 except to approve. The answer goes back to the conversation.
   node src/cli.mjs merge <id> [--yes] [--save-pending]
@@ -638,6 +638,7 @@ async function chatCommand() {
         const extra = [
           m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.midAnswer ? 'received in the middle of the answer' : '',
           m.partial ? 'partial: written before your message' : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : '',
+          m.images?.length ? `${m.images.length} image(s) attached in the app` : '',
         ].filter(Boolean).join(', ');
         console.log(`[${time(m.at)}] ${who[m.who] ?? m.who}${extra ? ` (${extra})` : ''}:\n${m.text}\n`);
       }
@@ -686,7 +687,7 @@ async function requestCommand() {
   const result = await api('/api/request', { id: r.id, action: second, note: option('--note'), recommend: option('--recommend'), project: option('--project'), run: option('--run'), ...brief() });
   const a = result.request;
   const target = result.run ? `. Queued in ${result.run.project}: ${result.run.title} [${result.run.id}]` : destination(a) ? ` → ${destination(a)}` : '';
-  console.log(`Request #${a.id}: ${a.status}${target}${result.question ? `. Question #${result.question.id} waits for the owner in Decisions; the answer decides the request by itself.` : ''}`);
+  console.log(`Request #${a.id}: ${a.status}${target}${result.question ? `. Question #${result.question.id} waits for the owner in "${t('Needs you')}"; the answer decides the request by itself.` : ''}`);
   console.log('The answer went back to the conversation with the agent in charge.');
 }
 
@@ -1053,7 +1054,7 @@ async function agentsCommand() {
   const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');
   const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
   const recordLine = s => (s.count
-    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
+    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review${s.unclear ? ` (${s.unclear} of them unclear: an older review that doesn't tell an error from a retouch)` : ''}, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
     : 'no task recorded yet');
   const view = () => agents.agentsView({ config, questions: openQuestions() });
   const find = list => {
@@ -1115,7 +1116,7 @@ async function agentsCommand() {
       const q = addQuestion(agents.rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
       return { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to };
     });
-    console.log(`Proposal #${r.question} for the owner: ${r.name} [${r.agent}] from ${r.from} to ${r.to}. It waits as a card in Decisions; the answer comes back as owner_decided news.`);
+    console.log(`Proposal #${r.question} for the owner: ${r.name} [${r.agent}] from ${r.from} to ${r.to}. It waits as a card in "${t('Needs you')}"; the answer comes back as owner_decided news.`);
     return;
   }
   const fields = Object.fromEntries([
@@ -1218,7 +1219,7 @@ async function rebootCommand() {
     return;
   }
   const r = await api('/api/power', { action: 'reboot', by, reason });
-  if (r.asked) console.log(`Waiting for the owner's confirmation: question #${r.asked} in the app's Decisions. The restart starts only with their yes; you hear of it in the news.`);
+  if (r.asked) console.log(`Waiting for the owner's confirmation: question #${r.asked} in the app's "${t('Needs you')}". The restart starts only with their yes; you hear of it in the news.`);
   else console.log(powerLine(r));
 }
 
@@ -1501,11 +1502,13 @@ async function main() {
     }
     case 'tools': {
       // Read here: the records are a file of their own, with or without Chiefmate running.
-      const { hasLevels, levelSummary, qualitySummary, readQuality, TOOL_NAMES } = await import('./tools.mjs');
+      const { hasLevels, levelSummary, qualitySummary, readQuality, rereadRecords, TOOL_NAMES } = await import('./tools.mjs');
+      const { crewNamesOf } = await import('./agents.mjs');
       const { levelsLabel } = await import('./effort.mjs');
       // --from <YYYY-MM-DD>: only the steps that ended since that day, to compare a trial's week.
       const from = option('--from');
-      const records = readQuality().filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
+      // The records from before the review told an error from a retouch, read again (docs/crew.md, "Its record").
+      const records = rereadRecords(readQuality(), listRuns(), crewNamesOf(loadConfig())).filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
       const summary = qualitySummary(records);
       const levels = levelSummary(records);
       if (has('--json')) return console.log(JSON.stringify({ tools: summary, levels }, null, 2));
