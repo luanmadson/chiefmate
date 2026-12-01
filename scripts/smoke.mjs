@@ -13,6 +13,12 @@ import { SAMPLE_CSV, SAMPLE_PNG, sampleXlsx } from './fixtures.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = 47000 + Math.floor(Math.random() * 900);
 const base = `http://localhost:${port}`;
+// The opening of a stand-in for Claude Code: its prompt, from the plain input once it ends or, for a step (whose
+// turns go in as JSON lines, --input-format stream-json), from the first line; then the function given runs once.
+const READ_PROMPT = "let prompt = ''; const onPrompt = fn => { const streamed = process.argv.includes('--input-format'); let raw = ''; let fired = false; "
+  + "const fire = () => { if (!fired) { fired = true; fn(); } }; process.stdin.on('data', d => { raw += d; if (streamed && raw.includes('\\n')) { "
+  + "try { const c = JSON.parse(raw.slice(0, raw.indexOf('\\n'))).message.content; prompt = typeof c === 'string' ? c : c.map(b => b.text ?? '').join(''); } catch {} fire(); } }); "
+  + "process.stdin.on('end', () => { if (!streamed) prompt = raw; fire(); }); }; onPrompt(";
 // Records of its own, so nothing of the installation's conversation, runs or usage is read or changed; and a Claude
 // Code that does not exist, so nothing here can start a real answer.
 const data = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-data-'));
@@ -960,8 +966,7 @@ try {
     writeFileSync(fake, [
       "import { readFileSync, writeFileSync } from 'node:fs';",
       `const file = ${JSON.stringify(CONFIG_FILE)};`,
-      "process.stdin.resume();",
-      "process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const config = JSON.parse(readFileSync(file, 'utf8'));",
       "  config.limits.pause_at_5h_window = config.nextLimit;",
       "  writeFileSync(file, JSON.stringify(config));",
@@ -1089,8 +1094,7 @@ try {
     const { agentMemoryFile, agentsView } = await load('agents');
     // The stand-in answers with a report and, at its end, the memory block a crew member returns.
     writeFileSync(fake, [
-      "process.stdin.resume();",
-      "process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       `  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done: nothing to change.\\n\\n~~~agent-memory\\n- keep the changes small in this project\\n~~~', num_turns: 1 }));`,
       "});",
     ].join('\n'));
@@ -1224,7 +1228,7 @@ try {
       "import { existsSync, rmSync, writeFileSync } from 'node:fs';",
       `const once = ${JSON.stringify(once)};`,
       "const args = process.argv.slice(2);",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -1343,7 +1347,7 @@ try {
       "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
       "const home = process.env.CLAUDE_CONFIG_DIR;",
       "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const use = (tid, name, input, error = false) => { say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: tid, name, input }] } }); say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: tid, is_error: error, content: 'x' }] } }); };",
       "  appendFileSync(calls, JSON.stringify({ id, resume, home, prompt, compact: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null }) + '\\n');",
@@ -1553,7 +1557,7 @@ try {
       "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
       "  process.stdout.write(readFileSync(who, 'utf8')); process.exit(0);",
       "}",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       // the first step signs the Max account in to the Team folder, as a sign-in in the terminal would
       `  if (existsSync(${JSON.stringify(swap)})) { rmSync(${JSON.stringify(swap)}); writeFileSync(path.join(home, 'who.json'), readFileSync(${JSON.stringify(path.join(homes.max, 'who.json'))}, 'utf8')); writeFileSync(path.join(home, '.credentials.json'), 'made-up, another'); }`,
@@ -1650,7 +1654,7 @@ try {
       "if (args[0] === 'auth') {",
       "  process.stdout.write(readFileSync(path.join(home, 'who.json'), 'utf8')); process.exit(0);",
       "}",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', async () => {",
+      READ_PROMPT + "async () => {",
       `  appendFileSync(${JSON.stringify(ran)}, home + '\\n');`,
       `  if (existsSync(${JSON.stringify(first)})) { rmSync(${JSON.stringify(first)}); for (let i = 0; i < 200 && !existsSync(${JSON.stringify(go)}); i++) await new Promise(r => setTimeout(r, 50)); }`,
       "  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 }) + '\\n');",
@@ -1853,7 +1857,7 @@ try {
       "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
       "const home = process.env.CLAUDE_CONFIG_DIR;",
       "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ id, resume, home }) + '\\n');`,
       "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
@@ -2256,7 +2260,7 @@ try {
     "import { appendFileSync } from 'node:fs';",
     'const args = process.argv.slice(2);',
     "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt }) + '\\n');`,
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -2357,7 +2361,7 @@ try {
     "import { appendFileSync } from 'node:fs';",
     'const args = process.argv.slice(2);',
     "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt }) + '\\n');`,
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -2660,7 +2664,7 @@ try {
   writeFileSync(fake, [
     "const args = process.argv.slice(2);",
     "const id = args[args.indexOf('--resume') + 1] && args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
     "  if (args.includes('--resume')) { say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Understood.' }] } }); say({ type: 'result', subtype: 'success', result: 'Report after: ' + prompt.split('\\n')[3], session_id: id, num_turns: 1 }); return; }",
@@ -2683,6 +2687,112 @@ try {
   const back = await resumed.promise;
   expect(resumed.args[resumed.args.indexOf('--resume') + 1] === 'smoke-session', 'the step was not resumed in the same session');
   expect(back.ok && back.text === 'Report after: Use the other file', `the resumed session did not get the owner's message as its next turn: ${back.text ?? back.error}`);
+
+  // A step's process stays alive for the owner's message (defects 58 and 61): the stand-in starts a command in the
+  // background (2.5 s) and a "browser" (a program that runs until the process ends), then an action; the message sent
+  // during the action ends the turn with Claude Code's interrupt once the action finishes, and goes in as the next turn
+  // of the same process, with the browser still up; the background command finishes, and only then does the process end.
+  const spawns = path.join(data, 'live-spawns.txt');
+  const bgDone = path.join(data, 'live-bg-done.txt');
+  const browserPid = path.join(data, 'live-browser.pid');
+  const liveFake = path.join(data, 'fake-claude-live.mjs');
+  writeFileSync(liveFake, `import { appendFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+appendFileSync(${JSON.stringify(spawns)}, process.pid + '\\n');
+const streamed = process.argv.includes('--input-format');
+let raw = '';
+let turn = 0;
+let work = null;
+let bg = null;
+let browser = null;
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const onLine = line => {
+  const e = JSON.parse(line);
+  if (e.type === 'control_request' && e.request.subtype === 'interrupt') {
+    clearTimeout(work);
+    say({ type: 'control_response', response: { subtype: 'success', request_id: e.request_id } });
+    say({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+    say({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'smoke-live', num_turns: 2, usage: { input_tokens: 10, output_tokens: 5 } });
+    return;
+  }
+  const text = e.message.content.map(b => b.text).join('');
+  turn++;
+  if (turn === 1) {
+    say({ type: 'system', subtype: 'init', session_id: 'smoke-live', model: 'm' });
+    bg = spawn(process.execPath, ['-e', 'setTimeout(() => require("fs").writeFileSync(' + JSON.stringify(${JSON.stringify(bgDone)}) + ', "ok"), 2500)'], { stdio: 'ignore' });
+    browser = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(${JSON.stringify(browserPid)}, String(browser.pid));
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm run smoke', run_in_background: true } }] } });
+    say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'running in the background' }] } });
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'npm test' } }] } });
+    setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: 'ok' }] } }), 700);
+    work = setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: 'smoke-live', num_turns: 2 }), 30000);
+  } else {
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Understood.' }] } });
+    const kept = text.includes('still running') ? 'told' : 'not told';
+    say({ type: 'result', subtype: 'success', result: 'Report after: ' + (text.includes('Keep the login') ? 'Keep the login' : '?') + ', browser ' + (alive(browser.pid) ? 'up' : 'gone') + ', ' + kept, session_id: 'smoke-live', num_turns: 1, usage: { input_tokens: 7, output_tokens: 3 } });
+  }
+};
+process.stdin.on('data', d => {
+  raw += d;
+  for (let at = raw.indexOf('\\n'); at >= 0; at = raw.indexOf('\\n')) {
+    const line = raw.slice(0, at);
+    raw = raw.slice(at + 1);
+    if (line.trim()) onLine(line);
+  }
+});
+// as Claude Code does: with its input over, it waits for the commands in the background, then ends with its programs
+process.stdin.on('end', () => {
+  const end = () => { browser?.kill(); process.exit(0); };
+  if (bg && bg.exitCode === null) bg.on('exit', end);
+  else end();
+});
+if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: 'not streamed' });
+`);
+  process.env.CHIEFMATE_CLAUDE = liveFake;
+  const { liveTurn } = await import(src('runs.mjs'));
+  const liveRun = { id: 'smoke-talk-live', title: 'Generalist: smoke', project: 'none', status: 'running', created: new Date().toISOString(), steps: [{ agent: 'generalist', status: 'running' }], requests: [], talk: [] };
+  const l = { run: liveRun.id, memory: liveRun, agent: 'generalist', step: 1, talking: true, heldUntil: 0, actions: [] };
+  live.set(liveRun.id, l);
+  const owner = { owner: 'Owner', language: 'en' };
+  let sentAt = null;
+  const liveProc = runClaude({
+    dir: data, prompt: 'Work', model: 'm', session: { id: 'smoke-live' }, log: path.join(data, 'fake-live.jsonl'),
+    nextTurn: ended => liveTurn(liveRun, 1, l, ended, { config: owner, save: () => {} }),
+    onEvent: e => {
+      if (e.type === 'action' && e.text.includes('npm test')) {
+        sentAt = Date.now();
+        talkTo(liveRun.id, 'Keep the login');
+      }
+    },
+  });
+  l.process = { cancel: liveProc.cancel, interrupt: liveProc.interrupt, deliver: liveProc.deliver };
+  const liveResult = await liveProc.promise;
+  live.delete(liveRun.id);
+  const took = Date.now() - (sentAt ?? Date.now());
+  const pids = readFileSync(spawns, 'utf8').trim().split('\n');
+  const message = liveRun.talk.find(m => m.who === 'owner');
+  expect(liveProc.args.includes('--input-format') && pids.length === 1 && pids[0] === String(liveProc.pid),
+    `the owner's message started another process for the step: ${pids.length} processes`);
+  expect(liveResult.ok && !liveResult.interrupted && liveResult.text === 'Report after: Keep the login, browser up, told',
+    `the message did not reach the agent in the same process with its browser up: ${liveResult.text || liveResult.error}`);
+  expect(existsSync(bgDone), 'the command in the background was cut by the message');
+  expect(message?.status === 'delivered' && message.via === 'live' && l.reply === message.id && took >= 600 && took < 20_000,
+    `the message was not delivered once the action under way finished: ${JSON.stringify(message)}, ${took} ms`);
+  expect(liveResult.tokens.input === 17 && liveResult.tokens.output === 8 && liveResult.turns === 3,
+    `the turns of one process were not added up: ${JSON.stringify(liveResult.tokens)}, ${liveResult.turns} turns`);
+  try {
+    process.kill(Number(readFileSync(browserPid, 'utf8')));
+  } catch {
+    // ended with the stand-in, as it should
+  }
+  // The step stops (paused, canceled) or the turn failed: no next turn, the messages stay for the step's own loop.
+  const waiting = { id: 'smoke-talk-wait', talk: [{ id: 'w1', who: 'owner', step: 1, text: 'Later', status: 'pending' }] };
+  const nexts = [[{ pauseRequest: 'update' }, {}], [{ cancelRequest: 'canceled' }, {}], [{}, { error: true }], [{}, { limit: true }]]
+    .map(([state, ended]) => liveTurn(waiting, 1, { actions: [], ...state }, ended, { config: owner, save: () => {} }));
+  expect(nexts.every(n => n === null) && waiting.talk[0].status === 'pending', 'a stopping step took the owner\'s message as its next turn');
+  expect(liveTurn(waiting, 1, { actions: [] }, {}, { config: owner, save: () => {} })?.includes('Later') && waiting.talk[0].via === 'live', 'a pending message was not handed over as the next turn');
   process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
 } catch (error) {
   failures.push(`direct talk checks: ${error.message}`);
@@ -2722,7 +2832,7 @@ try {
       "const args = process.argv.slice(2);",
       "const resume = args.includes('--resume');",
       "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ resume, id, prompt, account: process.env.CLAUDE_CONFIG_DIR ?? null, at: Date.now() }) + '\\n');`,
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -2839,7 +2949,7 @@ try {
   const fakeCodex = path.join(toolsDir, 'fake-codex.mjs');
   writeFileSync(fakeCodex, [
     "const args = process.argv.slice(2);",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  const resume = args[1] === 'resume';",
     "  say({ type: 'thread.started', thread_id: resume ? args[args.length - 2] : 'thread-smoke' });",
@@ -3737,7 +3847,7 @@ try {
   // A stand-in answers the quick call: the run gets its title and summary, and keeps what was given.
   const fake = path.join(data, 'fake-quick.mjs');
   writeFileSync(fake, [
-    "process.stdin.resume(); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     "  const tools = process.argv.indexOf('--tools');",
     "  const text = tools > 0 && process.argv[tools + 1] === '' ? JSON.stringify({ title: 'Builder: highlight the blocks', summary: 'Shows the blocks. So the owner sees them.' }) : 'tools were on';",
     "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: 1 }));",
@@ -4627,7 +4737,7 @@ try {
     "import { appendFileSync } from 'node:fs';",
     "const args = process.argv.slice(2);",
     "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ tool: 'claude', args, prompt, session: process.env.CHIEFMATE_SESSION }) + '\\n');`,
     "  if (prompt.includes('already there') && args.includes('--session-id')) { process.stderr.write('Error: Session ID ' + id + ' is already in use.'); process.exit(1); }",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
@@ -4645,7 +4755,7 @@ try {
     "const args = process.argv.slice(2);",
     "if (args[0] === 'login') process.exit(0);",
     "const thread = args.includes('resume') ? args[args.length - 2] : 'thread-1';",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ tool: 'codex', args, prompt, session: process.env.CHIEFMATE_SESSION }) + '\\n');`,
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'thread.started', thread_id: thread });",
@@ -5886,10 +5996,13 @@ try {
       && openCalls().some(c => c.id === holding.id && !c.deferred && !c.waiting), `"Not now" undone did not bring the call back: ${JSON.stringify(laterEntry)}`);
     // Answered after its step stopped waiting: the step still at work hears it at its next safe point (src/talk.mjs),
     // at once, so that answer can't be undone.
-    Object.assign(ends.l, { talking: true, step: 1 });
+    // It goes as the next turn of the same process (deliver), so the browser keeps the sign-in the owner just made.
+    Object.assign(ends.l, { talking: true, step: 1, delivered: 0 });
+    ends.l.process.deliver = () => ++ends.l.delivered > 0;
     const lateAnswer = finishRequest(ends.run.id, holding.id, 'owner', null, 'Use the test key.');
     const lateTalk = ends.run.talk?.find(m => m.who === 'owner' && m.request === holding.id);
-    expect(lateTalk?.status === 'pending' && lateTalk.text.includes('Sign in to the bank') && lateTalk.text.includes('Use the test key.') && ends.l.interrupted === 1
+    delete ends.l.process.deliver;
+    expect(lateTalk?.status === 'pending' && lateTalk.text.includes('Sign in to the bank') && lateTalk.text.includes('Use the test key.') && ends.l.delivered === 1 && ends.l.interrupted === 0
       && !lateAnswer.logged && !lateAnswer.undo_until && readDecisionLog().some(e => e.ref === `${ends.run.id}:${holding.id}` && e.to === 'answered' && e.final),
       `an answer given after the step went on did not reach it at once, on record: ${JSON.stringify(lateTalk)}`);
     ends.l.talking = false;
@@ -6023,9 +6136,7 @@ try {
     Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
     writeFileSync(fake, [
       "import { writeFileSync } from 'node:fs';",
-      'let input = "";',
-      "process.stdin.on('data', d => (input += d));",
-      "process.stdin.on('end', () => {",
+      READ_PROMPT + "() => { const input = prompt;",
       "  const say = event => console.log(JSON.stringify(event));",
       "  say({ type: 'system', subtype: 'init', session_id: 's-quarantine', model: 'claude-opus-5-5' });",
       "  if (input.includes('quarantined by the antivirus')) writeFileSync(" + JSON.stringify(told) + ', input);',
@@ -6107,7 +6218,7 @@ try {
     writeFileSync(fake, [
       "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';",
       "const args = process.argv.slice(2);",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",

@@ -474,11 +474,13 @@ function stop(child) {
 }
 
 /** The command line of a step (see runClaude below). */
-export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs = [], mcpServers = {}, attribution = true, systemFile, session, noTools = false, hooks = null }) {
+export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs = [], mcpServers = {}, attribution = true, systemFile, session, noTools = false, hooks = null, streaming = false }) {
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--permission-mode', 'dontAsk',
     '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }),
   ];
+  // the turns go in as JSON lines, with standard input kept open for the next one (see runClaude's nextTurn)
+  if (streaming) args.push('--input-format', 'stream-json');
   if (effort) args.push('--effort', String(effort));
   const settings = { claudeMdExcludes: userClaudeExcludes() };
   if (!attribution) Object.assign(settings, { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
@@ -518,6 +520,12 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * actions under way finish (at most 2 minutes later), so the same session can be resumed with --resume: the result
  * then has "interrupted" and no error. Once the agent's final result is in, there is nothing left to interrupt:
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
+ * nextTurn(ended): with it, the process stays alive between turns (--input-format stream-json), so the programs the agent
+ * started (the browser of its MCP server, commands in the background) live on. At the end of each turn it gives the
+ * text of the next one, or null to let the process end ("ended": { error, limit } of the turn that ended). deliver()
+ * then ends the turn going on at a safe point (once the actions under way finish) with Claude Code's own interrupt,
+ * keeping the process, so nextTurn hands over a message at once; false when there is no turn to end. The result sums
+ * the tokens and turns of every turn and carries the last one's text; "turns" counts the agent's turns in all of them.
  * "start" carries what Claude Code loaded ({ init: tools, mcp_servers, skills, plugins, ... }). Besides "start", "say", "action" and "usage", onEvent gets "context" ({ used, window }: the tokens the last turn
  * filled) and "compact" (Claude Code compacted the conversation: { trigger, before }). A "say" that is Claude Code's
  * warning of the plan's usage running out, not the agent's words, has "limit".
@@ -552,14 +560,15 @@ export function runClaude(options) {
   try {
     accountVars = accountEnv(account);
   } catch (error) {
-    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [] }), cancel() {}, interrupt: () => false, pid: null, args: [] };
+    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [] }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
   }
   let systemFile = null;
   if (system) {
     systemFile = `${log}.instructions.md`;
     writeFileSync(systemFile, system);
   }
-  const args = claudeArgs({ ...options, systemFile });
+  const streaming = typeof options.nextTurn === 'function';
+  const args = claudeArgs({ ...options, systemFile, streaming });
 
   const [file, before] = command();
   const child = spawn(file, [...before, ...args], { cwd: dir, env: environment({ ...env, ...accountVars }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -601,7 +610,34 @@ export function runClaude(options) {
     return true;
   }
 
-  child.stdin.end(prompt);
+  // A turn to end with the process kept (deliver): Claude Code's interrupt goes once the actions under way finish; with
+  // no end of the turn 2 minutes later, the process stops as interrupt() does (the step resumes the session then).
+  let inputOpen = streaming;
+  let delivering = null;
+  let stopAsked = false;
+  let cut = false; // the process stopped for a turn that did not end at the interrupt
+  const userLine = text => `${JSON.stringify({ type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+  const askStop = () => {
+    if (stopAsked || !inputOpen) return;
+    stopAsked = true;
+    child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: `chiefmate-${Date.now()}`, request: { subtype: 'interrupt' } })}\n`);
+  };
+  function deliver() {
+    if (!inputOpen || cancelReason || interrupting || child.exitCode !== null) return false;
+    if (delivering) return true;
+    delivering = setTimeout(() => {
+      cut = true;
+      stop(child);
+    }, 120_000);
+    if (begun && !inFlight.size) askStop();
+    return true;
+  }
+  // The sums of the turns that ended in this process (one, without nextTurn).
+  const sum = { turns: 0, durationMs: 0, subagents: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, denials: [] };
+
+  child.stdin.on('error', () => {}); // the process ended before its input did
+  if (streaming) child.stdin.write(userLine(prompt));
+  else child.stdin.end(prompt);
   child.stderr.on('data', d => (stderr = (stderr + d).slice(-4000)));
   createInterface({ input: child.stdout }).on('line', line => {
     logStream?.write(`${line}\n`);
@@ -646,6 +682,7 @@ export function runClaude(options) {
     } else if (event.type === 'user') {
       for (const block of event.message?.content ?? []) if (block?.type === 'tool_result') inFlight.delete(block.tool_use_id);
       if (interrupting && !inFlight.size) stop(child);
+      else if (delivering && begun && !inFlight.size) askStop();
     } else if (event.type === 'rate_limit_event') {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
       // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it
@@ -658,44 +695,78 @@ export function runClaude(options) {
       onEvent({ type: 'usage', info: event.rate_limit_info, account: spent?.id ?? null });
     } else if (event.type === 'result') {
       final = event;
+      // our own interrupt ends a turn as an error: not the agent's
+      final.ourStop = stopAsked && !!event.is_error;
+      const usage = event.usage ?? {};
+      sum.turns += event.num_turns ?? 0;
+      sum.durationMs += event.duration_ms ?? 0;
+      sum.subagents += event.subagent_stats?.spawned ?? 0;
+      sum.input += usage.input_tokens ?? 0;
+      sum.output += usage.output_tokens ?? 0;
+      sum.cacheRead += usage.cache_read_input_tokens ?? 0;
+      sum.cacheWrite += usage.cache_creation_input_tokens ?? 0;
+      // each refusal once, should a later turn list it again
+      for (const d of Array.isArray(event.permission_denials) ? event.permission_denials : []) {
+        if (!d?.tool_use_id || !sum.denials.some(x => x.tool_use_id === d.tool_use_id)) sum.denials.push(d);
+      }
       const models = event.modelUsage ?? {};
       const reported = models[mainModel]?.contextWindow ?? Math.max(0, ...Object.values(models).map(m => m?.contextWindow || 0));
       if (reported > 0) context.window = windows[mainModel] = reported;
+      if (inputOpen) nextOrEnd(event);
     }
   });
+
+  // At the end of a turn with the process kept: the next turn's text goes in at once, or the input ends (the process
+  // then ends by itself, once the commands it runs in the background finish, as without nextTurn).
+  function nextOrEnd(event) {
+    clearTimeout(delivering);
+    delivering = null;
+    let next = null;
+    if (!cancelReason && !interrupting) {
+      try {
+        next = options.nextTurn({ error: !!event.is_error && !event.ourStop, limit: !!limitText || rejected });
+      } catch (error) {
+        console.error('Next turn:', error.message);
+      }
+    }
+    stopAsked = false;
+    if (next) {
+      [final, said, begun] = [null, null, false];
+      child.stdin.write(userLine(next));
+    } else {
+      inputOpen = false;
+      child.stdin.end();
+    }
+  }
 
   const promise = new Promise(resolve => {
     child.on('error', error => {
       clearInterval(timer);
       clearTimeout(interrupting);
+      clearTimeout(delivering);
       resolve({ ok: false, error: t("Couldn't start Claude Code: {error}", { error: error.message }) });
     });
     child.on('close', code => {
       clearInterval(timer);
       clearTimeout(interrupting);
+      clearTimeout(delivering);
       logStream?.end();
-      const interrupted = !!interrupting && !cancelReason && !final;
-      const usage = final?.usage ?? {};
+      const interrupted = !cancelReason && (((!!interrupting || cut) && !final) || !!final?.ourStop);
       const result = {
         ok: !!final && !final.is_error && !cancelReason && !interrupted,
         canceled: !!cancelReason,
         interrupted,
         spentMs: spent + (isHeld() ? 0 : Date.now() - last),
-        text: typeof final?.result === 'string' ? final.result : '',
-        turns: final?.num_turns ?? 0,
-        durationMs: final?.duration_ms ?? 0,
+        text: typeof final?.result === 'string' && !final.ourStop ? final.result : '',
+        turns: sum.turns,
+        durationMs: sum.durationMs,
         session: final?.session_id,
-        tokens: {
-          input: usage.input_tokens ?? 0,
-          output: usage.output_tokens ?? 0,
-          cacheRead: usage.cache_read_input_tokens ?? 0,
-          cacheWrite: usage.cache_creation_input_tokens ?? 0,
-        },
+        tokens: { input: sum.input, output: sum.output, cacheRead: sum.cacheRead, cacheWrite: sum.cacheWrite },
         context: { ...context },
-        subagents: final?.subagent_stats?.spawned ?? 0,
+        subagents: sum.subagents,
         end: final?.subtype ?? null,
         // The tool uses refused for lack of permission: { tool_name, tool_use_id, tool_input }.
-        denials: Array.isArray(final?.permission_denials) ? final.permission_denials : [],
+        denials: sum.denials,
       };
       // The final result in the warning's words: Claude Code's, unless the call ended well with the agent's own answer.
       const ended = typeof final?.result === 'string' ? final.result.trim() : '';
@@ -717,7 +788,7 @@ export function runClaude(options) {
     });
   });
 
-  return { promise, cancel, interrupt, pid: child.pid, args };
+  return { promise, cancel, interrupt, deliver, pid: child.pid, args };
 }
 
 /**
