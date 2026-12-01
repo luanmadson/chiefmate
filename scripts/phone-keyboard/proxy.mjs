@@ -45,9 +45,9 @@ export function startProxy({ port, target, data, patchState = null }) {
         }
         const parts = [];
         upstream.on('data', c => parts.push(c));
-        upstream.on('end', () => {
+        upstream.on('end', async () => {
           const f = JSON.parse(Buffer.concat(parts).toString());
-          if (state) patchState(f);
+          if (state) await patchState(f);
           else {
             Object.assign(f, { live: true, talking: true, stepStatus: 'running', doing: f.doing ?? 'Rodando os testes do frete' });
             f.talk = [...(f.talk ?? []), ...(sent.get(decodeURIComponent(feed[1])) ?? [])];

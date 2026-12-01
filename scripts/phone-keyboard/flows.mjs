@@ -372,4 +372,53 @@ export const FLOWS = {
       return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'project-charge-closed' }) };
     },
   },
+  // The projects scene (seedProjects): one made-up project in each state a tab shows. The title bar with its project
+  // tabs (on a phone, the strip scrolled to its middle and its end too; with an older app, its project switcher
+  // unfolded), then each section and one project's page, from the top.
+  'project-tabs': {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, measure, capture, sleep, page, afterReading }) {
+      const small = [];
+      const shot = async (name, hash, at = null) => {
+        await open(hash);
+        await afterReading();
+        if (at) await page.eval(`document.querySelector(${JSON.stringify(at)})?.scrollIntoView({ block: 'start' })`);
+        await sleep(400);
+        small.push(...(await measure({})).small);
+        await capture(name);
+      };
+      await open('#operations');
+      await afterReading();
+      // the switcher unfolded as a list (a select's own menu is not drawn in a capture)
+      const switcher = await page.eval(`(() => {
+        const s = document.querySelector('#project-jump');
+        if (!s || !s.getClientRects().length) return null;
+        s.size = Math.min(s.options.length, 9);
+        Object.assign(s.style, { height: 'auto', position: 'absolute', top: '4px', zIndex: '50' });
+        return [...s.options].map(o => o.textContent.trim());
+      })()`);
+      await sleep(300);
+      small.push(...(await measure({})).small);
+      await capture('titlebar');
+      // a strip wider than the screen: its middle and its end, so every tab is seen
+      const scroll = `document.querySelector('.pstrip-tabs')`;
+      const wide = await page.eval(`(() => { const s = ${scroll}; return s ? s.scrollWidth - s.clientWidth : 0; })()`);
+      if (wide > 40) {
+        for (const [name, share] of [['tabs-middle', 0.5], ['tabs-end', 1]]) {
+          await page.eval(`${scroll}.scrollLeft = ${Math.round(wide * share)}`);
+          await sleep(300);
+          await capture(name);
+        }
+        await page.eval(`${scroll}.scrollLeft = 0`);
+      }
+      await shot('conversation', '#manager');
+      await shot('decisions', '#decisions');
+      await shot('operations', '#operations');
+      await shot('planning', '#planning');
+      await shot('projects', '#projects');
+      await shot('project', '#project/site');
+      return { switcher, small: [...new Set(small)] };
+    },
+  },
 };

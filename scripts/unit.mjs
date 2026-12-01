@@ -5105,3 +5105,124 @@ test("a session in the installation's folder offers the restart and the way back
   assert.ok(!sessionPrompt(config, profile, { dir: temp, copy: false }).text.includes('running installation'), 'another folder');
   assert.ok(!sessionPrompt(config, { ...profile, terminal: {} }, { dir: ROOT, copy: false }).text.includes('running installation'), 'the free terminal says it among its rules');
 });
+
+// ---------- Each project's pulse (src/pulse.mjs): the project tabs and Operations' cards ----------
+
+/** A made-up app state with one project in each state a tab shows. */
+function pulseState(change = {}) {
+  const at = m => new Date(Date.UTC(2026, 11, 1, 10, m)).toISOString();
+  const projects = ['site', 'mobile', 'shop', 'docs', 'notes', 'blog', 'lab'].map(id => ({ id, name: id.toUpperCase() }));
+  return {
+    projects,
+    sessions: {
+      open: [
+        { id: 's1', name: 'Menu', tool: 'claude', project: 'site', mode: 'app', status: 'open', phase: 'working', turn: { since: at(50) }, started: at(10), lastTurn: { at: at(40) } },
+        { id: 's2', name: 'Login', tool: 'codex', project: 'mobile', mode: 'app', status: 'open', phase: 'waiting', turn: null, started: at(5), lastTurn: { at: at(30) }, charge: true },
+        { id: 's3', name: 'Research', tool: 'claude', project: null, mode: 'window', status: 'open', alive: true, started: at(1) },
+      ],
+      recent: [{ id: 's0', project: 'lab', status: 'ended', started: at(0), ended: at(2) }],
+    },
+    charge: { mobile: { name: 'Sam' } },
+    running: [{ id: 'r1', project: 'shop', title: 'Photos', agent: 'designer', step: 1, steps: [{}, {}], started: at(20), stepStarted: at(45) }],
+    queue: [{ id: 'r2', project: 'notes', title: 'PDF', created: at(15), status: 'queued' }],
+    history: [],
+    decisions: [
+      { id: 'decide:1', kind: 'decision', project: 'docs', item: 1, title: 'Search', at: at(25), level: 'important', approval: 2, seen: false },
+      { id: 'decide:2', kind: 'decision', project: 'docs', item: 2, title: 'Settled by the manager', at: at(26), approval: 1, seen: false },
+      { id: 'pr:r9', kind: 'merge', project: 'docs', item: null, title: 'Seen: not now', at: at(27), approval: 2, seen: true },
+      { id: 'pr:r8', kind: 'merge', project: 'docs', item: null, title: 'On hold', at: at(27), approval: 2, seen: false, hold: { kind: 'conflict' } },
+      { id: 'question:7', kind: 'question', project: null, title: 'Which day?', at: at(28), approval: 2, seen: false },
+    ],
+    needs: [],
+    planning: { items: [{ id: 1, project: 'docs', status: 'triaged', recommend: 'now' }, { id: 3, project: 'lab', status: 'waiting_owner', archived: true }] },
+    steer: { projects: projects.map(p => ({ id: p.id, hold: p.id === 'blog' ? 'paused' : null })) },
+    ...change,
+  };
+}
+
+test("each project's pulse: one word per project, by precedence, with its live sessions, crew, queue and hold", async () => {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const pulse = projectPulse(pulseState());
+  const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
+  assert.deepEqual(Object.fromEntries(pulse.projects.map(p => [p.id, p.state])), {
+    site: 'agent_working', shop: 'agent_working', mobile: 'owner_live', docs: 'needs_owner', notes: 'queued', lab: 'idle', blog: 'paused',
+  });
+  assert.deepEqual(by.site.live, [{ id: 's1', name: 'Menu', tool: 'Claude Code', agent: null, charge: false, mode: 'app', phase: 'working', turn: 'agent', since: '2026-12-01T10:50:00.000Z' }]);
+  assert.equal(by.mobile.live[0].turn, 'owner');
+  assert.equal(by.mobile.live[0].agent, 'Sam', 'the agent in charge of the project talks in its session');
+  assert.equal(by.mobile.live[0].tool, 'Codex');
+  assert.deepEqual(by.shop.crew, [{ run: 'r1', title: 'Photos', agent: 'designer', step: 1, steps: 2 }]);
+  assert.equal(by.notes.queued, 1);
+  assert.equal(by.blog.hold, 'paused');
+  // the latest activity first; a project with none at the end
+  assert.deepEqual(pulse.projects.map(p => p.id), ['site', 'shop', 'mobile', 'docs', 'notes', 'lab', 'blog']);
+  assert.equal(by.lab.lastActivity, '2026-12-01T10:02:00.000Z', 'an ended session of the project counts');
+  assert.equal(by.blog.lastActivity, null);
+});
+
+test("each project's pulse: what waits for the owner adds up to the Decisions counter, the calls, the board and the sessions' requests", async () => {
+  const { countedCard, projectPulse } = await import('../src/pulse.mjs');
+  const state = pulseState({
+    needs: [
+      { id: 'q1', run: 'r1', project: 'shop', title: 'Photos', at: '2026-12-01T10:46:00.000Z', waiting: true },
+      { id: 'q2', run: 'r1', project: 'shop', title: 'Photos', at: '2026-12-01T10:47:00.000Z', deferred: { at: 'x' } }, // left for later: not counted
+      { id: 'p1', session: 's2', project: 'mobile', kind: 'permission', title: 'Login', at: '2026-12-01T10:48:00.000Z' },
+    ],
+    planning: { items: [{ id: 1, project: 'docs', status: 'triaged', recommend: 'now' }, { id: 4, project: 'lab', status: 'waiting_owner', title: 'Check the panel', updated: '2026-12-01T09:00:00.000Z' }] },
+  });
+  const pulse = projectPulse(state);
+  const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
+  // the docs' card to decide counts; level 1, "not now" and on hold don't (as in the Decisions counter)
+  assert.deepEqual(by.docs.needs, { count: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, item: 1 }] });
+  assert.deepEqual(by.shop.needs.kinds, { call: 1 });
+  assert.equal(by.shop.needs.urgent, true);
+  assert.equal(by.shop.state, 'needs_owner', 'a call outranks the crew at work');
+  assert.deepEqual(by.mobile.needs.kinds, { permission: 1 });
+  assert.equal(by.mobile.state, 'needs_owner');
+  assert.deepEqual(by.lab.needs.kinds, { board: 1 });
+  assert.deepEqual(pulse.other.kinds, { question: 1 }, 'a question with no project');
+  const decisionsCounter = state.decisions.filter(countedCard).length;
+  const calls = state.needs.filter(n => n.run && !n.deferred).length;
+  assert.equal(pulse.total, decisionsCounter + calls + 1 + 1, "Decisions + calls + the board item with no card + the session's request");
+  assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count, pulse.other.count));
+  assert.equal(pulse.board, 2, 'the board item with no card and the docs proposal (not the calls, the question or the request)');
+});
+
+test("each project's pulse: Planning's count of board items waiting in Needs you follows Needs you's rule", async () => {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const at = '2026-12-01T10:00:00.000Z';
+  const card = (id, item, change = {}) => ({ id, kind: 'decision', project: 'site', item, title: `Item ${item}`, at, approval: 2, seen: false, ...change });
+  const pulse = projectPulse({
+    projects: [{ id: 'site', name: 'Site' }],
+    decisions: [
+      card('decide:10', 10), // a proposal to decide: counted
+      card('plan:11:pr', 11, { kind: 'merge' }), // the merge card of an item waiting for the owner: counted
+      card('decide:12', 12, { approval: 1 }), // level 1, the manager settles it: not counted
+      card('decide:13', 13, { seen: true }), // "not now": not counted
+      card('plan:14:pr', 14, { kind: 'merge', hold: { kind: 'conflict' } }), // on hold: not counted
+      card('question:1', null, { kind: 'question' }), // no board item: Needs you only
+    ],
+    needs: [{ id: 'q1', run: 'r1', project: 'site', title: 'A call', at }],
+    planning: { items: [
+      { id: 10, project: 'site', status: 'triaged' }, { id: 11, project: 'site', status: 'waiting_owner' },
+      { id: 12, project: 'site', status: 'triaged' }, { id: 13, project: 'site', status: 'triaged' },
+      { id: 14, project: 'site', status: 'waiting_owner' },
+      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: a board need, counted
+      { id: 16, project: 'site', status: 'triaged' }, // no card at all: nothing to decide in Needs you
+    ] },
+  });
+  const needs = pulse.projects[0].needs;
+  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null], ['plan:15', 15]]);
+  assert.equal(pulse.board, 3);
+  assert.equal(pulse.total, 5);
+});
+
+test("each project's pulse: whose turn it is in a live session", async () => {
+  const { sessionTurn } = await import('../src/pulse.mjs');
+  const app = phase => sessionTurn({ mode: 'app', status: 'open', phase });
+  assert.deepEqual(['working', 'paused', 'waiting', 'permission', 'login'].map(app), ['agent', 'agent', 'owner', 'owner', 'owner']);
+  assert.equal(sessionTurn({ mode: 'app', status: 'starting', phase: 'waiting' }), 'opening');
+  assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: true }), null, 'a window: its turn is not seen');
+  assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: false }), 'opening');
+  assert.equal(sessionTurn({ mode: 'window', status: 'login' }), 'owner');
+});
