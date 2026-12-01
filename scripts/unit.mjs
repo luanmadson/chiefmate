@@ -4739,7 +4739,7 @@ test('a digest of routine news asks for one short notice (item 382)', () => {
   assert.doesNotMatch(plain, /triage|merges/, 'no proposals or pull requests: nothing to act on');
   const withPr = newsMessage('Owner', [...events, { kind: 'pr_ready', text: 'Level 1 reviewed.', at: '2026-11-30T12:07:00Z', digest: true }], false, away);
   assert.match(withPr, /nothing here is urgent/);
-  assert.match(withPr, /merges the team lead's verdict leaves to you/, 'a level 1 pull request is for the manager to merge');
+  assert.match(withPr, /digest alone, except the merges the team lead's verdict leaves to you./, 'a level 1 pull request is for the manager to merge');
   assert.doesNotMatch(withPr, /none asks for action/);
 });
 

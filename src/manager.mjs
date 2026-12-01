@@ -842,7 +842,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo())
   const ask = alongside
     ? `Answer ${owner}'s message(s) and, in the same reply, tell ${owner} about these events in a few lines.`
     : events.every(e => e.digest)
-      ? `These are routine events, gathered for a digest: nothing here is urgent. Write ${owner} one short notice for all of them, beginning with [done] or [info] as your instructions say: one line per event or group, no headings, no greeting. Check the records only when a line would be wrong without it, and don't queue or change anything because of this digest alone${actions}.`
+      ? `These are routine events, gathered for a digest: nothing here is urgent. Write ${owner} one short notice for all of them, beginning with [done] or [info] as your instructions say: one line per event or group, no headings, no greeting. Check the records only when a line would be wrong without it, and don't queue or change anything because of this digest alone${actions ? `, except ${actions}` : ''}.`
       : `Write ${owner} a short, clear notice in the conversation: what happened and, when something needs ${owner}, what to do. A few lines, no headings, no greeting, beginning with the mark of its kind ([report], [alarm], [failure], [needs-you], [done] or [info], as your instructions say). Check the records when the situation is not enough, but don't queue or change anything because of this notice alone.`;
   // The changes a notice asks for: the triage of new proposals, which is the manager's job (the decision stays the
   // owner's), and, with the autopilot on, the next item of a project whose queue emptied.
