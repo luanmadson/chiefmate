@@ -2156,14 +2156,39 @@ const senderName = s => {
   return agent;
 };
 
+const IMAGE_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><circle cx="5.5" cy="6" r="1.3"/><path d="M1.5 12.5l4-4 3 3 2-2 4 4"/></svg>';
+
 /**
- * The thumbnails of a message's images (conversation: "manager" or "session/<id>"), each opening the image whole in a
- * new tab. One deleted after 30 days becomes a short line in its place (see the "error" listener below).
+ * The thumbnails of a message's images (conversation: "manager" or "session/<id>"), each opening the image whole in the
+ * app's viewer (a new tab with Ctrl or the middle button). One deleted after 30 days becomes a short line in its place
+ * (see the "error" listener below).
  */
 function imagesHtml(conversation, ids) {
   if (!ids?.length) return '';
-  return `<div class="msg-images">${ids.map(id => `<a class="msg-image" href="${esc(imageUrl(conversation, id))}" target="_blank" rel="noopener" data-attachment><img src="${esc(imageUrl(conversation, id))}" alt="${esc(t('Attached image'))}" loading="lazy"></a>`).join('')}</div>`;
+  return `<div class="msg-images">${ids.map(id => `<a class="msg-image" href="${esc(imageUrl(conversation, id))}" target="_blank" rel="noopener" data-attachment title="${esc(t('Open the image'))}"><img src="${esc(imageUrl(conversation, id))}" alt="${esc(t('Attached image'))}" loading="lazy"></a>`).join('')}</div>`;
 }
+
+/** An attached image, whole, in the file viewer (#viewer): fit to the screen or at its size, and a tab of its own. */
+function openAttachment(link) {
+  viewer.token++;
+  Object.assign(viewer, { info: { kind: 'image', name: t('Attached image'), ref: {} }, zoom: false, sheet: 0, gallery: [], index: -1 });
+  $('#viewer-name').textContent = t('Attached image');
+  $('#viewer-name').title = '';
+  $('#viewer-facts').textContent = link.closest('.msg')?.querySelector('.msg-meta')?.textContent ?? '';
+  $('#viewer-tools').innerHTML = `<button type="button" class="button secondary small" data-viewer="zoom" aria-pressed="false">${esc(t('Actual size'))}</button><a class="button secondary small" href="${esc(link.href)}" target="_blank" rel="noopener">${esc(t('Open in a tab'))}</a>`;
+  const body = $('#viewer-body');
+  body.dataset.kind = 'image';
+  body.innerHTML = `<div class="viewer-stage"><img src="${esc(link.href)}" alt="${esc(t('Attached image'))}" data-viewer="zoom"></div>`;
+  if (!$('#viewer').open) $('#viewer').showModal();
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[data-attachment]');
+  // Ctrl, Shift or the middle button: the browser's own new tab or window.
+  if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openAttachment(link);
+});
 
 // ---------- Images attached to a message (ui/images.js; src/attachments.mjs on the server) ----------
 
@@ -2252,23 +2277,33 @@ function clearImages(which) {
   drawImageChips(which);
 }
 
-/** The chips of the images about to go, each with its state and a button to take it out. */
+/** The chips of the images about to go, each with its state in words (going up, not sent and why) and a button to take it out. */
 function drawImageChips(which) {
   const a = attachments[which];
   if (!a.box) return;
   a.box.hidden = !a.list.length;
-  a.box.innerHTML = a.list.map(c => `<span class="image-chip ${c.status}" title="${esc(c.error ?? (c.status === 'uploading' ? t('Sending the image…') : ''))}">
-      <img src="${esc(c.url)}" alt="${esc(t('Attached image'))}">${c.status === 'uploading' ? `<span class="hint">${esc(t('Sending the image…'))}</span>` : ''}
+  const state = c => (c.status === 'uploading' ? `<span class="image-state">${esc(t('Sending the image…'))}</span>`
+    : c.status === 'error' ? `<span class="image-state"><strong>${esc(t('Not sent:'))}</strong> ${esc(c.error)}</span>` : '');
+  a.box.innerHTML = a.list.map(c => `<span class="image-chip ${c.status}">
+      <span class="image-thumb"><img src="${esc(c.url)}" alt="${esc(t('Attached image'))}"></span>${state(c)}
       <button type="button" class="image-remove" data-image-remove="${esc(c.key)}" aria-label="${esc(t('Remove image'))}" title="${esc(t('Remove image'))}">×</button></span>`).join('');
 }
 
-// An image that no longer loads (deleted after 30 days): its placeholder instead.
+// An image that no longer loads: in a message (deleted after 30 days), its placeholder; in a chip (a file that is no
+// image), a plain frame instead of the browser's broken picture.
 document.addEventListener('error', event => {
-  const link = event.target?.closest?.('[data-attachment]');
-  if (!link || event.target.tagName !== 'IMG') return;
+  if (event.target?.tagName !== 'IMG') return;
+  const thumb = event.target.closest('.image-thumb');
+  if (thumb) {
+    thumb.classList.add('broken');
+    thumb.innerHTML = IMAGE_ICON;
+    return;
+  }
+  const link = event.target.closest('[data-attachment]');
+  if (!link) return;
   const gone = document.createElement('span');
   gone.className = 'msg-image gone';
-  gone.textContent = t('Image deleted after 30 days.');
+  gone.innerHTML = `${IMAGE_ICON}<span>${esc(t('Image deleted after 30 days.'))}</span>`;
   link.replaceWith(gone);
 }, true);
 
@@ -7763,8 +7798,7 @@ for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-colum
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'button secondary attach';
-  button.textContent = t('Image');
-  button.dataset.t = 'Image';
+  button.innerHTML = `${IMAGE_ICON}<span data-t="Image">${esc(t('Image'))}</span>`;
   button.dataset.tLabel = 'Attach images';
   button.dataset.tTitle = 'Attach images';
   button.setAttribute('aria-label', t('Attach images'));
@@ -7801,6 +7835,7 @@ for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-colum
     if (!withFiles(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
+    zone.dataset.drop = t('Drop here to attach the image');
     zone.classList.add('dropping-images');
   });
   zone.addEventListener('dragleave', event => {
