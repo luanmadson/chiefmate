@@ -2948,7 +2948,7 @@ try {
   const rules = text({ step: run.steps[0], project: config.projects.p, finalReview: false });
   expect(/A level 1 choice within your task[^\n]*not Owner's to make: ask it first of the manager with `[^`]* chat say "[^\n]*not with needs-you/.test(rules), "a crew step is not told to ask a level 1 choice of the manager before the owner");
   const both = text({ run: twoSteps, step: run.review, project: config.projects.p, finalReview: true, previous: twoSteps.steps });
-  expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work');
+  expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && both.includes('"Retouches: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work, apart from its retouches');
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('~~~agent-memory') && !both.includes('~~~agent-memory'),
     "a crew step does not get its memory, or the final review does");
   Object.assign(run.steps[0], { status: 'done', tool: 'codex', durationMs: 3 * 60000, report: 'Done.', model: 'gpt-x', effort: 'medium', levels: 'task', tokens: { input: 1000, output: 3000 } });

@@ -1053,7 +1053,7 @@ async function agentsCommand() {
   const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');
   const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
   const recordLine = s => (s.count
-    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
+    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review${s.unclear ? ` (${s.unclear} of them unclear: an older review that doesn't tell an error from a retouch)` : ''}, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
     : 'no task recorded yet');
   const view = () => agents.agentsView({ config, questions: openQuestions() });
   const find = list => {
@@ -1501,11 +1501,13 @@ async function main() {
     }
     case 'tools': {
       // Read here: the records are a file of their own, with or without Chiefmate running.
-      const { hasLevels, levelSummary, qualitySummary, readQuality, TOOL_NAMES } = await import('./tools.mjs');
+      const { hasLevels, levelSummary, qualitySummary, readQuality, rereadRecords, TOOL_NAMES } = await import('./tools.mjs');
+      const { crewNamesOf } = await import('./agents.mjs');
       const { levelsLabel } = await import('./effort.mjs');
       // --from <YYYY-MM-DD>: only the steps that ended since that day, to compare a trial's week.
       const from = option('--from');
-      const records = readQuality().filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
+      // The records from before the review told an error from a retouch, read again (docs/crew.md, "Its record").
+      const records = rereadRecords(readQuality(), listRuns(), crewNamesOf(loadConfig())).filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
       const summary = qualitySummary(records);
       const levels = levelSummary(records);
       if (has('--json')) return console.log(JSON.stringify({ tools: summary, levels }, null, 2));

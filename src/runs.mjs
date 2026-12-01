@@ -917,13 +917,13 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}. ${SCRATCH_NOT_WORK}`,
       `4. Your last message presents the work for approval${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and your recommendation (approve, approve with caveats, or do not approve).`,
     );
-    // The steps register (src/tools.mjs) keeps this line: what the review had to fix in each member's work, for the
-    // agents' records (src/agents.mjs) and how each tool does.
+    // The steps register (src/tools.mjs, reviewVerdict) keeps these lines: the real errors the review had to fix in each
+    // member's work count in the agents' records (src/agents.mjs) and how each tool does; the retouches never do.
     const crewSteps = run.steps.filter(s => s.agent !== LEAD && s.agent !== 'manager' && ['done', 'failed'].includes(s.status));
     if (crewSteps.length) {
       const members = [...new Set(crewSteps.map(s => s.agent))];
       const onTools = [...new Set(crewSteps.filter(s => s.tool && s.tool !== 'claude').map(s => TOOL_NAMES[s.tool] ?? s.tool))];
-      lines.push(`5. In your verdict, write one line that starts with "Corrections:" saying, in a few words, what you had to fix in the crew's work${members.length > 1 ? `, member by member, each by its id (for example "Corrections: ${members[0]}: two claims without a source; ${members[1]}: none")` : ''}, or "Corrections: none". It goes to each agent's record${onTools.length ? ` and to each tool's (part of this work ran on ${onTools.join(' and ')}, not on Claude Code)` : ''}, so keep it honest.`);
+      lines.push(`5. In your verdict, write two lines. One starts with "Corrections:" and says, in a few words, only the real errors you had to fix in the crew's work: a wrong fact or source, wrong or missing content the task asked for, a bug in the code, a check that failed${members.length > 1 ? `; member by member, each by its id (for example "Corrections: ${members[0]}: two claims without a source; ${members[1]}: none")` : ''}; or "Corrections: none". The other starts with "Retouches:" and says what you only polished (style, a word, formatting, an optional addition), or "Retouches: none". Only the corrections go to each agent's record${onTools.length ? ` and to each tool's (part of this work ran on ${onTools.join(' and ')}, not on Claude Code)` : ''}, a retouch never does: put each fix on its line, and keep both honest.`);
     }
     lines.push(
       '',
