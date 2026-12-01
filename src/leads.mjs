@@ -95,7 +95,7 @@ export function parsePlan(report, members) {
 }
 
 /**
- * The tasks of a plan or of a review's fixes ([{ agent, task, model?, effort? }]) that the crew can take, at most
+ * The tasks of a plan or of a review's fixes ([{ agent, task, model?, effort?, kind? }]) that the crew can take, at most
  * MAX_TASKS: { tasks, dropped }. A model or effort Chiefmate doesn't know is left out (the member's own applies), and said in dropped.
  */
 function pickTasks(list, members) {
@@ -108,7 +108,7 @@ function pickTasks(list, members) {
     const part = String(x?.task ?? x?.part ?? '').trim();
     if (!agent || !part) dropped.push(`${asked || '?'}: ${clip(part, 80) || '(no task)'}${agent ? '' : ' (not in the crew)'}`);
     else if (tasks.length >= MAX_TASKS) dropped.push(`${agent}: ${clip(part, 80)} (past the limit of ${MAX_TASKS})`);
-    else tasks.push({ agent, part, ...taskLevelsOf(x, agent, dropped) });
+    else tasks.push({ agent, part, ...taskLevelsOf(x, agent, dropped), ...(['error', 'retouch'].includes(x?.kind) ? { kind: x.kind } : {}) });
   }
   return { tasks, dropped };
 }
@@ -249,7 +249,7 @@ export function applyReview(run, step, agents) {
   if (taken.decision === 'approve') run.lead.verdict = { round, at: now(), note: taken.note };
   else if (taken.decision === 'return' && taken.fixes.length && returnsUsed(run) < MAX_ROUNDS) {
     const fix = returnsUsed(run) + 1;
-    const steps = taken.fixes.map(x => ({ agent: x.agent, part: x.part, status: 'pending', by: LEAD, fix, ...(x.model ? { modelAsked: x.model } : {}), ...(x.effort ? { effortAsked: x.effort } : {}) }));
+    const steps = taken.fixes.map(x => ({ agent: x.agent, part: x.part, status: 'pending', by: LEAD, fix, ...(x.kind ? { fixKind: x.kind } : {}), ...(x.model ? { modelAsked: x.model } : {}), ...(x.effort ? { effortAsked: x.effort } : {}) }));
     run.steps.splice(run.steps.indexOf(step) + 1, 0, ...steps, leadReviewStep(round + 1));
   } else {
     why = taken.decision === 'escalate' ? 'lead' : taken.decision === 'return' && taken.fixes.length ? 'rounds' : step.status === 'done' ? 'unclear' : 'failed';
@@ -456,7 +456,7 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       '{"decision": "approve", "fixes": [], "note": "<one line on why>"}',
       '~~~',
       `- "approve": the work is ready to go to ${owner} ${where}. Your report is then that text, in ${languageName(lang)}: start it with the final summary the rules below describe, say what was done and how you checked it, and end it with a section titled "${t("Team lead's verdict", {}, lang)}": what you checked, the risks and your recommendation (approve, or approve with caveats).`,
-      `- "return": something must be fixed first. Put each fix in "fixes" as {"agent": "<member id>", "task": "<what to change, precisely>"}, for the member who should do it (at most ${MAX_TASKS}); the run goes back to them, then comes back to you for another review. ${left ? `You may send it back ${left} more time(s); after that, the manager reviews it.` : 'You may not send it back again: if it still needs fixes, escalate it.'}`,
+      `- "return": something must be fixed first. Put each fix in "fixes" as {"agent": "<member id>", "task": "<what to change, precisely>", "kind": "error"}, for the member who should do it (at most ${MAX_TASKS}); "kind" is "error" for a real error (a wrong fact or source, wrong or missing content the task asked for, a bug in the code, a check that failed) or "retouch" for a polish (style, a word, formatting, an optional addition): only the errors go to the member's record, so keep it honest; the run goes back to them, then comes back to you for another review. ${left ? `You may send it back ${left} more time(s); after that, the manager reviews it.` : 'You may not send it back again: if it still needs fixes, escalate it.'}`,
       '- "escalate": the manager must review it: a risk or a decision beyond level 1, something you can\'t judge, or work you would not approve.',
       '',
       'The crew of this project:',

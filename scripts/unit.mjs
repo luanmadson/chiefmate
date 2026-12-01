@@ -47,8 +47,9 @@ import {
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
-  agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexPlan, codexStepArgs, correctionLine, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
-  hasLevels, levelSummary, namedCorrections, parseTool, qualityRecords, qualitySummary, runTools, stepRecords, stepsByTool, stepTokens, toolAvailable, toolEffort, toolModel,
+  agentTool, availableTools, chooseTool, codexEnvironment, codexEvents, codexPlan, codexStepArgs, correctionLine, fixKindOf, GROK_DENY, grokEvents, grokPlan, grokStepArgs,
+  hasLevels, levelSummary, namedCorrections, parseTool, qualityRecords, qualitySummary, rereadRecords, retouchLine, runTools, stepRecords, stepsByTool, stepTokens,
+  sumRecords, toolAvailable, toolEffort, toolModel,
 } from '../src/tools.mjs';
 import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
@@ -1600,8 +1601,8 @@ test("the tools' quality: one record per step on Codex or Grok, and the summary 
   const clean = qualityRecords(run('a'));
   assert.equal(clean.length, 1);
   assert.deepEqual([clean[0].tool, clean[0].kind, clean[0].chosen, clean[0].checks, clean[0].corrected, clean[0].note], ['codex', 'task', 'task', true, false, '']);
-  const fixed = qualityRecords(run('b'), ['Chiefmate: manager review']);
-  assert.deepEqual([fixed[0].corrected, fixed[0].note], [true, 'Chiefmate: manager review']);
+  const fixed = qualityRecords({ ...run('b'), review: { status: 'done', report: 'Approve.' } }, ['Chiefmate: manager review']);
+  assert.deepEqual([fixed[0].corrected, fixed[0].note], [true, 'Chiefmate: manager review'], 'with no line, its commits count');
   const said = qualityRecords({ ...run('c'), review: { status: 'done', report: 'Corrections: the test was wrong' } });
   assert.deepEqual([said[0].corrected, said[0].note], [true, 'the test was wrong']);
   const failed = qualityRecords({ ...run('d'), status: 'failed', checks: [], review: { status: 'pending' }, steps: [{ agent: 'writer', status: 'failed', tool: 'grok', durationMs: 60000 }] });
@@ -2254,6 +2255,48 @@ test("agents: each one's record from every crew step, the corrections member by 
   assert.match(lines, /General crew, in site: .*Generalist \[generalist\]/);
   assert.match(lines, /Project shop \(only these take its tasks\): Shop dev \[generalist@shop\]/);
   assert.match(lines, /Inactive, taking no new work: .*Promoter \[promoter\]/);
+});
+
+test('agents: only a real error the review fixed counts against the record, never a retouch', () => {
+  // An older line is read by its words; what they can't tell stays a correction, marked unclear.
+  for (const [kind, said] of [
+    ['none', 'none'], ['none', 'none (reworded a heading)'], ['none', 'No fixes needed'], ['none', 'nenhuma (troquei uma palavra)'],
+    ['error', 'no source for the date'], ['error', 'the price was wrong'], ['error', 'a check failed'], ['error', 'fixed a typo and a broken link'],
+    ['retouch', 'reworded two labels'], ['retouch', 'added an optional caveat'], ['retouch', 'formatting of the table'], ['retouch', 'troquei uma palavra'],
+    [null, 'two images without alt text'], [null, 'Chiefmate: manager review'],
+  ]) assert.equal(fixKindOf(said), kind, said);
+  const run = (report, extra = {}) => ({
+    id: 'r', project: 'shop', kind: 'task', title: 'Task', status: 'done', checks: [],
+    steps: [{ agent: 'generalist', status: 'done' }, { agent: 'ana', status: 'done' }], review: { agent: 'manager', status: 'done', report }, ...extra,
+  });
+  const read = (r, commits = []) => stepRecords(r, commits).map(x => [x.agent, x.corrected, x.note, !!x.split, !!x.unclear]);
+  assert.deepEqual(read(run('Corrections: generalist: reworded two labels; ana: the price was wrong')),
+    [['generalist', false, '', false, false], ['ana', true, 'the price was wrong', false, false]], 'an older line, member by member');
+  assert.deepEqual(read(run('Corrections: none (added an optional caveat)'), ['Chiefmate: manager review']),
+    [['generalist', false, '', false, false], ['ana', false, '', false, false]], '"none" with a comment never counts, even with commits');
+  assert.deepEqual(read(run('Approve.'), ['Chiefmate: manager review'])[0], ['generalist', true, 'Chiefmate: manager review', false, true], 'commits with no line: unclear, still corrected');
+  assert.deepEqual(read(run('Approve.'), ['Reword the intro'])[0], ['generalist', false, '', false, false], 'commits that only polish');
+  // The line asked now: the review sorted the fixes itself.
+  assert.equal(retouchLine('Corrections: none\n**Retouches:** a word'), 'a word');
+  assert.deepEqual(read(run('Corrections: ana: a style choice\nRetouches: generalist: reworded two labels')),
+    [['generalist', false, '', true, false], ['ana', true, 'a style choice', true, false]], 'what the review calls a correction counts');
+  assert.deepEqual(read(run('Corrections: none\nRetouches: generalist: reworded two labels'), ['Chiefmate: manager review']).map(x => x[1]), [false, false]);
+  // A delegated review: the lead gives each fix its kind; an older fix is read by its words.
+  const delegated = fixes => read(run('', { review: { agent: 'manager', delegated: true, status: 'pending' }, steps: [{ agent: 'generalist', status: 'done' }, ...fixes] }))[0].slice(1);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Wrong total', fixKind: 'retouch' }]), [false, '', true, false]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Align the logo', fixKind: 'error' }]), [true, 'Align the logo', true, false]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Reword the heading' }]), [false, '', false, false]);
+  assert.deepEqual(delegated([{ agent: 'generalist', status: 'done', fix: 1, part: 'Add the missing test' }]), [true, 'Add the missing test', false, true]);
+
+  // The register's older records: from their run when it is there, else from their note.
+  const kept = { run: 'gone', agent: 'ana', status: 'done', run_status: 'done', corrected: true };
+  const again = rereadRecords([
+    { ...kept, note: 'reworded a label' }, { ...kept, note: 'the link was broken' }, { ...kept, note: 'Chiefmate: manager review' },
+    { ...kept, note: 'a word', split: true }, { ...kept, run: 'r', agent: 'generalist', note: 'Chiefmate: manager review' }, { ...kept, corrected: null, note: '' },
+  ], [run('Corrections: none', { review: { status: 'done', report: 'Corrections: none', commits: ['Chiefmate: manager review'] } })]);
+  assert.deepEqual(again.map(x => [x.corrected, !!x.unclear]), [[false, false], [true, false], [true, true], [true, false], [false, false], [null, false]]);
+  const sum = sumRecords(again);
+  assert.deepEqual([sum.count, sum.clean, sum.corrected, sum.unclear], [6, 3, 3, 1]);
 });
 
 test("agents: the memory stays the agent's in each project, within its ceiling; a rank is the manager's proposal and the owner's answer", () => {
@@ -3216,7 +3259,7 @@ test("delegated review: in a level 1 run the lead's approval is final once the c
   assert.doesNotMatch(step.report, /chiefmate-review/, 'the decision block is taken out of the text that goes to the owner');
   assert.equal(awaitsDelegation(run), true);
   const prompt = leadLines({ run, step, agents: leadCrew, memory: '', base: 'main', project: leadConfig.projects.site, owner: 'Someone', lang: 'en' }).join('\n');
-  for (const part of ['~~~chiefmate-review', "Team lead's verdict", '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
+  for (const part of ['~~~chiefmate-review', "Team lead's verdict", '"kind": "error"', '`npm test`', 'never merge, push or publish', '`designer` (Designer']) assert.ok(prompt.includes(part), `the lead's final review prompt lacks ${part}`);
   assert.doesNotMatch(prompt, /The mission's final review/, "a task has no mission's review");
   // A mission's run (scheduled ones get the mission's level 1): the lead's final review carries the mission's own review.
   const missionRun = levelOne({ kind: 'mission', mission: 'weekly', instruction: null, review: { agent: 'manager', part: 'Open five sources per article.', status: 'pending' } });
@@ -3237,10 +3280,10 @@ test("delegated review: in a level 1 run the lead's approval is final once the c
 
 test('delegated review: the lead sends the work back with what to fix, the crew fixes it and the lead reviews again, at most twice', () => {
   const run = levelOne();
-  const first = leadReview(run, { decision: 'return', fixes: [{ agent: 'Designer', task: 'Align the logo' }, { agent: 'nobody', task: 'x' }], note: 'The logo is off' });
+  const first = leadReview(run, { decision: 'return', fixes: [{ agent: 'Designer', task: 'Align the logo', kind: 'error' }, { agent: 'nobody', task: 'x' }], note: 'The logo is off' });
   assert.deepEqual([first.decision, first.why], ['return', null]);
   assert.deepEqual(run.steps.map(s => `${s.agent}${s.fix ? `/fix${s.fix}` : ''}${s.role ? `/${s.role}${s.round ?? ''}` : ''}`), ['generalist', 'lead/review', 'designer/fix1', 'lead/review2']);
-  assert.deepEqual([run.steps[2].part, run.steps[2].by], ['Align the logo', 'lead']);
+  assert.deepEqual([run.steps[2].part, run.steps[2].by, run.steps[2].fixKind], ['Align the logo', 'lead', 'error'], 'a fix keeps its kind, for the record');
   assert.deepEqual(run.lead.reviews[0].dropped, ['nobody: x (not in the crew)']);
   assert.equal(awaitsDelegation(run), false, 'nothing approved yet');
   const lead = leadCrew.lead;
