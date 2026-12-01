@@ -13,6 +13,7 @@ import { identityNotices, twinNotices } from './identity.mjs';
 import { switchNotices } from './switch.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
+import { offMainOwnerText } from './update.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
 import { LOGIN_MINUTES, readerAccounts, readerSettings, readerStatus, signInNeeded } from './usagepage.mjs';
 import { ROOT } from './util.mjs';
@@ -248,6 +249,10 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   // Important: an approved update that could not be installed.
   if (update.waiting && update.blocked) {
     add({ id: `update:${update.blocked}`, level: 'important', kind: 'update', title: t('Update blocked'), text: t('An approved update of Chiefmate was not installed. See why under the manager.'), view: 'manager' });
+  }
+  // Important: the installation out of the main branch, so the approved updates don't come in (src/update.mjs).
+  if (update.offMain) {
+    add({ id: `update:branch:${update.offMain.branch}`, level: 'important', kind: 'update', title: t('Updates stopped'), text: offMainOwnerText(update.offMain), view: 'manager' });
   }
   // Info: a task finished in the last day (without a pull request or branch to approve: that one is above), an update installed.
   for (const r of runs) {
