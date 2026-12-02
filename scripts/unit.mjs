@@ -25,7 +25,7 @@ import { formatDateTime, locale } from '../src/i18n.mjs';
 import { composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
-import { backupCause, backupConfig, backupProblems, explicitAgent, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
+import { backupCause, backupConfig, backupProblems, explicitAgent, faceSeed, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
 import { changeExpense, costActivity, listExpenses, nextExpenseDate, projectCosts } from '../src/costs.mjs';
 import {
   agentHistory, agentKey, agentMemoryFile, agentMemoryLines, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
@@ -82,6 +82,8 @@ import {
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
 import { docImage, mdTable } from '../ui/docs.js';
+import { face } from '../ui/faces.js';
+import { KINDS } from '../ui/looks.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
@@ -2491,6 +2493,42 @@ const agentsConfig = () => ({
     old: { name: 'Old', base: 'writer', projects: ['site'], status: 'inactive' },
     writer: { name: 'Taken', base: 'writer', projects: ['site'] },
   },
+});
+
+test("portraits: a bad look is safe, an agent's look reaches the app and never the prompt, and no two ids share a face", () => {
+  const bad = [null, 'x', 7, [], { hair: '<script>', skin: 'url(#x)', backdrop: '"/><script>', clothesColor: 'red', age: {}, glasses: ['round'], eyes: '__proto__', accessory: 'constructor' }];
+  for (const look of bad) {
+    const svg = face({ id: 'ana', look, color: '"><script>', face: 'constructor' }, 'working', 72, 'A "quoted" <name>');
+    assert.ok(!/<script|url\(#x|undefined|NaN/.test(svg), 'nothing of a bad look enters the drawing');
+    assert.match(svg, /aria-label="A &quot;quoted&quot; &lt;name&gt;"/);
+    assert.equal(face({ id: 'ana', look }, 'idle', 30), face({ id: 'ana' }, 'idle', 30), 'what is missing comes from the id');
+  }
+  assert.ok(face(undefined, 'nonsense', 30).includes('face-idle'));
+  const paints = new Set(['side', 'glow', 'under', 'neck', 'hair', 'cloth', 'back', 'cheek', 'socket']);
+  let all = '';
+  for (const hair of KINDS.hair) for (const clothes of KINDS.clothes) for (const size of [22, 96]) all += face({ id: 'z', look: { hair, clothes, beard: 'long', accessory: 'cap', glasses: 'half' } }, 'planning', size);
+  assert.ok(!/undefined|NaN/.test(all), 'every kind draws');
+  assert.ok(!/ id="/.test(all), 'a portrait has no id of its own to collide with another');
+  for (const [, name] of all.matchAll(/url\(#face-(\w+)\)/g)) assert.ok(paints.has(name), name);
+  assert.equal(new Set(Array.from({ length: 200 }, (_, i) => face({ id: `agent-${i}` }, 'still', 30))).size, 200);
+  assert.notEqual(face({ id: 'generalist', seed: 'generalist@site' }), face({ id: 'generalist', seed: 'generalist@shop' }));
+  const states = ['idle', 'queued', 'working', 'reviewing', 'thinking', 'planning', 'waiting', 'done', 'failed', 'offline'];
+  assert.equal(new Set(states.map(s => face({ id: 'ana' }, s, 72).replace(/face-\w+" viewBox/, ''))).size, states.length, 'each state has its expression');
+
+  const config = agentsConfig();
+  const look = { hair: 'bob', backdrop: '#123456' };
+  config.projects.shop.crew.generalist = { ...config.projects.shop.crew.generalist, look };
+  config.agents.ana.look = { hair: 'bun' };
+  config.projects.shop.lead = { look: { hair: 'bald' } };
+  const shop = projectCrew(config, 'shop');
+  assert.deepEqual([shop.generalist.look, shop.ana.look, shop.lead.look], [look, { hair: 'bun' }, { hair: 'bald' }]);
+  assert.equal(shop.curator.look, undefined, "a member never takes its base's look");
+  for (const m of Object.values(shop)) assert.ok(!/123456|"hair"|backdrop/.test(m.instructions + JSON.stringify(m.instructionParts)), 'the look stays out of the prompt');
+  assert.ok(Object.values(loadAgents({})).every(a => KINDS.hair.includes(a.look?.hair) && !a.instructions.includes('backdrop')), "every base agent's file gives its look");
+  const view = agentsView({ config, runs: [], records: [], defects: [], questions: [] }).list;
+  const seen = key => view.find(a => a.key === key);
+  assert.deepEqual([seen('generalist@shop').look, seen('generalist@shop').seed, seen('ana').seed], [look, 'generalist@shop', 'ana']);
+  assert.deepEqual([shop.lead, shop.generalist, shop.ana].map(faceSeed), ['lead@shop', 'generalist@shop', 'ana'], 'the seed the app gets in the crews (src/server.mjs)');
 });
 
 test('agents: the settings\' agents join their projects\' crews, the roles and the projects\' crews are agents too', () => {

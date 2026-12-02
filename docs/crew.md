@@ -25,10 +25,24 @@ An agent of your own joins the crew of each project it lists, whether that proje
 }
 ```
 
-- `base` gives the face, the tools and the instructions (`agents/<base>.md`, with the installation's notes for that base, `crew.<base>.extra_instructions`); `instructions` comes after them, under "Your own instructions", and the prompt says who the agent is (name, specialty, rank).
+- `base` gives the tools and the instructions (`agents/<base>.md`, with the installation's notes for that base, `crew.<base>.extra_instructions`); `instructions` comes after them, under "Your own instructions", and the prompt says who the agent is (name, specialty, rank).
 - `model`, `effort`, `tool` and `max_minutes` override the base's. The effort follows [docs/effort.md](effort.md): `effort <id> <level>` writes `agents.<id>.effort`, and `projects.<id>.effort` still sets it for one project.
 - `status`: `active`, or `inactive` for an agent that takes no new work (tasks, missions, the team lead's plans and the board stop offering it). A run already queued for it still runs. The base agents and the projects' members take `status` too, in `crew.<id>` and in the project's crew. A base agent's status and rank are its own, in the general crew: a project's member or team lead based on it keeps its own.
 - Tasks, missions, `ask` (the lead plans for the agents of the project's crew) and `plan triage --agent` take the agent's id, or its key: `generalist@site` names the member `generalist` of the project `site`.
+
+## Its portrait
+
+Each agent has a face of its own, drawn by the app (`ui/faces.js`) from its `look`: in an agent's file (`agents/<id>.md`, as JSON on one line), or in the settings, in `crew.<id>`, `projects.<id>.crew.<member>`, `agents.<id>` and `projects.<id>.lead`. It never enters a prompt, and a member or lead never takes its base's. Any field left out or not valid comes from the agent's id, always the same: with no look at all, a new agent already has a face that is its own.
+
+```json
+"look": {
+  "features": "soft", "age": "adult", "skin": "olive", "shape": "oval", "nose": "straight", "brows": "arched", "eyes": "hazel",
+  "hair": "wavy", "hairColor": "chestnut", "beard": "none", "glasses": "round",
+  "clothes": "blazer", "clothesColor": "#2f4a6d", "accent": "#e3dccb", "backdrop": "#5d3030", "accessory": "earrings"
+}
+```
+
+The values are the lists in `ui/looks.js`: `KINDS` for the shapes, and `COLORS` for the names of `skin`, `eyes` and `hairColor`, which also take `#rrggbb`, as `clothesColor`, `accent` and `backdrop` do. The expression is not part of the look: it follows what the agent is doing.
 
 ## Its memory, one per project
 
