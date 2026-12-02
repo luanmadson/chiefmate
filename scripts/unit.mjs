@@ -45,7 +45,7 @@ import {
 } from '../src/spending.mjs';
 import { DIGEST_MINUTES, digestMs, HELD_WHILE_AWAY, isRoutine, NEWS_EVENTS, newsDue, waitingLine } from '../src/news.mjs';
 import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
-import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
+import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, toolLines, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
   sessionEnd, unheardAnswers, untoldTalk, workLines,
@@ -2048,6 +2048,12 @@ test('Grok: deny rules for every publication, its own session, no Claude or Curs
     'curl -X POST https://api.github.com/repos/a/b/pulls', 'gh gist create f --public', 'gh release create v1', 'gh workflow run ci', 'gh secret set T',
     'tailscale serve --bg 3000', 'tailscale funnel 443', 'C:/Program Files/Tailscale/tailscale.exe serve 3000']) assert.ok(caught(c), `not refused: ${c}`);
   for (const c of ['git status', 'git commit -m "Fix"', 'npm test', 'node src/cli.mjs plan list', 'git log --oneline', 'tailscale status', 'tailscale ip -4']) assert.ok(!caught(c), `refused: ${c}`);
+});
+
+test('Grok: a step is told how to keep its commands checkable; a Claude Code step is not', () => {
+  const grok = toolLines('grok').join('\n');
+  for (const words of ['No user is available to approve this command', '$LASTEXITCODE', 'Run each command alone', 'try again before giving up']) assert.ok(grok.includes(words), words);
+  assert.deepEqual(toolLines('claude'), []);
 });
 
 test("Codex's PATH leaves out Windows' app aliases, which its sandbox can't start", { skip: !windows }, () => {
