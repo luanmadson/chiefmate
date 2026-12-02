@@ -471,6 +471,13 @@ try {
       writeFileSync(pendingFile, JSON.stringify([{ id: 'smoke2', text: '', images: [image.id], at: new Date().toISOString(), queued: true }]));
       expect((await post('/api/manager/remove', { id: 'smoke2' })).ok && !existsSync(path.join(data, 'attachments', 'manager', image.id)), "a message taken out of the queue left its image");
     }
+    // A file the owner returns (src/returns.mjs): the owner's key, and only a file some project takes back.
+    {
+      const back = headers => fetch(`${base}/api/returns/upload?name=Main.docx`, { method: 'POST', headers, body: 'made-up' });
+      expect((await back({})).status === 403 && (await back({ 'x-chiefmate': '1' })).status === 403, "a returned file went up without the owner's key");
+      expect((await back({ 'x-chiefmate': '1', ...ownerHeader })).status === 415, 'a file no project takes back went up');
+      expect((await post('/api/returns', { ids: ['../x.docx'] })).status === 404, 'a returned file of no upload was sent');
+    }
     // The manager's answers failing (src/manager.mjs; a record made up here): the urgent notice with the error in one
     // line, for Chiefmate's own project's "Call engineering", and the alert the watchdog reads, without the stack.
     const failuresFile = path.join(data, 'manager', 'failures.json');

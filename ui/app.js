@@ -48,6 +48,15 @@ async function uploadImage(conversation, blob) {
   return answerOf(r, owner);
 }
 
+/** A file the owner returns (src/returns.mjs on the server), kept there until the message goes: { id, name, project }. */
+async function uploadReturn(file) {
+  const owner = onThisComputer() ? localStorage.getItem(OWNER_KEY) : null;
+  const r = await fetch(`/api/returns/upload?name=${encodeURIComponent(file.name)}`, {
+    method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: file,
+  });
+  return answerOf(r, owner);
+}
+
 /** A command's answer: its data, or the error to show (without the owner's key here, a window to pair opens). */
 async function answerOf(r, owner) {
   const data = await r.json().catch(() => ({}));
@@ -2384,7 +2393,7 @@ async function fitImage(file) {
   return blob;
 }
 
-/** Adds images to a message field (which: "manager" or "live"), up to MAX_IMAGES, each sent up at once. */
+/** Adds images, or files to return, to a message field (which: "manager" or "live"), up to MAX_IMAGES, each sent up at once. */
 async function addImages(which, files) {
   const a = attachments[which];
   const conversation = a.conversation();
@@ -2395,7 +2404,8 @@ async function addImages(which, files) {
       break;
     }
     if (!String(file.type).startsWith('image/')) {
-      toast(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+      if (!state?.returns?.length) toast(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+      else await addReturn(which, file, conversation);
       continue;
     }
     const chip = { key: `i${++imageKeys}`, url: URL.createObjectURL(file), status: 'uploading', id: null, error: null };
@@ -2415,33 +2425,96 @@ async function addImages(which, files) {
   }
 }
 
+/** Adds a file the owner returns to a message field: it is saved in its project only when the message goes. */
+async function addReturn(which, file, conversation) {
+  const a = attachments[which];
+  const chip = { key: `i${++imageKeys}`, url: null, name: file.name, status: 'uploading', id: null, error: null };
+  a.list.push(chip);
+  drawImageChips(which);
+  try {
+    const saved = await uploadReturn(file);
+    Object.assign(chip, { status: 'ready', id: saved.id, name: saved.name, project: saved.project });
+  } catch (error) {
+    Object.assign(chip, { status: 'error', error: error.message });
+    toast(error.message);
+  }
+  if (a.list.includes(chip) && a.conversation() === conversation) drawImageChips(which);
+  else if (chip.id) api('/api/returns', { remove: chip.id }).catch(() => {}); // taken out meanwhile
+}
+
+/** The attach buttons, once there are files that may be returned: their name, and the files the picker shows. */
+function drawAttachButtons() {
+  const names = (state?.returns ?? []).map(r => r.name);
+  const [word, long, wordShown, longShown] = names.length
+    ? ['Attach', 'Attach images, or a file you return', t('Attach'), t('Attach images, or a file you return')]
+    : ['Image', 'Attach images', t('Image'), t('Attach images')];
+  const accept = ['image/*', ...new Set(names.map(n => n.slice(n.lastIndexOf('.'))).filter(x => x.startsWith('.')))].join(',');
+  for (const { button, input } of Object.values(attachments)) {
+    if (!button || (button.dataset.tTitle === long && input.accept === accept)) continue;
+    input.accept = accept;
+    Object.assign(button.dataset, { tLabel: long, tTitle: long });
+    button.setAttribute('aria-label', longShown);
+    button.title = longShown;
+    const span = button.querySelector('span');
+    span.dataset.t = word;
+    span.textContent = wordShown;
+  }
+}
+
+const toReturn = which => attachments[which].list.filter(c => !c.url && c.status === 'ready');
+
+/**
+ * Saves the files to return of a message field in their projects. Returns what came of each one, in words ([] with none
+ * attached), or null when they could not go (they stay attached).
+ */
+async function sendReturned(which) {
+  const a = attachments[which];
+  const chips = toReturn(which);
+  if (!chips.length) return [];
+  for (const c of chips) c.status = 'uploading';
+  drawImageChips(which);
+  try {
+    const { results } = await api('/api/returns', { ids: chips.map(c => c.id) });
+    a.list = a.list.filter(c => !chips.includes(c));
+    return results.map(r => r.text);
+  } catch (error) {
+    for (const c of chips) c.status = 'ready';
+    toast(error.message);
+    return null;
+  } finally {
+    drawImageChips(which);
+  }
+}
+
 /** The ids of the images ready to go with the message, or null (with a word) while one is still going up. */
 function readyImages(which) {
   const list = attachments[which].list;
   if (list.some(c => c.status === 'uploading')) {
-    toast(t('Wait: an image is still being sent.'));
+    toast(list.some(c => c.status === 'uploading' && !c.url) ? t('Wait: the file is still being sent.') : t('Wait: an image is still being sent.'));
     return null;
   }
-  return list.filter(c => c.status === 'ready').map(c => c.id);
+  return list.filter(c => c.status === 'ready' && c.url).map(c => c.id);
 }
 
 function clearImages(which) {
   const a = attachments[which];
-  for (const c of a.list) URL.revokeObjectURL(c.url);
+  for (const c of a.list) if (c.url) URL.revokeObjectURL(c.url);
   a.list = [];
   drawImageChips(which);
 }
 
-/** The chips of the images about to go, each with its state in words (going up, not sent and why) and a button to take it out. */
+const removeLabel = c => (c.url ? t('Remove image') : t('Remove the file'));
+
+/** The chips of the images (and of the files to return) about to go, each with its state in words (going up, not sent and why) and a button to take it out. */
 function drawImageChips(which) {
   const a = attachments[which];
   if (!a.box) return;
   a.box.hidden = !a.list.length;
-  const state = c => (c.status === 'uploading' ? `<span class="image-state">${esc(t('Sending the image…'))}</span>`
+  const state = c => (c.status === 'uploading' ? `<span class="image-state">${esc(c.url ? t('Sending the image…') : t('Sending the file…'))}</span>`
     : c.status === 'error' ? `<span class="image-state"><strong>${esc(t('Not sent:'))}</strong> ${esc(c.error)}</span>` : '');
   a.box.innerHTML = a.list.map(c => `<span class="image-chip ${c.status}">
-      <span class="image-thumb"><img src="${esc(c.url)}" alt="${esc(t('Attached image'))}"></span>${state(c)}
-      <button type="button" class="image-remove" data-image-remove="${esc(c.key)}" aria-label="${esc(t('Remove image'))}" title="${esc(t('Remove image'))}">×</button></span>`).join('');
+      ${c.url ? `<span class="image-thumb"><img src="${esc(c.url)}" alt="${esc(t('Attached image'))}"></span>` : `<span class="image-state"><b>${esc(c.name)}</b>${c.status === 'ready' ? `<br>${esc(t('It is saved in {project} when you send.', { project: projectName(c.project) }))}` : ''}</span>`}${state(c)}
+      <button type="button" class="image-remove" data-image-remove="${esc(c.key)}" aria-label="${esc(removeLabel(c))}" title="${esc(removeLabel(c))}">×</button></span>`).join('');
 }
 
 // An image that no longer loads: in a message (deleted after 30 days), its placeholder; in a chip (a file that is no
@@ -3395,11 +3468,15 @@ function drawSessionPage() {
 async function sendLive() {
   const text = $('#live-text').value;
   const images = readyImages('live');
-  if (!images || (!text.trim() && !images.length) || !liveChat.id) return;
+  if (!images || (!text.trim() && !images.length && !toReturn('live').length) || !liveChat.id) return;
   stopDictation($('#live-text'));
   $('#live-send').disabled = true;
   try {
-    const m = await api('/api/session/say', { id: liveChat.id, text, ...(images.length ? { images } : {}) });
+    // A file returned is saved in its project first; the agent is told what came of it.
+    const id = liveChat.id;
+    const returned = await sendReturned('live');
+    if (!returned || liveChat.id !== id) return;
+    const m = await api('/api/session/say', { id, text: returned.length ? [text.trim(), ...returned].filter(Boolean).join('\n\n') : text, ...(images.length ? { images } : {}) });
     $('#live-text').value = '';
     fitField($('#live-text'));
     clearImages('live');
@@ -7018,6 +7095,7 @@ async function refresh() {
   drawTitle();
   drawStatusbar();
   drawChat();
+  drawAttachButtons();
   drawDecisions();
   drawBridge();
   drawSituation();
@@ -7055,14 +7133,22 @@ async function sendMessage(text) {
   const typed = text.trim();
   // The images attached (a message may be only images); none while one is still going up.
   const images = readyImages('manager');
-  if (!images || (!typed && !images.length)) return;
+  if (!images || (!typed && !images.length && !toReturn('manager').length)) return;
+  // A file returned is saved in its project first. Alone, it asks nothing of the manager: the conversation tells the result.
+  const returned = await sendReturned('manager');
+  if (!returned) return;
+  if (!typed && !images.length) {
+    if (returned.length) toast(returned.join(' '));
+    return void setTimeout(refresh, 300);
+  }
   // From a project's Manager tab, the message says which project it is about.
   const about = $('#project-manager').contains($('#message')) ? pageProject() : null;
   const message = about ? `${t('About the project {project}:', { project: projectName(about) })}
 ${typed}` : typed;
+  const whole = [message, ...returned].filter(Boolean).join('\n\n');
   stopDictation($('#message'));
   try {
-    const sent = await api('/api/manager', { message, ...(images.length ? { images } : {}) });
+    const sent = await api('/api/manager', { message: whole, ...(images.length ? { images } : {}) });
     $('#message').value = '';
     fitField($('#message'));
     clearImages('manager');
@@ -8181,6 +8267,7 @@ for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-colum
   button.setAttribute('aria-label', t('Attach images'));
   button.title = t('Attach images');
   input.style.display = 'none'; // the app's own input styles would show it despite "hidden"
+  Object.assign(a, { button, input });
   dictations.get(field).button.before(button);
   field.form.append(input);
   a.box = document.createElement('div');
@@ -8196,7 +8283,8 @@ for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-colum
     const key = event.target.closest('[data-image-remove]')?.dataset.imageRemove;
     const chip = a.list.find(c => c.key === key);
     if (!chip) return;
-    URL.revokeObjectURL(chip.url);
+    if (chip.url) URL.revokeObjectURL(chip.url);
+    else if (chip.id) api('/api/returns', { remove: chip.id }).catch(() => {});
     a.list = a.list.filter(c => c !== chip);
     drawImageChips(which);
   });
@@ -8212,7 +8300,7 @@ for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-colum
     if (!withFiles(event)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = 'copy';
-    zone.dataset.drop = t('Drop here to attach the image');
+    zone.dataset.drop = state?.returns?.length ? t('Drop here to attach the image or the file') : t('Drop here to attach the image');
     zone.classList.add('dropping-images');
   });
   zone.addEventListener('dragleave', event => {
