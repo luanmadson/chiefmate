@@ -512,7 +512,7 @@ In progress lists the sessions open: in the app or in a window, their state, mem
 - Claude Code, installed and signed in.
 - For Codex sessions only: the Codex CLI (with `codex exec --json` and `codex exec resume`). Windows Terminal is used for the sessions opened in a window of their own, when it is installed.
 - git and the GitHub CLI (`gh`), signed in.
-- For the agents to read PDF files (bills, scanned documents): poppler, whose `pdftoppm` Claude Code uses to draw the pages. `winget install --id oschwartz10612.Poppler --exact`, then quit Chiefmate and open it again from its shortcut (a restart by the self-update keeps the old `PATH`).
+- For the agents to read PDF files (bills, scanned documents): poppler, whose `pdftoppm` Claude Code uses to draw the pages. `winget install --id oschwartz10612.Poppler --exact`, then stop Chiefmate (the mark at the top of the app, **Stop Chiefmate**; closing the window leaves it running) and open it again from its shortcut. A restart by the self-update keeps the old `PATH`.
 
 ## Installation
 

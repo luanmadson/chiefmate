@@ -112,5 +112,5 @@ $inSaved = $saved | Where-Object { Test-Path -LiteralPath ($_.Trim('"').TrimEnd(
 if ($inPath -or $inSaved) {
   Write-Host 'PDF reading: poppler found.'
 } else {
-  Write-Warning 'PDF reading: poppler (pdftoppm) is missing, so the agents cannot open PDF pages, such as scanned bills. To install it: winget install --id oschwartz10612.Poppler --exact. Then quit Chiefmate and open it again from its shortcut.'
+  Write-Warning 'PDF reading: poppler (pdftoppm) is missing, so the agents cannot open PDF pages, such as scanned bills. To install it: winget install --id oschwartz10612.Poppler --exact. Then stop Chiefmate (the mark at the top of the app, Stop Chiefmate) and open it again from its shortcut.'
 }
