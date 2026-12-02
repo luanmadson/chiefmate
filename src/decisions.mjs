@@ -434,6 +434,11 @@ export function recordMerge(id, { by = 'owner', via = 'app' } = {}, config = loa
   return recordDecision({ kind: 'merge', ref: run.id, label: deliveryLabel(run, config), title: run.title ?? run.id, from: 'pending', to: 'merged', by, via });
 }
 
+/** The merge of a pull request that is no run's (mergePr in src/merge.mjs), on record with the owner's decisions. */
+export const recordPrMerge = (m, { by = 'owner', via = 'cli' } = {}, config = loadConfig()) => recordDecision({
+  kind: 'merge', ref: m.url, label: t('PR #{number} of {project}', { number: m.number, project: projectName(config, m.project) }), title: m.title ?? m.url, from: 'pending', to: 'merged', by, via,
+});
+
 function mergeCard(notice, run, item, config, runs = listRuns) {
   const project = run.project;
   const label = deliveryLabel(run, config);

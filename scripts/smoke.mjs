@@ -5450,6 +5450,16 @@ try {
     closeRefused = /never closes/.test(String(error.stderr));
   }
   expect(closeRefused, 'the close-pr command ran inside a step');
+  // Nor a pull request merged inside a step or by a live session.
+  for (const who of [{ CHIEFMATE_RUN: 'x' }, { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: 'x' }]) {
+    let refused = false;
+    try {
+      execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'merge', '--pr', 'a/b#1', '--yes'], { env: { ...process.env, CHIEFMATE_MANAGER: '', ...who }, stdio: 'pipe', windowsHide: true });
+    } catch (error) {
+      refused = /never merges/.test(String(error.stderr));
+    }
+    expect(refused, `a pull request was merged with ${JSON.stringify(who)}`);
+  }
 } catch (error) {
   failures.push(`merge checks: ${error.message}`);
 }
