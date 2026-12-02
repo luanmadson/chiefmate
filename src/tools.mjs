@@ -571,9 +571,15 @@ const GROK_NO_COMPAT = Object.fromEntries(['CLAUDE', 'CURSOR'].flatMap(v => ['HO
 // ---------- The command lines ----------
 
 const CODEX_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
-const GROK_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-/** The effort a step's tool is given: the member's level, or null when that tool doesn't take it (its own default). */
+// Grok refuses a level it doesn't know and the step dies at its start: the others go as the nearest one it takes.
+const GROK_EFFORTS = ['low', 'medium', 'high', 'xhigh'];
+const GROK_NEAREST = new Map([['max', 'xhigh'], ['minimal', 'low'], ['none', 'low']]);
+/**
+ * The effort a step's tool is given: the member's level (on Grok, the nearest one it takes), or null when that tool
+ * doesn't take it (its own default).
+ */
 export function toolEffort(tool, effort) {
+  if (tool === 'grok') effort = GROK_NEAREST.get(effort) ?? effort;
   const known = { codex: CODEX_EFFORTS, grok: GROK_EFFORTS }[tool];
   return (known ? known.includes(effort) : !!effort) ? effort : null;
 }
@@ -604,7 +610,7 @@ export function grokStepArgs({ dir, model, effort, session, promptFile }) {
     '--prompt-file', promptFile, '--output-format', 'streaming-json', '--always-approve', '--no-auto-update', '--no-memory', '--cwd', dir,
     ...GROK_DENY.flatMap(rule => ['--deny', rule]),
     ...(toolModel('grok', model) ? ['-m', toolModel('grok', model)] : []),
-    ...(GROK_EFFORTS.includes(effort) ? ['--effort', effort] : []),
+    ...(toolEffort('grok', effort) ? ['--effort', toolEffort('grok', effort)] : []),
     ...(session?.resume ? ['-r', session.id] : session?.id ? ['-s', session.id] : []),
   ];
 }

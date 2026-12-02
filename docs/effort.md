@@ -26,7 +26,7 @@ The quotes are from [Effort][effort]. In its notes on some models, Anthropic add
 
 **`max` and Claude Code.** Claude Code's settings files don't take `max` as a saved level, but the `--effort` flag takes it for the session ([Model configuration][model-config], [CLI reference][cli]). Chiefmate starts each step with the flag, so `max` works for every step. The `CLAUDE_CODE_EFFORT_LEVEL` environment variable would win over the flag; Chiefmate starts each step without this computer's `CLAUDE*` variables, so the level asked is the level used. On Claude Enterprise, an organization's cap runs a higher level at the cap instead, and with the output Chiefmate reads, Claude Code's warning goes only to its debug log: a step's record then shows the level asked, not the cap ([Model configuration][model-config]).
 
-**Codex and Grok.** A member that runs on Codex or Grok (see the README) gets the same level when that tool has it: Codex has no `max`, so a member at `max` runs on Codex's own default, and its step shows "default".
+**Codex and Grok.** A member that runs on Codex or Grok (see the README) gets the same level when that tool has it: Codex has no `max`, so a member at `max` runs on Codex's own default, and its step shows "default". Grok takes only `low` to `xhigh` and refuses any other level as the step starts, so a member at `max` runs on Grok at `xhigh`, and its step shows "xhigh".
 
 ## When to use each level
 

@@ -2032,6 +2032,13 @@ test('Grok: deny rules for every publication, its own session, no Claude or Curs
   assert.equal(args[args.indexOf('-s') + 1], 'u1');
   assert.equal(args[args.indexOf('-m') + 1], 'grok-4.7');
   assert.ok(!args.includes('--effort'), 'an effort Grok does not know was passed');
+  // Grok takes only low, medium, high and xhigh, and refuses any other level as the step starts.
+  const effortPassed = effort => { const a = grokStepArgs({ dir: '/w', effort, session: { id: 'u1' }, promptFile: '/p.md' }); return a.includes('--effort') ? a[a.indexOf('--effort') + 1] : null; };
+  const levels = [['max', 'xhigh'], ['xhigh', 'xhigh'], ['high', 'high'], ['medium', 'medium'], ['low', 'low'], ['minimal', 'low'], ['none', 'low'], [undefined, null], [null, null]];
+  for (const [asked, given] of levels) {
+    assert.equal(effortPassed(asked), given, `${asked} on Grok's command line`);
+    assert.equal(toolEffort('grok', asked), given, `${asked} in the step's record`);
+  }
   assert.equal(grokStepArgs({ dir: '/w', session: { id: 'u1', resume: true }, promptFile: '/p.md' }).at(-1), 'u1');
   // Each rule is a glob over the whole line: these must be caught, the ordinary commands must not.
   const glob = rule => new RegExp(`^${rule.slice(5, -1).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`);
@@ -2479,7 +2486,7 @@ test('effort: each level from its place, the project only, the history and the r
   assert.match(effortChangeLine(one), /manager: generalist in demo, low → max$/);
 
   // A step records the level its tool was given: Codex has no max and runs at its own default.
-  assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max'), toolEffort('codex', 'xhigh'), toolEffort('grok', 'max')], ['max', null, null, 'xhigh', 'max']);
+  assert.deepEqual([toolEffort('claude', 'max'), toolEffort('claude', undefined), toolEffort('codex', 'max'), toolEffort('codex', 'xhigh'), toolEffort('grok', 'max')], ['max', null, null, 'xhigh', 'xhigh']);
 });
 
 // The agents as entities (src/agents.mjs): made-up settings, nothing written outside the temporary folder.
