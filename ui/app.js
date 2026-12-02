@@ -3462,7 +3462,7 @@ function drawCrew() {
     if (a.last) last = a.last.chat ? t('Answered you {when}', { when: relative(a.last.at) }) : t('{when}: {title}', { when: relative(a.last.at), title: a.last.title });
     const rank = a.id === 'manager' ? '' : rankMark(agentByKey(a.id)?.rank ?? a.rank);
     return `<article class="crew-card${a.inactive ? ' inactive' : ''}" style="--agent:${esc(a.color ?? '#8a93a0')}"${online ? opensPanel(a.runs?.[0]) : ''}>
-      ${face(a, faceState(a), 96, `${t(a.name)}: ${status[0]}`)}
+      ${face(a, faceState(a), 88, `${t(a.name)}: ${status[0]}`)}
       <div>
         <div class="crew-top"><div><h2>${esc(t(a.name))} ${rank}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>
         ${stateHtml(status)}
