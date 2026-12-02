@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, projectCrew } from './config.mjs';
 import { verdictIn } from './digest.mjs';
-import { t } from './i18n.mjs';
+import { formatDateTime, t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
@@ -25,7 +25,7 @@ import { listRuns, readRun, runDir, saveRun, settleRunOutside } from './store.mj
 import { projectClone } from './sessions.mjs';
 import { checkNow } from './update.mjs';
 import { clip, now, ROOT, WORKSPACES } from './util.mjs';
-import { baseBranch, fastForward, localBranchState, localDeliveryClone, prepareLibrary, projectDir, projectLibraries, run as exec } from './workspace.mjs';
+import { baseBranch, conflictsNow, fastForward, gitHalfway, localBranchState, localDeliveryClone, mergesCleanly, prepareLibrary, projectDir, projectLibraries, run as exec } from './workspace.mjs';
 
 /** What a finished run would merge: its pull request, or its branch in the owner's clone. Throws when there is nothing. */
 async function target(run, config) {
@@ -127,9 +127,12 @@ async function mergeLocal({ dir, branch, base }, { savePending = false } = {}) {
   }
   const r = await git(dir, 'merge', '--no-ff', '--no-edit', `refs/heads/${branch}`);
   if (r.code !== 0) {
+    // The files left unmerged, by name: git's own output mixes them with the ones it merged.
+    const files = (await gitHalfway(dir).catch(() => null))?.files ?? [];
     await git(dir, 'merge', '--abort');
+    const output = clip(files.length ? files.join(', ') : r.output, 400);
     const kept = saved?.commit ? ` ${t('Your changes stay saved in the commit {commit}.', { commit: saved.commit.slice(0, 7) })}` : '';
-    throw Object.assign(new Error(t("The branch {branch} doesn't merge cleanly into {base}: nothing was changed. {output}", { branch, base, output: clip(r.output, 400) }) + kept), { conflict: true, detail: clip(r.output, 400) });
+    throw Object.assign(new Error(t("The branch {branch} doesn't merge cleanly into {base}: nothing was changed. {output}", { branch, base, output }) + kept), { conflict: true, detail: files.length ? `Files in conflict: ${output}.` : output });
   }
   return { saved };
 }
@@ -166,9 +169,6 @@ function reportFailure(run, where, error, config, fixed = null) {
   return reportEvent('merge_failed', `The owner's Approve of run ${run.id} "${run.title}" (project ${run.project}) failed: ${what}. Cause: ${error.conflict ? '' : 'not a conflict: '}${why.trim()}${item}${fixNews(fixed, error.conflict)}`, { config, urgent: true });
 }
 
-/** The files in conflict that git or gh named in its output ("CONFLICT (content): Merge conflict in <file>"). */
-const conflictFiles = output => [...new Set([...String(output ?? '').matchAll(/Merge conflict in (.+?)\s*$/gm)].map(m => m[1].trim()))];
-
 /**
  * Keeps a merge that failed on the run ("mergeFailed": when, by whom, how, into which branch, whether it was a
  * conflict, and why), so its card shows it and a new click doesn't try again, and queues the fix of a conflict. The
@@ -184,7 +184,7 @@ function recordFailure(run, where, error, by, config) {
   saveRun(fresh);
   if (!failed.conflict) return { fix: null };
   try {
-    return queueFix(fresh, { base: failed.base, files: conflictFiles(error.detail), approved: failed.by === 'owner' ? { at: failed.at } : null, config });
+    return queueFix(fresh, { base: failed.base, approved: failed.by === 'owner' ? { at: failed.at } : null, config });
   } catch (e) {
     console.error(`Merge: the fix of ${run.id}:`, e.message);
     return { fix: null, error: e.message };
@@ -386,14 +386,41 @@ export function fixState(fix) {
   return fix.status === 'failed' ? 'stopped' : 'running';
 }
 
-/** The standard instruction of a conflict's fix: bring the old branch in, solve it reading both sides, run the checks. */
-function fixInstruction(old, { base, files, clone }) {
+/** Where a fix brings the old branch from: the owner's clone for a local delivery, or null (its origin). */
+const fixClone = (old, config) => old.pullRequest ? null : localDeliveryClone(old, config) ?? old.delivered ?? null;
+
+/**
+ * The conflicts of the run a fix was queued for, as they are now ({ base, branch, found }, found as in conflictsNow), for
+ * the step about to solve them: the base branch moves between the queue and the step. Null when it fixes none.
+ */
+export async function fixConflicts(run, dir, { base, config = loadConfig(), old = run.fixOf ? readRun(run.fixOf) : null }) {
+  if (!run.fixOf || !old?.branch) return null;
+  const target = old.base ?? base;
+  return { base: target, branch: old.branch, found: await conflictsNow(dir, { base: target, branch: old.branch, clone: fixClone(old, config) }).catch(() => null) };
+}
+
+/** What that step is told of them: only the files' names, when they were read, and that no list shows a conflict of meaning. */
+export function conflictNote(conflicts, at = now()) {
+  if (!conflicts || conflicts.found?.inside) return '';
+  const { base, branch, found } = conflicts;
+  const list = 'git diff --name-only --diff-filter=U, after the merge';
+  if (!found) return `Chiefmate could not work out the files in conflict between ${branch} and ${base} now: Git lists them (${list}).`;
+  if (found.clean) return `Checked at ${formatDateTime(at)}: ${branch} merges into ${base} with no file in conflict now. Merge it anyway, then look for conflicts of meaning and run the checks.`;
+  const files = found.files.slice(0, 30);
+  return `Files in conflict between ${branch} and ${base}, checked at ${formatDateTime(at)} against ${base} as it was then (this list prevails over any other):\n${files.map(f => `- ${f}`).join('\n')}${found.files.length > files.length ? `\n- and ${found.files.length - files.length} more` : ''}\nIf ${base} moved since, the list may be old: Git has the current one (${list}).`;
+}
+
+/**
+ * The standard instruction of a conflict's fix: bring the old branch in, solve it reading both sides, run the checks. It
+ * names no files: the step gets them as they are when it starts (conflictNote).
+ */
+function fixInstruction(old, { base, clone }) {
   const where = old.pullRequest ? `its pull request ${old.pullRequest} (branch ${old.branch})` : `its branch ${old.branch}, delivered to ${clone}`;
-  const listed = files.length ? ` (files in conflict: ${files.slice(0, 20).join(', ')}${files.length > 20 ? ', and more' : ''})` : '';
   return [
-    `Fix the conflict of run ${old.id} "${old.title}": ${where} no longer merges cleanly into ${base}${listed}.`,
+    `Fix the conflict of run ${old.id} "${old.title}": ${where} no longer merges cleanly into ${base}.`,
     `Bring that branch into this run's own: ${old.pullRequest ? `git fetch origin ${old.branch}` : `git fetch "${clone}" ${old.branch}`}, then git merge FETCH_HEAD (never a rebase or a squash: its commits stay as they are).`,
     `Solve each conflict reading both sides: keep what the branch meant to do and what ${base} brought since, and drop neither without saying why in your report.`,
+    `Look also for conflicts of meaning, which Git doesn't show: files that merge by themselves but no longer fit what ${base} brought, such as a new route without the owner's key that every route now needs, or a call to something renamed or moved.`,
     "Then run the project's checks and tests, and fix what fails.",
     old.pullRequest ? `This run's work replaces the old one: once it is merged, the old pull request shows as merged by itself, since its commits are in ${base}.`
       : "This run's work replaces the old one: once its branch is merged, the old branch settles by itself.",
@@ -407,7 +434,7 @@ function fixInstruction(old, { base, files, clone }) {
  * gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
  * Returns { fix, queued }.
  */
-export function queueFix(old, { base, files = [], approved = null, config = loadConfig(), runs = listRuns() } = {}) {
+export function queueFix(old, { base, approved = null, config = loadConfig(), runs = listRuns() } = {}) {
   const mark = approved ? { run: old.id, at: approved.at } : null;
   const existing = fixFor(old, runs);
   if (existing) {
@@ -420,7 +447,7 @@ export function queueFix(old, { base, files = [], approved = null, config = load
   const what = number ? `PR #${number}` : t('branch {branch}', { branch: old.branch ?? '-' });
   const fix = createRun({
     kind: 'task', projectId: old.project, agent, review: true, origin: 'conflict', plan: old.plan ?? null, level: old.level ?? null,
-    instruction: fixInstruction(old, { base: base ?? baseOf(old, config), files, clone: old.pullRequest ? null : localDeliveryClone(old, config) ?? old.delivered }),
+    instruction: fixInstruction(old, { base: base ?? baseOf(old, config), clone: fixClone(old, config) }),
     title: t('{project}: {what} ({title}) without conflict', { project: config.projects?.[old.project]?.name ?? old.project, what, title: clip(old.title, 28) }),
     summary: t('Brings {what} up to date with {base} and solves its conflict, so it can be merged; this work replaces it.', { what, base: base ?? baseOf(old, config) }),
     fixOf: old.id, ownerApproved: mark,
@@ -453,15 +480,6 @@ async function remoteHeads(repository, cwd) {
   const r = await exec('git', ['ls-remote', '--heads', repository], cwd, { maxMinutes: 2 });
   if (r.code !== 0) throw new Error(`git ls-remote: ${clip(r.output, 300)}`);
   return new Map(r.output.split(/\r?\n/).map(l => /^([0-9a-f]{40,64})\s+refs\/heads\/(.+)$/.exec(l.trim())).filter(Boolean).map(m => [m[2], m[1]]));
-}
-
-/** Whether the commit "head" merges cleanly into "base" (git merge-tree, which touches no files): { clean, files }, or null. */
-export async function mergesCleanly(dir, base, head) {
-  const r = await exec('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', base, head], dir, { maxMinutes: 5 });
-  // The merged tree first, then the files in conflict; anything else (a commit git can't find exits with 1 too) is no answer.
-  const lines = r.output.split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(warning|hint|remote):/i.test(l));
-  if (![0, 1].includes(r.code) || !/^[0-9a-f]{40,64}$/.test(lines[0] ?? '')) return null;
-  return r.code === 0 ? { clean: true, files: [] } : { clean: false, files: [...new Set(lines.slice(1))] };
 }
 
 /**
@@ -500,7 +518,7 @@ export async function checkDeliveries({ config = loadConfig(), project = null, w
         let fixed = {};
         if (!result.clean) {
           try {
-            fixed = queueFix(fresh, { base, files: result.files, config });
+            fixed = queueFix(fresh, { base, config });
           } catch (error) {
             console.error(`Merge check: the fix of ${fresh.id}:`, error.message);
             fixed = { fix: null, error: error.message };

@@ -44,7 +44,7 @@ import {
   changeSession, checkSpending, configuredStart, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
 import { DIGEST_MINUTES, digestMs, HELD_WHILE_AWAY, isRoutine, NEWS_EVENTS, newsDue, waitingLine } from '../src/news.mjs';
-import { fixFor, fixState, mergesCleanly, queueFix } from '../src/merge.mjs';
+import { conflictNote, fixConflicts, fixFor, fixState, queueFix } from '../src/merge.mjs';
 import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
@@ -60,7 +60,7 @@ import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
 import { clipLines, parseLevel, readJson, ROOT } from '../src/util.mjs';
 import {
-  behindOrigin, checkoutBranch, commitPending, commitsSince, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, pendingChanges, projectLibraries,
+  behindOrigin, checkoutBranch, commitPending, commitsSince, conflictsNow, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, mergesCleanly, pendingChanges, projectLibraries,
   pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
 } from '../src/workspace.mjs';
 import {
@@ -5328,6 +5328,50 @@ test('a delivery that no longer merges: git merge-tree tells it, with its files,
   assert.equal(await mergesCleanly(dir, 'main', 'no-such-branch'), null);
   assert.equal(git('status', '--porcelain'), before);
   assert.equal(git('branch', '--show-current'), 'main');
+});
+
+test("a conflict's fix is told the files in conflict as its step starts, by name only, against the base branch of then", async () => {
+  const root = mkdtempSync(path.join(temp, 'conflicts-now-'));
+  const origin = path.join(root, 'origin');
+  mkdirSync(origin);
+  const g = (...args) => gitIn(origin, '-c', 'core.autocrlf=false', ...args);
+  const commit = (file, text) => {
+    write(path.join(origin, file), text);
+    g('add', '--', file);
+    g('commit', '-qm', file);
+  };
+  g('init', '-q', '-b', 'main');
+  for (const file of ['a.txt', 'ação nova.md', 'merged.txt']) commit(file, 'one\n2\n3\n4\n5\n');
+  g('checkout', '-qb', 'pr');
+  for (const file of ['a.txt', 'ação nova.md', 'merged.txt']) commit(file, 'branch\n2\n3\n4\n5\n');
+  g('checkout', '-q', 'main');
+  commit('a.txt', 'main\n2\n3\n4\n5\n');
+  commit('merged.txt', 'one\n2\n3\n4\nmain\n');
+  const copy = path.join(root, 'copy');
+  gitIn(root, 'clone', '-q', origin, copy);
+  // main moves after the fix was queued: the list has the file it brought, and not the one Git merges by itself.
+  commit('ação nova.md', 'main\n2\n3\n4\n5\n');
+  const fix = { id: 'f1', project: 'p', fixOf: 'r1' };
+  const old = { id: 'r1', project: 'p', branch: 'pr', base: 'main', pullRequest: 'https://github.com/o/r/pull/41' };
+  const config = { projects: { p: {} } };
+  const conflicts = await fixConflicts(fix, copy, { base: 'main', config, old });
+  assert.deepEqual(conflicts, { base: 'main', branch: 'pr', found: { clean: false, files: ['a.txt', 'ação nova.md'] } });
+  const note = conflictNote(conflicts, '2026-12-02T12:00:00.000Z');
+  assert.ok(note.includes('\n- a.txt\n- ação nova.md\n') && note.includes('may be old') && !/merged\.txt|Auto-merging|CONFLICT/.test(note), note);
+  assert.equal(gitIn(copy, 'status', '--porcelain'), '');
+  // A local delivery: its branch comes from the owner's clone.
+  g('checkout', '-qb', 'local', 'main~3');
+  g('checkout', '-q', 'main');
+  assert.equal((await fixConflicts(fix, copy, { base: 'main', config, old: { ...old, branch: 'pr', pullRequest: null, delivered: origin } })).found.files.length, 2);
+  // Nothing to say once the fix's own branch has it; no answer, and no conflict any more, are said as such.
+  assert.equal(conflictNote(await fixConflicts(fix, copy, { base: 'main', config, old: { ...old, branch: 'local' } })), '');
+  assert.match(conflictNote(await fixConflicts(fix, copy, { base: 'main', config, old: { ...old, branch: 'gone' } })), /could not work out the files in conflict/);
+  g('checkout', '-qb', 'apart', 'main');
+  commit('other.txt', 'new\n');
+  assert.match(conflictNote(await fixConflicts(fix, copy, { base: 'main', config, old: { ...old, branch: 'apart' } })), /no file in conflict now/);
+  assert.equal(await fixConflicts({ id: 'x', project: 'p' }, copy, { base: 'main', config }), null);
+  assert.equal(conflictNote(null), '');
+  assert.equal(await conflictsNow(copy, { base: 'gone', branch: 'pr' }), null);
 });
 
 test("a conflict's fix: found by its mark or by the manager's instruction naming the run, never a canceled one, and where it stands", () => {
