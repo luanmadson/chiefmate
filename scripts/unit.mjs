@@ -3273,6 +3273,12 @@ test('the periodic tick of the returned files never throws, and one file that ca
   assert.ok(!existsSync(path.join(b.data, 'returns', free)));
 });
 
+test('git ending before it read a whole returned file is an error of that file only, never one nothing catches', async () => {
+  const b = returnsBox();
+  writeFileSync(path.join(b.clone, '.git', 'config'), '[broken');
+  await assert.rejects(noteDownload('Book/Main.docx', Buffer.alloc(20 * 1024 ** 2, 1), { config: b.config, data: b.data }), /bad config/);
+});
+
 test("why a returned file could not be sent is told in plain words, or in git's own meaningful line, with no credentials", () => {
   const OFFLINE = 'no connection with GitHub';
   const REFUSED = 'GitHub refused the sign-in or the permission';

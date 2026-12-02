@@ -39,6 +39,7 @@ function git(dir, args, { env = {}, input = null } = {}) {
       const late = error.killed && !error.code ? 'fatal: git timed out' : '';
       reject(Object.assign(new Error(late || String(stderr || error.message).trim()), { code: error.code }));
     });
+    child.stdin.on('error', () => {}); // git ended before its input did: the callback tells why
     if (input !== null) child.stdin.end(input);
     else child.stdin.end();
   });
