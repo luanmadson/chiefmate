@@ -91,7 +91,7 @@ import { codexArgs, midTurnText, planSession, sessionAccess, sessionArgs, sessio
 import {
   attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
 } from '../src/attachments.mjs';
-import { contentFits, dropReturn, noteDownload, plainName, returnsTick, returnTargets, sendReturns, stageReturn, targetFor } from '../src/returns.mjs';
+import { contentFits, dropReturn, gitReason, noteDownload, plainName, returnsTick, returnTargets, returnText, sendReturns, stageReturn, targetFor } from '../src/returns.mjs';
 import { cleanupCard, folderProblem, folderSize, formatSize } from '../src/cleanup.mjs';
 import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
@@ -3134,6 +3134,9 @@ test('a returned file is told by its name (a browser or Word copy too) and by it
   for (const name of ['Main.docx', 'Main file.pdf', 'Main file 2.docx', 'a/Other.docx']) assert.equal(targetFor(name, config), null, name);
   assert.equal(plainName('Main file (1) (2).docx'), 'Main file.docx');
   assert.throws(() => targetFor('x.docx', { projects: { a: { returns: { files: ['x.docx'] } }, b: { returns: { files: ['y/x.docx'] } } } }), e => e.code === 409);
+  // A file whose own name looks like a copy's comes back by that name; its plain name is still no file to return.
+  const copies = { projects: { a: { returns: { files: ['x/Plan (1).docx', 'x/Notes - Copy.docx', 'y/Main.docx', 'y/Main (2).docx'] } } } };
+  for (const [name, rel] of [['plan (1).docx', 'x/Plan (1).docx'], ['Notes - Copy.docx', 'x/Notes - Copy.docx'], ['Plan.docx', undefined], ['Main (2).docx', 'y/Main (2).docx'], ['Main (1).docx', 'y/Main.docx']]) assert.equal(targetFor(name, copies)?.rel, rel, name);
   assert.equal(contentFits('docx', DOCX('x')), true);
   for (const bytes of [Buffer.alloc(0), Buffer.from('not a docx'), Buffer.from('PK\x03\x04 xl/workbook.xml', 'latin1')]) assert.equal(contentFits('docx', bytes), false);
 });
@@ -3181,11 +3184,136 @@ test('a returned file never overwrites a newer one: it goes beside it', async ()
   assert.ok(b.here('Book/Main.docx').includes('local, committed'));
 });
 
+test('a returned file waiting to be sent does not go over a version that came after it was attached', async () => {
+  const b = returnsBox();
+  const opts = { config: b.config, data: b.data };
+  await noteDownload('Book/Main.docx', DOCX('one'), opts);
+  renameSync(b.at('hub.git'), b.at('away.git'));
+  assert.equal((await b.give(DOCX('old, from one'))).status, 'waiting');
+  renameSync(b.at('away.git'), b.at('hub.git'));
+  b.put(b.other, 'Book/Main.docx', DOCX('version two'));
+  await noteDownload('Book/Main.docx', DOCX('version two'), opts);
+  await returnsTick({ ...opts, tell: i => b.told.push(i.status) });
+  assert.deepEqual(b.told, ['waiting', 'aside']);
+  assert.ok(b.hub('Book/Main.docx').includes('version two'));
+  // Two attached from the same version, then sent: both go in the file's place.
+  const ids = ['three', 'four'].map(x => stageReturn('Main.docx', DOCX(x), opts).id);
+  const sent = await sendReturns(ids, { ...opts, tell: () => {} });
+  assert.deepEqual(sent.map(r => r.status), ['saved', 'saved']);
+  assert.ok(b.hub('Book/Main.docx').includes('four'));
+});
+
+test('a returned file whose path is not on the branch is not saved and not tried again; a wrong case goes to the one there', async () => {
+  const b = returnsBox();
+  const tip = () => b.git(b.at('hub.git'), 'rev-parse', 'main');
+  const before = tip();
+  b.config.projects.book.returns.files = ['Wrong/Main.docx'];
+  const r = await b.give(DOCX('lost'));
+  assert.equal(r.status, 'missing');
+  assert.ok(r.text.includes('Wrong/Main.docx') && r.text.includes('main') && r.text.includes('returns'), r.text);
+  assert.equal(tip(), before);
+  assert.deepEqual(readdirSync(path.join(b.data, 'returns')), []);
+  await returnsTick({ config: b.config, data: b.data, tell: i => b.told.push(i.status) });
+  assert.deepEqual(b.told, ['missing']);
+  // The folder and the file in another case: the branch's own spelling everywhere, the version known included.
+  b.config.projects.book.returns.files = ['book/MAIN.docx'];
+  await noteDownload('Book/Main.docx', DOCX('one'), { config: b.config, data: b.data });
+  assert.equal((await b.give(DOCX('two'))).status, 'saved');
+  b.config.projects.book.returns.files = ['Book/Main.docx'];
+  assert.equal((await b.give(DOCX('three'))).status, 'saved');
+  b.git(b.other, 'pull', '-q', 'origin', 'main');
+  b.put(b.other, 'Book/Main.docx', DOCX('crew'));
+  b.config.projects.book.returns.files = ['book/main.docx'];
+  const aside = await b.give(DOCX('mine'));
+  assert.equal(aside.status, 'aside', aside.text);
+  const tree = b.git(b.at('hub.git'), 'ls-tree', '-r', '--name-only', 'main').split('\n');
+  assert.equal(tree.filter(n => n.toLowerCase() === 'book/main.docx').join(), 'Book/Main.docx');
+  assert.ok(tree.every(n => n === 'notes.txt' || n.startsWith('Book/')), tree.join());
+  assert.equal(b.git(b.clone, 'status', '--porcelain'), '');
+  // Two files that differ only in case: neither is picked. (Made in the tree: Windows has no such folder.)
+  const env = { ...process.env, GIT_INDEX_FILE: b.at('two.index') };
+  const raw = (...args) => execFileSync('git', args, { cwd: b.other, env, windowsHide: true, encoding: 'utf8', stdio: 'pipe' }).trim();
+  raw('fetch', '-q', 'origin');
+  raw('read-tree', 'origin/main');
+  raw('update-index', '--add', '--cacheinfo', `100644,${raw('rev-parse', 'origin/main:Book/Main.docx')},BOOK/MAIN.docx`);
+  raw('push', '-q', 'origin', `${raw('commit-tree', raw('write-tree'), '-p', 'origin/main', '-m', 'made up')}:refs/heads/main`);
+  const two = tip();
+  assert.equal((await b.give(DOCX('which'))).status, 'missing');
+  assert.equal(tip(), two);
+});
+
+test('the periodic tick of the returned files never throws, and one file that cannot be deleted stops nothing else', async () => {
+  const b = returnsBox();
+  const opts = { config: b.config, data: b.data };
+  renameSync(b.at('hub.git'), b.at('away.git'));
+  const waiting = await b.give(DOCX('kept'));
+  assert.equal(waiting.status, 'waiting');
+  renameSync(b.at('away.git'), b.at('hub.git'));
+  const [stuck, free] = [0, 1].map(() => stageReturn('Main.docx', DOCX('never sent'), opts).id);
+  const stuckPath = path.join(b.data, 'returns', stuck);
+  rmSync(stuckPath);
+  mkdirSync(stuckPath); // rmSync refuses a folder
+  mkdirSync(path.join(b.data, 'returns', 'a-folder'));
+  const logged = [];
+  const { error } = console;
+  console.error = line => logged.push(line);
+  try {
+    // Settings that can't be read: told in the log, and the file still waits.
+    await returnsTick({ data: b.data, config: () => { throw new Error('made-up settings'); } });
+    assert.ok(logged.some(l => l.includes('made-up settings')));
+    logged.length = 0;
+    await returnsTick({ ...opts, at: Date.now() + 25 * 3600_000, tell: i => b.told.push(i.status) });
+  } finally {
+    console.error = error;
+  }
+  assert.ok(logged.length >= 2, logged.join());
+  assert.deepEqual(b.told, ['waiting', 'saved']);
+  assert.ok(b.hub('Book/Main.docx').includes('kept'));
+  assert.deepEqual(readdirSync(path.join(b.data, 'returns')).sort(), [stuck, 'a-folder'].sort());
+  assert.ok(!existsSync(path.join(b.data, 'returns', free)));
+});
+
+test("why a returned file could not be sent is told in plain words, or in git's own meaningful line, with no credentials", () => {
+  const OFFLINE = 'no connection with GitHub';
+  const REFUSED = 'GitHub refused the sign-in or the permission';
+  const ACCESS = '\n\nPlease make sure you have the correct access rights\nand the repository exists.';
+  for (const [text, said] of [
+    ["fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com", OFFLINE],
+    ["fatal: unable to access 'https://github.com/a/b.git/': Failed to connect to github.com port 443 after 21045 ms: Could not connect to server", OFFLINE],
+    ['ssh: Could not resolve hostname github.com: Name or service not known\nfatal: Could not read from remote repository.' + ACCESS, OFFLINE],
+    ['ssh: connect to host github.com port 22: Connection timed out\r\nfatal: Could not read from remote repository.' + ACCESS, OFFLINE],
+    ['fatal: git timed out', OFFLINE],
+    ["remote: Invalid username or token.\nfatal: Authentication failed for 'https://github.com/a/b.git/'", REFUSED],
+    ["fatal: could not read Username for 'https://github.com': terminal prompts disabled", REFUSED],
+    ["remote: Permission to a/b.git denied to someone.\nfatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 403", REFUSED],
+    ['error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected disconnect', REFUSED],
+    ['git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.' + ACCESS, REFUSED],
+    ['fatal: Could not read from remote repository.' + ACCESS, 'Could not read from remote repository.'],
+    ['ERROR: Repository not found.\nfatal: Could not read from remote repository.' + ACCESS, 'Could not read from remote repository.'],
+    ["To https://github.com/a/b.git\n ! [rejected]        abc -> main (fetch first)\nerror: failed to push some refs to 'https://github.com/a/b.git'\nhint: Updates were rejected", 'abc -> main (fetch first)'],
+    ["To https://github.com/a/b.git\n ! [remote rejected] abc -> main (protected branch hook declined)\nerror: failed to push some refs to 'https://github.com/a/b.git'", 'abc -> main (protected branch hook declined)'],
+    ["fatal: couldn't find remote ref refs/heads/mian", "couldn't find remote ref refs/heads/mian"],
+    // This computer's own refusal is not GitHub's, and a number in a name is no answer of the server.
+    ["fatal: Unable to create 'x/.git/index.lock': Permission denied", "Unable to create 'x/.git/index.lock': Permission denied"],
+    ["remote: Repository not found.\nfatal: repository 'https://github.com/a/403.git/' not found", "repository 'https://github.com/a/403.git/' not found"],
+    ["fatal: repository 'https://me:s3cr@t/x@github.com/a/b.git/' not found", "repository 'https://github.com/a/b.git/' not found"],
+    ['To https://token@github.com/a/b.git', 'To https://github.com/a/b.git'],
+    ['\n\n  odd words\nmore', 'odd words'],
+    ['', ''],
+  ]) assert.equal(gitReason(text), said, text);
+});
+
+test('where a returned file is not in the folder of this computer yet, the line says it comes at its next sync', () => {
+  const base = { name: 'Main.docx', commit: 'abcdef1234567', clone: 'made-up reason', saved: 'Book/Main (returned).docx' };
+  for (const status of ['saved', 'aside']) assert.match(returnText({ ...base, status }), /\(made-up reason\): .*next sync with GitHub\.$/);
+});
+
 test('a returned file that cannot be sent is kept, told once, and tried again in the order it came', async () => {
   const b = returnsBox();
   renameSync(b.at('hub.git'), b.at('away.git'));
   const first = await b.give(DOCX('first'));
   assert.equal(first.status, 'waiting');
+  assert.ok(!first.text.includes('repository exists'), first.text);
   assert.equal((await b.give(DOCX('second'))).status, 'waiting');
   await returnsTick({ config: b.config, data: b.data, tell: i => b.told.push(i.status) });
   assert.deepEqual(b.told, ['waiting']);

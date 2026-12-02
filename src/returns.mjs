@@ -3,7 +3,8 @@
 // project's GitHub branch, as a commit made in the owner's clone without touching its index or its files, pushed with
 // no force; the clone then moves forward when git allows it. It never overwrites a newer version: when the file changed
 // after the owner got it (known when they downloaded it from the app or returned it before), or has changes on this
-// computer not sent yet, the returned one goes beside it under another name. A push that fails is tried again.
+// computer not sent yet, the returned one goes beside it under another name. A push that fails is tried again. A path that
+// is not on the branch never creates a file: the return ends there, and the owner is told.
 // Kept in data/returns.json and, until sent, data/returns/<id>.<ext>.
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -26,18 +27,36 @@ const ID = /^[0-9a-f]{20}\.[a-z0-9]{1,8}$/;
 const refused = (message, code) => Object.assign(new Error(message), { code });
 const fold = s => String(s).normalize('NFC').toLowerCase();
 const extOf = name => path.extname(name).slice(1).toLowerCase();
+const keyOf = (project, rel) => `${project}/${fold(rel)}`; // a file, whatever the case its path is written in
 
-/** git in dir, its output apart from its warnings; throws what git said. */
+/** git in dir, its output apart from its warnings; throws what git said, whole and in English (see gitReason). */
 function git(dir, args, { env = {}, input = null } = {}) {
   return new Promise((resolve, reject) => {
     const child = execFile('git', ['--literal-pathspecs', '-C', dir, ...args], {
-      encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 ** 2, timeout: 5 * 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...env },
-    }, (error, stdout, stderr) => (error ? reject(Object.assign(new Error(String(stderr || error.message).trim().slice(-400)), { code: error.code })) : resolve(stdout)));
+      encoding: 'utf8', windowsHide: true, maxBuffer: 10 * 1024 ** 2, timeout: 5 * 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LANGUAGE: 'en', ...env },
+    }, (error, stdout, stderr) => {
+      if (!error) return resolve(stdout);
+      const late = error.killed && !error.code ? 'fatal: git timed out' : '';
+      reject(Object.assign(new Error(late || String(stderr || error.message).trim()), { code: error.code }));
+    });
     if (input !== null) child.stdin.end(input);
     else child.stdin.end();
   });
 }
 const gitLine = async (...args) => (await git(...args)).trim();
+
+const NO_SIGN_IN = /Authentication failed|could not read (?:Username|Password)|Permission denied \(|^\S+@\S+: Permission denied|^remote: .*(?:Permission to \S+ denied|Permission denied)|(?:error:|HTTP|status) 40[13]\b|\b403 Forbidden/im;
+const NO_CONNECTION = /Could not resolve (?:host|proxy)|unable to access '?https?:|Failed to connect|connect to host|timed out/i;
+
+/** Why git failed, in one line for the owner: in plain words when usual, else git's own line, never with credentials. */
+export function gitReason(text) {
+  const lines = String(text ?? '').split('\n').map(l => l.trim()).filter(Boolean);
+  const told = /^(?:fatal:|error:|! \[(?:remote )?rejected\])\s*/;
+  // The refusal comes first: "unable to access" is how git starts both.
+  if (NO_SIGN_IN.test(lines.join('\n'))) return t('GitHub refused the sign-in or the permission');
+  if (NO_CONNECTION.test(lines.join('\n'))) return t('no connection with GitHub');
+  return (lines.find(l => told.test(l))?.replace(told, '') ?? lines[0] ?? '').replace(/:\/\/\S*@/g, '://').slice(0, 200);
+}
 
 // ---------- Which files may come back ----------
 
@@ -55,7 +74,7 @@ export function returnTargets(config) {
     if (!Array.isArray(files)) continue;
     for (const file of files) {
       const rel = safePath(file);
-      if (rel) out.push({ project, rel, name: path.posix.basename(rel), branch: typeof p.returns.branch === 'string' && p.returns.branch ? p.returns.branch : 'main', key: `${project}/${rel}` });
+      if (rel) out.push({ project, rel, name: path.posix.basename(rel), branch: typeof p.returns.branch === 'string' && p.returns.branch ? p.returns.branch : 'main', key: keyOf(project, rel) });
     }
   }
   return out;
@@ -72,10 +91,11 @@ export function plainName(name) {
   return stem + ext;
 }
 
-/** The file a name returns, or null; throws when two projects' files share the name. */
+/** The file a name returns (its own name first, then as a copy of it), or null; throws when two projects' files share it. */
 export function targetFor(name, config) {
-  const wanted = fold(plainName(name));
-  const found = returnTargets(config).filter(x => fold(x.name) === wanted);
+  const named = wanted => returnTargets(config).filter(x => fold(x.name) === fold(wanted));
+  const own = named(name);
+  const found = own.length ? own : named(plainName(name));
   if (found.length > 1) throw refused(t('Two projects have a file named {name}: rename one of them.', { name }), 409);
   return found[0] ?? null;
 }
@@ -113,10 +133,27 @@ const change = (id, data, fields) => {
 };
 const stagedFile = (item, data) => path.join(stagedDir(data), item.id);
 
-/** Remembers the version the owner has: the blob they downloaded, or the one they returned. */
-const remember = (key, blob, data) => {
+/** Takes a kept file away. Returns whether it is gone: one that is locked is only told in the log. */
+const discard = file => {
+  try {
+    rmSync(file, { force: true });
+    return true;
+  } catch (error) {
+    console.error(`Returns: ${error.message}`);
+    return false;
+  }
+};
+
+/**
+ * Remembers the version the owner has: the blob they downloaded, or the one they returned ("item"). The other returns
+ * of that file not saved yet, made from the same version as the item, now come after it.
+ */
+const remember = (key, blob, data, item = null) => {
   const record = read(data);
   record.known[key] = { blob, at: now() };
+  for (const other of item ? record.items : []) {
+    if (other.id !== item.id && ['staged', 'waiting'].includes(other.status) && keyOf(other.project, other.rel) === key && (other.base ?? null) === (item.base ?? null)) other.base = blob;
+  }
   save(record, data);
 };
 
@@ -131,7 +168,8 @@ export async function noteDownload(place, bytes, { config = loadConfig(), data =
   const target = returnTargets(config).find(x => at === fold(x.rel) || at.endsWith(`/${fold(x.rel)}`));
   const clone = target && projectClone(config.projects[target.project]);
   if (!clone) return false;
-  remember(target.key, await gitLine(clone, ['hash-object', '--stdin', `--path=${target.rel}`], { input: bytes }), data);
+  const there = await onBranch(clone, `refs/remotes/origin/${target.branch}`, target.rel).catch(() => null);
+  remember(target.key, await gitLine(clone, ['hash-object', '--stdin', `--path=${there?.rel ?? target.rel}`], { input: bytes }), data);
   return true;
 }
 
@@ -148,7 +186,8 @@ export function stageReturn(name, bytes, { config = loadConfig(), data = DATA } 
   const id = `${randomBytes(10).toString('hex')}.${ext}`;
   writeFileSync(path.join(ensureDir(stagedDir(data)), id), bytes);
   const record = read(data);
-  record.items.push({ id, project: target.project, rel: target.rel, name: target.name, branch: target.branch, size: bytes.length, at: now(), status: 'staged' });
+  // "base": the version it was made from, as known now; what the owner downloads later doesn't change it.
+  record.items.push({ id, project: target.project, rel: target.rel, name: target.name, branch: target.branch, size: bytes.length, base: record.known[target.key]?.blob ?? null, at: now(), status: 'staged' });
   save(record, data);
   return { id, name: target.name, project: target.project };
 }
@@ -170,26 +209,38 @@ export function returnText(item) {
   if (item.status === 'saved') {
     return [t('{name} came back and is saved on GitHub (commit {commit}).', { name, commit: item.commit.slice(0, 7) }),
       ...(item.replaced ? [t('The version from {when} stays in the history.', { when: formatDateTime(item.replaced) })] : []),
-      ...(item.clone ? [t('The folder on this computer still has the old one: {why}.', { why: item.clone })] : [])].join(' ');
+      ...(item.clone ? [t('The folder on this computer still has the old one ({why}): it gets the new one at its next sync with GitHub.', { why: item.clone })] : [])].join(' ');
   }
   if (item.status === 'same') return t('{name} came back with no changes: nothing to save.', { name });
   if (item.status === 'aside') {
     return [item.why === 'local' ? t('{name} has changes on this computer that were not sent yet, so yours was saved beside it as "{saved}", and nothing was lost.', { name, saved: path.posix.basename(item.saved) })
       : t('{name} changed after you got it, so yours was saved beside it as "{saved}", and nothing was lost.', { name, saved: path.posix.basename(item.saved) }),
-    ...(item.clone ? [t('The folder on this computer still lacks it: {why}.', { why: item.clone })] : [])].join(' ');
+    ...(item.clone ? [t('The folder on this computer still lacks it ({why}): it gets it at its next sync with GitHub.', { why: item.clone })] : [])].join(' ');
   }
+  if (item.status === 'missing') return t('{name} was not saved: the file was not found at "{path}" on the branch {branch} of GitHub. Check the project\'s settings ("returns") before attaching it again.', { name, path: item.rel, branch: item.branch });
   if (item.error) return t('{name} is kept and not yet saved ({error}). Chiefmate tries again by itself.', { name, error: item.error });
   return t('{name} is being saved.', { name });
 }
 
-/** The branch's tip and the file's blob, mode and last change there. */
+/** A file as the commit has it, { rel, mode, blob }: at that path, or at the only one that differs just in case; else null. */
+async function onBranch(clone, commit, rel) {
+  const at = async place => {
+    const [, mode, blob] = (await git(clone, ['ls-tree', '-z', commit, '--', place])).split('\0')[0].match(/^(\d+) blob ([0-9a-f]+)\t/) ?? [];
+    return blob ? { rel: place, mode, blob } : null;
+  };
+  const exact = await at(rel);
+  if (exact) return exact;
+  const alike = (await git(clone, ['ls-tree', '-r', '-z', '--name-only', commit])).split('\0').filter(n => fold(n) === fold(rel));
+  return alike.length === 1 ? at(alike[0]) : null;
+}
+
+/** The branch's tip, and the file there: its path as the branch spells it, blob, mode and last change (blob null: not there). */
 async function currentVersion(clone, item) {
   await git(clone, ['fetch', '--quiet', 'origin', `+refs/heads/${item.branch}:refs/remotes/origin/${item.branch}`]);
   const base = await gitLine(clone, ['rev-parse', '--verify', `refs/remotes/origin/${item.branch}^{commit}`]);
-  const entry = (await git(clone, ['ls-tree', '-z', base, '--', item.rel])).split('\0')[0];
-  const [, mode, blob] = entry.match(/^(\d+) blob ([0-9a-f]+)\t/) ?? [];
-  const when = blob ? await gitLine(clone, ['log', '-1', '--format=%cI', base, '--', item.rel]) : null;
-  return { base, mode: mode ?? '100644', blob: blob ?? null, when };
+  const there = await onBranch(clone, base, item.rel);
+  if (!there) return { base, blob: null };
+  return { base, ...there, when: await gitLine(clone, ['log', '-1', '--format=%cI', base, '--', there.rel]) };
 }
 
 /** Whether the file has changes on this computer that GitHub doesn't have: not committed, or committed and not sent. */
@@ -232,23 +283,30 @@ async function asideName(clone, base, rel, at) {
   }
 }
 
-/** Saves a returned file on its branch: { status: 'saved' | 'aside' | 'same', ... }. Throws when it could not. */
+/**
+ * Saves a returned file on its branch: { status: 'saved' | 'aside' | 'same' | 'missing', ... }; "missing" (no file at
+ * that path) saves nothing and is not tried again. Throws when it could not now.
+ */
 async function saveReturn(item, { config, data }) {
+  const key = keyOf(item.project, item.rel);
   const clone = projectClone(config.projects?.[item.project]);
   if (!clone) throw new Error(t('the project has no clone on this computer'));
   const file = stagedFile(item, data);
   const bytes = readFileSync(file);
-  const blob = await gitLine(clone, ['hash-object', '-w', '--stdin', `--path=${item.rel}`], { input: bytes });
   for (let tries = 1; ; tries++) {
     const now_ = await currentVersion(clone, item);
+    if (!now_.blob) return { status: 'missing' };
+    const file_ = { ...item, rel: now_.rel };
+    const blob = await gitLine(clone, ['hash-object', '-w', '--stdin', `--path=${file_.rel}`], { input: bytes });
     if (now_.blob === blob) {
-      remember(`${item.project}/${item.rel}`, blob, data);
+      remember(key, blob, data, item);
       return { status: 'same' };
     }
-    const known = read(data).known[`${item.project}/${item.rel}`];
-    const local = await changedHere(clone, item, now_.base);
-    const aside = !!now_.blob && (local || (!!known && known.blob !== now_.blob));
-    const target = aside ? await asideName(clone, now_.base, item.rel, item.at) : item.rel;
+    // The version it was made from; with none known when it was attached, the last one known.
+    const from = item.base ?? read(data).known[key]?.blob;
+    const local = await changedHere(clone, file_, now_.base);
+    const aside = local || (!!from && from !== now_.blob);
+    const target = aside ? await asideName(clone, now_.base, file_.rel, item.at) : file_.rel;
     const index = path.join(ensureDir(stagedDir(data)), `${item.id}.index`);
     let commit;
     try {
@@ -269,10 +327,10 @@ async function saveReturn(item, { config, data }) {
       if (tries < TRIES && tip && !tip.startsWith(now_.base)) continue;
       throw error;
     }
-    const stuck = await moveClone(clone, item, commit);
-    if (!aside) remember(`${item.project}/${item.rel}`, blob, data);
+    const stuck = await moveClone(clone, file_, commit);
+    if (!aside) remember(key, blob, data, item);
     return {
-      status: aside ? 'aside' : 'saved', commit, saved: target, ...(aside ? { why: local ? 'local' : 'newer' } : now_.blob ? { replaced: now_.when } : {}),
+      status: aside ? 'aside' : 'saved', commit, saved: target, ...(aside ? { why: local ? 'local' : 'newer' } : { replaced: now_.when }),
       ...(stuck ? { clone: stuck } : {}),
     };
   }
@@ -287,18 +345,21 @@ function saveWaiting({ first = [], config = loadConfig(), data = DATA, tell = te
     const stuck = new Set();
     for (const { id } of read(data).items.filter(i => i.status === 'waiting')) {
       const item = read(data).items.find(i => i.id === id && i.status === 'waiting');
-      if (!item || stuck.has(`${item.project}/${item.rel}`)) continue;
+      if (!item || stuck.has(keyOf(item.project, item.rel))) continue;
+      let result;
       try {
-        const done = change(id, data, { ...await saveReturn(item, { config, data }), error: null, ended: now() });
-        rmSync(stagedFile(item, data), { force: true });
-        tell(done);
+        result = await saveReturn(item, { config, data });
       } catch (error) {
-        stuck.add(`${item.project}/${item.rel}`);
+        stuck.add(keyOf(item.project, item.rel));
         const before = item.error;
-        const failed = change(id, data, { error: error.message.split('\n').at(-1).slice(0, 200), tries: (item.tries ?? 0) + 1 });
+        const failed = change(id, data, { error: gitReason(error.message), tries: (item.tries ?? 0) + 1 });
         // Told once: a try that fails again says nothing new.
         if (!before || first.includes(id)) tell(failed, { urgent: true });
+        continue;
       }
+      const done = change(id, data, { ...result, error: null, ended: now() });
+      discard(stagedFile(item, data)); // one still locked goes with a later tick
+      tell(done);
     }
   }).catch(error => console.error(`Returns: ${error.message}`));
   return going;
@@ -329,24 +390,43 @@ export async function sendReturns(ids, { config = loadConfig(), data = DATA, tel
   return wanted.map(id => after.find(i => i.id === id)).filter(Boolean).map(i => ({ id: i.id, name: i.name, project: i.project, status: i.status, text: returnText(i) }));
 }
 
-/** Tries again what is waiting, and drops the files attached and never sent (the server's periodic tick). */
-export function returnsTick({ config = loadConfig(), data = DATA, at = Date.now(), tell } = {}) {
+/** Drops the files attached and never sent, and those no return needs any more (a crash, a file that was locked), after a day. */
+function dropOld(data, at) {
   const record = read(data);
   const old = record.items.filter(i => i.status === 'staged' && at - Date.parse(i.at) > STAGED_HOURS * 3600_000);
-  if (old.length) {
-    for (const i of old) rmSync(stagedFile(i, data), { force: true });
-    record.items = record.items.filter(i => !old.includes(i));
+  const gone = old.filter(i => discard(stagedFile(i, data)));
+  if (gone.length) {
+    record.items = record.items.filter(i => !gone.includes(i));
     save(record, data);
   }
-  // Files no record names (a crash between the two): gone after a day.
-  if (existsSync(stagedDir(data))) {
-    const named = new Set(record.items.map(i => i.id));
-    for (const name of readdirSync(stagedDir(data))) {
+  if (!existsSync(stagedDir(data))) return;
+  const needed = new Set(record.items.filter(i => i.status === 'staged' || i.status === 'waiting').map(i => i.id));
+  for (const name of readdirSync(stagedDir(data)).filter(n => !needed.has(n))) {
+    try {
       const file = path.join(stagedDir(data), name);
-      if (!named.has(name) && at - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? at) > STAGED_HOURS * 3600_000) rmSync(file, { force: true });
+      if (at - (statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? at) > STAGED_HOURS * 3600_000) discard(file);
+    } catch (error) {
+      console.error(`Returns: ${error.message}`);
     }
   }
-  return record.items.some(i => i.status === 'waiting') ? saveWaiting({ config, data, ...(tell ? { tell } : {}) }) : Promise.resolve();
+}
+
+/**
+ * Tries again what is waiting, and drops the old files (the server's periodic tick). Never throws: nothing there would
+ * catch it. config: the settings, or how to read them.
+ */
+export async function returnsTick({ config = loadConfig, data = DATA, at = Date.now(), tell } = {}) {
+  try {
+    dropOld(data, at);
+  } catch (error) {
+    console.error(`Returns: ${error.message}`);
+  }
+  try {
+    if (!read(data).items.some(i => i.status === 'waiting')) return;
+    await saveWaiting({ config: typeof config === 'function' ? config() : config, data, ...(tell ? { tell } : {}) });
+  } catch (error) {
+    console.error(`Returns: ${error.message}`);
+  }
 }
 
 /** The files that may be returned, for the app's attach button: [{ name, project }]. */

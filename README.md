@@ -826,11 +826,12 @@ Some files you get from the app, edit on another machine (a book in Word, say) a
 "returns": { "files": ["Book/Main.docx"], "branch": "main" }
 ```
 
-Then attach the edited file to a message (the button becomes **Attach**) in the conversation with the manager or in a live session, and send. The file's name must be its own ("Main (1).docx" and "Main - Copy.docx" count too), at most 50 MB and 4 per message.
+Then attach the edited file to a message (the button becomes **Attach**) in the conversation with the manager or in a live session, and send. The file's name must be its own, or a copy's ("Main (1).docx" and "Main - Copy.docx" count too), at most 50 MB and 4 per message.
 
+- **The path must be on that branch.** A path whose only difference is upper or lower case is found anyway, and the branch's own spelling is kept. With no such file (or two that differ only in case), nothing is saved and no file is created: the line asks you to check these settings before attaching it again.
 - **It goes by itself:** Chiefmate saves it on that branch of GitHub, as a commit with your clone's identity, never forced. Your clone then moves forward; changes of its own that are not committed stay as they are. Attached alone, it asks nothing of the manager: a line in the conversation says what came of it. With text, the agent is told too.
-- **It never overwrites a newer version.** When the file changed on GitHub after the version you last downloaded from the app (or last returned), or has changes on this computer not sent yet, yours is saved beside it, such as "Main (returned 2026-12-02-1841).docx", and the line says so. With no version known (you never downloaded nor returned it through the app), it goes in the file's place, and the line says the date of the one it replaced. The older versions always stay in the history.
-- **When it can't be sent** (no internet, say), it is kept in `data/returns/` and tried again every 10 minutes, in the order it came; you are told once. When your clone can't move forward (the file is open in Word, or it has commits not sent), the line says why, and it catches up on its next pull.
+- **It never overwrites a newer version.** When the file changed on GitHub after the version you last downloaded from the app (or last returned) when you attached it, or has changes on this computer not sent yet, yours is saved beside it, such as "Main (returned 2026-12-02-1841).docx", and the line says so. With no version known (you never downloaded nor returned it through the app), it goes in the file's place, and the line says the date of the one it replaced. The older versions always stay in the history.
+- **When it can't be sent** (no internet, say), it is kept in `data/returns/` and tried again every 10 minutes, in the order it came; you are told once, with the reason in plain words. When your clone can't move forward (the file is open in Word, or it has commits not sent), the line says why, and the folder gets the file at its next sync with GitHub.
 
 ### News from the manager
 
