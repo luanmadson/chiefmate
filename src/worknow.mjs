@@ -445,9 +445,10 @@ export async function sayToWork(id, text, { by = 'owner', images = null, config 
 
 /**
  * After a turn of a "Work now" session that still has the crew's runs to pause (its "pauseAfter", set when it opened
- * with "pause", or when the owner came back to it, wakeWork): the turn went through (ok), so they pause now at a safe point; it ended on the plan's usage limit, so
- * they are let go and the owner reads why in the session; another failure keeps them for the next turn. Returns
- * "paused", "let_go" or "kept". Runs after the turn's record is saved; pause and update stand in for the tests.
+ * with "pause", or when the owner came back to it, wakeWork): the turn went through (ok), so they pause now at a safe
+ * point; it ended on the plan's usage limit, so they are let go and the owner reads why in the session; another failure
+ * keeps them for the next turn. Returns "paused", "let_go" or "kept". Runs after the turn's record is saved; pause and
+ * update stand in for the tests.
  */
 export async function pauseCrew(id, r, { sessions = null, pause = null } = {}) {
   sessions ??= await import('./sessions.mjs');
