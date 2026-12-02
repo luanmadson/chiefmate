@@ -12,6 +12,7 @@ import { newsSettings, reportEvent } from './news.mjs';
 import { availableResets, current, weekPace } from './plan.mjs';
 import { byRank, CLOSED, decideItem, planItem, planItems, startApproved } from './planning.mjs';
 import { accountLabel, manyAccounts, projectAccount } from './accounts.mjs';
+import { creditHold } from './credit.mjs';
 import { listRuns, readState, readUsage, saveState } from './store.mjs';
 import { held } from './power.mjs';
 import { effectiveLimits, sessionNow } from './spending.mjs';
@@ -287,7 +288,7 @@ export async function checkAutopilot({ config = loadConfig(), usage = undefined,
         // spending all, changes nothing here
         const account = projectAccount(config, project);
         const own = usage ?? readUsage(account);
-        if (blockReason(manyAccounts(config) ? autopilotSettings(config, account) : settings, own, at)) continue;
+        if (creditHold(account) || blockReason(manyAccounts(config) ? autopilotSettings(config, account) : settings, own, at)) continue;
         const next = candidates(project, items);
         if (!next.length) continue;
         const last = runs.find(r => r.project === project);
@@ -348,7 +349,7 @@ export async function autopilotApprove(id, { config = loadConfig(), usage = unde
   const item = planItem(id);
   // within the usage and the session of the item's project's own account (src/accounts.mjs)
   const account = projectAccount(config, item.project);
-  const blocked = blockReason(autopilotSettings(config, account), usage ?? readUsage(account));
+  const blocked = creditHold(account)?.note ?? blockReason(autopilotSettings(config, account), usage ?? readUsage(account));
   if (blocked) throw new Error(`The autopilot can't put an item on the queue now: ${blocked}.`);
   if (item.archived || item.status !== 'triaged' || item.recommend !== 'now') throw new Error(`Item #${item.id} is not triaged "now": the autopilot only starts those, the rest waits for the owner.`);
   if (holdReason(item.project)) throw new Error(`${item.project} is held by the owner's focus (paused, or out of the focus): the autopilot starts nothing there until it is free.`);

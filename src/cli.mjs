@@ -2039,6 +2039,7 @@ async function main() {
       const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
       const states = { ok: 'fine', changed: 'CHANGED: another identity than the one pinned', duplicate: 'DUPLICATE: the same identity as another account', signed_out: 'SIGNED OUT', signing_in: 'SIGNING IN (assisted)', unknown: 'not read yet' };
       const { assistLine } = await import('./signin.mjs');
+      const { creditText } = await import('./credit.mjs');
       const { latestSwitches, switchText } = await import('./switch.mjs');
       for (const a of listAccounts(config)) {
         const u = readUsage(a);
@@ -2050,8 +2051,9 @@ async function main() {
         if (v.hold) console.log(v.hold.state === 'signing_in' ? "  HELD: its crew's runs wait until the assisted sign-in going on is verified" : `  HELD: its crew's runs wait until the manager confirms it (node src/cli.mjs accounts confirm ${a.id}) or a verified sign-in comes in`);
         if (v.assist) console.log(`  ${assistLine(v.assist)}`);
         if (v.confirmed) console.log(`  last confirmed ${formatDateTime(v.confirmed.at)} by ${v.confirmed.by}: ${identityText(v.confirmed.now)}`);
-        console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}`);
-        console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
+        if (a.api) console.log(`  API account (only its projects' steps): ${creditText(a)}; ${s.parallel} run(s) at a time`);
+        else console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}`);
+        if (!a.api) console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }
       const switches = latestSwitches();

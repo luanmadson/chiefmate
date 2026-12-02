@@ -404,6 +404,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   let account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
   let spare = null;
   if (account) {
+    if (account.api) throw new Error(t('{account} is an API account: live sessions never run on it, only the steps of the projects put on it.', { account: account.name }));
     accountEnv(account);
     // Its account out (the plan's usage ran out, or no one signed in): another one with usage left this time, told in
     // one line; one set on purpose (a project's own, the profile's, the owner's choice) never: the session doesn't open.

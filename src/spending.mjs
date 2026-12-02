@@ -17,6 +17,7 @@
 // keeps a margin for the owner; a project waits only for its own account.
 import path from 'node:path';
 import { accountData, accountLabel, defaultAccount, findAccount, listAccounts, manyAccounts, projectAccount } from './accounts.mjs';
+import { creditNow } from './credit.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatPercent, locale, t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
@@ -83,10 +84,10 @@ const current = (w, at = Date.now()) => typeof w?.used === 'number' && (!w.reset
 
 /**
  * "max_parallel": how many runs (of different projects) may go on at once, on one account: its own, else the general
- * one. 3 by default, at least 1.
+ * one. 3 by default, at least 1. An API account's own only (1 without it): its runs share the month's credit.
  */
 export const configuredParallel = (config = loadConfig(), account = defaultAccount(config)) =>
-  Math.max(1, Math.floor(Number(setting(config, account, 'max_parallel', config.max_parallel)) || DEFAULT_AT_ONCE));
+  account?.api ? account.api.parallel : Math.max(1, Math.floor(Number(setting(config, account, 'max_parallel', config.max_parallel)) || DEFAULT_AT_ONCE));
 
 /** "limits.pause_at_5h_window" (or the account's own "pause_at_5h_window"): a share from 0.05 to 1, or null (off: only the safety margin). */
 export function configuredPause(config = loadConfig(), account = defaultAccount(config)) {
@@ -133,7 +134,7 @@ export function sessionNow(config = loadConfig(), data = undefined, at = Date.no
   const pause = configuredPause(config, account);
   const limit = pause ?? SAFETY;
   const configured = { parallel, pause, limit, start: startShare(limit, configuredStart(config, account)), mode: sessionMode(parallel, pause) };
-  const boost = activeBoost(data, at);
+  const boost = account?.api ? null : activeBoost(data, at);
   if (!boost) return { ...configured, configured, boost: null };
   const all = Math.max(configured.limit, SPEND_TO);
   return { parallel: Math.max(parallel, MAX_AT_ONCE), pause: all, limit: all, start: all, mode: 'all', configured, boost };
@@ -423,6 +424,7 @@ export function accountsStatus(config = loadConfig(), { runs = listRuns(), items
       projects: Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === account.id),
       usage: { five_hour: shown.five_hour ?? null, seven_day: shown.seven_day ?? null, updated: usage.updated ?? null, status: usage.status ?? null },
       week_pause: limits.pause_at_plan_week ?? null,
+      credit: creditNow(account, { at }), // an API account's monthly credit; null for a plan's
       running: (manyAccounts(config) ? runs.filter(r => projectAccount(config, r.project).id === account.id) : runs).filter(r => r.status === 'running').length,
       ...status,
     };
@@ -431,8 +433,8 @@ export function accountsStatus(config = loadConfig(), { runs = listRuns(), items
 
 /** The session's line for the manager's situation and "cli.mjs autopilot": its mode, a boost and the estimate. */
 export function sessionLine(config = loadConfig(), { account, usage, runs = listRuns(), items = null, data, at = Date.now() } = {}) {
-  // several accounts: one line each, named (each account's session is its own)
-  if (!account && manyAccounts(config)) return listAccounts(config).map(a => sessionLine(config, { account: a, runs, items, at })).join('\n');
+  // several accounts: one line each, named (each account's session is its own; an API account has no window)
+  if (!account && manyAccounts(config)) return listAccounts(config).filter(a => !a.api).map(a => sessionLine(config, { account: a, runs, items, at })).join('\n');
   account ??= defaultAccount(config);
   usage ??= readUsage(account);
   data ??= readSpending(spendingFile(account));
