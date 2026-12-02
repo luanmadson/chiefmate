@@ -557,7 +557,7 @@ const agentContextMeter = a => contextMeter(t('Context: {agent}', { agent: agent
 
 // ---------- The crew ----------
 
-const FALLBACK_MANAGER = { id: 'manager', name: 'Chiefmate', title: 'Manager', color: '#c9a45d', face: 'cap', status: 'idle' };
+const FALLBACK_MANAGER = { id: 'manager', name: 'Chiefmate', title: 'Manager', color: '#c9a45d', look: { hair: 'crew', clothes: 'uniform', accessory: 'cap' }, status: 'idle' };
 function member(id, project) {
   const team = project ? state?.teams?.find(x => x.project === project) : null;
   return (team?.lead?.id === id ? team.lead : null)
@@ -567,6 +567,8 @@ function member(id, project) {
     ?? (id === 'manager' ? FALLBACK_MANAGER : { id, name: id });
 }
 const agentName = (id, project) => (id ? t(member(id, project).name ?? id) : ''); // none: an item with no agent yet
+/** An agent's portrait at the start of a line that names it (the name is in the text: hidden from screen readers). */
+const faceChip = (id, project, size = 20) => (id ? `<span class="face-chip" aria-hidden="true">${face(member(id, project), 'still', size)}</span>` : '');
 const faceState = agent => (online ? agent.status ?? 'idle' : 'offline');
 const stepFace = step => ({
   running: step.review || step.role === 'review' ? 'reviewing' : step.role === 'plan' ? 'planning' : 'working', done: 'done', failed: 'failed', pending: 'queued',
@@ -777,7 +779,7 @@ const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session'
   : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
 const deliveries = new Deliveries({
-  api, t, esc, locale, draw, toast, openFile, view: currentView,
+  api, t, esc, locale, draw, toast, openFile, view: currentView, faceChip: (id, project) => faceChip(id, project),
   project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
 });
 const touchScreen = () => matchMedia('(pointer: coarse)').matches;
@@ -1348,7 +1350,7 @@ function steerCard(p) {
   const who = act.runs.map(a => {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
-    return `<div class="steer-who"${opensPanel(a.id)}>${liveDot()}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
+    return `<div class="steer-who"${opensPanel(a.id)}>${liveDot()}${faceChip(a.agent, p.id)}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
   }).concat(act.live.map(s => `<div class="steer-who">${agentsTurn(s) ? liveDot() : ''}<a href="${esc(sessionHash({ ...s, project: p.id }))}">${esc(liveLine(s))}</a><span class="hint"> · ${esc(s.name)}</span></div>`))
     .join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
   const meta = [];
@@ -1704,7 +1706,7 @@ function attnNotice(i, brief = false) {
     : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(['account', 'account-switch'].includes(i.kind) ? t('See the account') : t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
   return `<div class="attn" data-level="${i.level}"${i.seen ? ' data-seen' : ''}>
       <span class="attn-level"><span class="attn-mark" data-level="${i.level}" aria-hidden="true"></span>${esc(i.seen ? t('Seen') : levelName(i.level))}</span>
-      <div class="attn-text"><span class="attn-title">${esc(i.title)}</span> ${esc(i.text)}${brief ? '' : requestWhy(r)}${brief || !r?.run ? '' : requestReply(r.run, r, ' small')}${where || links.length ? `<span class="hint">${[esc(where), ...links].filter(Boolean).join(' · ')}</span>` : ''}${brief ? '' : permissionFacts(r?.explain, r?.id)}</div>
+      <div class="attn-text">${faceChip(r?.agent, i.project)}<span class="attn-title">${esc(i.title)}</span> ${esc(i.text)}${brief ? '' : requestWhy(r)}${brief || !r?.run ? '' : requestReply(r.run, r, ' small')}${where || links.length ? `<span class="hint">${[esc(where), ...links].filter(Boolean).join(' · ')}</span>` : ''}${brief ? '' : permissionFacts(r?.explain, r?.id)}</div>
       <div class="attn-actions">${actions}</div>
     </div>`;
 }
@@ -1822,9 +1824,10 @@ function callsBar() {
   const { shown, more, count } = callsLayout(calls, callsOpen, callAnswer);
   const others = calls.filter(c => c !== shown[0]).map(c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ')).join(' · ');
   const stack = count > 1
-    ? `<button type="button" class="call-stack" data-calls-more aria-expanded="${callsOpen}">${callsOpen ? '' : `<span class="call-others">${esc(t('+{count} calling you: {who}', { count: more, who: others }))}</span>`}<span class="call-toggle">${esc(callsOpen ? t('Show less') : t('See all {count}', { count }))}</span></button>`
+    ? `<button type="button" class="call-stack" data-calls-more aria-expanded="${callsOpen}">${callsOpen ? '' : `${faces}<span class="call-others">${esc(t('+{count} calling you: {who}', { count: more, who: others }))}</span>`}<span class="call-toggle">${esc(callsOpen ? t('Show less') : t('See all {count}', { count }))}</span></button>`
     : '';
   const label = count > 1 ? t('Calling you ({count})', { count }) : t('Calling you');
+  const faces = callsOpen ? '' : calls.filter(c => c !== shown[0]).slice(0, 4).map(c => faceChip(c.agent ?? 'manager', c.project, 22)).join('');
   return `<section class="call-bar" role="alert" aria-label="${esc(label)}">
       ${shown.map((c, i) => callHtml(c, i === 0 && !callsOpen ? count : 1)).join('')}
       ${stack}
@@ -2127,7 +2130,7 @@ function decisionCardHtml(c) {
   const mark = c.hold ? '<span class="decision-hold-mark" aria-hidden="true">!</span>' : `<span class="attn-mark" data-level="${esc(c.level)}" aria-hidden="true"></span>`;
   const kind = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
   return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''}>
-      <div class="decision-head">${mark}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
+      <div class="decision-head">${mark}${faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24)}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
       <div class="decision-title">${esc(c.title)}</div>
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
@@ -2793,7 +2796,7 @@ function drawQueue() {
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
-      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
+      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${crewChips(r)}${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
     </tr>`);
@@ -2805,13 +2808,16 @@ function drawQueue() {
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, crewChips(r), r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
 // After a move with ▲ or ▼, the focus stays on the same button of the run moved, so the keyboard can go on (for the
 // redraws of the next few seconds: the list is drawn again once the move is saved).
 let queueFocus = null;
+
+/** The portraits of a run's crew, in order, once each (its final review left out). */
+const crewChips = r => [...new Set((r.steps ?? []).filter(s => !s.review).map(s => s.agent))].slice(0, 4).map(id => faceChip(id, r.project, 22)).join('');
 
 function restoreQueueFocus() {
   if (!queueFocus) return;
@@ -3055,7 +3061,7 @@ function leadPlan(a) {
   if (!a.request && !a.lead) return '';
   const who = agentName('lead', a.project);
   // A task or a mission has no planning step: only a request (or a plan already made) has a plan to show.
-  const parts = a.request || plan ? [`<div class="label">${esc(t("{lead}'s plan", { lead: who }))}</div>`] : [];
+  const parts = a.request || plan ? [`<div class="label">${faceChip('lead', a.project)}${esc(t("{lead}'s plan", { lead: who }))}</div>`] : [];
   if (a.request) parts.push(`<p class="lead-request">${esc(a.request)}</p>`);
   if (plan) {
     parts.push(plan.tasks.length
@@ -3140,10 +3146,14 @@ function terminalCrewLine(x) {
   return `<span class="secondary">${esc(text)}</span>`;
 }
 
+/** Who is in a session of a project's own agent: its conversation with the one in charge, or "Work now". */
+const sessionAgent = x => ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
+const sessionChip = (x, size = 22) => faceChip(sessionAgent(x), x.project, size);
+
 /** The sessions open, as a table (or a line saying there is none): in the app (with its conversation) or in a window. */
 function sessionTable(open) {
   const rows = open.map(x => `<tr>
-      <td><span class="primary">${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
+      <td><span class="primary">${sessionChip(x)}${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
       <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
       <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
       <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
@@ -3268,7 +3278,7 @@ function liveFeedHtml(x) {
     } else if (e.kind === 'owner') {
       html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
-      html += `<div class="msg manager"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'request') {
       html += e.status && e.status !== 'pending' ? requestAnswerHtml(e, x.project) : `<div class="msg system ask">${esc(e.text)}</div>`;
     } else if (e.kind === 'permission') {
@@ -3285,7 +3295,7 @@ function liveFeedHtml(x) {
   if (x.phase === 'working') {
     const last = x.turn?.last;
     const wait = x.turn?.waiting;
-    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
+    html += `<div class="msg manager typing"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
   }
   return html;
 }
@@ -3320,7 +3330,7 @@ function drawLive() {
     // Quiet for a day: the next message starts a new conversation. Gone quiet: the crew went back to work in the project.
     : x.work && !ended && x.stale ? `<div class="live-phase">${esc(t('Quiet for over a day: your next message ends this conversation with its summary and starts a new one, with the project as it is now.'))}</div>`
       : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is free to work on this project meanwhile. When you write again, its task here pauses at a safe point, once the agent answers.', { time: shortDate(x.quiet) }))}</div>` : '';
-  const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
+  const head = `<div class="live-title"><span class="primary">${sessionChip(x, 28)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
   draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language()]), head);
@@ -3452,7 +3462,7 @@ function drawCrew() {
     if (a.last) last = a.last.chat ? t('Answered you {when}', { when: relative(a.last.at) }) : t('{when}: {title}', { when: relative(a.last.at), title: a.last.title });
     const rank = a.id === 'manager' ? '' : rankMark(agentByKey(a.id)?.rank ?? a.rank);
     return `<article class="crew-card${a.inactive ? ' inactive' : ''}" style="--agent:${esc(a.color ?? '#8a93a0')}"${online ? opensPanel(a.runs?.[0]) : ''}>
-      ${face(a, faceState(a), 72, `${t(a.name)}: ${status[0]}`)}
+      ${face(a, faceState(a), 96, `${t(a.name)}: ${status[0]}`)}
       <div>
         <div class="crew-top"><div><h2>${esc(t(a.name))} ${rank}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>
         ${stateHtml(status)}
@@ -3653,7 +3663,7 @@ function leadInbox(team) {
     open: [t('Waiting for the lead'), 'warn'], answered: [t('Answered by the lead'), 'ok'], forwarded: [t('Passed on to the manager'), 'info'], taken: [t('Taken by the manager'), 'neutral'],
   })[x.status] ?? [x.status, 'neutral'];
   const items = (lead.inbox ?? []).map(x => `<li>
-      <div>${stateHtml(state(x))} <span class="hint">${esc([x.kind === 'defect' ? t('defect') : t('message'), agentName(x.agent, team.project), shortDate(x.at)].filter(Boolean).join(' · '))}</span></div>
+      <div>${faceChip(x.agent, team.project)}${stateHtml(state(x))} <span class="hint">${esc([x.kind === 'defect' ? t('defect') : t('message'), agentName(x.agent, team.project), shortDate(x.at)].filter(Boolean).join(' · '))}</span></div>
       <div class="inbox-text">${esc(x.text)}</div>
       ${x.answer ? `<div class="hint">${esc(t('Answer: {text}', { text: x.answer }))}</div>` : ''}${x.forward ? `<div class="hint">${esc(t('To the manager: {text}', { text: x.forward }))}</div>` : ''}
     </li>`);
@@ -4492,7 +4502,7 @@ function drawAutopilot() {
     </li>`);
   const items = a.queued.map(e => `<li>
       <span>${clockTime(e.at)}</span>
-      <span><span class="primary">#${e.item} ${esc(e.title)}</span><span class="secondary">${projectLink(e.project)} · ${esc(e.agent ?? '')}${e.pr ? ` · <a href="${esc(e.pr)}" target="_blank" rel="noopener">${esc(t('Pull request'))}</a>` : ''}</span></span>
+      <span><span class="primary">#${e.item} ${esc(e.title)}</span><span class="secondary">${projectLink(e.project)} · ${faceChip(e.agent, e.project)}${esc(e.agent ?? '')}${e.pr ? ` · <a href="${esc(e.pr)}" target="_blank" rel="noopener">${esc(t('Pull request'))}</a>` : ''}</span></span>
       ${stateHtml(autopilotItemState(e.status))}
     </li>`);
   const woke = [...new Set(a.wakes.map(w => w.project))];
@@ -4870,6 +4880,7 @@ function drawProjectCharge(id) {
   const open = chargeOpen(id);
   const closed = (c?.requests ?? []).filter(r => !open.includes(r));
   const html = !c ? `<p class="hint">${esc(t('This project has no one in its crew to be in charge.'))}</p>` : `<div class="charge-head">
+      ${face(member(c.agent, id), faceState(member(c.agent, id)), 72)}
       <div><span class="label">${esc(t('Agent in charge'))}</span><strong class="charge-name">${esc(t(c.name))}</strong>
         <p class="hint">${esc(c.lead ? t('The team lead of this project, with its memory.') : t("The main member of this project's crew."))} ${esc(t('Talk, ask and plan here. It changes nothing by itself: what is to be done goes to the manager as a request, and the manager authorizes it, asks to wait or brings it to you.'))}</p></div>
       ${c.session ? '' : `<button type="button" class="button" data-charge-open="${esc(id)}">${esc(t('Start the conversation'))}</button>`}
@@ -5087,7 +5098,7 @@ function drawProjectPlanning(id, p) {
   const items = planItemsNow().filter(i => openItem(i) && (i.project === id || i.project === p.name));
   const rows = items.map(i => `<tr>
       <td class="num">#${i.id}</td>
-      <td><span class="primary">${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}</td>
+      <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}</td>
       <td>${esc(priorityLabel(i.priority))}</td>
       <td>${stateHtml(planState(i.status))}</td>
       <td>${planLinks(i)}</td>
@@ -5356,7 +5367,7 @@ function contextFormHtml(d) {
     : `<p class="hint">${esc(t("The prompt builder's blocks can be turned on or off here once the project has a block in it (\"prompt_block\") and the document has a copy on this computer."))}</p>`;
   const members = d.members.map(m => {
     const extra = d.settings.extra[m.id] ?? { text: '', scope: 'installation' };
-    return `<details class="context-edit-member"><summary>${esc(t(m.name))} <span class="hint">${esc(memberRoleLabel(m))}</span></summary>
+    return `<details class="context-edit-member"><summary>${faceChip(m.id, d.project.id)}${esc(t(m.name))} <span class="hint">${esc(memberRoleLabel(m))}</span></summary>
         <label><span>${esc(extraScopeLabel(extra.scope))} <code>${esc(extra.field ?? '')}</code></span><textarea rows="3" data-extra="${esc(m.id)}">${esc(extra.text)}</textarea></label>
         <label><span>${esc(t("This project's notes for this member"))} <code>projects.${esc(d.project.id)}.agent_notes.${esc(m.id)}</code></span><textarea rows="3" data-agent-notes="${esc(m.id)}">${esc(d.settings.agentNotes[m.id] ?? '')}</textarea></label>
       </details>`;
@@ -5639,7 +5650,7 @@ async function workNow(id, tool, button, extra = {}) {
 function workChoice(runs) {
   const dialog = $('#work-dialog');
   $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end, or after 30 minutes with no activity), or work in a separate copy of your clone while it goes on.');
-  $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, pageProject()))}</span>` : ''}</li>`).join('');
+  $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${faceChip(r.agent, pageProject())}${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, pageProject()))}</span>` : ''}</li>`).join('');
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
@@ -6114,7 +6125,7 @@ function planRow(i) {
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
     <td class="num">#${i.id}</td>
-    <td><span class="primary">${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
+    <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
     <td>${projectLink(i.project)}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
     <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
@@ -6517,7 +6528,7 @@ function drawAgentHead(f) {
   const look = online ? stepFace({ status: f.stepStatus, review: f.review }) : 'offline';
   const status = f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status);
   const where = [projectName(f.project), t('Step {n} of {total}', { n: f.step, total: f.total })].join(' · ');
-  const html = `${face(who, look, 40)}<div style="min-width:0">
+  const html = `${face(who, look, 64)}<div style="min-width:0">
       <div class="name">${esc(f.agent ? agentName(f.agent, f.project) : t('Chiefmate, preparing the working copy'))}</div>
       <div class="hint" title="${esc([f.title, f.summary].filter(Boolean).join(' · '))}">${esc(f.title)}</div>
       ${f.live && f.doing ? `<div class="hint">${esc(t('Now: {what}', { what: f.doing }))}</div>` : ''}
@@ -6547,7 +6558,7 @@ function drawAgentTalk(f) {
     const button = request && !request.options?.length ? ` ${requestButtons(f.run, request, ' small')}` : '';
     const choices = request?.options?.length ? `<div class="talk-options">${requestWhy(request)}${requestButtons(f.run, request, ' small')}</div>` : '';
     const hint = !request ? '' : request.options?.length ? t('Choose an option, or write your answer below.') : t('Answer below: your message goes to the agent as the answer.');
-    return `<div class="talk${asking ? ' request' : ''}"><div class="talk-head"><span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${esc(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
+    return `<div class="talk${asking ? ' request' : ''}"><div class="talk-head">${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${esc(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
   });
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
   if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;

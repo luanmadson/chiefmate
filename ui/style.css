@@ -344,6 +344,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 
 /* Faces */
 .face { display: block; flex: none; }
+.face-chip { display: inline-block; vertical-align: middle; margin-right: 6px; line-height: 0; }
 .face .face-eyes { transform-box: fill-box; transform-origin: center; }
 .face-idle .face-eyes, .face-queued .face-eyes { animation: blink 7s infinite; }
 @keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(0.12); } }
@@ -654,7 +655,7 @@ textarea { resize: vertical; min-height: 64px; }
 
 /* Crew */
 .crew-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 16px; }
-.crew-card { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 16px; background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--agent, var(--line-strong)); padding: 16px; }
+.crew-card { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 16px; background: var(--panel); border: 1px solid var(--line); border-top: 2px solid var(--agent, var(--line-strong)); padding: 16px; }
 .crew-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
 .crew-card h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--strong); }
 .crew-card .state { margin-top: 8px; }
@@ -1771,8 +1772,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .agent-section { margin: 8px 0 4px; }
 
   /* Crew and teams: smaller faces, states that wrap instead of widening the page */
-  .crew-card { grid-template-columns: 48px minmax(0, 1fr); gap: 12px; padding: 12px; }
-  .crew-card .face { width: 48px; height: 48px; }
+  .crew-card { grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 12px; }
+  .crew-card .face { width: 64px; height: 64px; }
   .crew-card .state, .team-member .state { white-space: normal; }
   .crew-card .facts { grid-template-columns: 92px minmax(0, 1fr); }
   /* The org chart: shallower steps, the card under the row's full width, the dialog's fields in one column */

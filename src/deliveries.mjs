@@ -319,10 +319,10 @@ export function deliveryPlaces(config, project, roots, { workspaces = WORKSPACES
 }
 
 /** Who made a run's work: its crew's members by name (not the manager, nor the team lead's plan and reviews). */
-function makers(run, nameOf) {
+function makers(run, nameOf) { // names for the text, ids for their portraits
   const steps = (run.steps ?? []).filter(s => s.agent && s.agent !== 'manager' && !['pending', 'skipped'].includes(s.status));
   const crew = steps.filter(s => !['plan', 'review'].includes(s.role));
-  return [...new Set((crew.length ? crew : steps).map(s => nameOf(run.project, s.agent)))];
+  return { by: [...new Set((crew.length ? crew : steps).map(s => nameOf(run.project, s.agent)))], agents: [...new Set((crew.length ? crew : steps).map(s => s.agent))] };
 }
 
 const factsCache = new Map(); // real path -> { stamp, facts }
@@ -419,7 +419,7 @@ export async function buildIndex({
     const entry = entries.get(k) ?? { project: id, path: chosen.main.file, kind: chosen.main.kind, source: 'run' };
     Object.assign(entry, {
       run: run.id, runTitle: run.title ?? null, runSummary: run.summary ?? null, runEnded: run.ended ?? run.updated ?? null, runBranch: !!run.branch,
-      by: makers(run, names), facts: { title: chosen.main.title ?? null, summary: chosen.main.summary ?? null },
+      ...makers(run, names), facts: { title: chosen.main.title ?? null, summary: chosen.main.summary ?? null },
       companions: chosen.companions.length ? chosen.companions.slice(0, MAX_COMPANIONS).map(c => ({ path: c.file, kind: c.kind })) : entry.companions ?? [],
       runRef: run,
     });
@@ -501,7 +501,7 @@ export async function buildIndex({
       key: deliveryKey(e.project, e.path), project: e.project, projectName: projects[e.project]?.name ?? e.project, path: e.path, name: path.posix.basename(e.path),
       title: facts.title || readableName(e.path) || e.runTitle || e.path,
       summary: facts.summary || (e.run ? e.runSummary : null) || null,
-      date, by: e.by ?? [], kind: e.kind, ref, run: e.run ?? null, runTitle: e.runTitle ?? null, source: e.source, folder: !!e.folder, companions,
+      date, by: e.by ?? [], agents: e.agents ?? [], kind: e.kind, ref, run: e.run ?? null, runTitle: e.runTitle ?? null, source: e.source, folder: !!e.folder, companions,
     });
   }
   result.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || a.title.localeCompare(b.title));
