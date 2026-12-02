@@ -1005,7 +1005,7 @@ export const stepTool = (config, agent, finalReview = false, options = {}) => ch
 export const askedTool = (run, step) => step?.toolAsked ?? run?.tool ?? null;
 
 /** What a step on Codex or Grok must know of its tool, at the end of its prompt. */
-function toolLines(tool) {
+export function toolLines(tool) {
   if (tool === 'codex') {
     return [
       '',
@@ -1022,6 +1022,8 @@ function toolLines(tool) {
       '## Working on Grok',
       "- You run on the Grok CLI. Commands that would publish (git push, git remote, gh pr, gh repo, gh api, gh gist, gh release, gh workflow, gh secret, requests to GitHub's API, tailscale serve, tailscale funnel) are refused by rule, even inside a longer command line: keep those words out of your commands.",
       "- The rules match words anywhere in a command, so a commit message or a search may be refused too (\"push\", \"remote\", or \"gh\" followed by \"pr\", as in \"high priority\"). Then reword it, or leave your changes uncommitted: Chiefmate commits them when your step ends.",
+      "- No one is there to approve a command, so Grok refuses one it can't check against those rules (\"No user is available to approve this command\"). Run each command alone and written out in full: no shell variables (`$LASTEXITCODE` included), `$(...)`, backquotes, inline scripts, loops or background `&`. The exit code comes with the result, so don't print it.",
+      '- A refused command was not run: rewrite it simpler and try again before giving up.',
     ];
   }
   return [];
