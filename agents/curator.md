@@ -8,6 +8,7 @@ max_minutes: 75
 order: 3
 color: "#4fb8a8"
 face: monocle
+look: {"features": "soft", "age": "senior", "skin": "fair", "shape": "round", "nose": "straight", "brows": "straight", "eyes": "grey", "hair": "bun", "hairColor": "silver", "beard": "none", "glasses": "half", "clothes": "blazer", "clothesColor": "#1f5d57", "accent": "#d8cbb0", "backdrop": "#38404e", "accessory": "earrings"}
 tools:
   - Bash
   - Read

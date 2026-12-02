@@ -173,7 +173,7 @@ export function redactConfig(config) {
   };
 }
 
-/** Reads an agent's header: "key: value", "key: [a, b]" or a list of "- item" lines. */
+/** Reads an agent's header: "key: value", "key: [a, b]", "key: {JSON}" or a list of "- item" lines. */
 function parseHeader(text) {
   const header = {};
   let openList = null;
@@ -190,12 +190,23 @@ function parseHeader(text) {
     if (raw === '') {
       header[key] = [];
       openList = key;
+    } else if (raw.startsWith('{')) {
+      header[key] = parseObject(raw);
+      openList = null;
     } else {
       header[key] = raw.startsWith('[') ? raw.slice(1, -1).split(',').map(parseValue).filter(v => v !== '') : parseValue(raw);
       openList = null;
     }
   }
   return header;
+}
+
+function parseObject(raw) {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
 }
 
 function parseValue(raw) {
@@ -235,10 +246,15 @@ export function loadAgents(config = loadConfig()) {
 
 const joinParts = parts => parts.map(p => p.text).join('');
 // A base agent without what is each agent's own (src/agents.mjs): a project's member or lead never takes its base's
-// status nor rank, so deactivating or ranking an agent of the general crew leaves them as they are.
-const baseOf = agent => Object.fromEntries(Object.entries(agent).filter(([k]) => k !== 'status' && k !== 'rank'));
+// status nor rank, so deactivating or ranking an agent of the general crew leaves them as they are, nor its look: each
+// agent has a face of its own (ui/looks.js makes one from its id when its settings give none).
+const NOT_INHERITED = new Set(['status', 'rank', 'look']);
+const baseOf = agent => Object.fromEntries(Object.entries(agent).filter(([k]) => !NOT_INHERITED.has(k)));
 /** An agent's instruction parts; an agent made elsewhere (without them) has one: its whole instructions. */
 const partsOf = agent => agent.instructionParts ?? [{ key: 'agent', source: agent.file ?? `agents/${agent.id}.md`, text: agent.instructions ?? '' }];
+
+/** What an agent's portrait is drawn from when its look doesn't say: its id, with its project for a project's own member or lead. */
+export const faceSeed = agent => (agent.project && !agent.explicit ? `${agent.id}@${agent.project}` : agent.id);
 
 // The effort levels Claude Code takes (--effort); see src/effort.mjs and docs/effort.md.
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
@@ -266,7 +282,7 @@ export function memberSpecs(crew) {
  * The crew of one project. With "projects.<id>.crew", only its members (plus the manager, who stays global):
  * { "<member id>": { "agent": "<base agent, the member id by default>", "name": "...", "extra_instructions": "...",
  * "model": "...", "effort": "high", "max_minutes": 60, "mcp": ["playwright"] } } or simply ["generalist", "designer"].
- * Without it, the general crew. Each member keeps its base agent's face and instructions.
+ * Without it, the general crew. Each member keeps its base agent's instructions; its "look" (its portrait) is its own.
  * The agents of the settings ("agents", docs/crew.md) that list the project join its crew, either way; one with the id
  * of a member of the project's own crew takes its place.
  * "projects.<id>.effort" ({ "<member id>": "<level>" }) sets the effort of any member for this project only, the manager's
@@ -338,7 +354,7 @@ export function explicitAgent(config, id, agents = loadAgents(config), projectId
     ...(instructions ? [{ key: 'agent-own', source: `agents.${id}.instructions`, text: `\n\n## Your own instructions\n\n${instructions}` }] : []),
   ];
   return {
-    ...base, ...settings, id, name: shown, base: baseId, explicit: true, specialty: specialty || null, rank: rank || null, status: status || 'active',
+    ...baseOf(base), ...settings, id, name: shown, base: baseId, explicit: true, specialty: specialty || null, rank: rank || null, status: status || 'active',
     hired_at: hired || null, projects: Array.isArray(projects) ? projects : [], role: specialty || base.role,
     ...(projectId ? { project: projectId } : {}), instructions: joinParts(instructionParts), instructionParts,
   };
