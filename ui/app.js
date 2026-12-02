@@ -6,7 +6,7 @@ import { resetLabel, spare } from './countdown.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
 import {
-  announce, blinkTitle, callKey, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
+  announce, blinkTitle, callKey, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
@@ -567,8 +567,16 @@ function member(id, project) {
     ?? (id === 'manager' ? FALLBACK_MANAGER : { id, name: id });
 }
 const agentName = (id, project) => (id ? t(member(id, project).name ?? id) : ''); // none: an item with no agent yet
-/** An agent's portrait at the start of a line that names it (the name is in the text: hidden from screen readers). */
-const faceChip = (id, project, size = 20) => (id ? `<span class="face-chip" aria-hidden="true">${face(member(id, project), 'still', size)}</span>` : '');
+/**
+ * An agent's portrait at the start of a line, its name in the tooltip. Hidden from screen readers where the line's text
+ * names the agent; "named" (a line that does not) makes the portrait say the name.
+ */
+const faceChip = (id, project, size = 20, { named = false } = {}) => {
+  if (!id) return '';
+  const name = esc(agentName(id, project));
+  const a11y = named ? `role="img" aria-label="${name}"` : 'aria-hidden="true"';
+  return `<span class="face-chip" title="${name}" ${a11y}>${face(member(id, project), 'still', size)}</span>`;
+};
 const faceState = agent => (online ? agent.status ?? 'idle' : 'offline');
 const stepFace = step => ({
   running: step.review || step.role === 'review' ? 'reviewing' : step.role === 'plan' ? 'planning' : 'working', done: 'done', failed: 'failed', pending: 'queued',
@@ -1407,7 +1415,7 @@ function drawSteer() {
   }
   draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight()]), top);
   const cards = s.projects.map(steerCard).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -1822,12 +1830,9 @@ function callsBar() {
   const calls = callsNow();
   if (!calls.length) return '';
   const { shown, more, count } = callsLayout(calls, callsOpen, callAnswer);
-  const others = calls.filter(c => c !== shown[0]).map(c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ')).join(' · ');
-  const stack = count > 1
-    ? `<button type="button" class="call-stack" data-calls-more aria-expanded="${callsOpen}">${callsOpen ? '' : `${faces}<span class="call-others">${esc(t('+{count} calling you: {who}', { count: more, who: others }))}</span>`}<span class="call-toggle">${esc(callsOpen ? t('Show less') : t('See all {count}', { count }))}</span></button>`
-    : '';
+  const who = c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ');
+  const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 22) });
   const label = count > 1 ? t('Calling you ({count})', { count }) : t('Calling you');
-  const faces = callsOpen ? '' : calls.filter(c => c !== shown[0]).slice(0, 4).map(c => faceChip(c.agent ?? 'manager', c.project, 22)).join('');
   return `<section class="call-bar" role="alert" aria-label="${esc(label)}">
       ${shown.map((c, i) => callHtml(c, i === 0 && !callsOpen ? count : 1)).join('')}
       ${stack}
@@ -2130,7 +2135,7 @@ function decisionCardHtml(c) {
   const mark = c.hold ? '<span class="decision-hold-mark" aria-hidden="true">!</span>' : `<span class="attn-mark" data-level="${esc(c.level)}" aria-hidden="true"></span>`;
   const kind = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
   return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''}>
-      <div class="decision-head">${mark}${faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24)}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
+      <div class="decision-head">${mark}${faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true })}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
       <div class="decision-title">${esc(c.title)}</div>
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
@@ -2175,7 +2180,8 @@ function drawDecisions() {
     + decisionHistoryHtml(log);
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
-  if (draw('#decisions', JSON.stringify([cards, others, calls, log, language()]), html)) {
+  const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project))];
+  if (draw('#decisions', JSON.stringify([cards, others, calls, log, language(), chips]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
   }
 }
@@ -2817,7 +2823,7 @@ function drawQueue() {
 let queueFocus = null;
 
 /** The portraits of a run's crew, in order, once each (its final review left out). */
-const crewChips = r => [...new Set((r.steps ?? []).filter(s => !s.review).map(s => s.agent))].slice(0, 4).map(id => faceChip(id, r.project, 22)).join('');
+const crewChips = r => [...new Set((r.steps ?? []).filter(s => !s.review).map(s => s.agent))].slice(0, 4).map(id => faceChip(id, r.project, 22, { named: true })).join('');
 
 function restoreQueueFocus() {
   if (!queueFocus) return;
@@ -3038,7 +3044,7 @@ function drawRun(a) {
   draw(`#${k}-last`, JSON.stringify([last?.at, last?.text, a.doing]), lastAction(a));
   const steps = a.steps.map((s, i) => `<li${s.status === 'running' ? opensPanel(a.id) : ''}>${face(member(s.agent, a.project), online ? stepFace(s) : 'offline', 30)}<div><div class="name">${i + 1}. ${esc(agentName(s.agent, a.project))}${stepRole(s) ? `, ${esc(stepRole(s))}` : ''}</div><div class="hint">${esc(runState(s.status)[0])}${s.status === 'running' && a.stepStarted ? ` · ${ticking(a.stepStarted)}` : ''}</div></div></li>`);
   draw(`#${k}-steps`, JSON.stringify([online, statuses, a.stepStarted]), steps.join(''));
-  draw(`#${k}-lead`, JSON.stringify([a.request, a.lead, statuses]), leadPlan(a));
+  draw(`#${k}-lead`, JSON.stringify([a.request, a.lead, statuses, faceChip('lead', a.project)]), leadPlan(a));
   draw(`#${k}-context`, JSON.stringify([a.agent, a.context]), a.agent ? `<div class="step-context">${agentContextMeter(a)}</div>` : '');
   const head = `${working ? face(working, faceState(working), 28) : ''}<div class="label">${esc(working ? t('Logbook: {agent} at work', { agent: t(working.name) }) : t('Logbook: preparing the working copy'))}</div>`;
   draw(`#${k}-head`, head, head);
@@ -3148,12 +3154,12 @@ function terminalCrewLine(x) {
 
 /** Who is in a session of a project's own agent: its conversation with the one in charge, or "Work now". */
 const sessionAgent = x => ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
-const sessionChip = (x, size = 22) => faceChip(sessionAgent(x), x.project, size);
+const sessionChip = (x, size = 22, named = false) => faceChip(sessionAgent(x), x.project, size, { named });
 
 /** The sessions open, as a table (or a line saying there is none): in the app (with its conversation) or in a window. */
 function sessionTable(open) {
   const rows = open.map(x => `<tr>
-      <td><span class="primary">${sessionChip(x)}${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
+      <td><span class="primary">${sessionChip(x, 22, true)}${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
       <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
       <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
       <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
@@ -3180,7 +3186,7 @@ function drawSessions() {
       ${sessionTable(s.open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : `<p class="hint">${esc(t('No session profiles yet: add them under "sessions" in the settings (see the README).'))}</p>`}
     </div>`;
-  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held, x.queued, waitKey(x), language()]), profiles]), html);
+  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held, x.queued, waitKey(x), language(), sessionChip(x)]), profiles]), html);
 }
 
 // ---------- A live session's conversation, in the app ----------
@@ -3330,14 +3336,14 @@ function drawLive() {
     // Quiet for a day: the next message starts a new conversation. Gone quiet: the crew went back to work in the project.
     : x.work && !ended && x.stale ? `<div class="live-phase">${esc(t('Quiet for over a day: your next message ends this conversation with its summary and starts a new one, with the project as it is now.'))}</div>`
       : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is free to work on this project meanwhile. When you write again, its task here pauses at a safe point, once the agent answers.', { time: shortDate(x.quiet) }))}</div>` : '';
-  const head = `<div class="live-title"><span class="primary">${sessionChip(x, 28)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
+  const head = `<div class="live-title"><span class="primary">${sessionChip(x, 28, true)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language()]), head);
+  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language()]), liveFeedHtml(x))) {
+  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x)]), liveFeedHtml(x))) {
     if (atBottom || !liveChat.scrolled) {
       box.scrollTop = box.scrollHeight;
       liveChat.scrolled = !!d;
@@ -4888,7 +4894,8 @@ function drawProjectCharge(id) {
     ${open.length || closed.length ? `<div class="label">${esc(t('Requests to the manager'))}</div>` : ''}
     ${open.length ? `<div class="charge-requests">${open.map(requestRow).join('')}</div>` : ''}
     ${closed.length ? `<details class="charge-earlier"${open.length ? '' : ' open'}><summary>${esc(t('Answered ({count})', { count: closed.length }))}</summary><div class="charge-requests">${closed.map(requestRow).join('')}</div></details>` : ''}`;
-  draw('#project-charge-top', JSON.stringify([id, c, language()]), html);
+  const who = c ? member(c.agent, id) : null;
+  draw('#project-charge-top', JSON.stringify([id, c, who && [faceState(who), who.name, who.look, who.color, who.seed], language()]), html);
   if (!c?.session) {
     stopLive();
     return;
@@ -5098,7 +5105,7 @@ function drawProjectPlanning(id, p) {
   const items = planItemsNow().filter(i => openItem(i) && (i.project === id || i.project === p.name));
   const rows = items.map(i => `<tr>
       <td class="num">#${i.id}</td>
-      <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}</td>
+      <td><span class="primary">${faceChip(i.agent, i.project, 20, { named: true })}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}</td>
       <td>${esc(priorityLabel(i.priority))}</td>
       <td>${stateHtml(planState(i.status))}</td>
       <td>${planLinks(i)}</td>
@@ -5140,7 +5147,7 @@ function drawProjectSessions(id) {
       ${sessionTable(open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : ''}
     </div>`;
-  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.queued, waitKey(x), language()]), profiles]), html);
+  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.queued, waitKey(x), language(), sessionChip(x)]), profiles]), html);
 }
 
 // ---------- A project's Context tab ----------
@@ -6535,7 +6542,7 @@ function drawAgentHead(f) {
       <div class="hint">${esc(where)}${f.live && f.stepStatus === 'running' && f.stepStarted ? ` · ${ticking(f.stepStarted)}` : ''}</div>
       ${stateHtml(status)}
     </div>`;
-  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status]), html);
+  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, face(who, look, 64)]), html);
   $('#agent-form').querySelector('button').disabled = !f.talking;
   $('#agent-form-hint').textContent = f.talking
     ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
@@ -6561,7 +6568,7 @@ function drawAgentTalk(f) {
     return `<div class="talk${asking ? ' request' : ''}"><div class="talk-head">${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${esc(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
   });
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
-  if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;
+  if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;
 }
 
 async function pollAgent() {

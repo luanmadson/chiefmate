@@ -77,7 +77,7 @@ import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import {
-  announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
+  announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, callStack, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
@@ -2277,6 +2277,24 @@ test("the calls' sound and notification: each browser's own choices, the permiss
   assert.equal(suspended.started.length, 2, 'it played once the browser let it');
   assert.equal(chime(null), false);
   assert.equal(chime({ state: 'closed' }), false);
+});
+
+test('under the call bar: nothing with one call; with two, who else is calling, folded, and the way back', () => {
+  const calls = [{ id: 'a', run: 'r1', agent: 'Max' }, { id: 'b', run: 'r2', agent: '<Sam>' }];
+  const ui = {
+    t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]),
+    esc: s => s.replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+    who: c => c.agent,
+    chip: c => `<i>${c.id}</i>`,
+  };
+  const stack = (list, open) => callStack(list, callsLayout(list, open), { ...ui, open });
+  assert.equal(stack(calls.slice(0, 1), false), '', 'one call: no stack');
+  const folded = stack(calls, false);
+  assert.match(folded, /aria-expanded="false"><i>b<\/i><span class="call-others">\+1 calling you: &lt;Sam&gt;<\/span>/);
+  assert.match(folded, /See all 2/);
+  const unfolded = stack(calls, true);
+  assert.match(unfolded, /aria-expanded="true"><span class="call-toggle">Show less<\/span>/);
+  assert.doesNotMatch(unfolded, /<i>|call-others/);
 });
 
 test("a call's notification opens the app on that call, its answer ready; an answer being written is never drawn over", async () => {
