@@ -1,12 +1,15 @@
 // Made-up data for the phone check: three projects, two calls from the crew (a request to act and a question with
-// options), a run's live feed, a live session and a conversation with the manager. Nothing of the owner's.
-import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+// options), a run's live feed, a live session and a conversation with the manager; and, for the accounts scene, four
+// made-up Claude accounts with their sign-ins, switches and runs past the limits; and, for the images scene, a drawn
+// screen print in the conversations. Nothing of the owner's.
+import { createHash, randomBytes } from 'node:crypto';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import zlib, { deflateSync } from 'node:zlib';
 
 const write = (file, data) => {
   mkdirSync(path.dirname(file), { recursive: true });
-  writeFileSync(file, typeof data === 'string' ? data : JSON.stringify(data, null, 2));
+  writeFileSync(file, typeof data === 'string' || Buffer.isBuffer(data) ? data : JSON.stringify(data, null, 2));
 };
 const ago = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
 
@@ -21,23 +24,312 @@ export const LONG_CALL = `Preciso que você confirme três coisas no painel da t
 
 Se for mais fácil, cole aqui o texto da tela de condições do painel e eu ajusto o checkout a partir dele. Enquanto isso, sigo com os testes do cálculo e deixo o frete grátis desligado no ambiente de teste, para ninguém ver um valor errado.`;
 
-/** The settings of the temporary Chiefmate: made-up owner and projects, the interface in Brazilian Portuguese. */
-export const config = port => ({
+/**
+ * The settings of the temporary Chiefmate: made-up owner and projects, the interface in Brazilian Portuguese. The
+ * "accounts" scene adds four made-up Claude accounts (homes: their folders, under the temporary data).
+ */
+export const config = (port, scene = null, homes = '') => ({
   owner: 'Ana',
   language: 'pt-BR',
   port,
   default_model: 'claude-opus-5-5',
-  projects: {
-    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.' },
-    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.' },
-    manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.' },
+  projects: scene === 'projects' ? PROJECTS : {
+    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', ...(scene === 'accounts' ? { account: 'team' } : {}), ...clone(scene, homes, 'loja') },
+    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', ...(scene === 'accounts' ? { account: 'max' } : {}), ...clone(scene, homes, 'blog') },
+    manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}), ...clone(scene, homes, 'manual') },
   },
   missions: [],
   limits: {},
+  ...(scene === 'accounts' ? {
+    default_account: 'team',
+    accounts: [
+      { id: 'team', name: 'Team' }, // on Claude Code's own folder, shared with the terminal
+      { id: 'max', name: 'Max', config_dir: path.join(homes, '.claude-max') },
+      { id: 'estudos', name: 'Estudos', config_dir: path.join(homes, '.claude-estudos') },
+      { id: 'consultoria', name: 'Consultoria', config_dir: path.join(homes, '.claude-consultoria') },
+    ],
+  } : {}),
 });
 
+// ---------- The deliveries scene: made-up clones with studies, and the runs that delivered them ----------
+
+/** The made-up clones' folder, beside the temporary data (the viewer never opens Chiefmate's data folder). */
+export const clonesOf = homes => path.join(path.dirname(path.dirname(homes)), 'clones');
+const clone = (scene, homes, id) => (scene === 'deliveries' ? { local_clone: path.join(clonesOf(homes), id), deliveries: { folders: ['estudos'] } } : {});
+
+const GAINS_CSV = `Data;Descrição;Tipo;Valor
+08/01/2026;Frete renegociado com a transportadora;Economia;R$ 380,00
+15/01/2026;Venda no atacado para a feira;Ganho;R$ 2.450,00
+04/02/2026;Embalagem reciclável mais barata;Economia;R$ 215,50
+19/02/2026;Cupom de primeira compra;Ganho;R$ 1.120,00
+06/03/2026;Plano de internet trocado;Economia;R$ 89,90
+21/03/2026;Taxa de antecipação cobrada;Gasto;-R$ 64,30
+02/04/2026;Coleção de outono;Ganho;R$ 3.870,00
+17/04/2026;Fornecedor de etiquetas novo;Economia;R$ 142,00
+09/05/2026;Devoluções do mês;Gasto;-R$ 410,00
+23/05/2026;Parceria com o blog de moda;Ganho;R$ 960,00
+11/06/2026;Energia com lâmpadas LED;Economia;R$ 118,40
+28/06/2026;Liquidação de inverno;Ganho;R$ 2.980,00
+`;
+const GAINS_MD = `# Ganhos e economias da loja em 2026
+
+Registro do que a loja ganhou a mais e economizou no primeiro semestre: **R$ 11.851,50** somados, em 12 lançamentos.
+
+## Resumo por tipo
+
+| Tipo | Lançamentos | Total |
+|:-----|:-----------:|------:|
+| Ganho | 5 | R$ 11.380,00 |
+| Economia | 5 | R$ 945,80 |
+| Gasto | 2 | -R$ 474,30 |
+
+![Total por mês](grafico-mensal.png)
+
+## O que mais pesou
+
+1. **Coleção de outono** em abril: R$ 3.870,00, o maior ganho do semestre.
+2. **Frete renegociado**: R$ 380,00 por mês a partir de janeiro.
+3. **Devoluções** de maio: o único mês com gasto acima de R$ 400,00.
+
+### Próximos passos
+
+- Repetir a venda no atacado na feira de agosto.
+- Rever a taxa de antecipação com o banco.
+
+A planilha completa está em \`ganhos-e-economias.csv\`, ao lado deste arquivo. Referência do mercado: ![Painel do setor](https://example.com/painel.png)
+`;
+const PUBLIC_MD = `# Pesquisa de público do blog
+
+Quem lê o blog e o que procura: 214 respostas no formulário de novembro, a maioria em busca de receitas rápidas para a semana.
+
+## Perfil
+
+| Faixa | Respostas | Parte |
+|-------|----------:|------:|
+| 18 a 29 anos | 62 | 29% |
+| 30 a 44 anos | 101 | 47% |
+| 45 anos ou mais | 51 | 24% |
+`;
+const PACKS_MD = `# Fornecedores de embalagem reciclável
+
+Três fornecedores comparados pelo preço por mil unidades com frete: a Caixa Verde sai mais barata para o volume da loja.
+`;
+const FAQ_MD = `# Perguntas frequentes sobre trocas
+
+As dez dúvidas mais comuns dos clientes sobre trocas e devoluções, com a resposta curta de cada uma.
+`;
+
+/** A made-up PNG of two series of columns (brass and gray) on the app's dark ground, drawn pixel by pixel. */
+function barsPng(a, b, width = 480, height = 200) {
+  const px = Buffer.alloc((width * 3 + 1) * height);
+  const paint = (x0, y0, x1, y1, rgb) => {
+    for (let y = Math.max(0, y0); y < Math.min(height, y1); y++) for (let x = Math.max(0, x0); x < Math.min(width, x1); x++) px.set(rgb, y * (width * 3 + 1) + 1 + x * 3);
+  };
+  paint(0, 0, width, height, [16, 19, 24]);
+  const max = Math.max(...a, ...b);
+  const slot = width / a.length;
+  a.forEach((v, i) => {
+    const x = Math.round(i * slot + slot * 0.2);
+    paint(x, height - 20 - Math.round((b[i] / max) * 160), x + 26, height - 20, [201, 164, 93]);
+    paint(x + 30, height - 20 - Math.round((v / max) * 160), x + 56, height - 20, [138, 147, 160]);
+  });
+  paint(0, height - 20, width, height - 19, [46, 53, 65]);
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = buf => {
+    let c = 0xffffffff;
+    for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, body) => {
+    const out = Buffer.alloc(12 + body.length);
+    out.writeUInt32BE(body.length, 0);
+    out.write(type, 4, 'ascii');
+    body.copy(out, 8);
+    out.writeUInt32BE(crc(out.subarray(4, 8 + body.length)), 8 + body.length);
+    return out;
+  };
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('IDAT', deflateSync(px)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/**
+ * The deliveries scene: three made-up clones with an "estudos" folder each, and the finished runs that delivered some
+ * of their files, with their picks kept as the server keeps them (data/deliveries.json, so no git branch is needed).
+ * One delivery already read. Returns { loja } (the gains-and-savings delivery's run).
+ */
+export function seedDeliveries(data, clones) {
+  const day = n => new Date(Date.now() - n * DAY);
+  const file = (project, rel, text, days) => {
+    const full = path.join(clones, project, ...rel.split('/'));
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, text);
+    utimesSync(full, day(days), day(days));
+  };
+  file('loja', 'estudos/ganhos-e-economias.md', GAINS_MD, 0.2);
+  file('loja', 'estudos/ganhos-e-economias.csv', GAINS_CSV, 0.2);
+  file('loja', 'estudos/grafico-mensal.png', barsPng([380, 215, 90, 142, 0, 118], [2450, 1120, 3870, 0, 960, 2980]), 0.2);
+  file('loja', 'estudos/fornecedores-de-embalagem.md', PACKS_MD, 6);
+  file('blog', 'estudos/pesquisa-de-publico.md', PUBLIC_MD, 2);
+  file('manual', 'estudos/perguntas-frequentes.md', FAQ_MD, 9);
+  const runs = path.join(data, 'runs');
+  const run = (id, project, agent, title, days) => write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project, title, summary: title, created: day(days + 0.1).toISOString(), started: day(days + 0.1).toISOString(), ended: day(days).toISOString(),
+    status: 'done', origin: 'app', branch: `chiefmate/${id}`, steps: [{ agent, status: 'done', instruction: title, started: day(days + 0.1).toISOString(), ended: day(days).toISOString() }],
+  });
+  const loja = '2026-11-30-1010-generalist';
+  run(loja, 'loja', 'generalist', 'Registro de ganhos e economias', 0.2);
+  run('2026-11-29-1500-writer', 'blog', 'writer', 'Pesquisa de público', 2);
+  const key = (project, rel) => createHash('sha1').update(`${project}\0${rel}`).digest('hex').slice(0, 16);
+  write(path.join(data, 'deliveries.json'), {
+    runs: {
+      [loja]: { at: day(0.2).toISOString(), candidates: [
+        { file: 'estudos/ganhos-e-economias.md', status: 'A', kind: 'markdown' }, { file: 'estudos/ganhos-e-economias.csv', status: 'A', kind: 'table' },
+      ] },
+      '2026-11-29-1500-writer': { at: day(2).toISOString(), candidates: [{ file: 'estudos/pesquisa-de-publico.md', status: 'A', kind: 'markdown' }] },
+    },
+    read: { [key('manual', 'estudos/perguntas-frequentes.md')]: { at: new Date().toISOString(), date: new Date().toISOString() } },
+  });
+  return { loja };
+}
+
+// ---------- The accounts scene: who is signed in to each made-up account's folder ----------
+
+const DAY = 24 * 3600_000;
+const later = ms => new Date(Date.now() + ms).toISOString();
+const status = (email, orgId, orgName, plan, days) => ({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: later(days * DAY) });
+const IDS = {
+  team: status('ana@example.com', 'org-team', 'Example Team', 'team', 40),
+  max: status('ana.costa@example.net', 'org-max', 'Example Max', 'max', 5), // its sign-in ends within the warning
+  estudos: status('ana@example.org', 'org-estudos', 'Example Estudos', 'pro', 20),
+  consultoria: status('ana@consultoria.example', 'org-consultoria', 'Example Consultoria', 'pro', 20),
+};
+const fp = s => createHash('sha256').update(`${s.orgId}\n${s.email.toLowerCase()}`).digest('hex').slice(0, 32);
+const shown = s => ({ fingerprint: fp(s), email: `${s.email[0]}***${s.email.slice(s.email.indexOf('@'))}`, org: s.orgName, plan: s.subscriptionType, tier: s.planTier });
+
+/**
+ * A stand-in for Claude Code (CHIEFMATE_CLAUDE): "auth status --json" answers with the who.json of the folder in
+ * CLAUDE_CONFIG_DIR (Claude Code's own folder when unset), or "no one signed in". Nothing else runs.
+ */
+export function seedAccounts(data, homes) {
+  const own = path.join(homes, '.claude');
+  // The incident: the terminal signed in to the Max account on Claude Code's own folder, the Team account's.
+  write(path.join(own, 'who.json'), IDS.max);
+  write(path.join(homes, '.claude-max', 'who.json'), IDS.max);
+  write(path.join(homes, '.claude-estudos', 'who.json'), IDS.estudos);
+  mkdirSync(path.join(homes, '.claude-consultoria'), { recursive: true }); // signed out
+  const stand = path.join(data, 'stand-in-claude.mjs');
+  write(stand, [
+    "import { existsSync, readFileSync } from 'node:fs';",
+    "import path from 'node:path';",
+    `const home = process.env.CLAUDE_CONFIG_DIR || ${JSON.stringify(own)};`,
+    "const who = path.join(home, 'who.json');",
+    "if (process.argv[2] === 'auth' && process.argv[3] === 'status') {",
+    "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
+    "  process.stdout.write(readFileSync(who, 'utf8'));",
+    "}",
+  ].join('\n'));
+  // Each account's record (src/identity.mjs): the Team pinned to its own account; Estudos in an assisted sign-in
+  // waiting for the owner; Consultoria pinned, and now no one signed in. Max is pinned at its first read.
+  const pin = s => ({ ...shown(s), at: ago(3 * 24 * 60), by: 'first' });
+  write(path.join(data, 'claude-identity.json'), { pin: pin(IDS.team) }); // the Team keeps the records from before accounts
+  write(path.join(data, 'accounts', 'estudos', 'claude-identity.json'), {
+    pin: pin(IDS.estudos), seen: { ...shown(IDS.estudos), at: ago(60) }, checked: ago(60), signedIn: true,
+    assist: { status: 'waiting', since: ago(4), by: 'manager', dir: path.join(homes, '.claude-estudos'), fresh: false, move: false, place: 'private', expect: { email: 'a***@example.org', emailHash: null, plan: 'pro' } },
+  });
+  write(path.join(data, 'accounts', 'consultoria', 'claude-identity.json'), { pin: pin(IDS.consultoria), seen: { ...shown(IDS.consultoria), at: ago(600) }, checked: ago(600), signedIn: true });
+  // The manager's latest switches (src/switch.mjs).
+  write(path.join(data, 'accounts', 'switches.json'), [
+    { at: ago(26 * 60), by: 'manager', what: 'project', project: 'manual', from: 'max', to: 'consultoria', why: 'O manual é trabalho da consultoria: roda na conta dela.', applies: 'now' },
+    { at: ago(95), by: 'manager', what: 'project', project: 'blog', from: 'team', to: 'max', why: 'A semana da Team está no fim; o blog segue na Max até sexta.', applies: 'next_step' },
+    { at: ago(20), by: 'manager', what: 'sessions', project: null, from: 'team', to: 'max', why: 'A pasta da Team mostra a conta da Max: as sessões novas abrem na Max até a Team voltar.', applies: 'now' },
+  ]);
+  // Each account's usage, as Claude Code reports it.
+  const usage = (five, week, fiveH, weekD) => ({ five_hour: { used: five, resets: later(fiveH * 3600_000), status: 'allowed' }, seven_day: { used: week, resets: later(weekD * DAY), status: 'allowed' }, updated: ago(3) });
+  write(path.join(data, 'usage.json'), usage(0.18, 0.71, 3.5, 1.2));
+  write(path.join(data, 'accounts', 'max', 'usage.json'), usage(0.42, 0.37, 2, 4));
+  write(path.join(data, 'accounts', 'estudos', 'usage.json'), usage(0.05, 0.12, 4.5, 6));
+  write(path.join(data, 'accounts', 'consultoria', 'usage.json'), usage(0, 0.22, 5, 3));
+  return stand;
+}
+
+/**
+ * The accounts scene's runs: a run of the blog going on past the limits (the owner's pass; the proxy shows it at work),
+ * one of the blog waiting with the manager's pass, and runs of the Team and the Consultoria waiting for their accounts.
+ * The queued ones wait for a time ahead, so the temporary Chiefmate starts none.
+ */
+export function seedAccountRuns(data) {
+  const runs = path.join(data, 'runs');
+  const run = (id, project, agent, title, status, extra = {}) => write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project, title, summary: title, created: ago(50), status, origin: 'app', branch: `chiefmate/${id}`,
+    steps: [{ agent, status: status === 'running' ? 'running' : 'pending', instruction: title }, { agent: 'lead', status: 'pending', instruction: 'Revisão' }], requests: [], talk: [], ...extra,
+  });
+  const going = '2026-11-30-0805-generalist';
+  run(going, 'blog', 'generalist', 'Página de receitas de Natal', 'running', { started: ago(25), limitPass: { by: 'owner', at: ago(26), step: 1 } });
+  run('2026-11-30-0810-designer', 'blog', 'designer', 'Fotos das receitas no celular', 'queued', { notBefore: later(2 * 3600_000), limitPass: { by: 'manager', at: ago(12), step: null } });
+  run('2026-11-30-0815-generalist', 'loja', 'generalist', 'Cupom de primeira compra', 'queued', { notBefore: later(3 * 3600_000) });
+  run('2026-11-30-0820-generalist', 'manual', 'generalist', 'Revisão das páginas de troca', 'queued', { notBefore: later(3 * 3600_000) });
+  return { going };
+}
+
+// ---------- The projects scene: one made-up project in each state a project tab shows ----------
+
+const project = (name, about) => ({ name, repository: `https://example.com/${name.toLowerCase().replace(/\W+/g, '-')}.git`, main_branch: 'main', about });
+const PROJECTS = {
+  site: project('Site da empresa', 'Site institucional.'), // a live session, the agent's turn (the proxy shows it at work)
+  mobile: project('App do celular', 'Aplicativo dos clientes.'), // a live session, the owner's turn
+  shop: project('Loja virtual', 'Loja de roupas.'), // a crew run going on (the proxy shows it at work)
+  docs: project('Central de ajuda', 'Ajuda ao cliente.'), // a board item waiting for the owner's decision
+  notes: project('Notas de campo', 'Caderno de visitas.'), // a run in the queue
+  blog: project('Blog de receitas', 'Receitas da semana.'), // paused by the owner
+  lab: project('Laboratório de dados', 'Painéis internos.'), // idle
+};
+
+/** The projects scene before the server starts: two live sessions, the board's item to decide and the pause. */
+export function seedProjects(data) {
+  const session = (id, record, history) => {
+    write(path.join(data, 'sessions', `${id}.json`), { id, tool: 'claude', mode: 'app', status: 'open', created: ago(30), started: ago(30), turns: history.filter(h => h.kind === 'owner').length, toolSession: '00000000-0000-4000-8000-000000000001', lastTurn: { at: history.at(-1).at }, ...record });
+    write(path.join(data, 'sessions', `${id}.jsonl`), history.map(h => JSON.stringify(h)).join('\n') + '\n');
+  };
+  session('site-menu', { name: 'Menu do site', project: 'site', cwd: 'D:/site' }, [
+    { at: ago(3), kind: 'owner', text: 'Deixe o menu do topo fixo ao rolar a página.', first: true },
+  ]);
+  session('mobile-login', { name: 'Tela de entrada do app', project: 'mobile', cwd: 'D:/mobile' }, [
+    { at: ago(12), kind: 'owner', text: 'Por que a tela de entrada pisca ao abrir?', first: true },
+    { at: ago(10), kind: 'say', text: 'A tela pisca porque o tema é lido depois do primeiro desenho. Posso ler o tema antes: quer que eu faça?' },
+  ]);
+  write(path.join(data, 'plan.json'), {
+    next: 3,
+    items: [
+      { id: 1, project: 'docs', title: 'Busca nas perguntas frequentes', description: 'Uma caixa de busca no topo da central de ajuda.', priority: 'high', status: 'triaged', agent: 'generalist', level: 2, recommend: 'now', recommend_note: 'É o pedido mais comum dos clientes.', created: ago(300), updated: ago(40), triaged_at: ago(40) },
+      { id: 2, project: 'lab', title: 'Painel de vendas por região', description: 'Um painel novo para o time comercial.', priority: 'low', status: 'todo', agent: 'generalist', created: ago(2000), updated: ago(2000) },
+    ],
+  });
+  write(path.join(data, 'state.json'), { schedule: {}, reminders_sent: {}, manager: {}, steer: { mode: 'free', only: [], paused: ['blog'], since: ago(90), by: 'owner', until: null, previous: null, changes: [] } });
+}
+
+/** The projects scene's runs, written after the server started: the shop's run going on and the notes' run queued. */
+export function seedProjectRuns(data) {
+  const runs = path.join(data, 'runs');
+  const run = (id, project, agent, title, status, extra = {}) => write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project, title, summary: title, created: ago(40), status, origin: 'app', branch: `chiefmate/${id}`,
+    steps: [{ agent, status: status === 'running' ? 'running' : 'pending', instruction: title, ...(status === 'running' ? { started: ago(18) } : {}) }], requests: [], talk: [], ...extra,
+  });
+  const going = '2026-12-01-0900-designer';
+  run(going, 'shop', 'designer', 'Fotos da coleção nova', 'running', { started: ago(18) });
+  // a time ahead: the temporary Chiefmate starts none
+  run('2026-12-01-0910-generalist', 'notes', 'generalist', 'Exportar as notas em PDF', 'queued', { notBefore: new Date(Date.now() + 3 * 3600_000).toISOString() });
+  return { going, session: 'site-menu' };
+}
+
 /** What exists before the server starts: the manager's conversation and the live sessions. */
-export function seedBase(data) {
+export function seedBase(data, { charge = true } = {}) {
   // The temporary owner's key, made now so the stand-in can carry it from the first command (src/owner.mjs).
   write(path.join(data, 'security', 'owner-key'), `${randomBytes(32).toString('base64url')}
 `);
@@ -57,10 +349,75 @@ export function seedBase(data) {
     { at: ago(20), kind: 'owner', text: 'Sim, compare para Curitiba.' },
     { at: ago(19), kind: 'say', text: 'Com frete para Curitiba, a **Caixa Verde** sai mais barata (R$ 455 por mil). A EcoPack só compensa acima de 5 mil unidades.' },
   ]);
-  session('loja-encarregado', { name: 'Encarregado da Loja virtual', project: 'loja', charge: true }, [
+  if (charge) session('loja-encarregado', { name: 'Encarregado da Loja virtual', project: 'loja', charge: true }, [
     { at: ago(35), kind: 'owner', text: 'Como está a fila da loja?', first: true },
     { at: ago(34), kind: 'say', text: 'Uma tarefa em andamento (frete no checkout) e duas na fila: fotos da coleção nova e o cupom de primeira compra.' },
   ]);
+}
+
+/**
+ * A made-up screen print, drawn here (never a real one): a store's page with a header, three product cards and a red
+ * warning band. A PNG of width x height, built with Node's own zlib.
+ */
+export function sampleScreen(width = 720, height = 450) {
+  const px = Buffer.alloc(width * height * 3);
+  const fill = (x0, y0, w, h, [r, g, b]) => {
+    for (let y = Math.max(0, y0); y < Math.min(height, y0 + h); y++) {
+      for (let x = Math.max(0, x0); x < Math.min(width, x0 + w); x++) px.set([r, g, b], (y * width + x) * 3);
+    }
+  };
+  fill(0, 0, width, height, [244, 241, 234]);
+  fill(0, 0, width, 56, [29, 39, 51]);
+  fill(24, 18, 96, 20, [201, 164, 93]);
+  for (let i = 0; i < 4; i++) fill(width - 330 + i * 76, 24, 56, 8, [160, 172, 186]);
+  fill(24, 80, 300, 18, [40, 44, 52]);
+  fill(24, 108, 440, 8, [150, 150, 150]);
+  for (let i = 0; i < 3; i++) {
+    const x = 24 + i * 228;
+    fill(x, 140, 208, 200, [255, 255, 255]);
+    fill(x + 12, 152, 184, 110, [[120, 160, 140], [200, 150, 110], [130, 140, 190]][i]);
+    fill(x + 12, 274, 150, 10, [60, 60, 60]);
+    fill(x + 12, 292, 90, 10, [120, 120, 120]);
+    fill(x + 12, 312, 70, 18, [201, 164, 93]);
+  }
+  fill(24, 362, width - 48, 48, [214, 64, 58]);
+  fill(44, 380, 360, 12, [255, 236, 234]);
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  for (let y = 0; y < height; y++) px.copy(rows, y * (width * 3 + 1) + 1, y * width * 3, (y + 1) * width * 3);
+  const chunk = (type, body) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(body.length);
+    head.write(type, 4, 'latin1');
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(zlib.crc32(Buffer.concat([head.subarray(4), body])));
+    return Buffer.concat([head, body, crc]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/**
+ * The images scene: the made-up print sent with a message in the manager's conversation and in a live session, and a
+ * message whose image was deleted after 30 days (its id kept, its file gone).
+ */
+export function seedImages(data) {
+  const print = 'a1b2c3d4e5f6a7b8c9d0.png';
+  const gone = 'f0e1d2c3b4a5f6e7d8c9.png';
+  write(path.join(data, 'attachments', 'manager', print), sampleScreen());
+  write(path.join(data, 'attachments', 'session', 'pesquisa-embalagens', print), sampleScreen());
+  const file = path.join(data, 'manager', 'conversation.json');
+  write(file, [
+    { who: 'you', text: 'Olha o aviso que apareceu no mês passado no checkout.', images: [gone], at: ago(60 * 24 * 31) },
+    { who: 'manager', text: 'Era o aviso do cupom vencido; já foi corrigido.', at: ago(60 * 24 * 31 - 1) },
+    ...JSON.parse(readFileSync(file, 'utf8')),
+    { who: 'you', text: 'Apareceu este aviso vermelho na página da loja. O que é?', images: [print], at: ago(5) },
+    { who: 'manager', text: 'É o aviso de frete indisponível: a tabela da transportadora ainda não foi carregada. Peço ao Designer para ligar o frete antes de publicar.', at: ago(4) },
+  ]);
+  const log = path.join(data, 'sessions', 'pesquisa-embalagens.jsonl');
+  write(log, `${readFileSync(log, 'utf8')}${JSON.stringify({ at: ago(3), kind: 'owner', text: 'Esta é a caixa que usamos hoje. Algum dos três tem uma parecida?', images: [print] })}\n`);
 }
 
 /**

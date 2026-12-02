@@ -8,16 +8,16 @@
 // which one it is), reads once more, and the app keeps a single "Sign in to claude.ai" card with a button to reopen it.
 // A page a step asks the owner to see (needs-you, src/needs.mjs) opens in a window on the same profile, with the same
 // time limit while the reading is on: both warn WARN_MINUTES before closing, and wait while the owner is using them.
-// Each Claude account (src/accounts.mjs) is read on a profile of its own, signed in to that account: Claude Code's own
-// configuration on the profile from before accounts (data/browser-profile), another account in data/accounts/<id>, each
-// with its own status and sign-in window. A request's page always opens on the first profile.
+// Each Claude account (src/accounts.mjs) is read on a profile of its own, signed in to that account: the account whose
+// records predate accounts (legacyAccount, also once it has a folder of its own) on the profile from before accounts
+// (data/browser-profile), another account in data/accounts/<id>, each with its own status and sign-in window. A
+// request's page always opens on the first profile.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { accountData, findAccount, listAccounts, manyAccounts } from './accounts.mjs';
+import { accountData, findAccount, legacyAccount, listAccounts, manyAccounts } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { t } from './i18n.mjs';
-import { isLocked } from './lockdown.mjs';
 import { notify } from './notify.mjs';
 import { readState } from './store.mjs';
 import { DATA, ensureDir, now, readJson, writeJson } from './util.mjs';
@@ -25,7 +25,10 @@ import { DATA, ensureDir, now, readJson, writeJson } from './util.mjs';
 export const PROFILE_DIR = path.join(DATA, 'browser-profile');
 const OWNER_FILE = path.join(DATA, 'owner-window.json');
 
-/** The account read when none is given: Claude Code's own configuration, whose profile is the one from before accounts. */
+/**
+ * The account read when none is given: the one whose records predate accounts (legacyAccount), whose profile is the
+ * one from before accounts, also once it has a folder of its own.
+ */
 export const readerAccount = (config, id = null) => {
   if (id) return findAccount(config, id);
   let c;
@@ -34,7 +37,7 @@ export const readerAccount = (config, id = null) => {
   } catch {
     c = {};
   }
-  return listAccounts(c).find(a => !a.configDir) ?? listAccounts(c).find(a => a.default);
+  return legacyAccount(c);
 };
 /** An account's reading: its browser profile, its status and its sign-in window. */
 const filesOf = account => {
@@ -189,6 +192,9 @@ function openWindow(kind, url, config, { start = startWindow, alive = windowAliv
  * "alive" stand in for the browser and Windows in the tests.
  */
 export const openLogin = (config = loadConfig(), stand = {}, account = null) => openWindow('login', LOGIN_PAGE, config, { ...stand, account: account ?? readerAccount(config) });
+
+/** Claude Code's sign-in page on an account's claude.ai reading profile (src/signin.mjs, place "profile"), as its sign-in window. */
+export const openOnProfile = (url, config = loadConfig(), account = null, stand = {}) => openWindow('login', url, config, { ...stand, account: account ?? readerAccount(config), restart: true });
 
 /** A page a step asks you to see (needs-you): each new one gives the window the full time again. */
 export const openOwnerPage = (url, config = loadConfig(), stand = {}) => openWindow('owner', url, config, { ...stand, restart: true });
@@ -401,9 +407,8 @@ async function browse(config, account = null, act = null) {
       await page.send('Page.navigate', { url: USAGE_PAGE });
       seen = await settle(page);
       if (act && !signInPage(seen.url)) {
-        // its trouble is its own outcome, never a failed reading; a lockdown engaged while the page loaded stops it unclicked
-        const outcome = isLocked() ? { clicked: false, confirmed: false, reason: 'lockdown', detail: null }
-          : await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
+        // its trouble is its own outcome, never a failed reading
+        const outcome = await act(pageDriver(page), seen).catch(error => ({ clicked: false, confirmed: false, reason: 'error', detail: error.message }));
         seen = { ...(outcome?.page ?? seen), outcome };
       }
     } finally {
@@ -604,7 +609,6 @@ let reading = null;
  * it: the act's outcome comes back as "outcome", never kept in the status.
  */
 export async function readUsagePage(config = loadConfig(), { open = browse, account = readerAccount(config), act = null } = {}) {
-  if (isLocked()) throw new Error(t('Refused: Chiefmate is in emergency lockdown ({what}). Only the owner can release it, in the app or the command line on this computer.', { what: t('reading claude.ai') }));
   while (act && reading) await reading.catch(() => {});
   let outcome = null;
   const mine = !reading;

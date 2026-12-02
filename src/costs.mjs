@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { readdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { listAccounts } from './accounts.mjs';
+import { legacyAccount } from './accounts.mjs';
 import { t } from './i18n.mjs';
 import { listRuns, readUsage, stepsOf, usageWindows } from './store.mjs';
 import { DATA, now, readJson, writeJson } from './util.mjs';
@@ -39,10 +39,9 @@ export function legacyStepCosts(step) {
 }
 
 function samplesSince(since) {
-  // One Claude account's windows and its current usage, never mixed (src/accounts.mjs): Claude Code's own
-  // configuration's, as before accounts, else the default one's. Each account's own share per project is still to come.
-  const accounts = listAccounts();
-  const account = accounts.find(a => !a.configDir) ?? accounts.find(a => a.default);
+  // One Claude account's windows and its current usage, never mixed (src/accounts.mjs): the account whose records
+  // predate accounts (legacyAccount), as before accounts. Each account's own share per project is still to come.
+  const account = legacyAccount();
   const usage = readUsage(account);
   return Object.fromEntries(Object.keys(WINDOWS).map(kind => {
     const dir = path.join(usageWindows(account), kind);

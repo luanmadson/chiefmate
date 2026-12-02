@@ -6,11 +6,14 @@
 // Nothing is lost: the archive keeps the last ARCHIVE_MAX. In data/state.json: the seen marks ("attention_seen"), the
 // notices shown last time ("attention_shown") and the archive ("attention_archive").
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
-import { listAccounts, manyAccounts } from './accounts.mjs';
+import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
+import { identityNotices, twinNotices } from './identity.mjs';
+import { switchNotices } from './switch.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { restoreSteps } from './quarantine.mjs';
+import { offMainOwnerText } from './update.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
 import { LOGIN_MINUTES, readerAccounts, readerSettings, readerStatus, signInNeeded } from './usagepage.mjs';
 import { ROOT } from './util.mjs';
@@ -38,7 +41,7 @@ const ago = (iso, span) => iso && Date.now() - Date.parse(iso) <= span;
  * 3 commit(s), 12 file(s), 1 migration(s)").
  */
 export const mainPushNotice = (p, config) => ({
-  title: p.session ? t('{session} asks to push the main branch', { session: p.sessionName ?? p.session }) : t('The manager asks to push the main branch'),
+  title: t('The manager asks to push the main branch'),
   text: t('{branch} of {project}: {count} commit(s), {files} file(s), {migrations} migration(s)', {
     branch: p.branch, project: config?.projects?.[p.project]?.name ?? p.project ?? p.repo, count: p.count ?? 0, files: p.fileCount ?? 0, migrations: p.migrationCount ?? 0,
   }),
@@ -48,30 +51,13 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], repos = [], cleanups = [], lockdown = null, login = undefined, logins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], cleanups = [], login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
-  // Urgent: the emergency lockdown (src/lockdown.mjs), until the owner releases it, and the security warnings of the day.
-  if (lockdown?.active) {
-    add({ id: `lockdown:${lockdown.since}`, level: 'urgent', kind: 'lockdown', title: t('Emergency lockdown'), text: lockdown.reason ?? '', view: 'operations', at: lockdown.since, seenable: false });
-  }
-  for (const w of lockdown?.warnings ?? []) {
-    add({ id: `security:${w.id}`, level: 'urgent', kind: 'security', title: t('Security warning'), text: w.text, view: 'operations', at: w.at });
-  }
   // Urgent, until an answer goes through: the manager's answers keep failing (src/manager.mjs), with the error in one
   // line. "project": Chiefmate's own, whose "Work now" the notice's "Call engineering" opens with the error.
   if (managerFailing) {
     add({ id: `manager-failing:${managerFailing.since}`, level: 'urgent', kind: 'manager-failing', title: t('The manager is failing'), text: managerFailing.text, view: 'manager', project: managerFailing.project ?? null, at: managerFailing.at, seenable: false });
-  }
-  // Important, for a day: a false alarm the emergency watch (src/sentinel.mjs) released by itself.
-  const last = lockdown?.last;
-  if (!lockdown?.active && last?.releasedBy === 'sentinel' && Date.now() - Date.parse(last.until) < 24 * 3600_000) {
-    const kept = last.sentinel?.actions?.kept ?? [];
-    add({
-      id: `sentinel:${last.since}`, level: 'important', kind: 'sentinel', title: t('False alarm released by the emergency watch'),
-      text: t('{reason}. Both analysts said false alarm and every check passed. The other work went on; the task that caused it stays canceled ({runs}).', { reason: last.reason ?? '', runs: kept.join(', ') || '—' }),
-      view: 'operations', at: last.until, run: kept[0] ?? null,
-    });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
@@ -98,16 +84,11 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       view: 'operations', project: q.project, run: q.run ?? null, at: q.since, seenable: false,
     });
   }
-  // Urgent: a push the manager tried, for the owner to allow once or refuse (its card, src/decisions.mjs). The main
-  // branch, by the manager or a "Work now" session, only while its project lets it go through a card.
+  // Urgent: a push of the main branch the manager asks for (its card, src/decisions.mjs), only while its project lets it
+  // go through a card.
   for (const p of pushes) {
-    if (p.main && config?.projects?.[p.project]?.main_push !== 'card') continue;
-    const main = p.main ? mainPushNotice(p, config) : null;
-    add({ id: `push:${p.id}`, level: 'urgent', kind: 'push', title: main?.title ?? t('The manager asks to push'), text: main?.text ?? t('Branch {branch} to {repo}', { branch: p.branch, repo: p.repo }), view: 'manager', project: main ? p.project ?? null : null, at: p.at, seenable: false });
-  }
-  // Urgent: a private repository the manager asks to create from a folder (its card, src/decisions.mjs).
-  for (const r of repos) {
-    add({ id: `repo:${r.id}`, level: 'urgent', kind: 'repo', title: t('The manager asks to create a repository'), text: t('Private repository {repo}', { repo: r.repo }), view: 'manager', at: r.at, seenable: false });
+    if (!p.main || config?.projects?.[p.project]?.main_push !== 'card') continue;
+    add({ id: `push:${p.id}`, level: 'urgent', kind: 'push', ...mainPushNotice(p, config), view: 'manager', project: p.project ?? null, at: p.at, seenable: false });
   }
   // Urgent: one of the owner's repositories to archive, make private or delete, or a folder to the Recycle Bin (src/cleanup.mjs).
   for (const r of cleanups) add({ id: `cleanup:${r.id}`, level: 'urgent', kind: 'cleanup', ...cleanupNotice(r), view: 'manager', at: r.at, seenable: false });
@@ -162,6 +143,27 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const tag = account ? `${account.id}:` : '';
     const level = ['3d', 'signed_out'].includes(w.step) ? 'important' : 'urgent';
     add({ id: `login:${tag}${w.expires ?? ''}:${w.step}`, level, kind: 'login', ...loginText(w, account), view: 'usage', seenable: level === 'important', ...(account ? { account: account.id } : {}) });
+  }
+  // Urgent: a Claude account's folder showing another identity, the same as another account's or no one signed in any
+  // more (src/identity.mjs): its crew waits until the manager confirms it or signs it in again.
+  // Also an account's assisted sign-in (src/signin.mjs): urgent while it waits for the owner or when the wrong account
+  // signed in; info once verified.
+  for (const n of identities ?? identityNotices(config)) {
+    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account, manager: !!n.manager });
+  }
+  // Important: two accounts showing identical usage readings (src/identity.mjs, twinNotices), a second net for when the
+  // identity read missed one account signed in to both folders. Only a warning, while it lasts; the manager checks.
+  for (const n of twins ?? twinNotices(config)) add({ ...n, kind: 'account', view: 'usage' });
+  // Info: the manager switched the account of a project, of its conversation or of the new sessions (src/switch.mjs).
+  for (const n of switches ?? switchNotices(config)) add({ ...n, level: 'info', kind: 'account-switch', view: 'usage', manager: true });
+  // Important: an account of the list on Claude Code's own folder, shared with the owner's terminal (src/accounts.mjs):
+  // it works, but a sign-in in the terminal replaces it. Until it gets a folder of its own.
+  for (const account of sharedAccounts(config)) {
+    add({
+      id: `account-shared:${account.id}`, level: 'important', kind: 'account', view: 'usage', account: account.id, manager: true,
+      title: t('The account {account} shares its folder with your terminal', { account: account.name }),
+      text: t("It uses Claude Code's own folder (~/.claude), the same as the Claude in your terminal: signing in to another account there replaces it in Chiefmate too. It keeps working until the manager moves it to a folder of its own."),
+    });
   }
   // The plan's free resets: urgent when one expires within a day, important within 3 days or when it's time to use one
   // (each against the week of its own Claude account, src/accounts.mjs).
@@ -248,6 +250,10 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   if (update.waiting && update.blocked) {
     add({ id: `update:${update.blocked}`, level: 'important', kind: 'update', title: t('Update blocked'), text: t('An approved update of Chiefmate was not installed. See why under the manager.'), view: 'manager' });
   }
+  // Important: the installation out of the main branch, so the approved updates don't come in (src/update.mjs).
+  if (update.offMain) {
+    add({ id: `update:branch:${update.offMain.branch}`, level: 'important', kind: 'update', title: t('Updates stopped'), text: offMainOwnerText(update.offMain), view: 'manager' });
+  }
   // Info: a task finished in the last day (without a pull request or branch to approve: that one is above), an update installed.
   for (const r of runs) {
     if (r.status !== 'done' || r.pullRequest || list.some(i => i.id === `pr:${r.id}`) || !ago(r.ended, DONE_FOR)) continue;
@@ -304,9 +310,10 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets(active, runs, items), config);
   const rank = i => LEVELS.indexOf(i.level);
+  // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
   return active
     .map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }))
-    .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || String(b.at ?? '').localeCompare(String(a.at ?? '')));
+    .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || !!a.manager - !!b.manager || String(b.at ?? '').localeCompare(String(a.at ?? '')));
 }
 
 const compact = ({ id, level, kind, title, text, view, project, run, url, at }) => ({ id, level, kind, title, text, view, project, run, url: url ?? null, at });
@@ -342,7 +349,7 @@ export function staleLine(runs, owner = 'the owner', config = null) {
   if (!stale.length) return '';
   const hours = ms => `${Math.floor(ms / HOUR)} h`;
   const who = r => (config?.projects?.[r.project]?.merge_by_owner === false ? 'someone else reviews it' : `level ${r.level ?? '?'}`);
-  return `Stalled deliveries (over ${STALE_AFTER / HOUR} hours with no merge and no discard; each is also an alert in the app; settle the level 1 ones when a standing authorization of ${owner}'s covers them, else remind ${owner} when it fits that its card in Decisions waits for Approve or Discard): ${stale.slice(0, 10).map(({ run: r, waited }) => `[${r.id}] ${r.title} (project ${r.project}, ${who(r)}, ${deliveryPlace(r)}, waiting for ${hours(waited)})`).join('; ')}${stale.length > 10 ? `; and ${stale.length - 10} more` : ''}.`;
+  return `Stalled deliveries (over ${STALE_AFTER / HOUR} hours with no merge and no discard; each is also an alert in the app; settle the level 1 ones when a standing authorization of ${owner}'s covers them, else remind ${owner} when it fits that its card in "${t('Needs you')}" waits for Approve or Discard): ${stale.slice(0, 10).map(({ run: r, waited }) => `[${r.id}] ${r.title} (project ${r.project}, ${who(r)}, ${deliveryPlace(r)}, waiting for ${hours(waited)})`).join('; ')}${stale.length > 10 ? `; and ${stale.length - 10} more` : ''}.`;
 }
 
 // ---------- The pull requests and branches already merged ----------

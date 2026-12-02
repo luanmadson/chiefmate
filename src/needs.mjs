@@ -11,7 +11,9 @@
 // the step after the undo window (UNDO_GRACE_MS, src/store.mjs), and the owner can take it back until then (undoDecision
 // in src/decisions.mjs); so can a "Not now", while the call is open.
 // The manager handles the open calls too ("cli.mjs calls"): it marks one done on the owner's own words in its
-// conversation (confirmByOwnerWords), and parks a run that waits for the owner (parkRun), freeing its project's turn
+// conversation (confirmByOwnerWords), settles one itself when it asks for data the manager has, an action the manager
+// did or a level 1 choice within the run (settleByManager; a level 2 or 3 question stays with the owner), and parks a
+// run that waits for the owner (parkRun), freeing its project's turn
 // for the next run in the queue; a parked run resumes first once the owner answers. In away mode, a call that still
 // holds its step parks its run by itself (parkWaitingWhileAway). The on-call outside the app (callOnDuty) is off.
 import { randomUUID } from 'node:crypto';
@@ -176,7 +178,7 @@ export function pollRequest(runId, id, { away = !!awayNow() } = {}) {
   if (status === 'done') markRead(run, request);
   const given = status === 'done' ? request : {};
   return {
-    status, by: given.by ?? null, answer: given.answer ?? null, note: given.note ?? null, ownerSaid: given.ownerSaid ?? null, parked,
+    status, by: given.by ?? null, answer: given.answer ?? null, note: given.note ?? null, ownerSaid: given.ownerSaid ?? null, resolved: given.resolved ?? null, parked,
     question: !!request.options?.length, waitedMinutes: Math.floor(waited / 60_000), maxWaitMinutes: max / 60_000,
     ended, timedOut: ended === 'timeout', away: ended === 'away', later: ended === 'later',
   };
@@ -262,14 +264,16 @@ export function reopenRequest(entry) {
  * a request to act, written in the call bar). The owner's click to a step still waiting on it reaches the step after
  * the undo window (UNDO_GRACE_MS, pollRequest) and can be taken back until then (reopenRequest); anywhere else it goes at once.
  */
-export function finishRequest(runId, id, by = 'owner', answer = null, note = null, { ownerSaid = null, via = 'app' } = {}) {
+export function finishRequest(runId, id, by = 'owner', answer = null, note = null, { ownerSaid = null, resolved = null, via = 'app' } = {}) {
   const { run, request } = findRequest(runId, id);
   const given = answer == null || String(answer).trim() === '' ? null : answer;
   const choice = given == null ? null : request.options?.find(o => same(o, given));
   if (given != null && !choice) throw new Error(t('Answer with one of the options.'));
   if (request.status !== 'open') return request;
   const written = by === 'owner' ? clip(String(note ?? '').trim(), 2000) : '';
-  Object.assign(request, { status: 'done', done: now(), by }, choice ? { answer: choice } : {}, written ? { note: written } : {}, ownerSaid ? { ownerSaid } : {});
+  // resolved: what the manager did or decided itself (settleByManager), never the owner's word.
+  const settled = by === 'manager' && resolved?.what ? { ...resolved, at: now() } : null;
+  Object.assign(request, { status: 'done', done: now(), by }, choice ? { answer: choice } : {}, written ? { note: written } : {}, ownerSaid ? { ownerSaid } : {}, settled ? { resolved: settled } : {});
   // A step still at work that no longer waits on the request (it never waited, or its wait ended) hears the answer at
   // its next safe point, as a message from the owner (src/talk.mjs); a run parked on it hears it as it resumes (pauseAbout).
   const l = liveOf(run.id);
@@ -278,25 +282,29 @@ export function finishRequest(runId, id, by = 'owner', answer = null, note = nul
   const waiting = by === 'owner' && !late && request.wait && !request.waitEnded && !request.deferred && run.parked?.request !== request.id;
   if (waiting) request.undo_until = new Date(Date.now() + UNDO_GRACE_MS).toISOString();
   // The owner's answer stays in the run's conversation (the agent's panel, the step's report, the manager).
-  if (choice || written || ownerSaid || late) {
-    const said = ownerSaid ? t('Told the manager in the conversation: "{words}"', { words: ownerSaid }) : [choice, written].filter(Boolean).join(' — ');
+  if (choice || written || ownerSaid || settled || late) {
+    const said = settled ? t('Settled by the manager: {what}', { what: settled.what })
+      : ownerSaid ? t('Told the manager in the conversation: "{words}"', { words: ownerSaid }) : [choice, written].filter(Boolean).join(' — ');
     const text = late ? t('About your request "{what}": {answer}', { what: clip(request.what, 200), answer: said || t('I did it') }) : said;
     (run.talk ??= []).push({
-      id: randomUUID().slice(0, 8), at: now(), who: 'owner', step: request.step, agent: request.agent, text, via: ownerSaid ? 'manager' : 'request', request: request.id,
+      id: randomUUID().slice(0, 8), at: now(), who: settled ? 'manager' : 'owner', step: request.step, agent: request.agent, text, via: ownerSaid || settled ? 'manager' : 'request', request: request.id,
       ...(late ? { status: 'pending' } : { status: 'delivered', delivered: now() }),
     });
-    if (late) l.process?.interrupt?.();
+    // as a message (src/talk.mjs): the next turn of the same process, so the agent's browser keeps the sign-in just made
+    if (late && !l.process?.deliver?.()) l.process?.interrupt?.();
   }
   if (ownerSaid) noteLive(run.id, t('The manager marked "{what}" done on your word in the conversation: "{words}"', { what: clip(request.what, 120), words: ownerSaid }));
+  if (settled) noteLive(run.id, t('The manager settled "{what}" itself: {how}', { what: clip(request.what, 120), how: settled.what }));
   // Parked on this request: back to the queue, ahead of the project's other runs.
   if (run.parked?.request === request.id && run.status === 'paused' && !liveOf(run.id)) {
-    Object.assign(run, { status: 'queued', resumeFirst: true, note: t("You answered: it resumes first in its project's queue.") });
+    Object.assign(run, { status: 'queued', resumeFirst: true, note: settled ? t("The manager settled the call: it resumes first in its project's queue.") : t("You answered: it resumes first in its project's queue.") });
   }
   saveRun(run);
   if (by === 'check') return request;
   // On record, the owner's and the manager's on the owner's word; only an answer still in its window can be undone.
   const logged = recordDecision({
-    ...requestRecord(run, request), to: choice || written || ownerSaid ? 'answered' : 'done', answer: [choice, written, ownerSaid].filter(Boolean).join(' — ') || null,
+    ...requestRecord(run, request), to: choice || written || ownerSaid || settled ? 'answered' : 'done',
+    answer: [choice, written, ownerSaid, settled && t('Settled by the manager: {what}', { what: settled.what })].filter(Boolean).join(' — ') || null,
     by, via: by === 'manager' ? 'cli' : via, undo: waiting ? { run: run.id, request: request.id } : null,
   });
   return { ...request, logged: logged.final ? null : logged.id };
@@ -333,6 +341,38 @@ export function confirmByOwnerWords(runId, id, words, { conversation = [], answe
   if (request.status !== 'open') throw new Error(t('This call is no longer open.'));
   if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
   return { run: run.id, ...finishRequest(run.id, request.id, 'manager', null, null, { ownerSaid: said }) };
+}
+
+/** What a call may ask for that the manager settles itself: data it has, an action it did, a level 1 choice in the run. */
+export const MANAGER_SETTLES = ['data', 'action', 'choice'];
+
+/**
+ * Why the manager may not settle a call itself, or null when it may: only data or an action, or a choice of level 1
+ * within the run; a question with options is a choice; anything of level 2 or 3 stays with the owner.
+ */
+export function settleBlock({ what, as, level = null } = {}, request = {}) {
+  if (!String(what ?? '').trim()) return t('Say what you did or decided with --resolved.');
+  const n = level == null || level === '' ? null : Number(level);
+  if (n != null && ![1, 2, 3].includes(n)) return t('Give the level as 1, 2 or 3.');
+  if (n > 1) return t('A level {level} call stays with the owner: ask them, or park the run.', { level: n });
+  if (!MANAGER_SETTLES.includes(as)) return t('You settle a call yourself only as data, action or choice (--as).');
+  if (request.options?.length && as !== 'choice') return t('A question with options is a choice: settle it with --as choice --level 1.');
+  if (as === 'choice' && n !== 1) return t('You settle a choice yourself only when it is level 1 within the run: give --level 1.');
+  return null;
+}
+
+/**
+ * The manager settles a call itself ("calls done <run> <id> --resolved ... --as data|action|choice [--level 1]"): the
+ * call leaves the owner's call bar, and the step, the call, the step's log, the run's conversation and the decisions'
+ * record say the manager settled it, and how.
+ */
+export function settleByManager(runId, id, { what, as, level = null } = {}) {
+  const { run, request } = findRequest(runId, id);
+  if (request.status !== 'open') throw new Error(t('This call is no longer open.'));
+  const blocked = settleBlock({ what, as, level }, request);
+  if (blocked) throw new Error(blocked);
+  const resolved = { what: clip(String(what).trim(), 1000), as, ...(as === 'choice' ? { level: 1 } : {}) };
+  return { run: run.id, ...finishRequest(run.id, request.id, 'manager', null, null, { resolved }) };
 }
 
 /**
@@ -420,10 +460,9 @@ export function openRequests(runs = listRuns(), { settings = needsSettings(), aw
 }
 
 // ---------- The on-call: calling the owner outside the app ----------
-// An extension point, off. A channel outside the app (the owner's Telegram bot of src/escalation.mjs is the one
-// planned) would get the calls the owner can't see in the app: made while they are away, or left without an answer past
-// the longest wait. It acts only with "needs_you.on_call": true and a channel plugged in through setOnCall; neither is
-// the case yet, so nothing leaves the computer. A channel must call refuseWhileLocked (src/lockdown.mjs) before it sends.
+// An extension point, off. A channel outside the app would get the calls the owner can't see in the app: made while
+// they are away, or left without an answer past the longest wait. It acts only with "needs_you.on_call": true and a
+// channel plugged in through setOnCall; neither is the case yet, so nothing leaves the computer.
 
 let onCallChannel = null;
 

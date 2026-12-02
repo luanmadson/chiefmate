@@ -7,7 +7,7 @@
 // hold and the manager's address; the commands of Chiefmate run there carry the session's id (CHIEFMATE_SESSION), so
 // they are the session's, never the owner's. Only the owner opens it: the project page's button (/api/terminal, with
 // the owner's key, never from another device), the desktop shortcut (scripts/terminal.vbs) and "cli.mjs terminal" in
-// their own terminal; never a step, the manager, a live session or the rescuer. While it is open, the crew's runs of the
+// their own terminal; never a step, the manager or a live session. While it is open, the crew's runs of the
 // project wait (those going on pause at a safe point, and none starts) unless the owner lets them go on
 // (releaseTerminal). Once its window closes, Chiefmate reads the conversation Claude Code saved (it opens with
 // --session-id), summarizes it (what was done, the commits and files, the decisions, what is left), keeps the summary
@@ -15,16 +15,16 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountHome, sessionAccount } from './accounts.mjs';
+import { accountHome, knownHomes, sessionAccount } from './accounts.mjs';
 import { describeAction } from './claude.mjs';
 import { loadConfig } from './config.mjs';
 import { chiefmateProject } from './gaps.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { refuseWhileLocked } from './lockdown.mjs';
-import { conversationFile } from './resume.mjs';
+import { conversationFile, newestConversation } from './resume.mjs';
 import { readRun } from './store.mjs';
 import { clip, DATA, languageName, now, readJson, ROOT, WORKSPACES } from './util.mjs';
 import { historyDigest, projectSections, saveWorkNote, tellManager } from './worknow.mjs';
+import { installationNote } from './update.mjs';
 import { noTrace } from './workspace.mjs';
 
 const OPEN = ['starting', 'open'];
@@ -91,7 +91,7 @@ ${where.chiefmate ? `Chiefmate's installation folder, the copy of Chiefmate that
     ...(project && noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     `Personal data (names, e-mail addresses, paths with the user folder, keys and passwords, ${owner}'s own notes) never goes into a public repository.`,
     ...(project?.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    ...(where.chiefmate ? [`This folder is the running installation: a tracked file changed here and left uncommitted blocks Chiefmate's automatic update. Change nothing here: work in a separate copy (a git worktree, such as ${path.join(WORKSPACES, '.work', 'chiefmate-terminal')}) and end with a commit and a pull request; commit on the main branch here only if ${owner} tells you to.`] : []),
+    ...(where.chiefmate ? [`This folder is the running installation: a tracked file changed here and left uncommitted blocks Chiefmate's automatic update. Change nothing here: work in a separate copy (a git worktree, such as ${path.join(WORKSPACES, '.work', 'chiefmate-terminal')}) and end with a commit and a pull request; commit on the main branch here only if ${owner} tells you to.`, installationNote(owner)] : []),
     "Chiefmate's owner key, its secrets folder and the browser profile of its claude.ai reading are out of reach of your file tools: leave them alone.",
   ];
   parts.push(`## The rules that always hold\n${rules.map(r => `- ${r}`).join('\n')}`);
@@ -147,7 +147,6 @@ async function crewOn(projectId) {
  * the routes and the command the owner uses call it.
  */
 export async function openTerminal(projectId = null, { by = 'app', dryRun = false, config = loadConfig() } = {}) {
-  refuseWhileLocked(t('live session'));
   const project = projectId ? String(projectId) : chiefmateProject(config);
   if (project && !config.projects?.[project]) throw new Error(t('Unknown project: {id}', { id: project }));
   const sessions = await import('./sessions.mjs');
@@ -226,10 +225,14 @@ const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit)$/;
 const SHELL = /^(Bash|PowerShell)$/;
 const textOf = content => (typeof content === 'string' ? content : Array.isArray(content) ? content.map(b => (typeof b === 'string' ? b : b?.text ?? '')).join('\n') : '');
 
-/** Claude Code's saved conversation of a session in a window (src/resume.mjs, conversationFile), or null. */
-export function conversationOf(session, home = os.homedir()) {
+/**
+ * Claude Code's saved conversation of a session in a window (src/resume.mjs, conversationFile), or null: in the folder
+ * it ran in (recorded when it opened; else its account's), else the newest copy in another folder Chiefmate knows.
+ */
+export function conversationOf(session, home = os.homedir(), config = undefined) {
   if (session?.tool !== 'claude' || !session.toolSession) return null;
-  return conversationFile(accountHome(sessionAccount(undefined, session), home), session.toolSession);
+  const ranIn = session.configDir ?? accountHome(sessionAccount(config, session), home);
+  return conversationFile(ranIn, session.toolSession) ?? newestConversation(session.toolSession, knownHomes(config, home))?.file ?? null;
 }
 
 /**
@@ -348,7 +351,7 @@ export async function closeTerminal(id, { ask = null, config = loadConfig(), hom
   if (!session?.terminal || session.terminal.summarized || session.status !== 'ended') return null;
   sessions.updateTerminal(id, { summarized: now() });
   cached = null;
-  const file = conversationOf(session, home);
+  const file = conversationOf(session, home, config);
   const talk = file ? readConversation(file, session.cwd) : null;
   const quick = ask ?? (await import('./digest.mjs')).askQuick;
   const summary = talk ? await terminalSummary(config, session, talk, quick) : null;

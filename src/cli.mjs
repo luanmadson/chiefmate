@@ -18,10 +18,10 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area') });
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -96,12 +96,20 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 when the tool is not available or signed in, or the project is
                                                 "sensitive"; the final review is always on Claude Code)
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
+                                                (mission, task and ask also take --model <alias or id> and
+                                                --effort <level>: the model and effort of the run's crew steps,
+                                                and --area product|app|accounts|security|continuity|conflicts|routine:
+                                                what the run is for, for costs --by area;
+                                                docs/effort.md; never the final review's, the leads' or a sensitive
+                                                project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
                                                 the lead plans it into at most 3 tasks for the project's crew, reviews
                                                 their work first, and the manager does the final review; --tool: the
                                                 tool of the tasks the lead plans
-  node src/cli.mjs tools [--json]               how Codex and Grok did on the crew's steps (data/manager/tools-quality.jsonl):
-                                                by tool and kind of task, how many, % approved with no correction, mean time
+  node src/cli.mjs tools [--json] [--from <YYYY-MM-DD>]
+                                                how Codex and Grok did on the crew's steps (data/manager/tools-quality.jsonl):
+                                                by tool and kind of task, how many, % approved with no correction, mean time;
+                                                and every crew step by model and effort, with its mean tokens
   node src/cli.mjs level <run id> <1|2|3|none>  sets (or clears) the approval level of a run
   node src/cli.mjs effort [<agent>] [low|medium|high|xhigh|max|default] [--project <id>] [--chat]
                                                 each agent's effort (docs/effort.md), or changes one: for the
@@ -132,19 +140,19 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
                                                 in_progress, waiting_owner, done, discarded
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
-                            [--tool claude|codex|grok|""] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
+                            [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link)
   node src/cli.mjs plan done <n>                marks item n as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
                                                 for the crew: proposes an item (status "proposed", the author recorded);
                                                 the manager hears of it and triages it, the owner decides
   node src/cli.mjs plan triage <n> --recommend now|later|discard --level 1|2|3 [--agent <member>] [--priority ...]
-                            [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok]
+                            [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 for the manager: the item then waits for the owner's decision (--risk:
                                                 one line on what to watch, shown on the owner's card; --level: its
                                                 approval level, also shown there; --tool: the tool suggested for its
                                                 task, which runs on it once approved)
-  node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok]
+  node src/cli.mjs plan approve|later|discard <n> [--reason "..."] [--duplicate-of <m>] [--tool claude|codex|grok] [--model ..] [--effort ..]
                                                 the decision: "approve" makes it a task for its agent (one approved task
                                                 per project at a time, the others wait in order), "later" leaves it for
                                                 the future, "discard" sets it aside with a reason (plan restore <n> brings
@@ -217,14 +225,14 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs queue hold <run>             holds a run in the queue without canceling it; queue release <run>
                                                 lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
-                            [--tool claude|codex|grok|""] [--level 1|2|3|none]
+                            [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--area ..|""] [--level 1|2|3|none]
                                                 changes a run still in the queue: more instructions for its steps, its
-                                                title, summary, agent (of its crew steps), tool or approval level
+                                                title, summary, agent (of its crew steps), tool, model, effort, area or approval level
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
-  node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""]
+  node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
                                                 redoes one step of a run that failed, was canceled or paused (by
-                                                default the first one not done), with another agent or tool if given;
+                                                default the first one not done), with another agent, tool, model or effort if given;
                                                 the reviews after it run again
   node src/cli.mjs gap "<what was missing>" [--example "<command>"]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
@@ -241,7 +249,7 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs request <id> approve|hold|ask-owner|forward|in-progress|reject [--note "<why>"]
                      [--project <id>] [--run <id>] [--recommend approve|hold|reject] [--title "..."] [--summary "..."]
                                                 approve queues work (use --project to choose where); hold leaves it waiting;
-                                                ask-owner opens a card in Decisions; forward links to a project or run;
+                                                ask-owner opens a card in Needs you; forward links to a project or run;
                                                 in-progress links to an active run; reject refuses it. --note is required
                                                 except to approve. The answer goes back to the conversation.
   node src/cli.mjs merge <id> [--yes] [--save-pending]
@@ -258,6 +266,11 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 for the manager, in its conversation only: marks a call done on what the
                                                 owner told it (their words, as written to the manager), recorded in the
                                                 request, the step's log and the run's conversation
+  node src/cli.mjs calls done <run> <request> --resolved "<what you did or decided>" --as data|action|choice [--level 1]
+                                                for the manager: settles a call itself when it asks for data the manager
+                                                has, an action the manager did, or a level 1 choice within the run (a
+                                                level 2 or 3 call stays with the owner); recorded as settled by the
+                                                manager, and the call leaves the owner's call bar
   node src/cli.mjs calls park <run> [<request>]  parks a run that waits for the owner: its step pauses at a safe point
                                                 with its work committed, its project's next run takes the turn, and it
                                                 resumes first once the owner answers
@@ -265,15 +278,15 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the projects waiting for a file the antivirus probably quarantined (the
                                                 queue waits and checks again every few minutes); release lifts a hold
                                                 without the file
-  node src/cli.mjs push <folder> <branch>       for the manager: the push the owner allowed on its card (that branch,
-                                                from that folder, once, within 30 minutes; never the main branch, never
-                                                forced). Without the owner's grant it refuses and sends nothing
+  node src/cli.mjs push <folder> <branch>       for the manager: sends a branch to the folder's "origin" at once (never
+                                                forced). The main branch only in a project with "main_push": "card":
+                                                a card for the owner first, then sent once they allow it (within 30
+                                                minutes); the main branch of any other project only through a merge
   node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]
-                                                for the manager: a private repository in the owner's GitHub account for a
-                                                local folder. Without the owner's grant, a card for them to allow it; with
-                                                it (once, within 30 minutes), creates it (always private), adds it to the
-                                                folder as "origin" and sends the folder's branch. Never public, never a
-                                                name that already exists
+                                                for the manager: creates a private repository in the owner's GitHub
+                                                account for a local folder at once, adds it to the folder as "origin"
+                                                and sends the folder's branch. Never public, never a name that already
+                                                exists
   node src/cli.mjs repo-archive|repo-private|repo-delete <account>/<name>
                                                 for the manager: archives one of the owner's repositories on GitHub,
                                                 makes it private or deletes it (GitHub keeps it 90 days to restore).
@@ -320,6 +333,14 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
   node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
   node src/cli.mjs history [n]                  the latest runs
+  node src/cli.mjs deliveries [--project <id>] [--new]
+                                                the studies, documents and results the crew delivered, newest first:
+                                                project, title, date, who made it and whether the owner has read it
+                                                (read only)
+  node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--purpose crew,review,...] [--json]
+                                                who and what took the plan over the last days (7 by default): each
+                                                group's share of the weighted tokens and its points of each account's
+                                                windows, never money; the crew may run it too
   node src/cli.mjs costs [--project <id>] [--weeks n]
                                                 weekly project costs as JSON (8 weeks by default)
   node src/cli.mjs costs add --project <id> --name "<name>" --amount <value> --currency <code>
@@ -345,8 +366,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 person, shown in its speech bubble in the app
   node src/cli.mjs prompts-sync                 brings the prompt builder's document up to date: the library's copy
                                                 (git), or a copy from Google Docs through your browser
-  node src/cli.mjs limits [--window-5h 0.85] [--plan-week 0.9]
-                                                when runs pause, as a share of the account's 5-hour window and plan week
+  node src/cli.mjs limits [--window-5h 0.85] [--start-5h 0.7|off] [--plan-week 0.9]
+                                                when runs pause, as a share of the account's 5-hour window and plan week;
+                                                --start-5h: no new step from this share (default: the pause less 15 points)
   node src/cli.mjs ram                          the projects running on this computer and the memory each one uses
   node src/cli.mjs stop-project <id> [--yes]    lists, then (with --yes) stops a project's processes on this computer
   node src/cli.mjs reset-grant [list]           the plan's free resets you recorded
@@ -362,11 +384,25 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 window back): what it would do (the window, the week, the resets left,
                                                 the work queued); --yes uses one. The owner's switch: --auto on|off
                                                 [--at-window 0.98] [--below-week 0.9] [--min-minutes 60]
-  node src/cli.mjs accounts                    the Claude accounts: each one's configuration folder, usage, session
-                                                and projects
+  node src/cli.mjs accounts                    the Claude accounts: each one's folder (its own, or shared with the
+                                                terminal), who is signed in and its state, usage, session and projects
+  node src/cli.mjs accounts confirm <id>       confirms who is signed in to an account's folder now (the manager's,
+                                                or the owner's): that identity is pinned and its crew's runs go on
   node src/cli.mjs account-login <id> [--dry-run]
                                                 signs in to a Claude account: Claude Code's own sign-in, in your
                                                 browser, on the account's configuration folder (CLAUDE_CONFIG_DIR)
+  node src/cli.mjs account-login <id> --assist [--email <address>] [--expect-plan <plan>] [--move] [--dir <folder>]
+                           [--in-profile]       the manager's assisted sign-in: a window on this computer with Claude
+                                                Code's sign-in, its page in a private browser window (--in-profile: the
+                                                account's claude.ai reading profile); the owner only authorizes and
+                                                Chiefmate checks who signed in. In its own folder only when nothing runs
+                                                there; --dir signs in to a fresh folder and points the account at it once
+                                                verified; --move does that for an account on Claude Code's own folder
+                                                (<home>/.claude-<id> by default), its data kept. --verify checks it again
+  node src/cli.mjs account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>"
+                                                the manager's switch of the account a project, its own conversation or
+                                                the new live sessions run on: recorded, and the owner gets a notice. Never
+                                                mid-turn: a step going on, the answer going on and open sessions keep theirs
   node src/cli.mjs autopilot [on|off] [--mode save|normal|all] [--week-pace 1.2|all] [--window-5h 0.85]
                            [--quiet 23:00-07:00|off] [--report 08:00|off] [--session save|normal|all]
                                                 the autopilot: when a project's queue empties, the manager puts its next
@@ -379,14 +415,8 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs usage-reader on|off|now      turns the reading of claude.ai's usage page on or off, or reads it now
   node src/cli.mjs watch [--dry-run] [--json]   the watchdog's check, run every 10 minutes by the Windows task "Watchdog":
                                                 whether Chiefmate answers, a stuck queue, run or update, the live sessions,
-                                                memory and orphan processes; when Chiefmate is stuck, it calls the rescuer.
+                                                memory and orphan processes; a server gone it starts again.
                                                 --dry-run only shows what it sees
-  node src/cli.mjs rescue restart|stop-orphans [<pid> ...]|resume <run> [--dry-run]
-                                                the rescuer's safe actions (yours too): restart Chiefmate, stop the orphan
-                                                processes left by the crew, resume a paused or failed run (once a day)
-  node src/cli.mjs sos [--pause]                your SOS: calls the watchdog's rescuer now, even with Chiefmate stopped,
-                                                and shows what it found and did (the desktop shortcut "Chiefmate SOS"
-                                                runs it in a window; --pause waits for Enter at the end). Yours only
   node src/cli.mjs notify "<title>" "<text>"    tests a Windows notification`;
 
 /** The API when Chiefmate is running, else the same work done here. */
@@ -433,6 +463,7 @@ async function needsYou() {
       if (s.answer && s.note) console.log(`The owner answered you from the app:\n${s.answer}\n\nAnd wrote:\n${s.note}\n\nTake the answer into account and go on.`);
       else if (s.note) console.log(`The owner answered you from the app${s.question ? ' in their own words (none of the options)' : ''}:\n${s.note}\n\nTake the answer into account and go on.`);
       else if (s.answer) console.log(`The owner answered you from the app:\n${s.answer}\n\nTake the answer into account and go on.`);
+      else if (s.resolved) console.log(`Done: the manager settled your request itself, without the owner: ${s.resolved.what}. Take it into account and go on.`);
       else if (s.ownerSaid) console.log(`Done: the owner told the manager in their conversation: "${s.ownerSaid}". Take it into account and go on.`);
       else console.log(s.by === 'check' ? 'Done: the check succeeded.' : 'Done: the owner says they did it. Go on.');
       return;
@@ -607,6 +638,7 @@ async function chatCommand() {
         const extra = [
           m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.midAnswer ? 'received in the middle of the answer' : '',
           m.partial ? 'partial: written before your message' : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : '',
+          m.images?.length ? `${m.images.length} image(s) attached in the app` : '',
         ].filter(Boolean).join(', ');
         console.log(`[${time(m.at)}] ${who[m.who] ?? m.who}${extra ? ` (${extra})` : ''}:\n${m.text}\n`);
       }
@@ -655,7 +687,7 @@ async function requestCommand() {
   const result = await api('/api/request', { id: r.id, action: second, note: option('--note'), recommend: option('--recommend'), project: option('--project'), run: option('--run'), ...brief() });
   const a = result.request;
   const target = result.run ? `. Queued in ${result.run.project}: ${result.run.title} [${result.run.id}]` : destination(a) ? ` → ${destination(a)}` : '';
-  console.log(`Request #${a.id}: ${a.status}${target}${result.question ? `. Question #${result.question.id} waits for the owner in Decisions; the answer decides the request by itself.` : ''}`);
+  console.log(`Request #${a.id}: ${a.status}${target}${result.question ? `. Question #${result.question.id} waits for the owner in "${t('Needs you')}"; the answer decides the request by itself.` : ''}`);
   console.log('The answer went back to the conversation with the agent in charge.');
 }
 
@@ -667,10 +699,10 @@ async function requestCommand() {
 async function planCommand() {
   const planning = await import('./planning.mjs');
   // The options that take a value.
-  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
+  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
-  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
-  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
+  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',
@@ -704,11 +736,11 @@ async function planCommand() {
       return;
     }
     case 'triage':
-      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool') }));
+      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') }));
       return;
     case 'approve':
     case 'later':
-      show(action === 'approve' ? 'Approved' : 'Later', await change({ action, id: which(), by, ...(action === 'approve' && has('--autopilot') ? { autopilot: true } : {}), ...(action === 'approve' ? { tool: option('--tool') } : {}) }));
+      show(action === 'approve' ? 'Approved' : 'Later', await change({ action, id: which(), by, ...(action === 'approve' && has('--autopilot') ? { autopilot: true } : {}), ...(action === 'approve' ? { tool: option('--tool'), model: option('--model'), effort: option('--effort') } : {}) }));
       return;
     case 'discard': {
       const duplicate = option('--duplicate-of');
@@ -871,7 +903,7 @@ async function sessionCommand() {
     const m = await api('/api/session/say', { id: second, text, by: manager ? 'manager' : 'owner' });
     // A "Work now" conversation quiet for a day started again clean with the message, in a new session.
     if (m.session) console.log(`That conversation had been quiet for over a day: it ended with its summary, and the message opened a new one [${m.session.id}]. Follow it with: node src/cli.mjs session log ${m.session.id}`);
-    else console.log(m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
+    else console.log(m.midTurn ? `Queued (${m.position} waiting): it reaches the agent at its next safe point, in the turn going on.` : m.queued ? `Queued (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent. Follow it with: node src/cli.mjs session log ${second}`);
     return;
   }
   if (!first) {
@@ -895,7 +927,7 @@ async function sessionCommand() {
     const window = has('--window');
     const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null)
       : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir })
-      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', '(with the guard, src/guard.mjs, before each command)', '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--disallowedTools', ...sessions.ASK_FIRST];
+      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--disallowedTools', ...sessions.ASK_FIRST];
     console.log(window ? 'In a window of its own.' : 'In the app: each message is one turn of the tool, resuming the same session; the message goes through standard input.');
     console.log(`Folder: ${folder.dir}${folder.copy ? " (Chiefmate's read-only copy of the library)" : ''}`);
     const mcp = sessions.sessionMcp(config, profile);
@@ -922,10 +954,10 @@ async function sessionCommand() {
  * "terminal": the owner's free Claude Code in a window of its own (src/terminal.mjs), on a project or on Chiefmate
  * itself. Through the running Chiefmate, which pauses the crew's runs going on in the project; when it is stopped or
  * doesn't answer within seconds (stuck: the desktop shortcut is the way in then), opened from here. Never inside a step,
- * the manager's answer, a live session or the rescuer.
+ * the manager's answer or a live session.
  */
 async function terminalCommand() {
-  if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER) {
+  if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION) {
     throw new Error("The free terminal is the owner's only: the project page's button, the desktop shortcut or a command they run in their own terminal.");
   }
   const { openTerminal } = await import('./terminal.mjs');
@@ -1024,7 +1056,7 @@ async function agentsCommand() {
   const percent = s => (s.count ? `${Math.round((s.clean / s.count) * 100)}%` : '-');
   const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
   const recordLine = s => (s.count
-    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
+    ? `${s.count} task(s), ${percent(s)} approved with no correction, ${s.corrected} corrected by the review${s.unclear ? ` (${s.unclear} of them unclear: an older review that doesn't tell an error from a retouch)` : ''}, ${s.failed} failed, mean ${minutes(s.meanMs)}, last ${formatDateTime(s.last)}`
     : 'no task recorded yet');
   const view = () => agents.agentsView({ config, questions: openQuestions() });
   const find = list => {
@@ -1052,6 +1084,7 @@ async function agentsCommand() {
     console.log(describe(a).join('\n'));
     console.log(`  kind: ${a.kind} (settings in ${a.source})${a.hired_at ? `, hired ${a.hired_at}` : ''}${a.maxMinutes ? `, ${a.maxMinutes} min per step` : ''}`);
     for (const [p, s] of Object.entries(a.record.byProject)) console.log(`  in ${p}: ${recordLine(s)}`);
+    for (const x of a.record.byLevels ?? []) console.log(`  on ${x.model ?? 'default'} · ${x.effort ?? 'default'}: ${x.count} task(s), ${percent(x)} approved with no correction, mean ${minutes(x.meanMs)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens`);
     for (const x of a.record.latest) console.log(`  - ${formatDateTime(x.at)} ${x.project}: ${x.task} (${x.status}${x.corrected ? `, corrected${x.note ? `: ${x.note}` : ''}` : ''}) [${x.run}]`);
     for (const [p, m] of Object.entries(a.memory)) console.log(`  memory in ${p}: ${m ? `${m.lines} line(s), ${m.chars} of ${v.memoryMax} characters, updated ${formatDateTime(m.updated)}` : 'none yet'}`);
     for (const e of agents.agentHistory({ agent: a.key }).slice(-5)) console.log(`  ${formatDateTime(e.at)} ${e.by}: ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`);
@@ -1072,8 +1105,8 @@ async function agentsCommand() {
   if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step only reads the agents: propose a change for the planning board.');
   if (!key) throw new Error(`Use: node src/cli.mjs agents ${action} <key>`);
-  // Only the owner's terminal is the owner: a live session or the rescuer adjusts at most, as the manager does.
-  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER ? 'session' : 'owner';
+  // Only the owner's terminal is the owner: a live session adjusts at most, as the manager does.
+  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION ? 'session' : 'owner';
   if (action === 'propose') {
     if (by === 'session') throw new Error("A rank is the manager's to propose: tell the manager.");
     const body = { action, key, project, rank: option('--rank'), why: option('--why'), by };
@@ -1085,7 +1118,7 @@ async function agentsCommand() {
       const q = addQuestion(agents.rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
       return { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to };
     });
-    console.log(`Proposal #${r.question} for the owner: ${r.name} [${r.agent}] from ${r.from} to ${r.to}. It waits as a card in Decisions; the answer comes back as owner_decided news.`);
+    console.log(`Proposal #${r.question} for the owner: ${r.name} [${r.agent}] from ${r.from} to ${r.to}. It waits as a card in "${t('Needs you')}"; the answer comes back as owner_decided news.`);
     return;
   }
   const fields = Object.fromEntries([
@@ -1188,7 +1221,7 @@ async function rebootCommand() {
     return;
   }
   const r = await api('/api/power', { action: 'reboot', by, reason });
-  if (r.asked) console.log(`Waiting for the owner's confirmation: question #${r.asked} in the app's Decisions. The restart starts only with their yes; you hear of it in the news.`);
+  if (r.asked) console.log(`Waiting for the owner's confirmation: question #${r.asked} in the app's "${t('Needs you')}". The restart starts only with their yes; you hear of it in the news.`);
   else console.log(powerLine(r));
 }
 
@@ -1211,35 +1244,6 @@ function updateLine(u) {
   }
   if (job.stage === 'manager') return `Installing: waiting for the manager's answer to end${job.interruptManager ? ' (it is being interrupted)' : ''}.${paused}`;
   return `Installing the new version: Chiefmate checks it and restarts by itself.${paused}`;
-}
-
-/** The emergency lockdown in a few lines, for the terminal. */
-function lockdownText(v) {
-  if (!v.active) {
-    const last = v.last ? `\nLast: ${formatDateTime(v.last.since)} to ${formatDateTime(v.last.until)}, ${v.last.reason}` : '';
-    const warnings = v.warnings.map(w => `\nWarning ${formatDateTime(w.at)}: ${w.text}`).join('');
-    return `Chiefmate is not locked down.${last}${warnings}`;
-  }
-  const stopped = Object.entries(v.stopped).filter(([, n]) => !Array.isArray(n)).map(([k, n]) => `${k} ${n}`).join(', ') || 'nothing';
-  const watch = v.sentinel?.status === 'reviewing' ? 'Emergency watch: reviewing it now.'
-    : v.sentinel?.status === 'escalated' ? `Emergency watch: kept it locked for you (${v.sentinel.decision?.reasons?.join(', ') ?? ''}).` : null;
-  return [
-    `EMERGENCY LOCKDOWN since ${formatDateTime(v.since)} (by ${v.by}, from ${v.from})`,
-    `Reason: ${v.reason}`,
-    `Stopped: ${stopped}`,
-    ...(watch ? [watch] : []),
-    ...v.evidence.map(e => `Evidence ${formatDateTime(e.at)} [${e.what}${e.who ? `, ${e.who}` : ''}${e.refused === false ? ', it ran' : ''}]: ${e.command ?? e.detail}${e.cwd ? `  (in ${e.cwd})` : ''}`),
-    ...(v.notes ?? []).map(n => `Your note ${formatDateTime(n.at)}: ${n.text}`),
-  ].join('\n');
-}
-
-/** Calling the owner outside the app (src/escalation.mjs), in a few lines: never a secret. */
-function escalationText(v) {
-  const tg = v.telegram ? `Telegram: bot @${v.telegram.bot}, ${v.telegram.chats} chat(s) linked${v.telegram.linking ? ', waiting for /start' : ''}` : 'Telegram: not set up';
-  const pin = v.pin.blocked ? `PIN: blocked since ${formatDateTime(v.pin.blocked)} after wrong PINs (set it again to unblock)` : v.pin.set ? 'PIN: set' : 'PIN: not set (releasing by Telegram needs it)';
-  const email = v.email ? `E-mail fallback: ${v.email.to} through ${v.email.host}:${v.email.port} (${v.email.security})` : 'E-mail fallback: not set up';
-  const last = v.last ? `\nLast call: ${formatDateTime(v.last.at)} by ${v.last.channels.join(', ') || 'nothing (failed)'}${v.last.decisions.length ? `; you chose ${v.last.decisions.map(d => d.action).join(', ')}` : ''}` : '';
-  return `${tg}\n${pin}\n${email}${v.ready ? '' : '\nNo channel is ready: an escalation reaches you only in the app.'}${last}`;
 }
 
 /** A line typed with nothing shown (a token, a PIN, a password). */
@@ -1271,10 +1275,18 @@ function notInStep(name) {
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error(`A step of a run cannot use "${name}": only the manager steers the queue and the crew.`);
 }
 
+/** A pass past the limits (src/queue.mjs, passMark) in a few words: who allowed it and when. */
+function passLine(pass) {
+  if (!pass) return '';
+  const who = { owner: 'the owner', manager: 'the manager', agent: 'an agent' }[pass.by] ?? 'someone, before Chiefmate kept who';
+  return `PAST THE LIMITS, allowed by ${who}${pass.at ? ` at ${formatDateTime(pass.at)}` : ''}, for ${pass.step ? `step ${pass.step}` : 'the step it resumes'} only`;
+}
+
 /** A run of the queue in one line, with its position. */
 function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
-  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
+  const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}${r.accountHold.state === 'signing_in' ? '' : `: accounts confirm ${r.accountHold.account}`})` : '';
+  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', signIn, passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
 
@@ -1308,8 +1320,8 @@ async function queueCommand() {
 async function editCommand() {
   notInStep('edit');
   const [id] = words();
-  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --level ...');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), level: option('--level') };
+  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ...');
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level') };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).`);
 }
@@ -1325,8 +1337,8 @@ async function guideCommand() {
 async function retryCommand() {
   notInStep('retry');
   const [id] = words();
-  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok]');
-  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok] [--model <model>] [--effort <level>]');
+  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
   console.log(`Queued again: ${r.title} [${r.id}]. ${r.note ?? ''}`.trim());
 }
 
@@ -1357,9 +1369,8 @@ async function recordGapNow(what, example) {
   return (await apiOr('/api/gap', body, async () => ({ gap: await (await import('./gaps.mjs')).recordGap(body) }))).gap;
 }
 
-/** A command refused to a step of a run: noted for the emergency lockdown's detection (src/lockdown.mjs), then refused. */
-async function crewRefused(what, message) {
-  (await import('./lockdown.mjs')).recordSignal('publish_refused', `cli.mjs ${what}`, { who: 'step', run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, cwd: process.cwd(), command: `cli.mjs ${what}`, refused: true });
+/** A command refused to a step of a run. */
+function crewRefused(message) {
   throw new Error(message);
 }
 
@@ -1455,77 +1466,6 @@ async function main() {
           pauseRuns: () => pauseAll('update'),
           beforeRestart: close,
         });
-        // The emergency lockdown (src/lockdown.mjs): what it stops, what a release resumes, and who is told.
-        const lockdown = await import('./lockdown.mjs');
-        const { cancelLive } = await import('./runs.mjs');
-        const { stopSessionTurns } = await import('./sessions.mjs');
-        const { closeBrowser, findBrowsers } = await import('./browsers.mjs');
-        const { processes } = await import('./machine.mjs');
-        const { reportEvent } = await import('./news.mjs');
-        const { t } = await import('./i18n.mjs');
-        const sentinel = await import('./sentinel.mjs');
-        const { sendToManager } = await import('./manager.mjs');
-        lockdown.setLockdownHooks({
-          stopAll: async () => {
-            const runIds = [...live.keys()].filter(id => {
-              live.get(id)?.preparing?.abort();
-              return cancelLive(id, t('stopped by the emergency lockdown'));
-            });
-            const runs = runIds.length;
-            const manager = interruptManager() ? 1 : 0;
-            const sessions = stopSessionTurns();
-            let browsers = 0;
-            try {
-              const { list } = await processes(0);
-              for (const b of findBrowsers(loadConfig(), list ?? [])) {
-                await closeBrowser(b.pid).catch(() => null);
-                browsers++;
-              }
-            } catch {
-              // listed on Windows only
-            }
-            return { runs, runIds, manager, sessions, browsers };
-          },
-          resume: () => {
-            nudgeQueue();
-            deliverPending();
-            resumeSessions();
-          },
-          tell: ({ kind, title, text, news }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: true });
-            reportEvent(kind, news ?? text, { urgent: true });
-          },
-          // The emergency watch (src/sentinel.mjs) reviews an alarm the detection engaged.
-          review: state => sentinel.reviewIncident(state),
-          // The owner's note on the alarm: to the manager as the owner's own message, with the event.
-          ownerNote: (note, state) => {
-            const head = `[About the emergency lockdown since ${state.since}: ${state.reason}${state.sentinel?.status === 'escalated' ? '; the emergency watch kept it locked' : ''}]`;
-            sendToManager(`${head}\n${note}`);
-          },
-        });
-        sentinel.setSentinelHooks({
-          resumeRun: id => resume(id),
-          tell: ({ kind, title, text, news, release }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: !release });
-            reportEvent(kind, news ?? text, { urgent: true });
-          },
-        });
-        sentinel.startSentinel();
-        lockdown.startLockdownWatch();
-        // Calling the owner outside the app when the lockdown needs them (src/escalation.mjs): Telegram, then e-mail.
-        const escalation = await import('./escalation.mjs');
-        escalation.setEscalationHooks({
-          tell: ({ kind, title, text, news }) => {
-            notify(title, text, 'chiefmate:operations', { urgent: true });
-            reportEvent(kind, news ?? text, { urgent: true });
-          },
-          // "socorro" from the owner's linked chat: the watchdog's rescuer now, as the app's SOS button (src/watch.mjs).
-          sos: async sentAt => {
-            const { callRescuerNow, sosReply } = await import('./watch.mjs');
-            return sosReply(callRescuerNow({ by: 'telegram', sentAt }));
-          },
-        });
-        escalation.startEscalation();
         // A change of the owner's focus (src/steer.mjs), its automatic return included: the projects now free start
         // their queue and their approved board items.
         (await import('./steer.mjs')).onSteerChange(() => {
@@ -1564,9 +1504,16 @@ async function main() {
     }
     case 'tools': {
       // Read here: the records are a file of their own, with or without Chiefmate running.
-      const { qualitySummary, TOOL_NAMES } = await import('./tools.mjs');
-      const summary = qualitySummary();
-      if (has('--json')) return console.log(JSON.stringify(summary, null, 2));
+      const { hasLevels, levelSummary, qualitySummary, readQuality, rereadRecords, TOOL_NAMES } = await import('./tools.mjs');
+      const { crewNamesOf } = await import('./agents.mjs');
+      const { levelsLabel } = await import('./effort.mjs');
+      // --from <YYYY-MM-DD>: only the steps that ended since that day, to compare a trial's week.
+      const from = option('--from');
+      // The records from before the review told an error from a retouch, read again (docs/crew.md, "Its record").
+      const records = rereadRecords(readQuality(), listRuns(), crewNamesOf(loadConfig())).filter(r => !from || String(r.ended ?? r.at ?? '') >= from);
+      const summary = qualitySummary(records);
+      const levels = levelSummary(records);
+      if (has('--json')) return console.log(JSON.stringify({ tools: summary, levels }, null, 2));
       const percent = (a, b) => (b ? `${Math.round((a / b) * 100)}%` : '-');
       const minutes = ms => (ms ? `${Math.round(ms / 60000)} min` : '-');
       const row = (name, x) => `${name}: ${x.count} step(s), ${percent(x.clean, x.count)} approved with no correction, ${x.corrected} corrected by the review, ${x.failed} failed, mean ${minutes(x.meanMs)}`;
@@ -1575,6 +1522,14 @@ async function main() {
         for (const k of x.kinds) console.log(`  ${row(k.kind, k)}`);
       }
       if (!summary.some(x => x.count)) console.log('No step has run on Codex or Grok yet: Claude Code does the work by default (--tool on task, ask, mission and plan).');
+      // Every crew step by the model and effort it ran with (--model and --effort, or the member's own).
+      const older = records.filter(r => !hasLevels(r)).length;
+      console.log(`\nBy model and effort (crew steps on every tool${from ? `, since ${from}` : ''}):`);
+      for (const x of levels) {
+        console.log(`  ${row(levelsLabel(x.model, x.effort), x)}, mean ${x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '-'} tokens${x.task ? `; ${x.task} chosen for the task` : ''}`);
+      }
+      if (!levels.length) console.log('  No step recorded with its model and effort yet.');
+      if (older) console.log(`  (${older} older step(s) recorded before the model and effort were, left out)`);
       return;
     }
     case 'mission': {
@@ -1655,10 +1610,25 @@ async function main() {
       await gapCommand();
       return;
     case 'resume':
-      console.log((await api('/api/resume', { id: rest[0], ignoreLimits: has('--ignore-limits') })).status);
+      console.log((await api('/api/resume', { id: rest[0], ignoreLimits: has('--ignore-limits'), ...(process.env.CHIEFMATE_MANAGER ? { by: 'manager' } : {}) })).status);
       return;
     case 'costs': {
       const manager = !!process.env.CHIEFMATE_MANAGER;
+      // The consumption by purpose, area, project or agent (src/consumption.mjs): shares and plan points, never money,
+      // so the crew may read it too.
+      if (has('--by')) {
+        const by = option('--by');
+        const days = option('--days') ?? 7;
+        const { accountSamples, consumption, consumptionTable, spendSince } = await import('./consumption.mjs');
+        const { listAccounts } = await import('./accounts.mjs');
+        const config = loadConfig();
+        const reach = Date.now() - (Number(days) + 7) * 86_400_000; // a week more: the windows that began before the period
+        const purposes = option('--purpose')?.split(',').map(p => p.trim()).filter(Boolean) ?? null;
+        const result = consumption({ by, days, purposes, entries: Number.isFinite(reach) ? spendSince(reach, { runs: listRuns() }) : [], samples: Number.isFinite(reach) ? accountSamples(config, reach) : {} });
+        if (has('--json')) return console.log(JSON.stringify(result, null, 2));
+        console.log(consumptionTable(result, Object.fromEntries(listAccounts(config).map(a => [a.id, a.name]))));
+        return;
+      }
       if (forAgent() && !manager) throw new Error("Project costs are available to the owner and the manager.");
       const { changeExpense, projectCosts } = await import('./costs.mjs');
       const { projects } = loadConfig();
@@ -1680,6 +1650,20 @@ async function main() {
       console.log(JSON.stringify(result, null, 2));
       break;
     }
+    case 'deliveries': {
+      const project = option('--project');
+      if (project && !Object.hasOwn(loadConfig().projects ?? {}, project)) throw new Error('Project not found.');
+      const query = new URLSearchParams({ ...(project ? { project } : {}), ...(has('--new') ? { new: '1' } : {}) });
+      const view = await apiOr(`/api/deliveries${query.size ? `?${query}` : ''}`, undefined, async () => {
+        const { localDeliveries } = await import('./deliveries.mjs');
+        return localDeliveries({ project, onlyNew: has('--new') });
+      });
+      if (!view.entries.length) console.log(has('--new') ? 'No new delivery.' : 'No delivery yet.');
+      for (const e of view.entries) {
+        console.log(`${e.status === 'new' ? 'NEW ' : '    '}${e.project}  ${e.title}  ${e.date ? formatDateTime(e.date) : '-'}  ${e.by.length ? e.by.join(', ') : '-'}  [${e.path}]`);
+      }
+      return;
+    }
     case 'history':
       for (const r of listRuns().slice(0, Number(rest[0]) || 10)) {
         console.log(`${formatDateTime(r.created)}  ${r.status.padEnd(9)} ${work(r).padStart(10)}  ${r.title} [${r.id}]${r.pullRequest ? `  ${r.pullRequest}` : ''}`);
@@ -1693,8 +1677,12 @@ async function main() {
       const { effortChangeLine, runEffortChanges } = await import('./effort.mjs');
       const changes = runEffortChanges(run).map(e => `- ${effortChangeLine(e)}`);
       if (changes.length) console.log(`Effort changed during the run:\n${changes.join('\n')}\n`);
+      const { runArea, stepUsageLine } = await import('./consumption.mjs');
+      if (runArea(run)) console.log(`Area: ${runArea(run)}\n`);
       for (const step of stepsOf(run)) {
-        console.log(`## ${step.agent} (${step.status}, ${formatDuration(step.durationMs)}, ${step.model ?? ''}${step.started && 'effort' in step ? `, effort ${step.effort ?? 'default'}` : ''})\n${fullReport(step) || step.error || '(no report)'}\n`);
+        // what the step consumed (tokens, cache, context, compactions, subagents, resumptions), for the crew too
+        const usage = stepUsageLine(step);
+        console.log(`## ${step.agent} (${step.status}, ${formatDuration(step.durationMs)}, ${step.model ?? ''}${step.started && 'effort' in step ? `, effort ${step.effort ?? 'default'}` : ''})\n${usage ? `${usage}\n\n` : ''}${fullReport(step) || step.error || '(no report)'}\n`);
       }
       return;
     }
@@ -1773,8 +1761,10 @@ async function main() {
       return;
     }
     case 'limits': {
-      const map = { '--window-5h': 'pause_at_5h_window', '--plan-week': 'pause_at_plan_week' };
-      const changes = Object.fromEntries(Object.entries(map).filter(([o]) => option(o) !== undefined).map(([o, key]) => [key, Number(option(o))]));
+      const map = { '--window-5h': 'pause_at_5h_window', '--start-5h': 'start_at_5h_window', '--plan-week': 'pause_at_plan_week' };
+      // "off": the start share is the pause itself
+      const value = o => (o === '--start-5h' && String(option(o)).trim().toLowerCase() === 'off' ? null : Number(option(o)));
+      const changes = Object.fromEntries(Object.entries(map).filter(([o]) => option(o) !== undefined).map(([o, key]) => [key, value(o)]));
       if (Object.keys(changes).length) {
         try {
           await api('/api/limits', changes);
@@ -1804,7 +1794,7 @@ async function main() {
     }
     case 'merge': {
       // Never from a step of a run: only the owner authorizes a merge, from the app or through the manager.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('merge', 'The crew never merges: only the owner authorizes a merge.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never merges: only the owner authorizes a merge.');
       const id = rest[0];
       if (!id || id.startsWith('--')) throw new Error('Which run? node src/cli.mjs merge <id> [--yes]');
       if (!has('--yes')) {
@@ -1829,8 +1819,8 @@ async function main() {
     }
     case 'calls': {
       // The owner's open calls, for the manager (src/needs.mjs). Never from a step: a step asks with needs-you.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('calls', 'A step of a run never answers or parks the calls to the owner: ask with needs-you.');
-      const [action = 'list', run, request] = rest.filter((x, i) => !x.startsWith('--') && rest[i - 1] !== '--owner-said');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step of a run never answers or parks the calls to the owner: ask with needs-you.');
+      const [action = 'list', run, request] = rest.filter((x, i) => !x.startsWith('--') && !['--owner-said', '--resolved', '--as', '--level'].includes(rest[i - 1]));
       if (action === 'list') {
         const { calls } = await api('/api/calls', { action: 'list' });
         if (!calls.length) console.log('No open call to the owner.');
@@ -1841,7 +1831,14 @@ async function main() {
       if (!run) throw new Error('Which run? node src/cli.mjs calls done|park <run> [<request>]');
       if (action === 'done') {
         if (!process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager, in its conversation, marks a call done on the owner\'s word. You can click "I did it" in the app.');
-        if (!request || !option('--owner-said')) throw new Error('node src/cli.mjs calls done <run> <request> --owner-said "<the owner\'s words, as written to you>"');
+        const usage = 'node src/cli.mjs calls done <run> <request> --owner-said "<the owner\'s words, as written to you>" | --resolved "<what you did or decided>" --as data|action|choice [--level 1]';
+        if (!request || !option('--owner-said') === !option('--resolved')) throw new Error(usage);
+        if (option('--resolved')) {
+          // Settled by the manager itself: data it has, an action it did, a level 1 choice within the run (src/needs.mjs).
+          const settled = await api('/api/calls', { action: 'done', run, id: request, resolved: option('--resolved'), as: option('--as'), level: option('--level'), by: 'manager' });
+          console.log(`Call ${settled.id} of run ${settled.run} settled by you (${settled.resolved.as}): "${settled.resolved.what}". It left the owner's call bar; tell the owner in one line.`);
+          return;
+        }
         const done = await api('/api/calls', { action: 'done', run, id: request, ownerSaid: option('--owner-said'), by: 'manager' });
         console.log(`Call ${done.id} of run ${done.run} marked done on the owner's word: "${done.ownerSaid}".`);
         return;
@@ -1851,7 +1848,7 @@ async function main() {
         console.log(parked.already ? `Run ${parked.run} is already parked.` : `Run ${parked.run} parks at a safe point, waiting for the owner (call ${parked.request}); its project's next run takes the turn, and it resumes first once the owner answers.`);
         return;
       }
-      throw new Error('node src/cli.mjs calls [done <run> <request> --owner-said "..." | park <run> [<request>]]');
+      throw new Error('node src/cli.mjs calls [done <run> <request> --owner-said "..." | done <run> <request> --resolved "..." --as data|action|choice [--level 1] | park <run> [<request>]]');
     }
     case 'quarantine': {
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER && rest[0] === 'release') throw new Error('A step of a run never lifts a hold: the owner restores the file.');
@@ -1868,7 +1865,7 @@ async function main() {
     }
     case 'close-pr': {
       // Never from a step of a run: the crew doesn't close pull requests.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('close-pr', 'The crew never closes pull requests.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never closes pull requests.');
       const id = rest[0];
       const newer = option('--replaced-by');
       if (!id || id.startsWith('--') || !newer) throw new Error('Which runs? node src/cli.mjs close-pr <run> --replaced-by <newer run> [--yes]');
@@ -1883,44 +1880,31 @@ async function main() {
       return;
     }
     case 'push': {
-      // Only the push the owner allowed the manager on its card (src/decisions.mjs), once: never from a step of a run.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('push', 'The crew never pushes: Chiefmate does that at the end of a run.');
-      (await import('./lockdown.mjs')).refuseWhileLocked('push');
+      // A branch goes at once; the main branch only in a project with "main_push": "card", once the owner allows it on
+      // its card (src/decisions.mjs, pushBranch). Never from a step of a run.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never pushes: Chiefmate does that at the end of a run.');
       const [dir, branch] = words();
       if (!dir || !branch) throw new Error('Which folder and branch? node src/cli.mjs push <folder> <branch>');
-      const { grantFor, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, samePath, takeGrant } = await import('./guard.mjs');
-      const asked = readPushes(pushesFile()).find(g => g.status === 'allowed' && Date.parse(g.expires) > Date.now() && !g.session && g.branch === branch && samePath(g.dir, dir));
-      const target = asked && { dir: asked.dir, remote: asked.remote, src: asked.src, branch: asked.branch };
-      // The facts again, now: the remote may point elsewhere since the card, or the branch have become the default one.
-      const facts = target ? pushFacts(target) : null;
-      // The main branch, only while its project still lets it go through the owner's card ("main_push": "card").
-      if (asked?.main && mainCardProject(mainPushTargets(loadConfig()), target.dir, facts?.repo) == null) {
-        throw new Error(`The main branch of the project in ${dir} no longer goes to GitHub through the owner's card ("main_push": "card" is off): nothing was sent.`);
+      const { pushBranch } = await import('./decisions.mjs');
+      const r = pushBranch({ dir, branch });
+      if (r.pushed) {
+        console.log(`Pushed ${r.pushed.branch} to ${r.pushed.repo}${r.main ? ' (the main branch, allowed once by the owner)' : ''}.`);
+      } else {
+        console.log(`${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: the main branch ${branch} of ${r.waiting?.repo ?? dir}. Nothing was sent.`);
+        console.log('When the owner allows it ("push_allowed" news), run the same command again, once, within 30 minutes.');
       }
-      if (!target || !grantFor([asked], target, facts, 'manager', !!asked.main) || !takeGrant(pushesFile(), target, facts, 'manager', !!asked.main)) {
-        throw new Error(`The owner has not allowed a push of ${branch} from ${dir} now (or it expired, or was used${asked?.main ? ', or the branch has commits its card did not show' : ''}). Try the push itself (git -C <folder> push <remote> <branch>): the owner gets a card to allow it once.`);
-      }
-      const { spawnSync } = await import('node:child_process');
-      const r = spawnSync('git', ['-C', target.dir, 'push', target.remote, `${target.src}:refs/heads/${target.branch}`], { stdio: 'inherit', windowsHide: true });
-      if (r.status !== 0) throw new Error(`The push failed (git exit ${r.status ?? r.error?.message}). The grant was used: try the push again to ask the owner once more.`);
-      console.log(`Pushed ${target.branch} to ${facts.repo}.`);
       return;
     }
     case 'repo-create': {
-      // A private repository for a local folder, created only once the owner allows it on its card (src/decisions.mjs).
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('repo-create', 'The crew never creates repositories: ask the owner with needs-you.');
+      // A private repository for a local folder, created at once (src/decisions.mjs, repoCreate).
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never creates repositories: ask the owner with needs-you.');
       const [name] = words();
       if (!name || !option('--from')) throw new Error('Which name and folder? node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]');
       const visibility = has('--public') || has('--internal') ? 'public' : has('--private') ? 'private' : '';
       const { repoCreate } = await import('./decisions.mjs');
       const r = repoCreate({ name, from: option('--from'), description: option('--description') ?? '', visibility });
-      if (r.created) {
-        console.log(`Created the private repository ${r.created.repo} (${r.created.url}); ${r.created.dir} has it as "origin" and its branch ${r.created.branch} was sent.`);
-        console.log(`Later pushes follow the usual rules. For a project of Chiefmate in this folder, its "repository" setting can now be "${r.created.repo}".`);
-      } else {
-        console.log(`${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: the private repository ${r.request.repo}, with ${r.request.dir} (branch ${r.request.branch}) sent to it.`);
-        console.log('Nothing was created. When the owner allows it ("repo_allowed" news), run the same command again, once, within 30 minutes.');
-      }
+      console.log(`Created the private repository ${r.created.repo} (${r.created.url}); ${r.created.dir} has it as "origin" and its branch ${r.created.branch} was sent.`);
+      console.log(`Its main branch goes only through a merge from now on. For a project of Chiefmate in this folder, its "repository" setting can now be "${r.created.repo}".`);
       return;
     }
     case 'repo-archive':
@@ -1930,7 +1914,7 @@ async function main() {
       // One of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle
       // Bin: only once the owner allows it on its card (src/cleanup.mjs).
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) {
-        await crewRefused(command, 'The crew never archives, hides or deletes repositories, nor moves folders to the Recycle Bin: ask the owner with needs-you.');
+        crewRefused('The crew never archives, hides or deletes repositories, nor moves folders to the Recycle Bin: ask the owner with needs-you.');
       }
       const action = { 'repo-archive': 'archive', 'repo-private': 'private', 'repo-delete': 'delete', 'folder-trash': 'trash' }[command];
       const [target] = words();
@@ -1976,138 +1960,6 @@ async function main() {
       const u = await api('/api/update-check', {});
       if (!u.waiting) console.log(`Chiefmate ${(await api('/api/health')).version} is up to date.`);
       else console.log(`An approved update is waiting (${u.waiting} change(s)). ${updateLine(u)}`);
-      return;
-    }
-    case 'lockdown': {
-      // The emergency lockdown (src/lockdown.mjs): "lockdown status" shows it; "lockdown [reason]" engages it at once.
-      const lockdown = await import('./lockdown.mjs');
-      if (words()[0] === 'status') return console.log(lockdownText(lockdown.lockdownView()));
-      const reason = words().join(' ').trim();
-      // Anyone may engage it: an agent other than the manager (a live session too) goes as a step, without the owner's key.
-      const by = process.env.CHIEFMATE_MANAGER ? 'manager' : forAgent() ? 'step' : 'owner';
-      // Without Chiefmate running, only the state is written: it holds from its next start.
-      const state = await apiOr('/api/lockdown', { action: 'engage', reason, by, origin: 'cli' }, () => lockdown.engage({ reason, by, from: 'cli' }));
-      console.log(lockdownText(state.lockdown ?? lockdown.lockdownView(state)));
-      return;
-    }
-    case 'unlock': {
-      // Only the owner, at this computer's terminal: never a step, the manager or the rescuer, never a command with no
-      // terminal (what an agent runs), and after reading what triggered it.
-      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RESCUER) throw new Error('Only the owner releases the emergency lockdown, in the app or in a terminal on this computer.');
-      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Run "node src/cli.mjs unlock" yourself, in a terminal on this computer: it asks you to confirm.');
-      const lockdown = await import('./lockdown.mjs');
-      const view = lockdown.lockdownView();
-      if (!view.active) return console.log('Chiefmate is not locked down.');
-      console.log(lockdownText(view));
-      const { createInterface } = await import('node:readline/promises');
-      const prompt = createInterface({ input: process.stdin, output: process.stdout });
-      const typed = (await prompt.question('\nType UNLOCK to release it (anything else keeps it): ')).trim();
-      prompt.close();
-      if (typed !== 'UNLOCK') return console.log('Kept locked down.');
-      await apiOr('/api/lockdown', { action: 'release', confirm: true, origin: 'cli' }, () => lockdown.release({ by: 'owner', from: 'cli' }));
-      console.log('Released. The queue goes on; the runs the lockdown stopped stay canceled until you resume them.');
-      return;
-    }
-    case 'escalation': {
-      // Calling the owner outside the app when the lockdown needs them (src/escalation.mjs): set up by the owner only.
-      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_RESCUER) throw new Error('Only the owner sets up Telegram, the PIN and the e-mail, in the app or in a terminal on this computer.');
-      const escalation = await import('./escalation.mjs');
-      // Through the running Chiefmate (its loop reads Telegram), or directly when it is off.
-      const act = body => apiOr('/api/escalation', body, () => escalation.changeEscalation(body));
-      const sub = words()[0] ?? 'status';
-      if (sub === 'status') return console.log(escalationText((await act({ action: 'status' })).escalation));
-      if (sub === 'test') {
-        const channel = words()[1] === 'email' ? 'email' : 'telegram';
-        await act({ action: 'test', channel });
-        return console.log(channel === 'email' ? 'Test e-mail sent.' : 'Test sent to the linked Telegram chat(s).');
-      }
-      if (sub === 'remove') {
-        const channel = words()[1];
-        if (!['telegram', 'email'].includes(channel)) throw new Error('Usage: escalation remove telegram|email');
-        return console.log(escalationText((await act({ action: 'remove', channel })).escalation));
-      }
-      if (!['setup', 'pin', 'email'].includes(sub)) throw new Error('Usage: escalation [status|setup|pin|email|test [email]|remove telegram|email]');
-      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error(`Run "node src/cli.mjs escalation ${sub}" yourself, in a terminal on this computer: it asks for what only you know.`);
-      const { createInterface } = await import('node:readline/promises');
-      const ask = async (question, fallback = '') => {
-        const prompt = createInterface({ input: process.stdin, output: process.stdout });
-        const answer = (await prompt.question(question)).trim();
-        prompt.close();
-        return answer || fallback;
-      };
-      const yes = async question => /^y(es)?$|^s(im)?$/i.test(await ask(question));
-      const pinStep = async () => {
-        for (;;) {
-          const pin = await askHidden('Your PIN (6 to 12 digits, not shown): ');
-          const problem = escalation.pinProblem(pin);
-          if (problem) {
-            console.log(problem);
-            continue;
-          }
-          if ((await askHidden('The same PIN again: ')) !== pin) {
-            console.log('They differ. Again.');
-            continue;
-          }
-          await act({ action: 'pin', pin });
-          return console.log('PIN set: only its salted hash is kept. Releasing by Telegram works again if it was blocked.');
-        }
-      };
-      const emailStep = async () => {
-        const old = (await act({ action: 'status' })).escalation.email ?? {};
-        console.log('\nThe e-mail only warns you, when Telegram fails or is not set up. Use your provider\'s SMTP (an app password where it asks for one).');
-        const host = await ask(`SMTP server${old.host ? ` [${old.host}]` : ''}: `, old.host);
-        const security = await ask(`Security, starttls or tls [${old.security ?? 'starttls'}]: `, old.security ?? 'starttls');
-        const port = await ask(`Port [${old.port ?? (security === 'tls' ? 465 : 587)}]: `, String(old.port ?? (security === 'tls' ? 465 : 587)));
-        const user = await ask(`Login${old.user ? ` [${old.user}]` : ' (empty for none)'}: `, old.user ?? '');
-        const pass = user ? await askHidden(`Password${old.host ? ' (empty keeps the one kept)' : ''}, not shown: `) : '';
-        const from = await ask(`Sender${old.from ? ` [${old.from}]` : ''}: `, old.from);
-        const to = await ask(`Recipient, your address${old.to ? ` [${old.to}]` : ''}: `, old.to);
-        await act({ action: 'email', host, security, port, user, pass, from, to });
-        if (await yes('Send a test e-mail now? [y/N] ')) {
-          await act({ action: 'test', channel: 'email' });
-          console.log('Sent: check your inbox (and the spam folder).');
-        }
-      };
-      if (sub === 'pin') return pinStep();
-      if (sub === 'email') return emailStep();
-      // The whole setup, step by step.
-      let view = (await act({ action: 'status' })).escalation;
-      console.log('Calling you outside the app when the emergency lockdown needs you: your own Telegram bot, your PIN and, if you want, an e-mail.\n');
-      if (!view.telegram || !(await yes(`Keep the bot @${view.telegram.bot}? [y/N] `))) {
-        console.log('1. In Telegram, open @BotFather, send /newbot, choose a name and a username ending in "bot", and copy the token it gives.');
-        for (;;) {
-          try {
-            view = (await act({ action: 'token', token: await askHidden('2. Paste the token here (not shown): ') })).escalation;
-            console.log(`Bot @${view.telegram.bot} checked.`);
-            break;
-          } catch (error) {
-            console.log(error.message);
-          }
-        }
-      }
-      if (!view.telegram.chats || (await yes(`${view.telegram.chats} chat(s) linked. Link another one? [y/N] `))) {
-        const { link } = await act({ action: 'link' });
-        console.log(`3. Open ${link.link} on your phone and press Start (or send "${link.command}" to @${link.bot}). Waiting up to 15 minutes...`);
-        const before = view.telegram.chats;
-        const until = Date.parse(link.until);
-        while (Date.now() < until) {
-          // With Chiefmate off, the terminal reads Telegram itself.
-          if (!(await answers())) await escalation.pollOnce({}, { timeout: 5 }).catch(() => null);
-          else await sleep(2000);
-          view = (await act({ action: 'status' })).escalation;
-          if (view.telegram.chats > before) break;
-        }
-        if (view.telegram.chats <= before) throw new Error('No chat was linked in time. Run "escalation setup" again.');
-        console.log('Linked.');
-      }
-      if (!view.pin.set || (await yes('Change your PIN? [y/N] '))) {
-        console.log('4. Your PIN releases the lockdown from Telegram. Only its salted hash is kept; 3 wrong ones block the release by Telegram.');
-        await pinStep();
-      }
-      if (await yes(`Set up the e-mail fallback${view.email ? ` (now to ${view.email.to})` : ''}? [y/N] `)) await emailStep();
-      await act({ action: 'test', channel: 'telegram' });
-      console.log('\nA test went to your Telegram chat. Done.');
-      console.log(escalationText((await act({ action: 'status' })).escalation));
       return;
     }
     case 'update-now': {
@@ -2169,20 +2021,71 @@ async function main() {
       return;
     }
     case 'accounts': {
+      // "accounts confirm <id>": the manager's (or the owner's) confirmation of who is signed in to an account's folder
+      // now (src/identity.mjs), through the running Chiefmate: it pins that identity and its crew's runs go on.
+      if (words()[0] === 'confirm') {
+        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused("A step never confirms an account's sign-in: only the manager or the owner does.");
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error("A live session never confirms an account's sign-in: ask the manager or the owner.");
+        const id = words()[1];
+        if (!id) throw new Error('Which account? node src/cli.mjs accounts confirm <id> (the ids: node src/cli.mjs accounts)');
+        const { confirmed } = await api('/api/accounts', { confirm: id, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+        const { identityText } = await import('./identity.mjs');
+        console.log(`Confirmed: the Claude account ${confirmed.account} is ${identityText(confirmed.pinned)}${confirmed.event ? ` (it ended the "${confirmed.event.replace('_', ' ')}" event)` : ''}. Its crew's runs go on.`);
+        return;
+      }
       const { accountLabel, listAccounts, projectAccount } = await import('./accounts.mjs');
       const { readUsage } = await import('./store.mjs');
       const { sessionNow } = await import('./spending.mjs');
+      const { identityText, identityView } = await import('./identity.mjs');
       const config = loadConfig();
       const pct = v => (typeof v === 'number' ? `${Math.round(v * 100)}%` : '-');
+      const states = { ok: 'fine', changed: 'CHANGED: another identity than the one pinned', duplicate: 'DUPLICATE: the same identity as another account', signed_out: 'SIGNED OUT', signing_in: 'SIGNING IN (assisted)', unknown: 'not read yet' };
+      const { assistLine } = await import('./signin.mjs');
+      const { latestSwitches, switchText } = await import('./switch.mjs');
       for (const a of listAccounts(config)) {
         const u = readUsage(a);
         const s = sessionNow(config, undefined, Date.now(), a);
+        const v = identityView(a);
         const projects = Object.keys(config.projects ?? {}).filter(id => projectAccount(config, id).id === a.id);
-        console.log(`${accountLabel(a)}${a.default ? ' [default]' : ''}: ${a.configDir ? `configuration ${a.configDir}` : "Claude Code's own configuration"}`);
+        console.log(`${accountLabel(a)}${a.default ? ' [default]' : ''}: ${a.configDir ? `its own folder, ${a.configDir}` : "Claude Code's own folder (~/.claude), SHARED with your terminal: a sign-in there replaces it"}${a.legacy ? ' (its records predate accounts)' : ''}`);
+        console.log(`  signed in: ${v.identity ? identityText(v.identity) : v.state === 'signed_out' ? 'no one' : '-'}; ${states[v.state] ?? v.state}${v.since ? ` since ${formatDateTime(v.since)}` : ''}${v.pinned && v.state !== 'ok' ? `; pinned: ${identityText(v.pinned)}` : ''}`);
+        if (v.hold) console.log(v.hold.state === 'signing_in' ? "  HELD: its crew's runs wait until the assisted sign-in going on is verified" : `  HELD: its crew's runs wait until the manager confirms it (node src/cli.mjs accounts confirm ${a.id}) or a verified sign-in comes in`);
+        if (v.assist) console.log(`  ${assistLine(v.assist)}`);
+        if (v.confirmed) console.log(`  last confirmed ${formatDateTime(v.confirmed.at)} by ${v.confirmed.by}: ${identityText(v.confirmed.now)}`);
         console.log(`  5-hour window ${pct(u.five_hour?.used)}${u.five_hour?.resets ? ` (resets ${formatDateTime(u.five_hour.resets)})` : ''}; plan week ${pct(u.seven_day?.used)}${u.seven_day?.resets ? ` (resets ${formatDateTime(u.seven_day.resets)})` : ''}`);
         console.log(`  session: mode ${s.mode}, ${s.parallel} run(s) at a time, pausing at ${pct(s.limit)}${s.boost ? `, spending all until ${formatDateTime(s.boost.until)}` : ''}`);
         console.log(`  projects: ${projects.join(', ') || 'none'}`);
       }
+      const switches = latestSwitches();
+      if (switches.length) console.log(`Latest switches (account-use):\n${switches.map(s => `  ${switchText(s, config.owner || 'the owner')}`).join('\n')}`);
+      return;
+    }
+    case 'account-use': {
+      // The manager's switch of an account (src/switch.mjs), through the running Chiefmate: never a step's nor a live session's.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never switches an account: only the manager does.');
+      if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never switches an account: ask the manager.');
+      const to = rest[0];
+      if (!to || to.startsWith('--')) throw new Error('Use: account-use <account> --project <id> | --manager | --sessions [--project <id>] --why "<reason>" (the ids: node src/cli.mjs accounts)');
+      const { switched } = await api('/api/accounts', { use: to, project: option('--project') ?? null, manager: has('--manager'), sessions: has('--sessions'), why: option('--why') ?? '', by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+      const { switchText } = await import('./switch.mjs');
+      const config = loadConfig();
+      console.log(`Switched: ${switchText(switched, config.owner || 'the owner')}.`);
+      console.log({
+        after_answer: 'Your answer going on keeps its account; the next one runs on the new account, your conversation carried.',
+        next_step: "The project's step going on ends on its account; its next step runs on the new one, its conversation carried.",
+      }[switched.applies] ?? (switched.what === 'sessions' ? 'The live sessions already open keep their account; new ones open on the new account.' : 'From now on.'));
+      console.log(`${config.owner || 'The owner'} gets a short notice.`);
+      return;
+    }
+    case 'signin-browser': {
+      // Claude Code's BROWSER in the assisted sign-in's window (scripts/signin-browser.cmd): the page in a private window only.
+      const { openSignInPage } = await import('./signin.mjs');
+      const { browserPath, openOnProfile, readerAccount } = await import('./usagepage.mjs');
+      const config = loadConfig();
+      const place = process.env.CHIEFMATE_SIGNIN_PLACE === 'profile' ? 'profile' : 'private';
+      const account = readerAccount(config, process.env.CHIEFMATE_SIGNIN_ACCOUNT ?? null);
+      const where = openSignInPage(rest[0], { place, browser: browserPath(config), profile: account.missing ? null : url => openOnProfile(url, config, account) });
+      console.log(where === 'profile' ? "Sign-in page opened on the account's claude.ai reading profile." : 'Sign-in page opened in a private browser window.');
       return;
     }
     case 'account-login': {
@@ -2193,6 +2096,41 @@ async function main() {
       const account = findAccount(config, rest[0]);
       if (!rest[0] || account.missing) throw new Error('Use: account-login <account id> (the ids: node src/cli.mjs accounts)');
       accountEnv(account);
+      // The manager's assisted sign-in (src/signin.mjs), through the running Chiefmate on this computer: a window opens
+      // with Claude Code's sign-in, its page in a private browser window, and Chiefmate checks who signed in.
+      if (has('--assist') || has('--verify')) {
+        if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never signs an account in: only the manager does.');
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never signs an account in: ask the manager.');
+        const { assistLine } = await import('./signin.mjs');
+        if (has('--verify')) {
+          const { verified } = await api('/api/accounts', { verify: account.id });
+          console.log(`The assisted sign-in of ${account.id}: ${verified.status}${verified.reasons?.length ? ` (${verified.reasons.join('; ')})` : ''}.`);
+          return;
+        }
+        const body = { assist: account.id, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', email: option('--email') ?? null, expectPlan: option('--expect-plan') ?? null, move: has('--move'), dir: option('--dir') ?? null, place: has('--in-profile') ? 'profile' : 'private' };
+        const { assist, accounts } = await api('/api/accounts', body);
+        const view = accounts.find(a => a.id === account.id)?.assist;
+        console.log(`A sign-in window opened on this computer for ${account.id}, ${assist.fresh ? `in the fresh folder ${assist.dir} (the account is pointed at it once verified)` : `in its own folder ${assist.dir} (its crew waits meanwhile)`}; the page opens in ${body.place === 'profile' ? "the account's claude.ai reading profile" : 'a private browser window'}.`);
+        console.log(`${config.owner || 'The owner'} got an urgent notice to sign in${assist.expect.email || assist.expect.plan ? ` with ${[assist.expect.email, assist.expect.plan && `plan ${assist.expect.plan}`].filter(Boolean).join(', ')}` : ''} and authorize. Chiefmate checks who signed in once the window's sign-in ends, and you get the news (account_signin). Now: ${assistLine(view)}`);
+        return;
+      }
+      if (has('--assist-window')) {
+        // Inside the window the server opened: Claude Code's sign-in on the folder, its page through BROWSER.
+        const { signInEnv } = await import('./signin.mjs');
+        const dir = option('--dir');
+        if (!dir) throw new Error('--assist-window needs --dir <folder>.');
+        const { file, args, env } = loginProcess(account, { email: option('--email') ?? null, env: signInEnv(dir, { place: option('--place') ?? 'private', account: account.id }) });
+        console.log(`Signing in to the Claude account "${account.name}" (folder ${dir}).\nIn the browser window that opens, sign in with that account and click Authorize. Chiefmate checks the account afterwards.\n`);
+        const r = spawnSync(file, args, { stdio: 'inherit', env });
+        const out = await api('/api/accounts', { verify: account.id, exited: r.status ?? 1 }).then(x => x.verified).catch(error => ({ status: 'error', reasons: [error.message] }));
+        const said = { verified: '\nDone: the right account signed in, and Chiefmate checked it.', wrong: `\nThe wrong account signed in (${(out.reasons ?? []).join('; ')}). Nothing was switched; the manager was told.`, failed: '\nNo one signed in. Nothing changed.' };
+        console.log(said[out.status] ?? `\nChiefmate could not check the sign-in now (${(out.reasons ?? []).join('; ') || out.status}); the manager checks it.`);
+        if (process.stdin.isTTY) {
+          console.log('Press Enter to close this window.');
+          await new Promise(resolve => process.stdin.once('data', resolve));
+        }
+        return;
+      }
       const { file, args, env } = loginProcess(account);
       if (has('--dry-run')) {
         console.log(JSON.stringify({ account: account.id, configDir: account.configDir, command: [file, ...args] }, null, 2));
@@ -2225,7 +2163,7 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
       // An account's window reset of claude.ai (src/windowreset.mjs), through the running Chiefmate: what it would do;
       // --yes uses one (the manager's or the owner's); the automatic mode and its values are the owner's. Never a
       // step's nor a live session's.
-      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) await crewRefused('reset-window', 'A step never uses a window reset: ask the owner with needs-you.');
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('A step never uses a window reset: ask the owner with needs-you.');
       if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never uses a window reset: ask the manager or the owner.');
       const account = option('--account');
       if (!account) throw new Error('Which account? node src/cli.mjs reset-window --account <id> [--yes] (the ids: node src/cli.mjs accounts)');
@@ -2306,57 +2244,13 @@ The reading is off until you turn it on: node src/cli.mjs usage-reader on`);
       const { watchOnce } = await import('./watch.mjs');
       const r = await watchOnce({ dryRun: has('--dry-run') });
       if (has('--json')) {
-        console.log(JSON.stringify({ health: r.health, down: r.down ?? null, problems: r.problems, orphans: r.orphans, rescue: r.rescue, told: r.told }, null, 2));
+        console.log(JSON.stringify({ health: r.health, down: r.down ?? null, problems: r.problems, orphans: r.orphans, told: r.told }, null, 2));
         return;
       }
       console.log(r.health ? 'Chiefmate answers.' : "Chiefmate doesn't answer.");
       for (const p of r.problems) console.log(`[${p.level}] ${p.text}`);
       if (!r.problems.length) console.log('No problem found.');
-      if (r.rescue) console.log(`Rescuer: ${r.rescue.ok ? r.rescue.summary : `could not act (${r.rescue.error})`}${r.rescue.needs ? `\nNeeds you: ${r.rescue.needs}` : ''}`);
-      else if (r.told.length) console.log('The owner and the manager were told.');
-      return;
-    }
-    case 'rescue': {
-      // The owner's and the rescuer's: never a step of a run, nor the manager (a restart would end its own answer).
-      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER) && !process.env.CHIEFMATE_RESCUER) throw new Error("The rescue actions are the watchdog's rescuer's and the owner's only.");
-      const watch = await import('./watch.mjs');
-      const [action, ...args] = words();
-      const dryRun = has('--dry-run');
-      if (action === 'restart') {
-        const r = await watch.rescueRestart({ dryRun });
-        const what = `${r.stop ? `Chiefmate's server (process ${r.stop})` : 'nothing (Chiefmate was not running)'}${r.crew.length ? ` and the crew's processes under it: ${r.crew.join(', ')}` : ''}`;
-        console.log(r.dryRun ? `Would stop ${what}, then start Chiefmate (${r.start}).` : `Stopped ${what}. Chiefmate ${r.started ? 'started and answers' : 'did not answer within a minute after starting'}.`);
-      } else if (action === 'stop-orphans') {
-        const list = await watch.rescueStopOrphans(args, { dryRun });
-        if (!list.length) console.log('No orphan process found.');
-        for (const p of list) console.log(`${dryRun ? 'Would stop' : 'Stopped'} ${p.name} ${p.pid} (${machineBytes(p.ram)}): ${p.command}`);
-      } else if (action === 'resume') {
-        if (!args[0]) throw new Error('Which run? node src/cli.mjs rescue resume <run>');
-        const r = await watch.rescueResume(args[0], { dryRun });
-        console.log(r.dryRun ? `Would resume ${r.run} (${r.status}).` : `Run ${r.run}: ${r.status}.`);
-      } else throw new Error('Use: rescue restart | stop-orphans [<pid> ...] | resume <run> [--dry-run]');
-      return;
-    }
-    case 'sos': {
-      // The owner's (the app's SOS button, the desktop shortcut, Telegram, a terminal): never a step of a run, the
-      // manager, a live session or the rescuer itself.
-      if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_MANAGER || process.env.CHIEFMATE_SESSION || process.env.CHIEFMATE_RESCUER) throw new Error("Calling the rescuer by hand is the owner's only: the app's SOS button, the desktop shortcut or Telegram.");
-      const { sosNow } = await import('./watch.mjs');
-      const from = ['app', 'telegram', 'shortcut'].includes(option('--from')) ? option('--from') : 'terminal';
-      if (has('--pause')) process.title = t('Chiefmate SOS'); // the window's title
-      try {
-        const r = await sosNow({ by: from, claimed: has('--claimed'), print: line => console.log(line) });
-        if (r?.refused) process.exitCode = 1;
-      } catch (error) {
-        console.error(`Error: ${error.message}`);
-        process.exitCode = 1;
-      }
-      // The shortcut's window stays open until Enter, so the owner reads it.
-      if (has('--pause')) {
-        console.log(`\n${t('Press Enter to close this window.')}`);
-        await new Promise(resolve => process.stdin.once('data', resolve));
-        process.stdin.pause();
-      }
+      if (r.told.length) console.log('The owner and the manager were told.');
       return;
     }
     case 'notify':

@@ -5,9 +5,23 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
+import { loadConfig } from './config.mjs';
+import { recordSpend, spendEntry } from './consumption.mjs';
 import { formatDateTime, t } from './i18n.mjs';
+import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
+import { reportEvent } from './news.mjs';
 import { recordUsage } from './store.mjs';
 import { clip, now } from './util.mjs';
+
+/** The settings, or none when they can't be read now. */
+const settingsOf = config => {
+  if (config) return config;
+  try {
+    return loadConfig();
+  } catch {
+    return {};
+  }
+};
 
 /** The Claude Code executable: CHIEFMATE_CLAUDE, the one from the official installer, or whatever is on the PATH. */
 export function executable() {
@@ -28,6 +42,38 @@ export function environment(extra = {}) {
   return { ...env, ...extra };
 }
 
+/** The steps' auto-compact window when nothing sets one, in tokens: rereading a long context on every turn is costly. */
+export const COMPACT_WINDOW = 300_000;
+
+/**
+ * A setting of the auto-compact window read as tokens: a number or "300k"/"1M", kept within what Claude Code accepts
+ * (100k to 1M; it also caps it at the model's window); null for "off" or false (Claude Code's own default, about 967k on
+ * 1M models); undefined when not set or not a size.
+ */
+export function compactTokens(value) {
+  if (value === undefined || value === '') return undefined;
+  if (value === null || value === false || String(value).trim().toLowerCase() === 'off') return null;
+  const m = String(value).trim().match(/^(\d+(?:\.\d+)?)\s*([km])?$/i);
+  if (!m) return undefined;
+  const n = Number(m[1]) * ({ k: 1e3, m: 1e6 }[m[2]?.toLowerCase()] ?? 1);
+  return n > 0 ? Math.round(Math.min(1_000_000, Math.max(100_000, n))) : undefined;
+}
+
+/**
+ * The auto-compact window of a step, in tokens, or null (Claude Code's own default): its agent's "compact_window" (in
+ * "crew.<id>" or a project's crew member), else its project's, else the installation's, else COMPACT_WINDOW.
+ */
+export function compactWindow({ agent, project, config } = {}) {
+  for (const v of [agent?.compact_window, project?.compact_window, config?.compact_window]) {
+    const n = compactTokens(v);
+    if (n !== undefined) return n;
+  }
+  return COMPACT_WINDOW;
+}
+
+/** The variable that gives Claude Code a step's auto-compact window (CLAUDE_CODE_AUTO_COMPACT_WINDOW, in tokens), if any. */
+export const compactEnv = tokens => (tokens ? { CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(tokens) } : {});
+
 /**
  * How to start Claude Code: its executable and the arguments that come first. A CHIEFMATE_CLAUDE ending in .mjs or .js
  * is a stand-in script run with this Node.js (the smoke test uses one, so nothing real starts).
@@ -41,7 +87,8 @@ function command() {
 export const claudeInfo = { found: null, version: null, checked: null };
 
 export function checkClaude() {
-  execFile(executable(), ['--version'], { timeout: 30_000, windowsHide: true, env: environment() }, (error, stdout) => {
+  const [file, first] = command();
+  execFile(file, [...first, '--version'], { timeout: 30_000, windowsHide: true, env: environment() }, (error, stdout) => {
     Object.assign(claudeInfo, {
       found: !error,
       version: error ? null : String(stdout).trim().split(/\s+/)[0] || null,
@@ -61,11 +108,15 @@ export const LOGIN_URGENT = DAY;
 export const LOGIN_RENEW = 'claude auth login';
 
 /**
- * Each account's sign-in (src/accounts.mjs), by account id: { expires, checked, error, signedOut }. Checked when
- * Chiefmate starts and once a day. "loginInfo" is the default account's, for older readers.
+ * Each account's sign-in (src/accounts.mjs), by account id: { expires, checked, error, signedOut }. Read when Chiefmate
+ * starts, every IDENTITY_MS, as soon as the account's sign-in file changes and before a step starts on it after such a
+ * change (who is signed in: src/identity.mjs). "loginInfo" is the default account's, for older readers.
  */
 export const logins = {};
 export const loginInfo = { expires: null, checked: null, error: null };
+// Who is signed in is read again this often at least, and the sign-in files looked at (their date only) this often.
+export const IDENTITY_MS = 10 * 60_000;
+export const WATCH_MS = 30_000;
 
 function parseStatus(text) {
   try {
@@ -105,33 +156,105 @@ export function loginRead(info, error, stdout, at = now()) {
   return { expires: expires ?? (error ? info.expires : null), checked: at, error: expires || !error ? null : error.message, signedOut };
 }
 
+// By account id: the sign-in file's stamp when it was last read (src/identity.mjs, signInStamp), and the reads going on.
+const stamps = new Map();
+const reading = new Map();
+// Whether this process watches the sign-in files (the server: watchSignIns).
+let watching = false;
+
 /**
- * Asks Claude Code when each account's sign-in expires (`claude auth status --json`, with the account's
- * CLAUDE_CONFIG_DIR; it reads only, nothing changes). "only": one account's id, asked now.
+ * Reads one account's sign-in now (`claude auth status --json`, with the account's CLAUDE_CONFIG_DIR; it reads only,
+ * nothing changes): its expiry, and who is signed in (noteIdentity in src/identity.mjs keeps only what it needs). One read
+ * per account at a time. Resolves with the account's facts once noted.
+ */
+export function readSignIn(account, { config } = {}) {
+  if (reading.has(account.id)) return reading.get(account.id);
+  const [file, first] = command();
+  const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
+  const read = new Promise(resolve => {
+    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment(accountEnv(account)) }, (error, stdout) => {
+      // the stamp after the read: a token Claude Code renewed while answering is no change to read again
+      stamps.set(account.id, signInStamp(account));
+      Object.assign(info, loginRead(info, error, stdout));
+      if (account.default) Object.assign(loginInfo, info);
+      try {
+        noteIdentity(account.id, identityRead(stdout), { config });
+        noteLoginWarnings(config);
+      } catch (e) {
+        console.error('Sign-in:', e.message);
+      }
+      resolve(info);
+    });
+  }).finally(() => reading.delete(account.id));
+  reading.set(account.id, read);
+  return read;
+}
+
+/**
+ * Asks Claude Code about each account's sign-in (readSignIn) when it is due: never read, its expiry's own pace
+ * (loginDue), or IDENTITY_MS since the last read. force: every account now; "only": one account's id, asked now.
  */
 export function checkLogin({ force = false, only = null, config } = {}) {
-  const [file, first] = command();
   const accounts = listAccounts(config);
   for (const account of accounts) {
     if (only && account.id !== only) continue;
     const info = (logins[account.id] ??= { expires: null, checked: null, error: null });
-    if (!force && !only && !loginDue(info)) continue;
-    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment(accountEnv(account)) }, (error, stdout) => {
-      Object.assign(info, loginRead(info, error, stdout));
-      if (account.default) Object.assign(loginInfo, info);
-    });
+    const age = info.checked ? Date.now() - Date.parse(info.checked) : Infinity;
+    // due: never read, IDENTITY_MS since the last read, or its expiry's own pace; a failed read is tried again after 5 minutes
+    const due = age >= IDENTITY_MS - 5_000 || (loginDue(info) && (!info.error || age >= 5 * 60_000));
+    if (!force && !only && !due) continue;
+    readSignIn(account, { config }).catch(() => {});
   }
   // an account taken out of the settings takes its sign-in with it
   for (const id of Object.keys(logins)) if (!accounts.some(a => a.id === id)) delete logins[id];
 }
 
 /**
+ * In the server: every WATCH_MS, each account's sign-in file is looked at (its date and size, never what it holds) and
+ * the account read again at once when it changed (a sign-in, a sign-out, another account signed in), besides the reads
+ * that are due (checkLogin). So a change shows within a minute. every: 0 (tests) only reads again before each step.
+ */
+export function watchSignIns({ every = WATCH_MS } = {}) {
+  watching = true;
+  if (!every) return;
+  setInterval(() => {
+    try {
+      for (const account of listAccounts()) if (signInStamp(account) !== stamps.get(account.id)) readSignIn(account).catch(() => {});
+      checkLogin();
+    } catch (error) {
+      console.error('Sign-in:', error.message);
+    }
+  }, every).unref();
+}
+
+/**
+ * Before a step starts on an account: in the server, its sign-in is read again first when its file changed since the
+ * last read (at most 30 seconds); then why its runs wait, if they do (identityHold in src/identity.mjs), or null.
+ */
+export async function signInBeforeStep(account) {
+  if (!account || account.missing) return null;
+  if (watching && signInStamp(account) !== stamps.get(account.id)) await Promise.race([readSignIn(account), new Promise(resolve => setTimeout(resolve, 30_000).unref())]);
+  return identityHold(account);
+}
+
+/**
  * How to sign an account in: Claude Code's own sign-in for a Claude subscription ("auth login --claudeai", which opens
  * the browser), with the account's CLAUDE_CONFIG_DIR. Chiefmate never sees the password nor the credentials.
  */
-export function loginProcess(account) {
+export function loginProcess(account, { email = null, env = {} } = {}) {
   const [file, first] = command();
-  return { file, args: [...first, 'auth', 'login', '--claudeai'], env: environment(accountEnv(account)) };
+  return { file, args: [...first, 'auth', 'login', '--claudeai', ...(email ? ['--email', email] : [])], env: environment({ ...accountEnv(account), ...env }) };
+}
+
+/**
+ * Asks Claude Code who is signed in to a folder (`claude auth status --json` with CLAUDE_CONFIG_DIR; it only reads):
+ * resolves with its stdout, also when it ends with an error (signed out). For the assisted sign-in's check (src/signin.mjs).
+ */
+export function readStatusIn(dir) {
+  const [file, first] = command();
+  return new Promise(resolve => {
+    execFile(file, [...first, 'auth', 'status', '--json'], { timeout: 30_000, windowsHide: true, env: environment({ CLAUDE_CONFIG_DIR: dir }) }, (error, stdout) => resolve(String(stdout ?? '')));
+  });
 }
 
 /** The earliest end of a sign-in, LOGIN_EARLY before the expiry Claude Code reports. */
@@ -166,30 +289,73 @@ export function loginWarnings(config, at = Date.now(), infos = logins) {
   });
 }
 
-/** Each account's sign-in, for the app's Usage section: [{ id, name, default, configDir, expires, checked, signedOut, warning }]. */
-export function loginStates(config, at = Date.now(), infos = logins) {
+/**
+ * Each account's sign-in, for the app's Usage section and the command line: [{ id, name, default, legacy, configDir,
+ * expires, checked, signedOut, warning, folder, identity, pinned, state, since, hold, confirmed }], the last ones from
+ * identityView in src/identity.mjs (who is signed in, its state and the hold of its crew's runs).
+ */
+export function loginStates(config, at = Date.now(), infos = logins, store = identityStore) {
   const warnings = loginWarnings(config, at, infos);
   return listAccounts(config).map(a => {
     const info = infos[a.id] ?? (a.default ? loginInfo : {});
-    return { ...a, expires: info.expires ?? null, checked: info.checked ?? null, signedOut: !!info.signedOut, warning: warnings.find(w => w.account.id === a.id)?.warning ?? null };
+    return { ...a, expires: info.expires ?? null, checked: info.checked ?? null, signedOut: !!info.signedOut, warning: warnings.find(w => w.account.id === a.id)?.warning ?? null, ...identityView(a, store) };
   });
+}
+
+/**
+ * The manager's news when a warning of a sign-in's end starts (3 days before its earliest end, the day before, once
+ * expired: loginWarnings), once each for each account ("login_ending"; noted in its record of src/identity.mjs). The
+ * owner's notices keep their own ids (src/attention.mjs).
+ */
+export function noteLoginWarnings(config, { at = Date.now(), infos = logins, store = identityStore, report = reportEvent } = {}) {
+  const owner = settingsOf(config).owner || 'the owner';
+  for (const { account, warning: w } of loginWarnings(config, at, infos)) {
+    if (!['3d', '1d', 'expired'].includes(w.step)) continue;
+    const key = `${w.expires}:${w.step}`;
+    const record = store.read(account) ?? {};
+    if ((record.loginNews ?? []).includes(key)) continue;
+    report('login_ending', `Claude Code's sign-in to the Claude account ${accountLabel(account)} ${whenEnds(w)}: without it, the work on that account stops (the crew, and your conversation or the live sessions on it). ${renewText(account, { config, owner, plan: record.pin?.plan, now: w.step !== '3d' })}`, { config, urgent: w.step !== '3d' });
+    store.write(account, { ...record, loginNews: [...(record.loginNews ?? []), key].slice(-10) });
+  }
 }
 
 const whenEnds = w => (w.step === 'expired' ? `expired ${formatDateTime(w.expires)}` : `may end from ${formatDateTime(loginFrom(w.expires))} on, by ${formatDateTime(w.expires)} at the latest`);
 
+/** The manager's assisted sign-in of an account (src/signin.mjs); one on Claude Code's own folder is moved off it too. */
+export const assistCommand = (account, plan = null) => `node src/cli.mjs account-login ${account.id} --assist --expect-plan ${plan || '<plan>'}${account.configDir ? '' : ' --move'}`;
+
+/** Whether an account is in the settings' "accounts" (not the one an installation without that list runs on). */
+const listed = (config, account) => {
+  const list = settingsOf(config).accounts;
+  return Array.isArray(list) && list.some(a => String(a?.id ?? '').trim().toLowerCase() === account.id);
+};
+
+/**
+ * How the manager renews an account's sign-in: for an account of the list, it starts the assisted sign-in itself (with
+ * the move for one on Claude Code's own folder, which a sign-in in the owner's terminal would replace) and the owner
+ * only authorizes; with no list, Claude Code's own sign-in in a terminal, as before accounts. now: an urgent warning.
+ */
+function renewText(account, { config, owner = 'the owner', plan = null, now = false } = {}) {
+  if (!listed(config, account)) return `Only ${owner} can renew it, by running "${LOGIN_RENEW}" in a terminal; remind them${now ? ' now' : ''}.`;
+  const move = account.configDir ? '' : `, which also moves it off Claude Code's own folder (~/.claude, shared with ${owner}'s terminal: never have it signed in again there from a terminal)`;
+  return `Start the assisted sign-in${now ? ' now' : ''}: "${assistCommand(account, plan)}"${move}; ${owner} only signs in with the right account and authorizes in the private window it opens, and Chiefmate checks who signed in.`;
+}
+
 /** One line for the manager's situation while a warning lasts, else null; with several accounts, one per account warned. */
-export function loginLine(owner = 'the owner', info = loginInfo, at = Date.now(), { config, infos } = {}) {
+export function loginLine(owner = 'the owner', info = loginInfo, at = Date.now(), { config, infos, store = identityStore } = {}) {
   if (infos || manyAccounts(config)) {
     const lines = loginWarnings(config, at, infos ?? logins).map(({ account, warning: w }) => {
       const name = `the Claude account ${accountLabel(account)}`;
-      if (w.step === 'signed_out') return `No one is signed in to ${name} yet: its projects can't run until ${owner} signs in, with the account's Sign in button in the app's Usage section or "${loginCommand(account)}" in a terminal on this computer.`;
-      return `Claude Code's sign-in to ${name} ${whenEnds(w)}: without it, the work on that account stops. Only ${owner} can renew it, by running "${loginCommand(account)}" in a terminal; remind them${w.step === '3d' ? '' : ' now'}.`;
+      const renew = renewText(account, { config, owner, plan: store.read(account)?.pin?.plan, now: w.step !== '3d' });
+      if (w.step === 'signed_out') return `No one is signed in to ${name} yet: its projects can't run until it is signed in. ${renew}`;
+      return `Claude Code's sign-in to ${name} ${whenEnds(w)}: without it, the work on that account stops. ${renew}`;
     });
     return lines.length ? lines.join(' ') : null;
   }
   const w = loginWarning(info, at);
   if (!w) return null;
-  return `Claude Code's sign-in on this computer ${whenEnds(w)}: without it the crew and you stop. Only ${owner} can renew it, by running "${LOGIN_RENEW}" in a terminal; remind them${w.step === '3d' ? '' : ' now'}.`;
+  const account = listAccounts(config).find(a => a.default);
+  return `Claude Code's sign-in on this computer ${whenEnds(w)}: without it the crew and you stop. ${renewText(account, { config, owner, plan: account && listed(config, account) ? store.read(account)?.pin?.plan : null, now: w.step !== '3d' })}`;
 }
 
 /** The file a file tool writes (Write, Edit, MultiEdit, NotebookEdit), or null. */
@@ -241,10 +407,25 @@ export function describeAction(name, input = {}, dir) {
   }
 }
 
+// A wait the agent set up: a pause alone, a loop that sleeps between checks (a sign-in, a page, a build), a call to the
+// owner that waits for the answer, or the browser waiting for something. Cutting one leaves nothing half done.
+const SOLE_SLEEP = /^\s*(?:sleep|Start-Sleep|timeout(?:\.exe)?\s+\/t)\b[^;&|\n]*$/i;
+// The loop word must start a command: "waiting for" in a message or "for later" in a commit doesn't make a loop.
+const SLEEP_LOOP = /(?:^|[;&|(]\s*)(?:until|while|for)\s[\s\S]*\b(?:sleep|Start-Sleep)\b/i;
+const OWNER_WAIT = /\bneeds-you\b[\s\S]*\s--wait\b/;
+
+/** Whether a tool call ({ name, input } of a tool_use) is only a wait (see above). */
+export function isWaitAction(name, input = {}) {
+  if (/(?:^|__)browser_wait_for$/.test(String(name ?? ''))) return true;
+  if (name !== 'Bash' && name !== 'PowerShell') return false;
+  const command = String(input?.command ?? '');
+  return SOLE_SLEEP.test(command) || SLEEP_LOOP.test(command) || OWNER_WAIT.test(command);
+}
+
 const CODE_FILE = /\.(m?[jt]sx?|c[jt]s|py|rb|go|rs|java|kt|cs|php|swift|c|cc|cpp|h|css|scss|html?|vue|svelte|sh|ps1|vbs|sql)$/i;
 const TEST_COMMAND = /\b(test|tests|smoke|check|lint|pytest|jest|vitest|mocha|tsc|eslint|phpunit)\b/i;
 
-/** What the agent is doing now, in plain words and one short line, for the owner (Operations, focus, the manager); null: no change. */
+/** What the agent is doing now, in plain words and one short line, for the owner (In progress, focus, the manager); null: no change. */
 export function describeDoing(name, input = {}, dir) {
   const file = input.file_path ? path.basename(input.file_path) : '';
   const kind = f => (CODE_FILE.test(f) ? 'code' : /\.(md|txt|rst|adoc)$/i.test(f) ? 'docs' : 'file');
@@ -297,7 +478,8 @@ const windows = {};
 export const contextWindow = model => windows[model] ?? (/\[1m\]/i.test(model ?? '') ? 1_000_000 : 200_000);
 
 /** The context a turn filled: the input it read, fresh or from the cache. */
-const contextOf = usage => (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0);
+/** A turn's context, in tokens, from its usage. */
+export const contextOf = usage => (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0);
 
 /** Ends the process and everything it started (on Windows, the whole tree). */
 function stop(child) {
@@ -307,11 +489,13 @@ function stop(child) {
 }
 
 /** The command line of a step (see runClaude below). */
-export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs = [], mcpServers = {}, attribution = true, systemFile, session, noTools = false, hooks = null }) {
+export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs = [], mcpServers = {}, attribution = true, systemFile, session, noTools = false, hooks = null, streaming = false }) {
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--permission-mode', 'dontAsk',
     '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }),
   ];
+  // the turns go in as JSON lines, with standard input kept open for the next one (see runClaude's nextTurn)
+  if (streaming) args.push('--input-format', 'stream-json');
   if (effort) args.push('--effort', String(effort));
   const settings = { claudeMdExcludes: userClaudeExcludes() };
   if (!attribution) Object.assign(settings, { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
@@ -333,12 +517,15 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
 /**
  * Runs one step. Returns { promise, cancel }. The time limit is the only cap: there is no spending cap.
  * options: dir, prompt, system (the agent's instructions), model, effort, tools, disallowed, addDirs (more folders
- * the agent may read), mcpServers (the external tools from Chiefmate's settings, by name), hooks (Chiefmate's own, such
- * as the guard of a live session: see guard.mjs), env (more environment
- * variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
+ * the agent may read), mcpServers (the external tools from Chiefmate's settings, by name), hooks (Claude Code hooks of
+ * Chiefmate's own), env (more environment variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
  * the agent waits for the owner: that time doesn't count against maxMinutes), session ({ id, resume }),
- * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, its usage recorded as
- * that account's; the manager's when not given; one missing from the settings never runs).
+ * log (a .jsonl file), onEvent(event), account (src/accounts.mjs: the Claude account it runs on, the manager's when not
+ * given; one missing from the settings never runs). Its usage is recorded on the account actually signed in to that
+ * folder (usageAccount in src/identity.mjs: another account when the folder shows that one's identity, none when it
+ * shows an identity no account has); the "usage" event's "account" is that one's id, or null.
+ * spend: how the consumption ledger files the call ({ purpose, project, area, run, step, agent, trigger }, see
+ * src/consumption.mjs; none: one of Chiefmate's short calls).
  *
  * Nothing of the user's own Claude Code configuration reaches the agent, by the owner's decision and with no option to
  * turn it on: no user settings, hooks, plugins or skills (--setting-sources project,local), no ~/.claude/CLAUDE.md or
@@ -348,12 +535,39 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * actions under way finish (at most 2 minutes later), so the same session can be resumed with --resume: the result
  * then has "interrupted" and no error. Once the agent's final result is in, there is nothing left to interrupt:
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
+ * nextTurn(ended): with it, the process stays alive between turns (--input-format stream-json), so the programs the agent
+ * started (the browser of its MCP server, commands in the background) live on. At the end of each turn it gives the
+ * text of the next one, or null to let the process end ("ended": { error, limit } of the turn that ended). deliver()
+ * then ends the turn going on at a safe point (once the actions under way finish) with Claude Code's own interrupt,
+ * keeping the process, so nextTurn hands over a message at once; false when there is no turn to end. The result sums
+ * the tokens and turns of every turn and carries the last one's text; "turns" counts the agent's turns in all of them.
+ * interrupt({ cutWaits: true }) does not wait for the actions that are only waits (isWaitAction): with nothing else
+ * under way, it stops at once, and a wait started after it is cut as it starts.
+ * Each "action" carries its call's "id" and "wait" (isWaitAction); "done" ({ id }) says that call got its result.
  * "start" carries what Claude Code loaded ({ init: tools, mcp_servers, skills, plugins, ... }). Besides "start", "say", "action" and "usage", onEvent gets "context" ({ used, window }: the tokens the last turn
  * filled) and "compact" (Claude Code compacted the conversation: { trigger, before }). A "say" that is Claude Code's
  * warning of the plan's usage running out, not the agent's words, has "limit".
  * The result's "limit" ({ text, rejected }, else null): that warning (or a final result with its words that is not
  * the agent's own answer, which may quote it), or the account's usage refused during the call.
  */
+/** Whose usage a call on an account spends (usageAccount); the account itself when the settings can't be read now. */
+function spentOn(account) {
+  try {
+    return usageAccount(account, listAccounts(loadConfig()));
+  } catch {
+    return account;
+  }
+}
+
+/** After a reading: two accounts with identical readings tell the manager, once per pair (noteTwinReadings). */
+function twinCheck() {
+  try {
+    noteTwinReadings(loadConfig());
+  } catch (error) {
+    console.error('Identical readings:', error.message); // a warning never gets in the way of the call
+  }
+}
+
 export function runClaude(options) {
   const {
     dir, prompt, system, model, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0,
@@ -364,14 +578,15 @@ export function runClaude(options) {
   try {
     accountVars = accountEnv(account);
   } catch (error) {
-    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [] }), cancel() {}, interrupt: () => false, pid: null, args: [] };
+    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [] }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
   }
   let systemFile = null;
   if (system) {
     systemFile = `${log}.instructions.md`;
     writeFileSync(systemFile, system);
   }
-  const args = claudeArgs({ ...options, systemFile });
+  const streaming = typeof options.nextTurn === 'function';
+  const args = claudeArgs({ ...options, systemFile, streaming });
 
   const [file, before] = command();
   const child = spawn(file, [...before, ...args], { cwd: dir, env: environment({ ...env, ...accountVars }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -383,6 +598,7 @@ export function runClaude(options) {
   let rejected = false; // the account's usage refused a call (rate_limit_event)
   let said = null; // the agent's own last words, not Claude Code's
   let mainModel = model;
+  let charged; // the account the usage readings went to (spentOn), for the consumption ledger
   const context = { used: 0, window: contextWindow(model), compactions: 0 };
 
   // The time limit counts only the time the agent works: while it waits for the owner, the clock stops.
@@ -402,17 +618,48 @@ export function runClaude(options) {
   // The actions under way (tool calls without their result yet): an interruption waits for them, so no command or
   // edit is cut in the middle and the session resumes cleanly. Nor does it stop the agent before the model first
   // answers: until then, this call's prompt may not be in the session yet, and a resume would go on without it.
-  const inFlight = new Set();
+  const inFlight = new Map(); // the call's id: whether it is only a wait
   let begun = false;
   let interrupting = null;
-  function interrupt() {
+  let cutWaits = false;
+  // Nothing under way that the interruption waits for.
+  const settled = () => [...inFlight.values()].every(wait => cutWaits && wait);
+  function interrupt(options = {}) {
     if (cancelReason || interrupting || child.exitCode !== null || final) return false;
     interrupting = setTimeout(() => stop(child), 120_000);
-    if (begun && !inFlight.size) stop(child);
+    cutWaits = !!options.cutWaits;
+    if (begun && settled()) stop(child);
     return true;
   }
 
-  child.stdin.end(prompt);
+  // A turn to end with the process kept (deliver): Claude Code's interrupt goes once the actions under way finish; with
+  // no end of the turn 2 minutes later, the process stops as interrupt() does (the step resumes the session then).
+  let inputOpen = streaming;
+  let delivering = null;
+  let stopAsked = false;
+  let cut = false; // the process stopped for a turn that did not end at the interrupt
+  const userLine = text => `${JSON.stringify({ type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+  const askStop = () => {
+    if (stopAsked || !inputOpen) return;
+    stopAsked = true;
+    child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: `chiefmate-${Date.now()}`, request: { subtype: 'interrupt' } })}\n`);
+  };
+  function deliver() {
+    if (!inputOpen || cancelReason || interrupting || child.exitCode !== null) return false;
+    if (delivering) return true;
+    delivering = setTimeout(() => {
+      cut = true;
+      stop(child);
+    }, 120_000);
+    if (begun && !inFlight.size) askStop();
+    return true;
+  }
+  // The sums of the turns that ended in this process (one, without nextTurn).
+  const sum = { turns: 0, durationMs: 0, subagents: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, denials: [] };
+
+  child.stdin.on('error', () => {}); // the process ended before its input did
+  if (streaming) child.stdin.write(userLine(prompt));
+  else child.stdin.end(prompt);
   child.stderr.on('data', d => (stderr = (stderr + d).slice(-4000)));
   createInterface({ input: child.stdout }).on('line', line => {
     logStream?.write(`${line}\n`);
@@ -441,13 +688,18 @@ export function runClaude(options) {
           onEvent({ type: 'say', text: block.text, ...(limit ? { limit: true } : {}) });
         }
         if (block.type === 'tool_use') {
-          inFlight.add(block.id);
+          const wait = isWaitAction(block.name, block.input);
+          inFlight.set(block.id, wait);
           onEvent({
-            type: 'action', tool: block.name, text: describeAction(block.name, block.input, dir), doing: describeDoing(block.name, block.input, dir), file: writtenFile(block.name, block.input),
+            type: 'action', id: block.id, wait, tool: block.name, text: describeAction(block.name, block.input, dir), doing: describeDoing(block.name, block.input, dir), file: writtenFile(block.name, block.input),
             command: shellCommand(block.name, block.input),
+            // a command left running in the background (a development server, a watcher)
+            ...(block.input?.run_in_background === true ? { background: true } : {}),
           });
         }
       }
+      // A wait started after the interruption was asked: cut as it starts.
+      if (interrupting && cutWaits && inFlight.size && settled()) stop(child);
       // A subagent's turns fill its own context, not this one.
       const used = event.parent_tool_use_id ? 0 : contextOf(event.message?.usage);
       if (used && used !== context.used) {
@@ -455,52 +707,97 @@ export function runClaude(options) {
         onEvent({ type: 'context', used, window: context.window });
       }
     } else if (event.type === 'user') {
-      for (const block of event.message?.content ?? []) if (block?.type === 'tool_result') inFlight.delete(block.tool_use_id);
-      if (interrupting && !inFlight.size) stop(child);
+      for (const block of event.message?.content ?? []) {
+        if (block?.type !== 'tool_result') continue;
+        inFlight.delete(block.tool_use_id);
+        onEvent({ type: 'done', id: block.tool_use_id });
+      }
+      if (interrupting && settled()) stop(child);
+      else if (delivering && begun && !inFlight.size) askStop();
     } else if (event.type === 'rate_limit_event') {
       if (event.rate_limit_info?.status === 'rejected') rejected = true;
-      recordUsage(event.rate_limit_info, account);
-      onEvent({ type: 'usage', info: event.rate_limit_info, account: account.id });
+      // kept on the account actually signed in to the folder (src/identity.mjs), or nowhere when no account shows it
+      const spent = spentOn(account);
+      charged = spent ?? null;
+      if (spent) {
+        recordUsage(event.rate_limit_info, spent);
+        twinCheck();
+      }
+      onEvent({ type: 'usage', info: event.rate_limit_info, account: spent?.id ?? null });
     } else if (event.type === 'result') {
       final = event;
+      // our own interrupt ends a turn as an error: not the agent's
+      final.ourStop = stopAsked && !!event.is_error;
+      const usage = event.usage ?? {};
+      sum.turns += event.num_turns ?? 0;
+      sum.durationMs += event.duration_ms ?? 0;
+      sum.subagents += event.subagent_stats?.spawned ?? 0;
+      sum.input += usage.input_tokens ?? 0;
+      sum.output += usage.output_tokens ?? 0;
+      sum.cacheRead += usage.cache_read_input_tokens ?? 0;
+      sum.cacheWrite += usage.cache_creation_input_tokens ?? 0;
+      // each refusal once, should a later turn list it again
+      for (const d of Array.isArray(event.permission_denials) ? event.permission_denials : []) {
+        if (!d?.tool_use_id || !sum.denials.some(x => x.tool_use_id === d.tool_use_id)) sum.denials.push(d);
+      }
       const models = event.modelUsage ?? {};
       const reported = models[mainModel]?.contextWindow ?? Math.max(0, ...Object.values(models).map(m => m?.contextWindow || 0));
       if (reported > 0) context.window = windows[mainModel] = reported;
+      if (inputOpen) nextOrEnd(event);
     }
   });
+
+  // At the end of a turn with the process kept: the next turn's text goes in at once, or the input ends (the process
+  // then ends by itself, once the commands it runs in the background finish, as without nextTurn).
+  function nextOrEnd(event) {
+    clearTimeout(delivering);
+    delivering = null;
+    let next = null;
+    if (!cancelReason && !interrupting) {
+      try {
+        next = options.nextTurn({ error: !!event.is_error && !event.ourStop, limit: !!limitText || rejected });
+      } catch (error) {
+        console.error('Next turn:', error.message);
+      }
+    }
+    stopAsked = false;
+    if (next) {
+      [final, said, begun] = [null, null, false];
+      child.stdin.write(userLine(next));
+    } else {
+      inputOpen = false;
+      child.stdin.end();
+    }
+  }
 
   const promise = new Promise(resolve => {
     child.on('error', error => {
       clearInterval(timer);
       clearTimeout(interrupting);
+      clearTimeout(delivering);
       resolve({ ok: false, error: t("Couldn't start Claude Code: {error}", { error: error.message }) });
     });
     child.on('close', code => {
       clearInterval(timer);
       clearTimeout(interrupting);
+      clearTimeout(delivering);
       logStream?.end();
-      const interrupted = !!interrupting && !cancelReason && !final;
-      const usage = final?.usage ?? {};
+      const interrupted = !cancelReason && (((!!interrupting || cut) && !final) || !!final?.ourStop);
       const result = {
         ok: !!final && !final.is_error && !cancelReason && !interrupted,
         canceled: !!cancelReason,
         interrupted,
         spentMs: spent + (isHeld() ? 0 : Date.now() - last),
-        text: typeof final?.result === 'string' ? final.result : '',
-        turns: final?.num_turns ?? 0,
-        durationMs: final?.duration_ms ?? 0,
+        text: typeof final?.result === 'string' && !final.ourStop ? final.result : '',
+        turns: sum.turns,
+        durationMs: sum.durationMs,
         session: final?.session_id,
-        tokens: {
-          input: usage.input_tokens ?? 0,
-          output: usage.output_tokens ?? 0,
-          cacheRead: usage.cache_read_input_tokens ?? 0,
-          cacheWrite: usage.cache_creation_input_tokens ?? 0,
-        },
+        tokens: { input: sum.input, output: sum.output, cacheRead: sum.cacheRead, cacheWrite: sum.cacheWrite },
         context: { ...context },
-        subagents: final?.subagent_stats?.spawned ?? 0,
+        subagents: sum.subagents,
         end: final?.subtype ?? null,
         // The tool uses refused for lack of permission: { tool_name, tool_use_id, tool_input }.
-        denials: Array.isArray(final?.permission_denials) ? final.permission_denials : [],
+        denials: sum.denials,
       };
       // The final result in the warning's words: Claude Code's, unless the call ended well with the agent's own answer.
       const ended = typeof final?.result === 'string' ? final.result.trim() : '';
@@ -511,11 +808,18 @@ export function runClaude(options) {
       else if (interrupted) result.error = null;
       else if (!final) result.error = t('Claude Code ended without a result (exit code {code}). {output}', { code, output: clip(stderr, 600) });
       else if (final.is_error) result.error = t('Ended with an error ({kind}). {output}', { kind: final.subtype ?? '?', output: clip(final.result ?? '', 600) });
+      // every call goes to the consumption ledger (src/consumption.mjs), tagged by its caller ("spend"; none: a short call)
+      if (options.spend !== false) {
+        recordSpend(spendEntry({
+          spend: options.spend ?? {}, result, account: (charged === undefined ? spentOn(account) : charged)?.id ?? null,
+          model: mainModel, effort: options.effort ?? null, resumed: !!options.session?.resume,
+        }));
+      }
       resolve(result);
     });
   });
 
-  return { promise, cancel, interrupt, pid: child.pid, args };
+  return { promise, cancel, interrupt, deliver, pid: child.pid, args };
 }
 
 /**

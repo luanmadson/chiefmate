@@ -13,7 +13,7 @@ import { effortSource, setEffort } from './effort.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, takeBlock } from './leads.mjs';
 import { listRuns, stepsOf } from './store.mjs';
-import { agentTool, cleanRecord, localDay, readQuality, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
+import { agentTool, cleanRecord, levelSummary, localDay, readQuality, rereadRecords, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
 import { clip, DATA, ensureDir, now } from './util.mjs';
 
 /** The ranks, from the first to the highest: more autonomy and responsibility as they go up (docs/crew.md). */
@@ -179,27 +179,33 @@ export function agentMemoryLines({ memory, name, projectName, max = MEMORY_MAX }
 
 const made = new Map(); // run id: { updated, records } made from the run itself
 
+/** The crew's names by project (p => { id: name }, {} for a project not in the settings), to read a review's lines by name. */
+export function crewNamesOf(config, agents = loadAgents(config)) {
+  const names = {};
+  return p => (!config.projects?.[p] ? {} : names[p] ??= Object.fromEntries(Object.entries(projectCrew(config, p, agents, { inactive: true })).map(([id, m]) => [id, m.name ?? id])));
+}
+
 /**
  * Every crew step's record (src/tools.mjs, stepRecords) with the agent behind it ("who"): the register's, and for the
  * runs that ended before every step was recorded, records made from the run itself (kept in memory, never written).
+ * The register's records from before the review told an error from a retouch are read again (rereadRecords).
  */
 export function agentRecords({ config = loadConfig(), runs = listRuns(), records = readQuality(), agents = loadAgents(config) } = {}) {
   const full = records.filter(r => r.v === 2);
   const covered = new Set(full.map(r => r.run));
   const known = new Set(runs.map(r => r.id));
-  const names = {};
-  const namesOf = p => (names[p] ??= Object.fromEntries(Object.entries(projectCrew(config, p, agents, { inactive: true })).map(([id, m]) => [id, m.name ?? id])));
+  const namesOf = crewNamesOf(config, agents);
   const fromRun = run => {
     const hit = made.get(run.id);
     if (hit && hit.updated === run.updated) return hit.records;
-    const list = stepRecords(run, run.review?.commits ?? [], { names: config.projects?.[run.project] ? namesOf(run.project) : {} });
+    const list = stepRecords(run, run.review?.commits ?? [], { names: namesOf(run.project) });
     made.set(run.id, { updated: run.updated, records: list });
     return list;
   };
   // The older records (steps on Codex or Grok only) count when their run is gone; else the run itself is read.
   const older = records.filter(r => r.v !== 2 && !covered.has(r.run) && !known.has(r.run));
   const rest = runs.filter(r => ['done', 'failed'].includes(r.status) && !covered.has(r.id)).flatMap(fromRun);
-  return [...older, ...full, ...rest].map(r => (r.who ? r : { ...r, who: agentKey(config, r.project, r.agent) }));
+  return [...rereadRecords([...older, ...full], runs, namesOf), ...rest].map(r => (r.who ? r : { ...r, who: agentKey(config, r.project, r.agent) }));
 }
 
 const when = r => String(r.ended ?? r.at ?? '');
@@ -211,7 +217,8 @@ function sumUp(list) {
 
 /**
  * One agent's record from its steps' records: all of them, the latest RANK_WINDOW (what its rank weighs), by project,
- * the latest five and how many defects of Chiefmate it reported.
+ * by the model and effort its steps ran with (byLevels, src/tools.mjs levelSummary), the latest five and how many
+ * defects of Chiefmate it reported.
  */
 export function agentPerformance(list, defects = 0) {
   const sorted = [...list].sort((a, b) => when(a).localeCompare(when(b)));
@@ -219,6 +226,7 @@ export function agentPerformance(list, defects = 0) {
   return {
     all: sumUp(sorted), recent: sumUp(sorted.slice(-RANK_WINDOW)), defects,
     byProject: Object.fromEntries(projects.map(p => [p, sumUp(sorted.filter(r => r.project === p))])),
+    byLevels: levelSummary(sorted),
     latest: sorted.slice(-5).reverse().map(r => ({
       run: r.run, project: r.project, task: r.task, status: r.status, clean: cleanRecord(r), corrected: r.corrected ?? null, note: r.note || '', at: when(r) || null, durationMs: r.durationMs ?? null, tool: r.tool ?? 'claude',
     })),

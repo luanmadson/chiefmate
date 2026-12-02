@@ -5,14 +5,14 @@ import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
-import { accountHome, projectAccount, sessionAccount } from './accounts.mjs';
+import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
-import { contextWindow, runClaude } from './claude.mjs';
+import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
-import { currentEffort, effortChangeLine, runEffortChanges } from './effort.mjs';
-import { guardHooks } from './guard.mjs';
+import { currentEffort, effortChangeLine, runEffortChanges, taskEffort, taskLevels, taskModel } from './effort.mjs';
 import { askOwner, finishRequest, markRead, needsSettings, settlingNow } from './needs.mjs';
 import {
   fullReport, generateBrief, generateOutcome, mergeOutcomes, outcomeLine, outcomeMarkdown, outcomeTemplate, parseOutcome, shortSummary, shortTitle, verdictIn,
@@ -21,14 +21,15 @@ import {
 import { formatDate, formatDateTime, formatDuration, formatNumber, formatPercent, t } from './i18n.mjs';
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, ESCALATIONS, finalReviewLines, finalStep, LEAD, leadLines, leadPlanStep,
-  leadReviewStep, markReview, MAX_ROUNDS, memberLines, openInbox, readMemory, reviewedBy, saveMemory, settleDelegation, takeAnswers, takeMemory,
+  leadReviewStep, markReview, MAX_ROUNDS, memberLines, openInbox, readMemory, reviewedBy, saveMemory, SCRATCH_NOT_WORK, settleDelegation, takeAnswers, takeMemory,
 } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
+import { refreshProcesses, startedSince, stopLeftovers, SUPPORTED as PROCESSES_READABLE } from './machine.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
-  carryConversation, conversationFile, conversationLines, decisionLines, markTold, readAttempt, resumeSection, stoppedText, unheardAnswers, untoldTalk, workLines,
+  bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
 } from './resume.mjs';
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
@@ -40,7 +41,7 @@ import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.m
 import {
   advanceClone, baseBranch, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
-  runChecks, shelfRef, shelveWork, traces,
+  gitHalfway, runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
 
 /**
@@ -87,17 +88,9 @@ export function stepSays(runId, step, text) {
   return entry;
 }
 
-// No agent pushes anything to GitHub or changes it: Chiefmate itself pushes the branch and opens the pull request.
-// These rules catch the commands that start with them; the guard (guard.mjs, see crewGuard) catches the rest, however
-// they are written (git -C dir push, bash -c "git push", a pull request opened through GitHub's API).
+// No crew member pushes anything to GitHub or changes it: Chiefmate itself pushes the branch and opens the pull
+// request at the end of the run. Claude Code refuses the commands that start with these words.
 export const ALWAYS_DISALLOWED = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
-
-/**
- * The guard of a crew step or of the manager: refuses any publication, noting each refusal in "log" (nothing is ever
- * allowed). grants: the manager's only, the pushes the owner allowed it once (src/decisions.mjs); mainCard: where the
- * main branch may go through such a card (src/guard.mjs, mainPushTargets).
- */
-export const crewGuard = (log, grants = null, mainCard = []) => guardHooks({ log, allowed: [], grants, mainCard });
 
 /** Chiefmate's command line, for a step: to ask for the owner (src/needs.mjs) and to propose items (src/planning.mjs). */
 function cliCommand() {
@@ -110,9 +103,9 @@ function crewRules(config, project, projectId, reportLang = config.language || '
   const content = languageName(project.language || config.language || 'en');
   return `## Chiefmate rules (for the whole crew)
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
-- The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end. A command that would publish, however written, is refused by Chiefmate's guard: don't try another way, and don't stop your work for it.
+- The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end.
 - If the project's playbook says to create a branch, push or open a pull request, skip that part.
-- \`.tmp/\` (your scratch folder) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
+- \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
@@ -122,6 +115,7 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - When you need ${config.owner || 'the owner'} to act (sign in somewhere, confirm something, do what only a person can do), don't stop and don't work around it: run \`${cliCommand()} needs-you "<what to do, in ${owner}>" [--url <address>] [--wait] [--check "<command that succeeds once it is done>"]\` with the Bash tool's timeout at 600000 ms. Chiefmate shows the request to the owner and opens the address in their browser. With --wait the command returns once the owner clicks "I did it" (or the check succeeds); if it says it is still waiting, run the command it prints. If it gives up waiting, finish what you can and say in your report what is left for the owner. Never type passwords or codes yourself.
 - When you notice an error or failure of Chiefmate or of the communication between agents (a notice that never came, outdated information on the board or in your opening context, a Chiefmate command or tool that failed, a missing instruction), report it on your own at once, without waiting for ${config.owner || 'the owner'} to ask: \`${cliCommand()} defect report "<what happened>. Expected: <what should have happened>."\`. One report per defect, then go on with your work, and mention it in your report. It reaches the manager marked as your step's, never as ${config.owner || 'the owner'}'s message, and writes nothing in the project's folder.
 - ${config.owner || 'The owner'} may write to you directly from the app while you work: the message arrives as your next turn, with your work kept as it was. Answer it in one short message, then go on. To ask ${config.owner || 'the owner'} to choose ("Resend or SES?"), run \`${cliCommand()} needs-you "<the question, in ${owner}>" --options "<option>|<option>" --recommend <option> --why "<one short sentence: why you recommend it>"\` (2 to 6 short options, in ${owner}): they get one button per option and a field to write, and the command waits and prints the answer: the option, their own words, or both. Keep needs-you without options for what they must do outside the app. For an open question, use needs-you with --wait: they can answer from the app, and the answer comes back as the command's output.
+- A level 1 choice within your task (low risk and inside what was already approved: a name, an order, which of two equivalent ways) is not ${config.owner || 'the owner'}'s to make: ask it first of the manager with \`${cliCommand()} chat say "<the question, with your recommendation>"\` (in a project with a team lead, it reaches the lead first), not with needs-you, and go on with the rest meanwhile; the answer comes as a message. If none has come by the time you need it (a team lead answers at its next step), follow your recommendation and say so in your report. needs-you stays for what only ${config.owner || 'the owner'} can do or decide (sign-ins, money, accounts, personal data, publishing, deleting, a change of direction), and for a choice the lead or the manager sends back to ${config.owner || 'the owner'}.
 ${speechRule(cliCommand(), owner, config.owner || 'the owner')}
 - Your last message is the step's report, in ${languageName(reportLang)}: short markdown with what you did (and the files), the sources you used, what you left out and why, and what the reviewer should check. ${config.owner || 'The owner'} must understand it in seconds, so it starts with this final summary, in plain words and with these headings exactly, the full report under the last one ("Needs you?" says whether ${config.owner || 'the owner'} must do something besides reviewing the work, and what):
 ${fenced(outcomeTemplate(reportLang), 'markdown')}`;
@@ -146,11 +140,16 @@ export const missionLevel = mission => parseLevel(mission?.level);
  */
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
-  title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, due = null,
+  title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, area: givenArea = null, due = null,
   fixOf = null, ownerApproved = null,
 }, config = loadConfig()) {
   // The tool chosen for the run's crew steps (--tool); none: each member's own (src/tools.mjs).
   const tool = parseTool(givenTool);
+  // The model and effort chosen for them (--model, --effort); none: each member's own (src/effort.mjs, taskLevels).
+  const model = taskModel(givenModel);
+  const effort = taskEffort(givenEffort);
+  // What the run is for (--area; src/consumption.mjs): given, else its mission's own (a wrong one in the settings is left out).
+  const area = parseArea(givenArea) ?? (kind === 'mission' && AREAS.includes(config.missions?.[missionId]?.area) ? config.missions[missionId].area : null);
   let title, steps, finalReview, project;
   if (kind === 'mission') {
     const mission = config.missions?.[missionId];
@@ -211,6 +210,9 @@ export function createRun({
     status: 'queued', created: now(), notBefore, branch: runBranch(config.projects[project], id, title), steps, review: finalReview,
     modules: (Array.isArray(modules) ? modules : String(modules ?? '').split(',')).map(m => String(m).trim()).filter(Boolean),
     ...(tool ? { tool } : {}),
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(area ? { area } : {}),
     // The planning board's item this run was queued for: the item follows the run (src/planning.mjs).
     ...(plan != null && plan !== '' ? { plan: Number(String(plan).replace(/^#/, '')) } : {}),
     // The prompt written in the app's prompt builder: the steps get it instead of the one put together from the document.
@@ -298,9 +300,10 @@ function stepAgent(run, step, agent, config) {
 /**
  * Changes a run before it starts (queued, or waiting for the account's limit): { append (more instructions, added to
  * every step's part), title, summary, agent (of its crew steps still to do, not the team lead's), tool (claude, codex
- * or grok; "" for each member's own), level }. Returns the run.
+ * or grok; "" for each member's own), model and effort (of its crew steps; "" for each member's own), level }.
+ * Returns the run.
  */
-export function editRun(id, { append, title, summary, agent, tool, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
+export function editRun(id, { append, title, summary, agent, tool, model, effort, area, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(run.id) || !['queued', 'waiting'].includes(run.status)) throw new Error(t('Only a run still in the queue can be changed (this one is {status}). To redo a step of a run that ended, use retry.', { status: run.status }));
@@ -343,11 +346,27 @@ export function editRun(id, { append, title, summary, agent, tool, level } = {},
     }
     changes.push('tool');
   }
+  // The model and effort of its crew steps ("" for each member's own): the run's choice covers every step now.
+  for (const [field, value, parse] of [['model', model, taskModel], ['effort', effort, taskEffort]]) {
+    if (value == null) continue;
+    const chosen = parse(value);
+    if (chosen) run[field] = chosen;
+    else delete run[field];
+    for (const s of run.steps) delete s[`${field}Asked`];
+    changes.push(field);
+  }
+  // What the run is for ("": none), for the consumption ledger (src/consumption.mjs).
+  if (area != null) {
+    const chosen = parseArea(area);
+    if (chosen) run.area = chosen;
+    else delete run.area;
+    changes.push('area');
+  }
   if (level != null) {
     run.level = parseLevel(level);
     changes.push('level');
   }
-  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool or --level.'));
+  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area or --level.'));
   run.briefBy = brief;
   (run.edits ??= []).push({ at: now(), by, changes });
   // A title or summary still being generated keeps what was given here.
@@ -373,7 +392,7 @@ function takeOver(step) {
  * run again, and so do the reviews after it (the team lead's and the final one), even when done: the work they judged
  * changes. The other steps done stay done. Returns the run, queued again.
  */
-export function retryRun(id, { step, agent, tool } = {}, { by = 'manager', config = loadConfig() } = {}) {
+export function retryRun(id, { step, agent, tool, model, effort } = {}, { by = 'manager', config = loadConfig() } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(run.id)) throw new Error(t('This run is going on: guide its agent instead, or cancel it first.'));
@@ -394,6 +413,13 @@ export function retryRun(id, { step, agent, tool } = {}, { by = 'manager', confi
     if (chosen) target.toolAsked = chosen;
     else delete target.toolAsked;
   }
+  // The model and effort of that step ("" for the run's choice, or the member's own).
+  for (const [field, value, parse] of [['model', model, taskModel], ['effort', effort, taskEffort]]) {
+    if (value == null) continue;
+    const chosen = parse(value);
+    if (chosen) target[`${field}Asked`] = chosen;
+    else delete target[`${field}Asked`];
+  }
   const reviewsAfter = steps.slice(n).filter(s => s.agent === LEAD && s.role === 'review');
   for (const s of new Set([target, ...steps.slice(n).filter(s => s.status !== 'done'), ...reviewsAfter, ...(run.review ? [run.review] : [])])) {
     s.costActivity ??= legacyStepCosts(s);
@@ -407,7 +433,7 @@ export function retryRun(id, { step, agent, tool } = {}, { by = 'manager', confi
     // A final review the team lead's had replaced (delegated review, src/leads.mjs) is decided again.
     delete s.delegated;
   }
-  (run.retries ??= []).push({ at: now(), by, step: n, agent: target.agent, ...(target.toolAsked ? { tool: target.toolAsked } : {}) });
+  (run.retries ??= []).push({ at: now(), by, step: n, agent: target.agent, ...(target.toolAsked ? { tool: target.toolAsked } : {}), ...(target.modelAsked ? { model: target.modelAsked } : {}), ...(target.effortAsked ? { effort: target.effortAsked } : {}) });
   Object.assign(run, { status: 'queued', notBefore: null, note: t('Step {n} runs again ({agent}).', { n, agent: target.agent }), ended: null });
   saveRun(run);
   return run;
@@ -486,16 +512,96 @@ function pausedNote(why) {
   if (why === 'focus') return t('Paused at a safe point by your focus. It resumes by itself when its project is free again.');
   if (why === 'stop') return t('Paused at a safe point because Chiefmate was shut down. It resumes by itself at the next start.');
   if (why === 'reboot') return t('Paused at a safe point because the computer is restarting. It resumes by itself, first in the queue, once Chiefmate is back.');
+  if (why === 'account') return accountNote();
   return t('Paused for an update of Chiefmate. It resumes by itself as soon as the update is over.');
 }
+
+/** A run waiting for its Claude account's sign-in (src/identity.mjs), in the owner's words. */
+const accountNote = () => t("Waits for its Claude account: its folder shows another account, the same as another one's, or no one signed in. It goes on by itself once the manager confirms it or signs it in again.");
 
 /**
  * Whether a run keeps its project's working copy while it is not going on: paused (or back in the queue) in the middle
  * of its work, or with its uncommitted work put aside (run.shelf). No other run of the project prepares the copy then.
  * A run parked while it waits for the owner (src/needs.mjs) leaves the copy to the project's next run once its work is
- * committed on its branch (run.parked.committed); it resumes after any run that keeps the copy.
+ * committed on its branch (run.parked.committed); it resumes after any run that keeps the copy. One stopped in the
+ * middle of a Git operation (run.halfway) keeps the copy as it is, the operation and its conflicts with it.
  */
-export const holdsCopy = run => !!run?.prepared && ['queued', 'waiting', 'paused'].includes(run.status) && !!(run.shelf || (run.resumeFirst && !run.parked?.committed));
+export const holdsCopy = run => !!run?.prepared && ['queued', 'waiting', 'paused'].includes(run.status) && !!(run.shelf || run.halfway || (run.resumeFirst && !run.parked?.committed));
+
+/** The Git operation a stopped step left in the copy, in the logbook's words ({ operation, files }, see gitHalfway). */
+export const halfwayLine = half => t('A Git {operation} is under way in the working copy ({count} file(s) in conflict): nothing was committed and the copy stays as it is until the run resumes.', {
+  operation: half.operation ?? t('operation'), count: half.files.length,
+});
+
+/**
+ * What a step starting (or resuming) on a copy in the middle of a Git operation is told, the conflicts as they are now.
+ * lead: a team lead, which may not change files, sends the run back to the crew to finish it.
+ */
+export function halfwayNote(half, { lead = false } = {}) {
+  if (!half) return '';
+  const op = half.operation ? `a git ${half.operation}` : 'a git operation';
+  const files = half.files.length
+    ? `Files still in conflict now: ${half.files.slice(0, 30).join(', ')}${half.files.length > 30 ? ` and ${half.files.length - 30} more` : ''}.`
+    : 'No file is in conflict now, but the operation is not concluded.';
+  const finish = half.operation === 'merge' ? 'git commit' : half.operation ? `git ${half.operation} --continue` : 'git commit';
+  const abort = half.operation ? ` or abort it (git ${half.operation} --abort)` : '';
+  const opening = `The working copy is in the middle of ${op}, left unfinished when work on this run last stopped: Chiefmate neither committed nor aborted it. ${files}`;
+  if (lead) return `${opening} You may not change files, so do not finish or abort it yourself: the crew must finish it (resolve each conflict, git add the files, then ${finish}). Send the run back to the crew with that fix; until it is done, the run cannot be delivered.`;
+  return `${opening} Before anything else, finish it (resolve each conflict, git add the files, then ${finish})${abort}. Never commit a file that still has conflict markers.`;
+}
+
+/**
+ * The end of a team lead's step: what it changed in the copy is dropped (discard, see discardSince), unless the step
+ * started in the middle of a Git operation the crew left (startedHalfway): the copy then stays as the crew left it, the
+ * operation kept on the run (keep, see keepHalfway). Whether files were dropped.
+ */
+export async function endLeadStep({ run, dir, before, startedHalfway, log = () => {}, discard = discardSince, keep = keepHalfway }) {
+  if (startedHalfway) {
+    log(t('The team lead reviewed a working copy in the middle of a Git {operation}: the copy stays as the crew left it, for the crew to finish.', { operation: startedHalfway.operation ?? t('operation') }));
+    await keep(run, dir, null);
+    return false;
+  }
+  const dropped = await discard(dir, before);
+  if (dropped) log(t('The team lead changed files, which it may not do: the changes were dropped'));
+  return dropped;
+}
+
+/**
+ * Why a run whose steps are over cannot be delivered: its copy still in the middle of a Git operation (half, see
+ * gitHalfway), which the branch would go out without, while the checks read the files as they are. '' when it can.
+ */
+export function halfwayDelivery(half) {
+  if (!half) return '';
+  const operation = half.operation ?? t('operation');
+  return half.files.length
+    ? t('Not delivered: the working copy is still in the middle of a Git {operation}, with {count} file(s) in conflict ({files}). The branch would go out without it. Retry the last step so it finishes the operation.', {
+      operation, count: half.files.length, files: clip(half.files.join(', '), 300),
+    })
+    : t('Not delivered: the working copy is still in the middle of a Git {operation} that was not concluded (no file in conflict). The branch would go out without it. Retry the last step so it finishes the operation.', { operation });
+}
+
+/**
+ * Notes on the run (run.halfway) a Git operation left halfway in the copy as work stops (see gitHalfway), on the paused
+ * step too, or forgets one that is over. Whether there is one.
+ */
+export async function keepHalfway(run, dir, pausedStep = null, log = () => {}) {
+  const half = await gitHalfway(dir).catch(() => null);
+  if (!half) {
+    delete run.halfway;
+    return false;
+  }
+  run.halfway = { ...half, at: now() };
+  if (pausedStep?.paused) pausedStep.paused.halfway = true;
+  log(halfwayLine(half));
+  return true;
+}
+
+/** What a resumed step is told of the programs it had left running in the background, stopped at the pause. */
+export function stoppedProgramsNote(list) {
+  if (!list?.length) return '';
+  const names = list.slice(0, 5).map(p => p.command || p.name).join('; ');
+  return `During the pause Chiefmate stopped the programs this step had left running in the background (${names}${list.length > 5 ? `; and ${list.length - 5} more` : ''}), so they would not keep running on the owner's computer meanwhile. Start them again if you still need them.`;
+}
 
 /** The other run of the same project that keeps the working copy (see holdsCopy), or null. */
 export const copyHolder = (run, runs = listRuns()) => runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r)) ?? null;
@@ -515,16 +621,18 @@ export function branchNote(fresh, base) {
  * notes: the lines on what the step holds now (the owner's answers it had not heard, its work in the working copy).
  * why "limit": the account's usage ran out in the middle of a call; "cut": the step stopped with no pause at all.
  */
-export function updatedTurn(messages, config = loadConfig(), why = 'update', gitRecovery = '', about = '', notes = []) {
+export function updatedTurn(messages, config = loadConfig(), why = 'update', gitRecovery = '', about = '', notes = [], { halfway = false } = {}) {
   const owner = config.owner || 'The owner';
+  // Stopped in the middle of a Git operation: nothing was committed, and the copy was kept as it was (halfwayNote).
+  const kept = 'Your work was in the middle of a git operation, so Chiefmate committed nothing and kept the working copy as you left it.';
   const lines = [
-    why === 'park' ? `Chiefmate parked your run while it waited for ${owner}, so another run of this project could use its turn. Your uncommitted work was committed on your branch before that, and this session now resumes. ${about}`.trim()
+    why === 'park' ? `Chiefmate parked your run while it waited for ${owner}, so another run of this project could use its turn. ${halfway ? kept : 'Your uncommitted work was committed on your branch before that.'} This session now resumes. ${about}`.trim()
       : why === 'quarantine' ? `A file you wrote vanished or could not be read right after you wrote it, most likely quarantined by the antivirus${about ? ` (${about})` : ''}. Your work was paused until it could be read again, and this session now resumes. Check that the file is intact (write it again if it is not) before you go on.`
       : why === 'update' ? 'Chiefmate was updated while you were working: your work was paused at a safe point so the new version could be installed, and this session now resumes.'
       : why === 'owner' ? `${owner} paused your work at a safe point to work on this project themselves, and this session now resumes. They may have changed the project meanwhile: check what changed on the main branch before you go on.`
       : why === 'focus' ? 'Your project was paused by its owner (or another project was put in focus) while you were working: your work was paused at a safe point, and this session now resumes.'
       : why === 'reboot' ? 'The computer was restarted while you were working: your work was paused at a safe point first, and this session now resumes. Programs started from this step (a development server, a watcher) did not survive the restart: start them again if you need them.'
-      : why === 'limit' ? "The usage limit of the Claude account ran out in the middle of your work, cutting the call that was going on. Chiefmate waited until the account could be used again, and this session now resumes. Whatever you had left uncommitted then, Chiefmate committed on your branch (see your work below), so another run of this project could use the working copy meanwhile."
+      : why === 'limit' ? `The usage limit of the Claude account ran out in the middle of your work, cutting the call that was going on. Chiefmate waited until the account could be used again, and this session now resumes. ${halfway ? kept : 'Whatever you had left uncommitted then, Chiefmate committed on your branch (see your work below), so another run of this project could use the working copy meanwhile.'}`
       : why === 'cut' ? `${about ? `Your previous attempt at this step stopped before it finished: ${about.replace(/[.\s]+$/, '')}. The run was resumed, and this session now goes on with it.` : 'Your work stopped in the middle, with no pause at a safe point (a crash, a power cut, or Chiefmate ended), and this session now resumes.'} Programs started from this step (a development server, a watcher) did not survive: start them again if you need them.`
       : `Chiefmate was ${why === 'standby' ? 'put on standby' : 'shut down'} by its owner while you were working: your work was paused at a safe point, and this session now resumes.`,
     gitRecovery || (why === 'park' || why === 'limit'
@@ -536,6 +644,23 @@ export function updatedTurn(messages, config = loadConfig(), why = 'update', git
     "When you finish, your last message is still the step's full report.",
   ];
   return messages.length ? `${lines.join('\n')}\n\n${ownerTurn(messages, config)}` : lines.join('\n');
+}
+
+/**
+ * The next turn of a step whose agent just ended one in a process kept alive (runClaude's nextTurn): the owner's (and
+ * the manager's) messages not delivered yet, marked delivered. null when there are none, or when the step stops
+ * (canceled, paused, the turn failed or hit the plan's limit): the process then ends, and the step's loop handles them
+ * as before. ended: { error, limit } of the turn that ended. save: a stand-in for tests.
+ */
+export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save = saveRun } = {}) {
+  if (l.cancelRequest || l.pauseRequest || ended.error || ended.limit) return null;
+  const messages = pendingTalk(run, step);
+  if (!messages.length) return null;
+  for (const m of messages) Object.assign(m, { status: 'delivered', delivered: now(), via: 'live' });
+  l.reply = messages.at(-1).id;
+  logAction(l, { type: 'action', text: t('Your message was delivered: the agent goes on with its browser and its background commands still running') });
+  save(run);
+  return ownerTurn(messages, config, { kept: true });
 }
 
 /** The step's log line for a file the antivirus probably took. */
@@ -557,6 +682,7 @@ export function pauseAbout(run, paused) {
   if (!request) return '';
   const what = `"${clip(request.what, 200)}"`;
   if (request.status === 'open') return `The owner has not answered your request ${what} yet: the run was resumed without it. Go on with what you can and say in your report what is left for the owner.`;
+  if (request.resolved) return `The manager settled your request ${what} itself, without the owner: ${request.resolved.what}. Take it into account and go on.`;
   if (request.ownerSaid) return `The owner answered your request ${what} in their conversation with the manager, who passed it on: "${request.ownerSaid}". Take it into account and go on.`;
   if (request.answer || request.note) return `The owner answered your request ${what}: ${[request.answer, request.note].filter(Boolean).join(' — ')}. Take it into account and go on.`;
   if (request.by === 'check') return `The check of your request ${what} succeeded. Go on.`;
@@ -580,28 +706,90 @@ function limitNote(window, percent, lang) {
 }
 
 /**
- * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
- * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once.
- * If the settings can't be read now (a file being edited), the limits the run started with.
+ * Why a step waits for a limit (limitNote); a new step held by the 5-hour window's start share (held, below the pause)
+ * also says that share and the pause, so a wait at 72% makes sense.
  */
-function checkLimits(run, config) {
-  if (run.ignoreLimits) return null;
-  let limits;
+export function limitWaitNote(window, used, held, pause) {
+  const note = limitNote(window, formatPercent(used));
+  return window === 'five_hour' && held && pause && held < pause
+    ? `${note}: ${t('no new step starts from {start}; the crew pauses at {pause}', { start: formatPercent(held), pause: formatPercent(pause) })}`
+    : note;
+}
+
+/**
+ * The pass past the limits a run was resumed with ("Resume past the limit" in the app, the manager's "resume
+ * --ignore-limits"): { by: "owner" | "manager" | null (a run saved with the old flag, "ignoreLimits"), at, step (the
+ * step it let run, from that step's start) }, else null. It lets the run start and the step it resumes run over the
+ * limits, once: the next step and any later start check them again. A pass not used yet stays on the record, so a
+ * restart keeps it; one used before a restart is over.
+ */
+export function limitPass(run) {
+  if (run?.limitPass) return run.limitPass;
+  return run?.ignoreLimits ? { by: null, at: null, step: null } : null;
+}
+
+/** The step a pass lets run begins: from now on the pass is in use, and it ends with the step (endPass). */
+function usePass(run, index) {
+  const pass = limitPass(run);
+  if (!pass || pass.step) return;
+  run.limitPass = { ...pass, step: index + 1 };
+  delete run.ignoreLimits;
+}
+
+/** After the step a pass let run: the pass is over. One not used yet (the step never began) stays. */
+function endPass(run) {
+  if (!limitPass(run)?.step) return;
+  delete run.limitPass;
+  delete run.ignoreLimits;
+  saveRun(run);
+}
+
+/**
+ * The Claude account a run's next step goes on, and the settings it was read from: its project's in the latest
+ * settings, so a switch (account-use) or a move (account-login --move) made while the run goes on counts from the next
+ * step; the settings the run started with when the file can't be read now. A step going on keeps the account and folder
+ * it started with (step.account, step.configDir) until it ends.
+ */
+export function stepAccount(run, config, load = loadConfig) {
   let latest = config;
   try {
-    latest = loadConfig();
+    latest = load();
   } catch {
     // the settings the run started with
   }
+  return { account: projectAccount(latest, run.project), config: latest };
+}
+
+/**
+ * Whether a step goes on with work it already began (paused, or cut off after it ran) rather than starting afresh: such
+ * a step may run up to the pause; a new one only up to the start share (start_at_5h_window, src/spending.mjs).
+ */
+export const goesOn = step => !!step && (!!step.paused || (!!step.attempt?.ran && !step.attempt.retry && step.attempt.stopped?.why !== 'done'));
+
+/** The limits a step is held by: for a new step (fresh), the 5-hour window's start share in place of its pause. */
+export const stepLimits = (limits, fresh) => (fresh && limits.start_at_5h_window ? { ...limits, pause_at_5h_window: limits.start_at_5h_window } : limits);
+
+/**
+ * Before every step: the account's usage against the latest limits in the settings, the 5-hour one being the session's
+ * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once;
+ * a step starting afresh (not goesOn) is held from the session's start share, below the pause, so it has room to end
+ * before the window does. If the settings can't be read now (a file being edited), the limits the run started with. A
+ * pass not used yet (limitPass) lets the run through.
+ */
+function checkLimits(run, config, step) {
+  const pass = limitPass(run);
+  if (pass && !pass.step) return null;
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
-  const account = projectAccount(latest, run.project);
-  limits = effectiveLimits(latest, undefined, undefined, account);
+  const { account, config: latest } = stepAccount(run, config);
+  const fresh = !goesOn(step);
+  const all = effectiveLimits(latest, undefined, undefined, account);
+  const limits = stepLimits(all, fresh);
   const usage = readUsage(account);
   const window = blockingWindow(limits, usage);
   if (!window) return null;
   const w = usage[window];
-  const note = limitNote(window, formatPercent(w.used));
-  return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id } };
+  const note = limitWaitNote(window, w.used, limits.pause_at_5h_window, all.pause_at_5h_window);
+  return { note, waitUntil: w.resets, limitWait: { window, ceiling: limits[usageLimits[window]], account: account.id, ...(fresh ? { fresh: true } : {}) } };
 }
 
 /**
@@ -611,7 +799,9 @@ function checkLimits(run, config) {
  * ("account": the project's account now, its limits and usage given), it goes back as soon as that account has room,
  * the running out included. legacy: the account a wait recorded before accounts was made on.
  */
-export function limitWaitCleared(run, limits, usage, account = null, legacy = null) {
+export function limitWaitCleared(run, all, usage, account = null, legacy = null) {
+  // a new step's wait is read against the start share it waited on
+  const limits = stepLimits(all, !!run.limitWait?.fresh);
   const waitedOn = run.limitWait?.account ?? legacy;
   if (account && waitedOn && waitedOn !== account.id) return !blockingWindow(limits, usage);
   // Older runs only recorded the reason in the translated note.
@@ -741,16 +931,16 @@ export function promptParts({ run, step, project, previous, finalReview, changes
       `You are the manager. The crew finished the work below. Before it goes to the owner for approval${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters.`,
       `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}. When the owner guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
-      `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}.`,
+      `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}. ${SCRATCH_NOT_WORK}`,
       `4. Your last message presents the work for approval${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and your recommendation (approve, approve with caveats, or do not approve).`,
     );
-    // The steps register (src/tools.mjs) keeps this line: what the review had to fix in each member's work, for the
-    // agents' records (src/agents.mjs) and how each tool does.
+    // The steps register (src/tools.mjs, reviewVerdict) keeps these lines: the real errors the review had to fix in each
+    // member's work count in the agents' records (src/agents.mjs) and how each tool does; the retouches never do.
     const crewSteps = run.steps.filter(s => s.agent !== LEAD && s.agent !== 'manager' && ['done', 'failed'].includes(s.status));
     if (crewSteps.length) {
       const members = [...new Set(crewSteps.map(s => s.agent))];
       const onTools = [...new Set(crewSteps.filter(s => s.tool && s.tool !== 'claude').map(s => TOOL_NAMES[s.tool] ?? s.tool))];
-      lines.push(`5. In your verdict, write one line that starts with "Corrections:" saying, in a few words, what you had to fix in the crew's work${members.length > 1 ? `, member by member, each by its id (for example "Corrections: ${members[0]}: two claims without a source; ${members[1]}: none")` : ''}, or "Corrections: none". It goes to each agent's record${onTools.length ? ` and to each tool's (part of this work ran on ${onTools.join(' and ')}, not on Claude Code)` : ''}, so keep it honest.`);
+      lines.push(`5. In your verdict, write two lines. One starts with "Corrections:" and says, in a few words, only the real errors you had to fix in the crew's work: a wrong fact or source, wrong or missing content the task asked for, a bug in the code, a check that failed${members.length > 1 ? `; member by member, each by its id (for example "Corrections: ${members[0]}: two claims without a source; ${members[1]}: none")` : ''}; or "Corrections: none". The other starts with "Retouches:" and says what you only polished (style, a word, formatting, an optional addition), or "Retouches: none". Only the corrections go to each agent's record${onTools.length ? ` and to each tool's (part of this work ran on ${onTools.join(' and ')}, not on Claude Code)` : ''}, a retouch never does: put each fix on its line, and keep both honest.`);
     }
     lines.push(
       '',
@@ -776,7 +966,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   if (reports.length) {
     const lines = ['', finalReview ? '## Crew reports' : '## What the previous steps did'];
     const role = p => (p.role === 'plan' ? ', planning' : p.role === 'review' ? (p.final ? `, final review round ${p.round ?? 1}` : ', first review') : p.fix ? `, fix round ${p.fix}` : '');
-    for (const p of reports) lines.push('', `### ${p.agent}${role(p)} (${p.status}${p.effort ? `, effort ${p.effort}` : ''})`, fullReport(p) || p.error || '(no report)');
+    for (const p of reports) lines.push('', `### ${p.agent}${role(p)} (${p.status}${p.model ? `, ${p.model}` : ''}${p.effort ? `, effort ${p.effort}` : ''})`, fullReport(p) || p.error || '(no report)');
     add('reports', 'The reports of the steps before', lines);
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
@@ -856,12 +1046,12 @@ const bullets = items => (items.length ? items.map(i => `- \`${i}\``).join('\n')
 // How each tool runs a step, for its context report.
 const TOOL_CONTEXT = {
   claude: "- The user's own Claude Code configuration: none. Setting sources `project,local` (no user settings, hooks, plugins or skills), `claudeMdExcludes` for `~/.claude` (no global CLAUDE.md or rules), `--strict-mcp-config`.",
-  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), in its `workspace-write` sandbox (it writes only the working copy, `.git` is read-only, no network), never asking, with Chiefmate's guard as a PreToolUse hook. Chiefmate commits what it leaves. No MCP server and no extra folder are given to it.",
+  codex: "- Codex CLI (`codex exec`): without the owner's own Codex configuration (`--ignore-user-config`; the sign-in stays), in its `workspace-write` sandbox (it writes only the working copy, `.git` is read-only, no network), never asking. Chiefmate commits what it leaves. No MCP server and no extra folder are given to it.",
   grok: "- Grok CLI (`grok --prompt-file`): approving its own actions except the deny rules below (Grok takes no hook from the command line), without the owner's Claude Code and Cursor hooks, MCP servers, skills, rules and instructions (`GROK_CLAUDE_*` and `GROK_CURSOR_*` off); Grok's own settings (`~/.grok`) still apply. No MCP server and no extra folder are given to it.",
 };
 
 /** What the step received, written next to its log as data/runs/<id>/<NN>-<agent>.context.md. */
-function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null }) {
+function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null, compact = null }) {
   const builder = built
     ? [
       `- File: \`${built.file}\``,
@@ -877,7 +1067,7 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
   return [
     `# Context received: ${step.agent} (step ${index + 1}), run ${run.id}`,
     '',
-    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min`,
+    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min${compact ? `, auto-compact at ${formatNumber(compact)} tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW)` : ''}`,
     `- Agent: \`${agent.id}\`${agent.base ? ` (based on \`${agent.base}\`, crew of ${agent.project})` : ''}, instructions from \`${agent.file}\``,
     TOOL_CONTEXT[tool],
     '',
@@ -973,10 +1163,10 @@ async function signInFirst(l, run, index, tool) {
  * A step's work in the working copy, for its resumption (workLines in src/resume.mjs): its commits since it first
  * started (step.attempt.head; a step from before that record, the run's since its start) and what is uncommitted.
  */
-async function stepWork(dir, step, run, base) {
-  const from = step.attempt?.head ?? run.baseCommit;
+async function stepWork(dir, step, run, base, { whole = false } = {}) {
+  const from = (whole ? null : step.attempt?.head) ?? run.baseCommit;
   const commits = from ? await commitsSince(dir, from, base).catch(() => []) : [];
-  return { commits, pending: await pendingChanges(dir).catch(() => []), run: !step.attempt?.head };
+  return { commits, pending: await pendingChanges(dir).catch(() => []), run: whole || !step.attempt?.head };
 }
 
 /** Notes the commit Chiefmate just made of what a step left uncommitted, so its resumption knows it for one. */
@@ -987,18 +1177,29 @@ async function noteAuto(step, dir) {
 
 async function runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview = false }) {
   if (!agents[step.agent]) throw new Error(t('Unknown agent: {id}', { id: step.agent }));
-  // The effort is read again at each step: a change made from the app or the command line counts from the next step.
-  const agent = { ...agents[step.agent], effort: currentEffort(run.project, step.agent, agents[step.agent].effort ?? null) ?? undefined };
+  // The model and effort chosen for the task (--model, --effort, the team lead's plan), else the member's own. Its effort
+  // is read again at each step: a change made from the app or the command line counts from the next step.
+  const levels = taskLevels(run, step, { project, finalReview });
+  const agent = {
+    ...agents[step.agent], ...(levels.model ? { model: levels.model } : {}),
+    effort: levels.effort ?? currentEffort(run.project, step.agent, agents[step.agent].effort ?? null) ?? undefined,
+  };
   const previous = run.steps.filter(s => s !== step && s.status !== 'pending' && s.status !== 'skipped');
   const changes = finalReview ? await changedFiles(dir, base).catch(() => '') : '';
   const found = finalReview && noTrace(project) ? await traces(dir, base).catch(() => []) : [];
   const choice = stepTool(config, agent, finalReview, { asked: askedTool(run, step), project });
   // What the step's earlier attempts left (src/resume.mjs): where it started, its log, the commits Chiefmate made for it
-  // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own).
+  // and why it stopped. Its Claude Code conversation is on the account it ran on (before accounts, Claude Code's own),
+  // in the folder recorded when it started (ranIn; a step from before that record, its account's folder now).
   const prior = step.attempt ?? null;
-  const ranOn = step.tool === 'claude' ? sessionAccount(config, { account: step.account }) : null;
-  // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it.
-  const cutIn = !step.paused && !prior?.retry && ranOn && step.session && conversationFile(accountHome(ranOn, os.homedir()), step.session) ? step.session : null;
+  // The account and folder this step goes on: its project's in the latest settings (a switch or a move counts now).
+  const { account, config: latest } = stepAccount(run, config);
+  const ranOn = step.tool === 'claude' ? sessionAccount(latest, { account: step.account }) : null;
+  const ranIn = ranOn ? step.configDir ?? accountHome(ranOn, os.homedir()) : null;
+  // Stopped with no pause at all (a crash, a power cut): it goes on in its last session while Claude Code keeps it,
+  // there or in another folder Chiefmate knows (its account was moved to a folder of its own meanwhile).
+  const kept = id => !!conversationFile(ranIn, id) || !!newestConversation(id, knownHomes(latest, os.homedir()));
+  const cutIn = !step.paused && !prior?.retry && ranIn && step.session && kept(step.session) ? step.session : null;
   // A tool chosen for the task but not signed in here: the step runs on Claude Code (the member's own tool asks for the sign-in).
   // A step paused for an update (or cut off in its kept session) resumes on the tool it ran on.
   const resumedOn = step.paused || cutIn ? step.tool ?? null : null;
@@ -1024,7 +1225,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const op = step.gitRecovery;
   const gitRecovery = op ? `Chiefmate found an unfinished git ${op} in the working copy and aborted it before checking out the run branch: the commits are as they were, but what that ${op} had not committed yet is gone. Check the working copy (git status, git log) and redo the ${op} if it is still needed.` : '';
   const freshNote = branchNote(step.freshBase, base);
-  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, freshNote].filter(Boolean).join('\n\n');
+  // A Git operation left halfway when work last stopped (run.halfway, or a step before this one): told with the
+  // conflicts as they are now (a team lead, to send it back to the crew); and so are the programs a pause stopped.
+  const half = await gitHalfway(dir).catch(() => null);
+  const halfNote = halfwayNote(half, { lead: !!agent.lead });
+  const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
+  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, halfNote, programsNote, freshNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
@@ -1038,17 +1244,23 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // A step paused (for an update, the account's limit...) resumes its own session, with its clock and its counts; so
   // does one cut off, in the session Claude Code kept (stopped: why, when it failed or was canceled, then resumed).
   const paused = step.paused ?? (cutIn ? { session: cutIn, why: 'cut', stopped: prior?.stopped ?? null } : null);
-  // The Claude account it runs on (src/accounts.mjs): its project's, now. A session on another account (the owner moved
-  // the project, or it ran before accounts) has its conversation brought there; when that fails, the step goes on in a
-  // new session told what it did.
-  const account = projectAccount(config, run.project);
-  const carried = paused && tool === 'claude' && ranOn && ranOn.id !== account.id && !account.missing ? carryConversation(paused.session, ranOn, account) : null;
-  const notCarried = carried === 'missing';
-  const resumable = !!paused && !notCarried;
+  // The Claude account it runs on (src/accounts.mjs): its project's, now, in that account's folder now (home). A
+  // session on another account (the owner moved the project, or it ran before accounts) or in the folder its account
+  // had before a move has its conversation brought there, the newer copy winning; when the conversation had to move and
+  // that fails, the step goes on in a new session told what it did.
+  const home = account.missing ? null : accountHome(account, os.homedir());
+  const brought = paused && tool === 'claude' && home ? bringConversation(paused.session, home, { from: ranIn, others: knownHomes(latest, os.homedir()) }) : null;
+  const moved = !!brought && !!ranIn && !sameFolder(ranIn, home);
+  const notCarried = moved && brought.status === 'missing';
   // A step that ran before and goes on in a new session is told what it did: one from before that record ran before
   // when its log holds something; one whose record was dropped (a review redone) starts afresh.
   const logFile = path.join(runDir(run.id), `${prior?.log ?? name}.jsonl`);
   const ranBefore = !!prior?.ran || (!('attempt' in step) && existsSync(logFile) && statSync(logFile).size > 0);
+  // Back from a pause longer than the prompt cache lasts with a long context: going on would reread it all at the
+  // price of writing it, so it starts a new session told what it did, the run's commits included (src/resume.mjs).
+  const ended = paused && !notCarried && tool === 'claude' ? sessionEnd(logFile) : null;
+  const cold = !!ended && ranBefore && coldResume({ rule: coldRule(latest, latest.projects?.[run.project] ?? project), context: ended.context, since: ended.at ?? Date.parse(paused.at ?? '') });
+  const resumable = !!paused && !notCarried && !cold;
   const head = prior ? prior.head : ranBefore ? null : await headCommit(dir).catch(() => null);
   step.attempt = { ...prior, at: prior?.at ?? (ranBefore ? step.started : null) ?? now(), head, log: prior?.log ?? name, autos: prior?.autos ?? [] };
   step.costActivity ??= legacyStepCosts(step);
@@ -1056,17 +1268,28 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Told once: a later resume finds, and tells, an operation of its own.
   delete step.gitRecovery;
   delete step.freshBase;
-  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id } : {}) });
+  // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
+  Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), levels: levels.model || levels.effort ? 'task' : 'member', promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
+  // a pass past the limits lets this step run, and only this one
+  usePass(run, index);
   Object.assign(l, {
     step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
   });
-  if (carried === 'carried') logAction(l, { type: 'action', text: t("The step goes on with the Claude account {account}: its conversation was brought from {from}", { account: account.name, from: ranOn.name }) });
+  if (brought?.status === 'carried') {
+    const from = ranOn && ranOn.id !== account.id && sameFolder(brought.from, ranIn) ? ranOn.name : brought.from;
+    logAction(l, { type: 'action', text: ranOn && ranOn.id !== account.id
+      ? t("The step goes on with the Claude account {account}: its conversation was brought from {from}", { account: account.name, from })
+      : t("The step's conversation was brought into the folder of the Claude account {account}, from {from}", { account: account.name, from }) });
+  }
   if (notCarried) logAction(l, { type: 'action', text: t("The step's conversation could not be brought to the Claude account {account}: it goes on in a new session, told what it did", { account: account.name }) });
   // The bubble opens with who asked for the task (src/speech.mjs).
   const asked = paused ? null : askedBy(run, step);
   if (asked) addSpeech(run, { step: index + 1, agent: step.agent, ...asked });
   saveRun(run);
+  if (levels.model || levels.effort) {
+    logAction(l, { type: 'action', text: t('Model and effort chosen for this task: {levels}', { levels: [levels.model, levels.effort].filter(Boolean).join(', ') }) });
+  }
   if (['expired', 'off', 'unknown'].includes(choice.reason)) {
     logAction(l, { type: 'action', text: t('{tool} is not available to the crew now: this step runs on Claude Code', { tool: TOOL_NAMES[choice.asked] ?? choice.asked }) });
   }
@@ -1093,6 +1316,28 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const writes = [];
   const commands = [];
   let seq = 0;
+  // What its background commands started (a development server, a watcher), read a few seconds after each one under
+  // the agent's process: a pause stops what is still running (stopPrograms), so nothing runs on meanwhile.
+  const programs = new Map();
+  const readings = [];
+  const notePrograms = at => {
+    // The agent's id, even once it ended: what it started still names it as its parent.
+    const root = l.pid;
+    if (!root) return;
+    readings.push(new Promise(resolve => setTimeout(resolve, 5000).unref()).then(async () => {
+      for (const p of startedSince(root, at - 2000, (await refreshProcesses()).list)) programs.set(`${p.pid}@${p.started}`, p);
+    }).catch(() => {}));
+  };
+  const stopPrograms = async () => {
+    await Promise.allSettled(readings);
+    const stopped = await stopLeftovers([...programs.values()]).catch(() => []);
+    programs.clear();
+    if (!stopped.length) return null;
+    logAction(l, { type: 'action', text: t('Stopped {count} program(s) the step had left running in the background, so they do not run on during the pause: {list}', {
+      count: stopped.length, list: clip(stopped.map(p => p.name).join(', '), 200),
+    }) });
+    return stopped.map(p => ({ name: p.name, command: clip(p.command, 120) }));
+  };
   // Every step keeps its Claude Code session, so a message from the owner can resume it (src/talk.mjs).
   let session = resumable ? { id: paused.session, resume: true } : { id: randomUUID() };
   const common = {
@@ -1105,13 +1350,14 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     disallowed,
     addDirs: existsSync(browserFiles) ? [...access.addDirs, browserFiles] : access.addDirs,
     mcpServers,
-    hooks: crewGuard(path.join(runDir(run.id), `${name}.guard.jsonl`)),
-    guardLog: path.join(runDir(run.id), `${name}.guard.jsonl`),
     // For "needs-you": which run and step is asking, and where Chiefmate answers.
-    env: { CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747) },
+    // Claude Code compacts the step's context at its auto-compact window (src/claude.mjs, compactWindow).
+    env: { CHIEFMATE_RUN: run.id, CHIEFMATE_STEP: String(index + 1), CHIEFMATE_PORT: String(Number(process.env.CHIEFMATE_PORT) || config.port || 4747), ...(tool === 'claude' ? compactEnv(compactWindow({ agent, project, config })) : {}) },
     // With no trace, commits never credit Claude, whatever the installation's setting.
     attribution: config.attribution !== false && !noTrace(project),
     maxMinutes: agent.max_minutes ?? 60,
+    // how the consumption ledger files its calls (src/consumption.mjs)
+    spend: { purpose: stepPurpose(step, finalReview), project: run.project, area: runArea(run), run: run.id, step: index + 1, agent: step.agent },
     isHeld: () => Date.now() < l.heldUntil,
     log: path.join(runDir(run.id), `${name}.jsonl`),
     onEvent: event => {
@@ -1119,6 +1365,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
         seq++;
         if (event.file) writes.push({ file: path.resolve(dir, event.file), seq });
         else commands.push({ text: event.command ?? event.text, seq });
+        if (event.background && PROCESSES_READABLE) notePrograms(Date.now());
       }
       followContext(l, event);
       logAction(l, event);
@@ -1146,7 +1393,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // conversation with the owner and the manager (src/resume.mjs), whose answers to its calls it now has.
   const freshTurn = async lostWhy => {
     if (!ranBefore) return prompt;
-    const work = await stepWork(dir, step, run, base);
+    const work = await stepWork(dir, step, run, base, { whole: lostWhy === 'cold' });
     const seen = readAttempt(logFile, { dir, checks: project.checks });
     const conversation = conversationLines(run, index + 1, { owner, cli: cliCommand(), skip: told.map(m => m.id) });
     markTold((run.requests ?? []).filter(r => r.step === index + 1 && r.status === 'done'));
@@ -1159,12 +1406,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const skip = [paused.request, ...told.map(m => m.request)].filter(Boolean);
     const unheard = unheardAnswers(run, index + 1, skip).filter(r => !settlingNow(r));
     markTold([...unheard, ...(run.requests ?? []).filter(r => skip.includes(r.id) && r.status === 'done')]);
-    const notes = [...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
-    turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, freshNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes);
+    const notes = [...(programsNote ? [programsNote] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
+    turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, halfNote, freshNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes, { halfway: !!paused.halfway });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
   } else if (ranBefore) {
-    turn = await freshTurn(notCarried ? 'carry' : prior?.retry ? 'retry' : null);
+    turn = await freshTurn(notCarried ? 'carry' : cold ? 'cold' : prior?.retry ? 'retry' : null);
+    if (cold) logAction(l, { type: 'action', text: t('Back after a long pause with a long context ({tokens} tokens): a new session, told what the step did, costs less than rereading it all', { tokens: formatNumber(ended.context) }) });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back, in a new session, with a summary of what I had done; going on where I stopped.") });
     logAction(l, { type: 'action', text: t('The step goes on in a new session, told what it did before') });
   }
@@ -1179,15 +1427,17 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     Object.assign(step.attempt, { ran: true, log: name });
     if (tool === 'claude') step.session = session.id;
     saveRun(run);
-    const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
+    // Claude Code's process stays alive between turns: a message reaches the agent with its browser and its commands in
+    // the background still running (liveTurn).
+    const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
     if (!session.resume) {
       try {
-        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null }));
+        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null }));
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
     }
-    l.process = { cancel: proc.cancel, interrupt: proc.interrupt };
+    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver };
     l.pid = proc.pid; // the agent's process: its memory counts for the project, and it is never stopped from the Projects section
     // Canceled while the step was being prepared (or between two turns): stop the agent that just started.
     if (l.cancelRequest) proc.cancel(l.cancelRequest);
@@ -1248,7 +1498,11 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Why this attempt stopped, for a new session after it (src/resume.mjs); none when it is cut off with no pause.
   const stopped = (why, error = null) => (step.attempt.stopped = { why, at: now(), ...(error ? { error: clip(error, 300) } : {}) });
   if (pausedNow) {
-    Object.assign(step, { status: 'pending', paused: { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: l.pauseRequest, ...(l.pauseRequest === 'park' ? { request: run.parked?.request ?? null } : {}) } });
+    const stoppedPrograms = await stopPrograms();
+    Object.assign(step, { status: 'pending', paused: {
+      session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: l.pauseRequest, ...(l.pauseRequest === 'park' ? { request: run.parked?.request ?? null } : {}),
+      ...(stoppedPrograms ? { stoppedPrograms } : {}),
+    } });
     stopped(l.pauseRequest);
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'waiting', text: pausedLine(l.pauseRequest) });
     logAction(l, { type: 'action', text: l.pauseRequest === 'update' ? t('Paused for the update: the step resumes in the same session afterwards') : t('Paused: the step resumes in the same session afterwards') });
@@ -1260,10 +1514,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const waitUntil = limitHit(r, account);
   // A file the step wrote is gone or can't be read: probably quarantined by the antivirus. Nothing is committed (its
   // absence would be), the project's queue waits, and the step resumes in the same session once the file is back.
-  const quarantined = lost => {
+  const quarantined = async lost => {
     logAction(l, { type: 'action', text: quarantineLine(lost) });
     holdForQuarantine({ project: run.project, file: lost.file, state: lost.state, run: run.id, step: index + 1, agent: step.agent, title: run.title });
-    Object.assign(step, { status: 'pending', ended: null, paused: { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'quarantine', file: lost.file } });
+    const stoppedPrograms = await stopPrograms();
+    Object.assign(step, { status: 'pending', ended: null, paused: {
+      session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'quarantine', file: lost.file, ...(stoppedPrograms ? { stoppedPrograms } : {}),
+    } });
     stopped('quarantine');
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'waiting', text: pausedLine('quarantine') });
     l.pauseRequest = 'quarantine';
@@ -1302,7 +1559,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   });
   // Cut by the account's usage limit: the session is kept, and the step resumes it once the account has room again.
   if (waitUntil) {
-    step.paused = { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'limit' };
+    const stoppedPrograms = await stopPrograms();
+    step.paused = { session: r.session ?? l.session ?? session.id, spentMs, total, at: now(), why: 'limit', ...(stoppedPrograms ? { stoppedPrograms } : {}) };
     stopped('limit', r.error);
   } else stopped(step.status === 'done' ? 'done' : l.cancelRequest || r.canceled ? 'canceled' : 'failed', step.error);
   addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', ...endLine(step, waitUntil) });
@@ -1312,17 +1570,22 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     }) });
   }
   if (before) {
-    const dropped = await discardSince(dir, before).catch(e => (step.error = `${step.error ?? ''} Discard: ${e.message}`.trim(), false));
-    if (dropped) logAction(l, { type: 'action', text: t('The team lead changed files, which it may not do: the changes were dropped') });
+    // A copy the crew left in the middle of a Git operation is not the lead's work: it stays as it is.
+    await endLeadStep({ run, dir, before, startedHalfway: half, log: text => logAction(l, { type: 'action', text }) })
+      .catch(e => (step.error = `${step.error ?? ''} Discard: ${e.message}`.trim(), false));
   } else {
-    // A commit refused over a file the antivirus probably took: the step waits for it, as above.
+    // A commit refused over a file the antivirus probably took: the step waits for it, as above. A step that finished
+    // concludes a merge whose conflicts it resolved but forgot to commit; one cut or paused never does.
     let blocked = null;
-    const committed = await commitPending(dir, noTrace(project) ? run.title : `Chiefmate: ${t(agent.name)} (${run.title})`).catch(async e => {
+    const committed = await commitPending(dir, noTrace(project) ? run.title : `Chiefmate: ${t(agent.name)} (${run.title})`, { concludeMerge: step.status === 'done' }).catch(async e => {
       blocked = await quarantinedBy(e, dir, { cleared }).catch(() => null);
       if (!blocked) step.error = `${step.error ?? ''} Commit: ${e.message}`.trim();
     });
     if (committed) await noteAuto(step, dir);
     if (blocked && !waitUntil) return quarantined(blocked);
+    // In the middle of a merge, a rebase or a cherry-pick, or with files in conflict: nothing was committed (the commit
+    // would conclude it, conflict markers and all), and the run keeps the copy as it is until it resumes (holdsCopy).
+    await keepHalfway(run, dir, waitUntil ? step : null, text => logAction(l, { type: 'action', text }));
   }
   // The pages the browser saved go with the step; one cut by the account's limit keeps them for its session.
   if (!waitUntil) dropBrowserOutput(run.id);
@@ -1485,6 +1748,17 @@ const approvedLine = run => (run.ownerApproved
   : '');
 
 /**
+ * Whether a run's end asks nothing of the manager now, so its news waits for the digest (src/news.mjs): no failed
+ * check, nothing the final summary asks of the owner, not a fix the owner already approved, and either no changes or
+ * a level 1 review delegated to its team lead.
+ */
+export function routineEnd(run, { changes = true, failed = 0 } = {}) {
+  const needs = String(run.outcome?.needs ?? '').trim();
+  if (run.ownerApproved || failed || (needs && !/^(n[aã]o|no|none|nothing|nada)\b/i.test(needs))) return false;
+  return !changes || !!reviewedBy(run)?.delegated;
+}
+
+/**
  * For the manager's news of a run delivered: who reviewed it. In a delegated review (src/leads.mjs), the team lead's
  * verdict is all the manager gets, to decide the merge; after an escalation, why the manager reviewed it. body: the
  * text that goes to the owner.
@@ -1515,6 +1789,8 @@ export async function execute(run) {
   // A run paused in the middle of its work keeps the working copy: this one waits in the queue (the queue's own check
   // in pickNext, repeated here). So does a parked run that left the copy to the project's next run (see holdsCopy).
   const released = !!run.parked?.committed && !run.shelf;
+  // Resuming a copy it kept (as holdsCopy): an unmarked .tmp/ there is its own (a copy from before the scratch marker).
+  const adoptScratch = !!run.prepared && !released && !!(run.shelf || run.resumeFirst);
   const holder = run.prepared && !released ? null : copyHolder(run);
   if (holder) {
     run.note = t('Waits for the paused run {id}, which keeps the working copy.', { id: holder.id });
@@ -1534,15 +1810,20 @@ export async function execute(run) {
   delete run.limitWait;
   // Parked until the owner answered (src/needs.mjs): its step knows the request (step.paused.request).
   delete run.parked;
+  // A pass past the limits used before a restart is over: this start checks the limits (limitPass).
+  if (limitPass(run)?.step) delete run.limitPass;
   saveRun(run);
 
   // Paused for an update of Chiefmate: back to the front of the queue, to resume as soon as the update is over. Always
   // "return await": the run stays in `live` (busy for the update, the power modes and the queue) until its work is put
   // aside and its record saved; a plain "return" would let the finally below drop it from `live` first.
   const pauseForUpdate = async () => {
+    // In the middle of a Git operation (see keepHalfway): no commit, nothing put aside (a stash would drop the operation),
+    // and the run keeps the copy as it is, parked or not.
+    const halfway = run.prepared && await keepHalfway(run, projectDir(run.project), stepsOf(run).find(s => s.paused), log);
     // Parked for the owner's answer (src/needs.mjs): the project's next run takes the working copy, so what the step left
     // uncommitted goes on its branch now; only then does the run leave the copy (run.parked.committed, see holdsCopy).
-    if (l.pauseRequest === 'park' && run.parked && run.prepared) {
+    if (l.pauseRequest === 'park' && run.parked && run.prepared && !halfway) {
       try {
         if (await commitPending(projectDir(run.project), noTrace(project) ? run.title : `Chiefmate: work in progress (${run.title})`)) {
           await noteAuto(stepsOf(run).find(s => s.paused), projectDir(run.project));
@@ -1555,7 +1836,7 @@ export async function execute(run) {
     // What the agent had not committed yet is put aside (a stash named after the run), so nothing done in the copy
     // meanwhile can lose it; it goes back when the run resumes. Not for a file the antivirus probably took: the copy
     // stays as the step left it while the project waits, so the file restored finds the step's work around it.
-    if (run.prepared && !run.shelf && l.pauseRequest !== 'quarantine') {
+    if (run.prepared && !run.shelf && !halfway && l.pauseRequest !== 'quarantine') {
       try {
         const commit = await shelveWork(projectDir(run.project), run.id);
         if (commit) {
@@ -1588,8 +1869,16 @@ export async function execute(run) {
 
   try {
     if (!project) throw new Error(t('Unknown project: {id}', { id: run.project }));
+    // Who is signed in to its account's folder, read again first when its sign-in file changed (src/identity.mjs):
+    // another identity, the same as another account's or no one, and the run waits in the queue, its working copy
+    // untouched, until the manager confirms it.
+    if (await signInBeforeStep(stepAccount(run, config).account)) {
+      Object.assign(run, { status: 'queued', note: accountNote(), ...(run.prepared ? { resumeFirst: true } : {}) });
+      saveRun(run);
+      return;
+    }
     // Over the limits already: wait before touching the working copy.
-    const early = checkLimits(run, config);
+    const early = checkLimits(run, config, [...(run.steps ?? []), ...(run.review ? [run.review] : [])].find(s => s.status === 'pending' || s.status === 'running'));
     if (early) return wait(early.waitUntil, early.note, early.limitWait);
     if (firstTime) {
       // The title and summary from the quick model take a few seconds: the notice waits for them, briefly.
@@ -1621,7 +1910,12 @@ export async function execute(run) {
       const steps = stepsOf(run);
       const index = steps.findIndex(step => step.status === 'pending' || step.status === 'running');
       const step = steps[index];
-      try {
+      // Stopped in the middle of a Git operation (keepHalfway): the copy stays as it is, the operation neither aborted
+      // nor concluded, and the step is told (halfwayNote). The branch is not brought up to date meanwhile.
+      const half = run.halfway ? await gitHalfway(dir).catch(() => null) : null;
+      if (run.halfway && !half) delete run.halfway;
+      if (half) log(t('The Git {operation} left halfway when the run stopped is kept as it is: the step finishes it.', { operation: half.operation ?? t('operation') }));
+      else try {
         // Parked with its work committed: another run of the project may have used the copy meanwhile, and what it left
         // uncommitted there is not this run's work.
         if (released) await discardSince(dir, await headCommit(dir));
@@ -1645,7 +1939,7 @@ export async function execute(run) {
       // A branch with no commits of its own starts again from its base as it is now; the work put aside at the pause
       // goes back on top of it or, when it doesn't fit there, on the branch where it was.
       let fresh = null;
-      try {
+      if (!half) try {
         fresh = await freshenBranch(dir, run.base ?? project.main_branch);
       } catch (error) {
         log(t("Couldn't bring the run's branch up to date: {error}", { error: error.message }));
@@ -1681,6 +1975,13 @@ export async function execute(run) {
       }
       saveRun(run);
     }
+    // The crew's scratch folder (.tmp/) is this run's own: another run's goes aside, this run's own comes back.
+    const scratch = { dir, store: scratchStore(run.project), id: run.id, log };
+    const took = takeScratch({ ...scratch, runOf: readRun, adopt: adoptScratch });
+    if (took.kept) log(took.kept === 'unknown' ? t('The scratch folder .tmp/ left in the working copy was kept aside: this run starts with an empty one.') : t('The scratch folder .tmp/ of run {id} was kept aside: this run starts with an empty one.', { id: took.kept }));
+    if (took.restored) log(t("This run's scratch folder .tmp/ was put back."));
+    // Chiefmate's checks never see the crew's scratch.
+    const checksRun = () => withoutScratch(scratch, () => runChecks(dir, project.checks));
     const base = run.base ?? project.main_branch;
     const libraries = await prepareLibraries(config, libraryIds(project), log);
     // The prompt builder's document in a library ("prompt_builder.library_file"): its copy up to date, so the steps'
@@ -1707,7 +2008,7 @@ export async function execute(run) {
           log(t("Running the project's checks"));
           l.doing = t("running the project's checks");
         }
-        const checks = delegated ? await runChecks(dir, project.checks) : [];
+        const checks = delegated ? await checksRun() : [];
         const skipped = settleDelegation(run, { delegated, checks });
         saveRun(run);
         if (skipped) {
@@ -1717,17 +2018,25 @@ export async function execute(run) {
         }
         log(t('The manager reviews the work after all: {why}', { why: escalationText(run.lead.escalated.why) }));
       }
-      const limit = checkLimits(run, config);
+      // Before each step, its account's sign-in (as at the start), the account read from the latest settings: the run
+      // goes back to the queue at a safe point.
+      if (await signInBeforeStep(stepAccount(run, config).account)) {
+        l.pauseRequest = 'account';
+        return await pauseForUpdate();
+      }
+      const limit = checkLimits(run, config, step);
       if (limit) return wait(limit.waitUntil, limit.note, limit.limitWait);
       // A lead's review starting afresh: the final one in a level 1 run (delegated review), else a first review.
       if (step.agent === LEAD && step.role === 'review' && !step.paused) markReview(run, step, config);
       // What the final review commits tells whether it had to correct the crew's work (the tools' quality, src/tools.mjs).
       const reviewFrom = finalReview ? await headCommit(dir).catch(() => null) : null;
       const { waitUntil, paused } = await runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview });
+      // the step a pass past the limits let run is over, whatever its end: the next one checks the limits
+      endPass(run);
       if (reviewFrom && step.status === 'done') step.commits = await commitSubjects(dir, reviewFrom).catch(() => []);
       if (paused && !l.cancelRequest) return await pauseForUpdate();
       // the account it ran out on (src/accounts.mjs): only that account's reset, or the project moved to another account, ends the wait
-      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? projectAccount(config, run.project).id });
+      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? stepAccount(run, config).account.id });
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     const planning = run.steps.find(s => s.agent === LEAD && s.role === 'plan');
@@ -1741,11 +2050,20 @@ export async function execute(run) {
       return;
     }
 
+    // Still in the middle of a Git operation (a conflict fix that was never committed): the checks would read the files
+    // as they are, but the branch would go out without it. The run fails, keeping the copy's operation for a retry.
+    const left = await gitHalfway(dir).catch(() => null);
+    const undelivered = halfwayDelivery(left);
+    if (undelivered) {
+      run.halfway = { ...left, at: now() };
+      throw new Error(undelivered);
+    }
+
     if (checked) run.checks = checked;
     else {
       log(t("Running the project's checks"));
       l.doing = t("running the project's checks");
-      run.checks = await runChecks(dir, project.checks);
+      run.checks = await checksRun();
     }
     const commits = await newCommits(dir, base);
     run.commits = commits.length;
@@ -1760,7 +2078,7 @@ export async function execute(run) {
       Object.assign(run, { status: 'done', ended: now() });
       saveRun(run);
       notify(t('Chiefmate finished'), t('{title}: no changes to review.', { title: run.title }));
-      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}`);
+      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}`, { routine: routineEnd(run, { changes: false }) });
       return;
     }
     const failed = run.checks.filter(c => !c.ok).length;
@@ -1802,7 +2120,7 @@ export async function execute(run) {
       });
       saveRun(run);
       notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), 'chiefmate:log');
-      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`);
+      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
       return;
     }
 
@@ -1815,7 +2133,7 @@ export async function execute(run) {
     Object.assign(run, { status: 'done', ended: now(), result });
     saveRun(run);
     notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
-    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} waits for the owner's approval. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`);
+    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} waits for the owner's approval. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
   } catch (error) {
     if (error?.name === 'AbortError' && l.pauseRequest && !l.cancelRequest) {
       log(t('Preparation stopped for the update: it starts over when the run resumes'));
@@ -1840,6 +2158,13 @@ export async function execute(run) {
     closeAfterRun();
     // A step cut off by an error leaves its browser's files: they go when the run is over.
     if (['done', 'failed', 'canceled'].includes(run.status)) dropBrowserOutput(run.id);
+    // A pass past the limits lasts that resumption only: a run that ended with one (no step left to run, or a step
+    // that failed) leaves it behind, and a resume gives its own.
+    if (['done', 'failed', 'canceled'].includes(run.status) && limitPass(run)) {
+      delete run.limitPass;
+      delete run.ignoreLimits;
+      saveRun(run);
+    }
     // Each crew step due (stepDue: in a failed run only the one that failed), once (a step redone by retry again, as a
     // new attempt): how it did, for its agent's record (src/agents.mjs) and the manager's choice of tools (cli.mjs tools).
     if (['done', 'failed'].includes(run.status)) {

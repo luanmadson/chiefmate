@@ -4,8 +4,8 @@
 #  3. creates the "Chiefmate" app shortcuts on the desktop and in the Start menu;
 #  4. registers the chiefmate: address, which the notifications use to open the app;
 #  5. checks Chiefmate from outside it every 10 minutes (the watchdog: node src\cli.mjs watch);
-#  6. creates the "Chiefmate SOS" shortcut on the desktop (named in your language), which calls the watchdog's rescuer now;
-#  7. creates the "Chiefmate terminal" shortcut beside it, which opens your free Claude Code on Chiefmate itself.
+#  6. removes the old "Chiefmate SOS" shortcut from the desktop, when an earlier version left one;
+#  7. creates the "Chiefmate terminal" shortcut on the desktop, which opens your free Claude Code on Chiefmate itself.
 # Run it again after changing the missions' schedules.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -77,26 +77,22 @@ Write-Host 'Address chiefmate: registered.'
 $watchAction = New-ScheduledTaskAction -Execute $wscript -Argument "`"$(Join-Path $root 'scripts\watch.vbs')`"" -WorkingDirectory $root
 $every = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 10)
 $watchSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 30) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskPath '\Chiefmate\' -TaskName 'Watchdog' -Action $watchAction -Trigger $every -Settings $watchSettings -Description 'Checks Chiefmate from outside it every 10 minutes and calls the rescuer when it is stuck.' -Force | Out-Null
+Register-ScheduledTask -TaskPath '\Chiefmate\' -TaskName 'Watchdog' -Action $watchAction -Trigger $every -Settings $watchSettings -Description 'Checks Chiefmate from outside it every 10 minutes, starts it again when its server went down and tells you what it finds.' -Force | Out-Null
 Write-Host 'Task created: the watchdog checks Chiefmate every 10 minutes.'
 
-# 6. The SOS shortcut on the desktop: calls the watchdog's rescuer now, even with Chiefmate stopped, in a window that
-#    shows what it found and did (scripts\sos.vbs). Named in your language, from the app's translations.
-$sosName = 'Chiefmate SOS'
-$locale = Join-Path $root "ui\locales\$($config.language).json"
-if ($config.language -and (Test-Path $locale) -and ((Get-Content $locale -Raw -Encoding UTF8) -match '"Chiefmate SOS":\s*"([^"\\]+)"')) { $sosName = $Matches[1] -replace '[\\/:*?"<>|]', '' }
-$sos = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) "$sosName.lnk"))
-$sos.TargetPath = $wscript
-$sos.Arguments = "`"$(Join-Path $root 'scripts\sos.vbs')`""
-$sos.WorkingDirectory = $root
-$sos.Description = 'Chiefmate: calls the watchdog''s rescuer now, even with Chiefmate stopped'
-$sos.IconLocation = "$icon,0"
-$sos.Save()
-Write-Host "Shortcut created on the desktop: $sosName"
+# 6. The SOS shortcut an earlier version left on the desktop (whatever its name in your language: the one that opens
+#    scripts\sos.vbs), removed: the SOS is gone.
+$shell = New-Object -ComObject WScript.Shell
+Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter '*.lnk' | Where-Object { $shell.CreateShortcut($_.FullName).Arguments -like '*scripts\sos.vbs*' } | ForEach-Object {
+  Remove-Item $_.FullName
+  Write-Host "Old shortcut removed from the desktop: $($_.BaseName)"
+}
 
-# 7. The free terminal's shortcut, beside the SOS: your Claude Code on Chiefmate itself, in a window of its own, even
-#    with Chiefmate's app or server stopped or stuck (scripts\terminal.vbs). Named in your language too.
+# 7. The free terminal's shortcut on the desktop: your Claude Code on Chiefmate itself, in a window of its own, even
+#    with Chiefmate's app or server stopped or stuck (scripts\terminal.vbs). Named in your language, from the app's
+#    translations.
 $terminalName = 'Chiefmate terminal'
+$locale = Join-Path $root "ui\locales\$($config.language).json"
 if ($config.language -and (Test-Path $locale) -and ((Get-Content $locale -Raw -Encoding UTF8) -match '"Chiefmate terminal":\s*"([^"\\]+)"')) { $terminalName = $Matches[1] -replace '[\\/:*?"<>|]', '' }
 $terminal = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) "$terminalName.lnk"))
 $terminal.TargetPath = $wscript

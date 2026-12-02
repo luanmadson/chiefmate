@@ -21,7 +21,7 @@ Each reading of an account's usage page also reads its resets list, by the label
   - the account's projects have work in the queue that can start (queued or waiting, not held by you, a "Do now", the focus or a quarantined file);
   - the last reading saw a window reset left, not expired.
 
-  It tries once per window: a try that stopped is not repeated until the window renews. It waits during standby and an emergency lockdown.
+  It tries once per window: a try that stopped is not repeated until the window renews. It waits during standby.
 - **With the automatic mode off**, when the same conditions hold, you get an urgent notice with **Use one window reset now** and a Windows notification that shows in away mode too. So does a try of the automatic mode that stopped, with its reason. The manager is told as well, and uses one only on your word.
 
 ## How it clicks

@@ -450,7 +450,7 @@ const shown = v => (Array.isArray(v) ? v.join(', ') : v ?? '');
 /**
  * Applies the app's changes to a copy of the settings. changes: { modules: [...], exclude: [...], notes: "...",
  * agentNotes: { member: "..." }, extra: { member: "..." }, mainPush: true | false } (only what is given changes).
- * mainPush is "main_push": "card", the project's main branch going to GitHub through the owner's card (src/guard.mjs):
+ * mainPush is "main_push": "card", the project's main branch going to GitHub through the owner's card (src/decisions.mjs):
  * only the owner turns it on, since only the app and the owner's terminal reach this. Returns { config, changed },
  * "changed" listing each setting that really changes, with its value before and after.
  */

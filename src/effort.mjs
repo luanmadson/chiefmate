@@ -6,6 +6,7 @@
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { EFFORTS, explicitAgent, loadAgents, loadConfig, projectCrew, projectEfforts, saveConfig } from './config.mjs';
+import { t } from './i18n.mjs';
 import { DATA, ensureDir, now } from './util.mjs';
 
 export { EFFORTS };
@@ -94,6 +95,39 @@ export function setEffort({ member, level, project = null, chat = false, by = 'o
   }
   return { ...entry, changed: from !== to };
 }
+
+// ---------- A model and an effort chosen for one task (--model, --effort, a team lead's plan) ----------
+
+/** A model given for a task: an alias (sonnet, opus, haiku, fable) or a model id; "" or "default": none (null). */
+export function taskModel(value) {
+  const v = String(value ?? '').trim();
+  if (!v || parseEffort(v) === 'default') return null;
+  if (!/^[a-z][a-z0-9._-]{1,59}(\[1m\])?$/i.test(v)) throw new Error(t('Unknown model "{model}": use an alias such as sonnet or opus, or a model id.', { model: v }));
+  return v;
+}
+
+/** An effort given for a task: a known level; "" or "default": none (null). Anything else is refused. */
+export function taskEffort(value) {
+  if (String(value ?? '').trim() === '') return null;
+  const level = parseEffort(value);
+  if (!level) throw new Error(t('Unknown effort "{level}". Use: {list}.', { level: String(value).trim(), list: [...EFFORTS, 'default'].join(', ') }));
+  return level === 'default' ? null : level;
+}
+
+/**
+ * The model and effort chosen for a crew step's task: the step's own (a team lead's plan, retry --step), else the
+ * run's (--model and --effort on task, ask, mission, plan, edit). { model, effort }, each null when none was chosen.
+ * Never for the final review, the manager's or the team lead's steps, nor in a project marked "sensitive": those keep
+ * their own rule.
+ */
+export function taskLevels(run, step, { project = null, finalReview = false } = {}) {
+  const none = { model: null, effort: null };
+  if (finalReview || !step || step.agent === 'manager' || step.agent === 'lead' || project?.sensitive === true) return none;
+  return { model: step.modelAsked ?? run?.model ?? null, effort: step.effortAsked ?? run?.effort ?? null };
+}
+
+/** A model and an effort in words, for the records and the command line: "sonnet · medium" ("default" for none). */
+export const levelsLabel = (model, effort) => `${model ?? 'default'} · ${effort ?? 'default'}`;
 
 /** The recorded changes, oldest first. project: those that reach it (its own and the installation's). from/until: ISO dates. */
 export function effortHistory({ project, from, until, file = HISTORY_FILE } = {}) {

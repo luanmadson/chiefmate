@@ -13,7 +13,6 @@ import { availableResets, current, weekPace } from './plan.mjs';
 import { byRank, CLOSED, decideItem, planItem, planItems, startApproved } from './planning.mjs';
 import { accountLabel, manyAccounts, projectAccount } from './accounts.mjs';
 import { listRuns, readState, readUsage, saveState } from './store.mjs';
-import { isLocked } from './lockdown.mjs';
 import { held } from './power.mjs';
 import { effectiveLimits, sessionNow } from './spending.mjs';
 import { holdReason, readSteer } from './steer.mjs';
@@ -84,13 +83,12 @@ export function autopilotSettings(config = loadConfig(), account = undefined) {
 }
 
 /**
- * Why the autopilot can't put anything on the queue now, for the app: { reason: "off" | "standby" | "lockdown" |
+ * Why the autopilot can't put anything on the queue now, for the app: { reason: "off" | "standby" |
  * "updating" | "quiet" | "window" | "week_full" | "week", and its values }, or null when it can.
  */
 export function blockInfo(settings, usage = readUsage(), at = new Date()) {
   if (!settings.enabled) return { reason: 'off' };
   if (held()) return { reason: 'standby' };
-  if (isLocked()) return { reason: 'lockdown' };
   if (updating()) return { reason: 'updating' };
   if (inQuietHours(settings.quiet_hours, at)) return { reason: 'quiet', quiet: settings.quiet_hours.text };
   const w = usage.five_hour;
@@ -111,7 +109,6 @@ export function blockReason(settings, usage = readUsage(), at = new Date()) {
   switch (b?.reason) {
     case 'off': return 'the autopilot is off';
     case 'standby': return 'Chiefmate is on standby (or shutting down): nothing new starts';
-    case 'lockdown': return 'Chiefmate is in emergency lockdown';
     case 'updating': return 'Chiefmate is installing an update';
     case 'quiet': return `quiet hours (${b.quiet})`;
     case 'window': return `the 5-hour window is at ${formatPercent(b.used)} (the autopilot stops at ${formatPercent(b.limit)})`;
@@ -186,9 +183,9 @@ export function autopilotNow(settings, { config = loadConfig(), usage = readUsag
   const running = runs.filter(r => r.status === 'running').length;
   const blocked = blockInfo(settings, usage, at);
   if (blocked) return { state: 'stopped', running, ...blocked };
-  // the queue's own limits, read as checkLimits in src/runs.mjs reads them (only with a known reset ahead)
+  // the queue's own limits, read as checkLimits in src/runs.mjs reads them for a new step (only with a known reset ahead)
   const limits = effectiveLimits(config);
-  for (const [which, w, ceiling] of [['5h', usage.five_hour, limits.pause_at_5h_window], ['week', usage.seven_day, limits.pause_at_plan_week]]) {
+  for (const [which, w, ceiling] of [['5h', usage.five_hour, limits.start_at_5h_window ?? limits.pause_at_5h_window],['week', usage.seven_day, limits.pause_at_plan_week]]) {
     if (ceiling && current(w) && w.resets && w.used >= ceiling) return { state: 'stopped', running, reason: 'limits', which, used: w.used, limit: ceiling };
   }
   if (running) return { state: 'working', running };
@@ -273,7 +270,7 @@ export async function checkAutopilot({ config = loadConfig(), usage = undefined,
   const a = (state.autopilot ??= { woken: {}, log: [], wakes: [] });
   a.woken ??= {};
   const before = JSON.stringify(a);
-  if (settings.enabled && !updating() && !held() && !isLocked()) {
+  if (settings.enabled && !updating() && !held()) {
     const items = planItems();
     const idle = idleProjects(config, runs);
     // Approved items normally start by themselves when the run before them ends; this catches any left behind.

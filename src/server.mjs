@@ -1,5 +1,5 @@
 // The app (http://localhost:4747) and the API it uses. It only answers this computer.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -8,32 +8,33 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
+import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
-import { findAccount } from './accounts.mjs';
-import { checkClaude, checkLogin, claudeInfo, loginStates, readFeed } from './claude.mjs';
+import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
+import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
+import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
-import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, openRepoRequests, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
+import { projectPulse } from './pulse.mjs';
+import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
-import { changeEscalation, escalationView } from './escalation.mjs';
-import { addNote, engage, isLocked, lockdownView, recordSignal, release } from './lockdown.mjs';
-import { watchView } from './sentinel.mjs';
-import { callRescuerNow, engineeringBrief, findProblems, readWatch, rescueGoingOn, sosRefusal, watchSettings } from './watch.mjs';
+import { engineeringBrief, findProblems, readWatch } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
+import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
 import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
-import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait } from './needs.mjs';
+import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
 import { quarantineList, releaseQuarantine } from './quarantine.mjs';
 import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
@@ -43,8 +44,9 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { cancel, cancelQueued, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, copyHolders, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
+import { accountSamples, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
@@ -52,11 +54,13 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openSession, planSession, profileFor, removeQueued, resumeSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, resumeSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
+import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
+import { latestSwitches, switchAccount } from './switch.mjs';
 import { talkTo } from './talk.mjs';
-import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, stepsOf } from './store.mjs';
+import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
@@ -146,6 +150,66 @@ function readBody(req) {
       }
     });
   });
+}
+
+/**
+ * A request's raw body, up to "limit" bytes: the bytes, or null when it is bigger (what is over is read and dropped,
+ * so the browser gets the answer). One that says beforehand it is bigger is not read at all.
+ */
+export function readRaw(req, limit) {
+  return new Promise((resolve, reject) => {
+    if (Number(req.headers?.['content-length']) > limit) return resolve(null);
+    const chunks = [];
+    let size = 0;
+    req.on('data', d => {
+      size += d.length;
+      if (size <= limit) chunks.push(d);
+    });
+    req.on('end', () => resolve(size > limit ? null : Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+/**
+ * An image the owner attaches in a conversation of the app (src/attachments.mjs), sent as the raw body to
+ * POST /api/attachments?conversation=manager|session/<id>, after the checks every command has (x-chiefmate, origin) and
+ * the owner's: their key on this computer, the remote access's own checks from another device. Answers { id, size, mime }.
+ */
+async function uploadImage(req, res, url, remote) {
+  if (!remote && ownerOnly(url.pathname) && !isOwner(req.headers)) {
+    return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true }, { connection: 'close' });
+  }
+  if (remote && fromAfar(url.pathname, {}).refused) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') }, { connection: 'close' });
+  const conversation = String(url.searchParams.get('conversation') ?? '');
+  const session = conversation.match(/^session\/(.+)$/);
+  if (session ? readSession(session[1])?.mode !== 'app' : conversation !== 'manager') {
+    return reply(res, 404, { error: session ? t('Session not found.') : t('Unknown conversation.') }, { connection: 'close' });
+  }
+  const bytes = await readRaw(req, MAX_IMAGE_BYTES);
+  if (!bytes) return reply(res, 413, { error: t('The image is too big: at most {size} MB.', { size: MAX_IMAGE_BYTES / 1024 / 1024 }) }, { connection: 'close' });
+  try {
+    return reply(res, 200, saveImage(conversation, bytes));
+  } catch (error) {
+    if (typeof error.code !== 'number') throw error;
+    return reply(res, error.code, { error: error.message });
+  }
+}
+
+/** An attached image for the app's thumbnails, refused when another site asks (as the file viewer's reads). */
+function serveImage(req, res, conversation, id) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const file = imageFile(conversation, id);
+  let content;
+  try {
+    content = file ? readFileSync(file) : null;
+  } catch {
+    content = null;
+  }
+  // Gone after 30 days (or never there): the app shows its placeholder.
+  if (!content) return reply(res, 404, { error: t('Image deleted after 30 days.') });
+  res.writeHead(200, { ...SAFE_HEADERS, 'content-type': imageMime(id), 'cache-control': 'private, max-age=86400' });
+  res.end(content);
 }
 
 const summary = run => ({
@@ -281,6 +345,35 @@ async function filesRoute(req, res, url) {
 }
 
 /**
+ * The deliveries (src/deliveries.mjs), read only: GET /api/deliveries[?project=<id>][&new=1], the studies, documents
+ * and results the crew delivered, newest first, each opening in the file viewer. Refused when another site asks, as
+ * the file viewer.
+ */
+async function deliveriesRoute(req, res, url) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const config = loadConfig();
+  const project = url.searchParams.get('project') || null;
+  if (project && !Object.hasOwn(config.projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  return reply(res, 200, await deliveriesView({ project, onlyNew: url.searchParams.get('new') === '1', config }));
+}
+
+/**
+ * The owner's "read" on deliveries (POST /api/deliveries/read): { keys: [...] } (at most 500), or { project, all: true }
+ * (every one of a project; with no project, every one). The keys and the project are checked first.
+ */
+export function deliveriesReadBody(body, projects) {
+  if (body?.all === true) {
+    const project = body.project == null || body.project === '' ? null : String(body.project);
+    if (project && !Object.hasOwn(projects ?? {}, project)) return { error: t('Project not found.') };
+    return { all: true, project };
+  }
+  const keys = body?.keys;
+  if (!Array.isArray(keys) || !keys.length || keys.length > 500 || !keys.every(validKey)) return { error: t('Give the deliveries to mark: "keys", or "all" with a project.') };
+  return { keys: [...new Set(keys)] };
+}
+
+/**
  * A project's page: its facts, your clone and its branch, its development environment, its recent runs (the ones
  * neither waiting nor going on, newest first) and its open matters (src/charge.mjs). The rest of the page (crew, runs
  * going on, planning, memory, sessions) comes from the state.
@@ -302,7 +395,21 @@ const brief = body => ({
   level: body.level ?? null,
   // The tool of the run's crew steps (--tool): claude, codex or grok; none: each member's own.
   tool: typeof body.tool === 'string' && body.tool.trim() ? body.tool : null,
+  // The model and effort of the run's crew steps (--model, --effort); none: each member's own (src/effort.mjs).
+  model: typeof body.model === 'string' && body.model.trim() ? body.model : null,
+  effort: typeof body.effort === 'string' && body.effort.trim() ? body.effort : null,
+  // What the run is for (--area; src/consumption.mjs); none: its mission's, else its board item's.
+  area: typeof body.area === 'string' && body.area.trim() ? body.area : !body.mission && body.plan != null && body.plan !== '' ? planItemArea(body.plan) : null,
 });
+
+/** The area of a board item (src/planning.mjs), for its run; none when the item has none or is not found. */
+function planItemArea(id) {
+  try {
+    return planItem(id).area ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /** A run's task, short, for "waiting for <who>: <task>". */
 const shortTask = r => clip(r.title, 70);
@@ -395,28 +502,16 @@ function chargeState(config, agents) {
   }));
 }
 
-/** The SOS for the app (src/watch.mjs): { going: { since, by } | null, last (the last rescue's record), refused, project }. */
-function sosView(config) {
-  const watch = readWatch();
-  const going = rescueGoingOn(watch, Date.now(), watchSettings(config));
-  const last = watch.rescues?.at(-1) ?? null;
-  return {
-    going: going ? { since: going.since, by: going.by } : null,
-    last: last && { since: last.since ?? null, at: last.at, by: last.by ?? 'watchdog', ok: last.ok, summary: last.summary, needs: last.needs, done: last.done ?? [], report: last.report ?? '', error: last.error ?? null },
-    refused: sosRefusal(config), project: chiefmateProject(config),
-  };
-}
-
 /**
  * What "Call engineering" gives Chiefmate's team lead (engineeringBrief in src/watch.mjs): the watchdog's checks on
- * this state, the manager's failures, the end of the server's log and the rescuer's last report.
+ * this state, the manager's failures and the end of the server's log.
  */
 function engineeringNow() {
   const config = loadConfig();
   const state = buildState();
   const watch = readWatch();
   const problems = findProblems({ health: true, state, memory: { free: os.freemem(), total: os.totalmem() }, seen: watch.seen ?? {}, lastCheck: watch.last?.at ?? null });
-  return engineeringBrief({ owner: config.owner || 'the owner', state, problems, manager: managerIncident(), watch });
+  return engineeringBrief({ owner: config.owner || 'the owner', state, problems, manager: managerIncident() });
 }
 
 function buildState() {
@@ -430,6 +525,8 @@ function buildState() {
   const running = going.map(({ l, run }) => ({
     ...summary(run), step: l.step, agent: l.agent, stepStarted: l.started, context: l.context, actions: l.actions.slice(-80), talking: !!l.talking,
     doing: doingNow(l),
+    // its pass past the limits while it lasts: who gave it, when, and the step it lets run (src/queue.mjs)
+    pastLimits: passMark(run),
     // The agent's speech bubble and the run's latest lines (src/speech.mjs).
     speech: speechView(run, liveSpeech(l)),
   }));
@@ -437,6 +534,10 @@ function buildState() {
   const queue = queueInTurn(runs);
   const control = queueControl(runs);
   const doNowInForce = control.doNow;
+  // the runs waiting for their account's sign-in (src/identity.mjs), by account
+  const holds = accountHolds(config);
+  // by project, the paused runs that keep its working copy: the runs that wait for them say so (src/queue.mjs)
+  const holders = copyHolders(runs);
   const conversation = readConversation();
   // The runs the app lists without a title and summary of their own (older ones) get them, one at a time.
   for (const r of [...queue, ...runs.slice(0, 30)]) if (needsBrief(r)) describeLater(r.id, r);
@@ -446,9 +547,7 @@ function buildState() {
   const items = planItems();
   const questions = openQuestions();
   const pushes = openPushes();
-  const repos = openRepoRequests();
   const cleanups = openCleanups();
-  const security = lockdownView();
   const spending = spendingStatus(config, { usage, runs, items });
   // Each Claude account (src/accounts.mjs): its usage, session, estimate, offer, projects and sign-in, for the app's panel.
   const logins = loginStates(config);
@@ -456,9 +555,9 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, repos, cleanups, lockdown: security, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
-  return {
+  const state = {
     now: now(),
     version: VERSION,
     started: STARTED,
@@ -506,12 +605,14 @@ function buildState() {
     parallel: { max: maxParallel(config) },
     // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first; and the
     // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
-    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce) })),
+    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config, holders) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
-    usage: { limits: config.limits ?? {}, account: usage, tools: toolsUsage(runs) },
+    usage: { limits: config.limits ?? {}, account: shownUsage(usage), tools: toolsUsage(runs) },
     accounts,
+    // the manager's latest switches of an account (src/switch.mjs), newest first, for each account's card
+    accountSwitches: accounts.length > 1 ? latestSwitches(undefined, 10) : [],
     computer: machine,
     // The crew's browsers open (src/browsers.mjs): project, task, since when and whether the task still goes on.
     browsers: openBrowsers(config, latestProcesses()),
@@ -531,7 +632,7 @@ function buildState() {
     // What needs the owner, in three levels (src/attention.mjs): the band at the top, the sections, the title and the icon.
     attention: { items: attention, ...attentionSummary(attention), archived: attentionArchive().length },
     // The owner's decisions as cards (src/decisions.mjs): pull requests and branches to merge, proposals, the manager's questions.
-    decisions: decisionCards({ config, attention, items, questions, pushes, repos, cleanups, runs }),
+    decisions: decisionCards({ config, attention, items, questions, pushes, cleanups, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
     // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.
@@ -550,21 +651,17 @@ function buildState() {
       // too), and when the queue goes again after an answer that broke before Claude Code got anything.
       failing, retry: retryWait(),
     },
-    // The emergency lockdown (src/lockdown.mjs): whether it is on, why, its evidence and the security warnings of the day.
-    lockdown: security,
-    // The SOS at the top of the app (src/watch.mjs): the rescue going on, the last one's report, why the rescuer can't
-    // be called now, and Chiefmate's own project, which "Call engineering" opens.
-    sos: sosView(config),
-    // The emergency watch (src/sentinel.mjs), its own team in the org chart.
-    watch: watchView(config),
-    // Calling the owner outside the app (src/escalation.mjs): Telegram, the PIN and the e-mail, never their secrets.
-    escalation: escalationView(),
     // The away mode (src/news.mjs): { since, held } while the owner is away, else null.
     away: awayInfo(),
     // The power mode (src/power.mjs): on, standby or stopping, shown at the top of the app.
     power: powerInfo(),
     notifications: readNotifications().slice(-8).reverse(),
+    // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
+    deliveries: deliveryCounts(),
   };
+  // Each project's pulse, read from the state above (src/pulse.mjs): the project tabs and Operations' cards.
+  state.pulse = projectPulse(state);
+  return state;
 }
 
 function validLimits(body) {
@@ -572,6 +669,10 @@ function validLimits(body) {
   for (const key of ['pause_at_5h_window', 'pause_at_plan_week']) if (body[key] !== undefined) limits[key] = Math.min(1, Math.max(0.05, Number(body[key]) || 0.9));
   // the session's pause may be off: only the safety margin (src/spending.mjs)
   if (body.pause_at_5h_window === null || String(body.pause_at_5h_window).trim().toLowerCase() === 'off') limits.pause_at_5h_window = null;
+  // no new step from this share (src/spending.mjs, configuredStart); off: the pause itself
+  const start = body.start_at_5h_window;
+  if (start === null || String(start).trim().toLowerCase() === 'off') limits.start_at_5h_window = null;
+  else if (Number(start) > 0) limits.start_at_5h_window = Math.min(1, Math.max(0.05, Number(start)));
   return limits;
 }
 
@@ -690,14 +791,15 @@ export function fromAfar(route, body) {
     case '/api/browser':
       return { body, refused: body.action === 'focus' };
     case '/api/accounts':
-      return { body, refused: !!body.login };
+      // a sign-in window, the app's or the manager's assisted one, opens only on this computer
+      return { body, refused: !!body.login || !!body.assist };
     default:
       return { body };
   }
 }
 
 // What a command without the owner's key may do on this computer: what the command line lets an agent (a step, a live
-// session, the manager, the watchdog and its rescuer) do, and never as the owner. Anything else is the owner's: the
+// session, the manager, the watchdog) do, and never as the owner. Anything else is the owner's: the
 // app and the owner's terminal send the key (src/owner.mjs). A route missing here needs the key.
 const PLAN_DECISIONS = ['triage', 'approve', 'later', 'discard', 'restore', 'reorder'];
 const DECIDED = ['proposed', 'triaged', 'approved', 'discarded'];
@@ -753,7 +855,6 @@ const KEYLESS = {
   '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
-  '/api/lockdown': b => b.action === 'engage' && ['manager', 'step'].includes(b.by),
   '/api/limits': true,
   '/api/stop-project': true,
   '/api/project/dev': true,
@@ -764,13 +865,37 @@ const KEYLESS = {
   // An account's window reset of claude.ai (src/windowreset.mjs): what it would do, and the manager's use of one; the
   // automatic mode and its values are the owner's.
   '/api/window-reset': b => !!b.preview || (b.use === true && b.by === 'manager' && ['auto', 'at_window', 'below_week', 'min_minutes'].every(k => b[k] === undefined)),
-  // Reading an account's sign-in again (after "cli.mjs account-login" in a window); only reads.
-  '/api/accounts': b => !!b.check && !b.login,
+  // Reading an account's sign-in again (after "cli.mjs account-login" in a window), which only reads, and the check of
+  // an assisted sign-in that ended (src/signin.mjs: it pins only what its strict check allows); and the manager's
+  // confirmation of who is signed in to an account's folder (src/identity.mjs), its switch of an account (src/switch.mjs)
+  // and its assisted sign-in.
+  '/api/accounts': b => !b.login && (!!b.check || !!b.verify || (b.by === 'manager' && (!!b.confirm || !!b.use || !!b.assist))),
   '/api/watchdog': true,
   // Opening the app's window, and the trade of its pairing code for the key.
   '/api/owner/window': true,
   '/api/owner/pair': true,
 };
+
+/**
+ * What runs on Claude Code's folders now (folderUsers in src/signin.mjs): the crew's steps going on (each keeps the folder
+ * it started in), the live sessions open (theirs, or their account's for one from before) and the manager's answer.
+ */
+function foldersInUse(config) {
+  const steps = liveRuns().flatMap(l => stepsOf(activeRun(l.run) ?? {}).filter(s => s.status === 'running' && s.configDir).map(s => ({ run: l.run, title: l.title, configDir: s.configDir })));
+  const sessions = listSessions().filter(s => ['open', 'starting'].includes(s.status) && (s.tool ?? 'claude') === 'claude')
+    .map(s => ({ id: s.id, name: s.name, configDir: s.configDir ?? accountHome(sessionAccount(config, s), os.homedir()) }));
+  return { steps, sessions, manager: { responding: chat.responding, configDir: chat.configDir ?? null } };
+}
+
+/**
+ * The assisted sign-in's window on this computer (src/signin.mjs). In the smoke test, its command runs hidden instead,
+ * with the stand-in Claude Code: no window opens.
+ */
+function openSignInWindow(title, args) {
+  if (!process.env.CHIEFMATE_SMOKE) return openConsole(title, ROOT, args);
+  spawn(process.execPath, [path.join(ROOT, 'src', 'cli.mjs'), ...args], { cwd: ROOT, stdio: 'ignore', windowsHide: true }).on('error', () => {}).unref();
+  return 'hidden';
+}
 
 /** Whether a command (route and body) needs the owner's key on this computer. */
 export function ownerOnly(route, body = {}) {
@@ -783,10 +908,22 @@ export function startServer() {
   const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   checkClaude();
-  setInterval(checkClaude, 10 * 60_000);
-  // Claude Code's sign-in: at the start, then once a day (hourly within the warning; checkLogin skips the rest).
+  // The images attached in the conversations go 30 days after they came: now, then once a day (src/attachments.mjs).
+  pruneDue();
+  setInterval(() => {
+    checkClaude();
+    pruneDue();
+  }, 10 * 60_000);
+  // Claude Code's sign-in, and who is signed in to each account's folder (src/identity.mjs): at the start, every 10
+  // minutes, and at once when an account's sign-in file changes (watchSignIns; not in the smoke test's server).
   checkLogin({ force: true });
-  setInterval(checkLogin, 60 * 60_000).unref();
+  if (process.env.CHIEFMATE_SMOKE) setInterval(checkLogin, 60 * 60_000).unref();
+  else watchSignIns();
+  // The deliveries' index, built in the background soon after the start and every 10 minutes, so the state's counts
+  // are there before the owner opens the list (which builds it again when it is older than 30 seconds).
+  const deliveriesBuild = () => deliveriesIndex({ maxAge: 60_000 }).catch(error => console.error(`Deliveries: ${error.message}`));
+  setTimeout(deliveriesBuild, 20_000).unref();
+  setInterval(deliveriesBuild, 10 * 60_000).unref();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();
@@ -803,39 +940,21 @@ export function startServer() {
   const handle = async (req, res, remote = null) => {
     try {
       // Guards against another website open in the browser trying to send commands here.
-      // Each refusal is a signal for the emergency lockdown's detection (src/lockdown.mjs).
       if (remote) {
         // The headers first, then who opened the connection: once per connection, as Serve keeps them open.
         const refused = remoteRefusal(req, remote) || (!(await servePeer(req.socket, remote)) && 'not through Tailscale Serve');
         if (refused) {
-          recordSignal(refused === 'not allowed in' ? 'login_failed' : 'unknown_origin', `${req.method} ${clip(String(req.url), 120)} (${refused})`, { who: 'remote' });
           // A connection refused stays refused (servePeer), so it is closed: a lookup that failed once must not keep
-          // refusing the connection Serve reuses for the app's reads, each refusal a signal toward the lockdown.
+          // refusing the connection Serve reuses for the app's reads.
           return reply(res, 403, { error: refused }, refused === 'not through Tailscale Serve' ? { connection: 'close' } : {});
         }
-        // In an emergency lockdown, the remote access is off: only the lockdown's own screen is taken (the app's files,
-        // which hold no data, so the phone can open it; reading the lockdown, engaging it again, the owner's note). The
-        // refusal carries the reason, so the device shows the lockdown instead of a lost connection.
-        // The path is read as the routes below read it, so "/./api/state" and the like are the API, not a file.
-        const appFile = req.method === 'GET' && !new URL(req.url, `https://${remote.host}`).pathname.startsWith('/api/');
-        const screen = appFile || (req.url === '/api/lockdown' && ['GET', 'POST'].includes(req.method));
-        if (isLocked() && !screen) {
-          const { since, reason } = lockdownView();
-          return reply(res, 423, {
-            error: t('Chiefmate is in emergency lockdown: the remote access is off until the owner releases it on the computer.'),
-            lockdown: { active: true, since, reason }, language: loadConfig().language || 'en',
-          });
-        }
       } else if (!allowed.has(req.headers.host)) {
-        recordSignal('unknown_origin', `${req.method} ${clip(String(req.url), 120)} (host ${clip(String(req.headers.host ?? ''), 80)})`, { who: 'app' });
         return reply(res, 403, { error: 'address not allowed' });
       }
       const url = new URL(req.url, `http://${req.headers.host}`);
       if (req.method === 'GET') {
         if (url.pathname === '/api/health') return reply(res, 200, { ok: true, version: VERSION });
         if (url.pathname === '/api/state') return replyState(req, res);
-        // The emergency lockdown alone, for the phone's screen while the rest of the remote access is off.
-        if (url.pathname === '/api/lockdown') return reply(res, 200, { lockdown: lockdownView(), language: loadConfig().language || 'en' });
         // The notices that no longer need the owner, most recent first (the app's "Archived").
         if (url.pathname === '/api/attention/archived') return reply(res, 200, { items: attentionArchive() });
         // An agent's memory in one of its projects, for its card in the Crew section (src/agents.mjs).
@@ -857,6 +976,10 @@ export function startServer() {
           return data ? reply(res, 200, data) : reply(res, 404, { error: t('Run not found.') });
         }
         if (url.pathname.startsWith('/api/files/')) return await filesRoute(req, res, url);
+        if (url.pathname === '/api/deliveries') return await deliveriesRoute(req, res, url);
+        // An image attached in a conversation (src/attachments.mjs): /api/attachments/manager/<id>, or session/<id>/<id>.
+        const image = url.pathname.match(/^\/api\/attachments\/(manager|session\/[\w.-]+)\/([^/]+)$/);
+        if (image) return serveImage(req, res, image[1], decodeURIComponent(image[2]));
         // The app's prompt builder: the document and the project's last choice ("?project=<id>").
         if (url.pathname === '/api/prompt-builder') {
           const config = loadConfig();
@@ -888,13 +1011,13 @@ export function startServer() {
       if (req.method !== 'POST') return reply(res, 405, { error: 'method not allowed' });
       const origin = req.headers.origin;
       if (req.headers['x-chiefmate'] !== '1' || (!remote && origin && !allowed.has(origin.replace(/^https?:\/\//, '')))) {
-        recordSignal('unknown_origin', `POST ${clip(String(req.url), 120)} (origin ${clip(String(origin ?? 'none'), 80)})`, { who: remote ? 'remote' : 'app' });
         return reply(res, 403, { error: 'request refused' });
       }
+      // An image is a raw body of up to 10 MB, past readBody's cap for JSON: read on its own, with the same checks.
+      if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
       let body = await readBody(req);
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.
       if (!remote && ownerOnly(url.pathname, body) && !isOwner(req.headers)) {
-        recordSignal('unknown_origin', `POST ${clip(String(req.url), 120)} (no owner key)`, { who: 'app' });
         return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true });
       }
       if (remote) {
@@ -942,11 +1065,13 @@ export function startServer() {
           return reply(res, 200, setMaxWait(body.max_wait_minutes));
         case '/api/calls': {
           // The manager's handling of the open calls (cli.mjs calls): list them, mark one done on the owner's words in
-          // its conversation (only while it answers, src/needs.mjs), or park a run that waits for the owner.
+          // its conversation (only while it answers, src/needs.mjs), settle one itself, or park a run that waits for the owner.
           const action = String(body.action ?? 'list');
           if (action === 'list') return reply(res, 200, { calls: openCalls() });
           if (action === 'done') {
             if (body.by !== 'manager') return reply(res, 403, { error: t("Only the manager, while it answers the owner, marks a call done on the owner's word.") });
+            // Settled by the manager itself (data, an action it did, a level 1 choice), not on the owner's word.
+            if (body.resolved != null) return reply(res, 200, settleByManager(body.run, String(body.id ?? ''), { what: body.resolved, as: body.as, level: body.level ?? null }));
             return reply(res, 200, confirmByOwnerWords(body.run, String(body.id ?? ''), body.ownerSaid, { conversation: readConversation(), answering: chat.responding }));
           }
           if (action === 'park') {
@@ -990,11 +1115,11 @@ export function startServer() {
           // A line of the agent at work for its speech bubble (cli.mjs say, from its step; src/speech.mjs).
           return reply(res, 200, stepSays(body.run, body.step, body.text));
         case '/api/run/edit':
-          // A run still in the queue: more instructions, its title, summary, agent, tool or level (src/runs.mjs, editRun).
+          // A run still in the queue: more instructions, its title, summary, agent, tool, model, effort or level (src/runs.mjs, editRun).
           return reply(res, 200, summary(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
         case '/api/retry': {
-          // Redoes a step of a run that stopped, with another agent or tool if given (src/runs.mjs, retryRun).
-          const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool }, { by: body.by === 'owner' ? 'owner' : 'manager' });
+          // Redoes a step of a run that stopped, with another agent, tool, model or effort if given (src/runs.mjs, retryRun).
+          const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool, model: body.model, effort: body.effort }, { by: body.by === 'owner' ? 'owner' : 'manager' });
           nudgeQueue();
           return reply(res, 200, summary(run));
         }
@@ -1018,7 +1143,7 @@ export function startServer() {
           // with "work_now_mode": "ask" while a run of the crew goes on ("choice": "pause" or "copy" then). "dryRun" opens nothing.
           const tool = body.tool === 'codex' ? 'codex' : 'claude';
           const choice = ['pause', 'copy'].includes(body.choice) ? body.choice : null;
-          // "Call engineering" (the app's SOS button and the notice of the manager failing alike): the whole picture comes with it.
+          // "Call engineering" (from the app and from the notice of the manager failing alike): the whole picture comes with it.
           const about = body.incident ? engineeringNow() : null;
           return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about }));
         }
@@ -1033,8 +1158,9 @@ export function startServer() {
           // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
           return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });
         case '/api/session/say':
-          // A "Work now" conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
-          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's. A "Work now"
+          // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
+          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
         case '/api/session/interrupt':
           return reply(res, 200, { interrupted: interruptSession(String(body.id ?? '')) });
         case '/api/session/resume':
@@ -1051,6 +1177,12 @@ export function startServer() {
             if (typeof error.code !== 'number') throw error;
             return reply(res, error.code, { error: error.message, ...(error.reason ? { reason: error.reason } : {}), ...(error.tried ? { tried: error.tried } : {}) });
           }
+        case '/api/deliveries/read': {
+          // The owner opened deliveries, or marked them read (src/deliveries.mjs): the owner's, with the key.
+          const asked = deliveriesReadBody(body, loadConfig().projects);
+          if (asked.error) return reply(res, 400, { error: asked.error });
+          return reply(res, 200, await readDeliveries(asked));
+        }
         case '/api/project/open':
           // "app": "folder" (the file manager) or "vscode", in your own clone of the project.
           return reply(res, 200, openProjectApp(String(body.project ?? ''), String(body.app ?? ''), { dryRun: !!body.dryRun }));
@@ -1138,8 +1270,12 @@ export function startServer() {
           const run = setRunLevel(body.run, body.level);
           return reply(res, 200, { run: run.id, title: run.title, level: run.level });
         }
-        case '/api/resume':
-          return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits) });
+        case '/api/resume': {
+          // Who gives a pass past the limits (src/queue.mjs): the owner (the app, the owner's terminal, the remote
+          // access), the manager (cli.mjs resume --ignore-limits) or another agent's command line.
+          const by = remote || isOwner(req.headers) ? 'owner' : body.by === 'manager' ? 'manager' : 'agent';
+          return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits, by) });
+        }
         case '/api/merge': {
           // Merges a finished run's work with the owner's authorization (src/merge.mjs): "preview" only shows it.
           if (body.preview) return reply(res, 200, await previewMerge(body.run));
@@ -1164,7 +1300,8 @@ export function startServer() {
             const item = toLead(lead.project, { kind: 'message', text: body.message, sender, run: lead.run, step: lead.step, agent: lead.agent });
             return reply(res, 202, { ok: true, id: item.id, lead: lead.name, project: lead.project });
           }
-          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender }) });
+          // The owner's images ("images": ids uploaded to /api/attachments) go with the message; an agent's take none.
+          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images }) });
         }
         case '/api/defect': {
           // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager;
@@ -1199,7 +1336,6 @@ export function startServer() {
           // The app trades its window's pairing code for the key, once.
           const key = remote ? null : redeemCode(body.code);
           if (!key) {
-            recordSignal('unknown_origin', 'POST /api/owner/pair (a pairing code unknown, spent or expired)', { who: remote ? 'remote' : 'app' });
             return reply(res, 403, { error: t('This pairing code is not valid: open Chiefmate again from its shortcut.') });
           }
           return reply(res, 200, { key, header: OWNER_HEADER });
@@ -1207,39 +1343,12 @@ export function startServer() {
         case '/api/watchdog':
           // The watchdog (src/watch.mjs), a process apart from Chiefmate, tells the manager what it found and did.
           return reply(res, 200, { event: reportEvent('watchdog', clip(String(body.text ?? ''), 3000)) });
-        case '/api/sos':
-          // The owner's SOS (the app's button, on the phone too): the watchdog's rescuer now, in a process of its own
-          // (src/watch.mjs); { going } while one is at work, { refused } in an emergency lockdown or with it turned off.
-          return reply(res, 200, callRescuerNow({ by: 'app', dryRun: !!body.dryRun }));
         case '/api/update-now':
           // Installs the approved update now, pausing the work going on (src/update.mjs); "interruptManager" interrupts
           // the manager's answer instead of waiting for it.
           return reply(res, 200, await updateNow({ interruptManager: !!body.interruptManager }));
         case '/api/update-check':
           return reply(res, 200, await checkNow());
-        case '/api/lockdown': {
-          // The emergency lockdown (src/lockdown.mjs): "engage" from the app, the remote access or the command line;
-          // "release" only on this computer, confirmed by the owner.
-          if (body.action === 'engage') {
-            const by = ['manager', 'step'].includes(body.by) ? body.by : 'owner';
-            const from = remote ? 'remote' : body.origin === 'cli' ? 'cli' : 'app';
-            return reply(res, 200, { lockdown: lockdownView(await engage({ reason: String(body.reason ?? ''), by, from })) });
-          }
-          if (body.action === 'release') {
-            if (remote) return reply(res, 403, { error: t('The lockdown is released only on the computer where Chiefmate runs, not through the remote access.') });
-            if (body.confirm !== true) return reply(res, 400, { error: t('Confirm that you reviewed what triggered the lockdown.') });
-            return reply(res, 200, { lockdown: lockdownView(release({ by: 'owner', from: body.origin === 'cli' ? 'cli' : 'app', note: String(body.note ?? '') })) });
-          }
-          if (body.action === 'note') {
-            // The owner's note on the alarm going on, from this computer or the phone: in its record and to the manager.
-            return reply(res, 200, { lockdown: lockdownView(addNote(String(body.note ?? ''), { from: remote ? 'remote' : 'app' })) });
-          }
-          return reply(res, 400, { error: 'unknown action' });
-        }
-        case '/api/escalation':
-          // Calling the owner outside the app (src/escalation.mjs): set up and tested on this computer only.
-          if (remote) return reply(res, 403, { error: t('Telegram, the PIN and the e-mail are set up on the computer where Chiefmate runs.') });
-          return reply(res, 200, await changeEscalation(body));
         case '/api/away':
           // The owner stepped out or is back: the manager is told at once (src/news.mjs).
           return reply(res, 200, { away: setAway(!!body.on) });
@@ -1253,11 +1362,11 @@ export function startServer() {
           if (action === 'preview') return reply(res, 200, { ...(await powerPreview({ runs, sessions: sessions() })), away: !!awayInfo() });
           if (action === 'reboot') {
             // A restart of the computer, the manager's or the owner's, always with a reason. Refused while a live
-            // session's turn goes on; the manager's, during an emergency lockdown, and outside away mode it waits for
+            // session's turn goes on; the manager's, outside away mode, waits for
             // the owner's confirmation on a question card (askReboot in src/decisions.mjs).
             const by = body.by === 'manager' ? 'manager' : 'owner';
             const reason = clip(String(body.reason ?? '').trim(), 300);
-            const refusal = by === 'manager' && isLocked() ? t('The emergency lockdown is on: only the owner may restart the computer now.') : rebootRefusal({ reason });
+            const refusal = rebootRefusal({ reason });
             if (refusal) {
               logPower({ action: 'reboot', outcome: 'refused', by, reason, why: refusal });
               return reply(res, 409, { error: refusal });
@@ -1311,8 +1420,36 @@ export function startServer() {
           return reply(res, 200, spendingStatus(config, { account: findAccount(config, body.account) }));
         }
         case '/api/accounts': {
-          // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check").
+          // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check"),
+          // and the manager's (or the owner's) confirmation of who is signed in to its folder ("confirm", src/identity.mjs).
+          // And the manager's switch of an account ("use", src/switch.mjs), its assisted sign-in ("assist") and the check
+          // of one that ended ("verify", src/signin.mjs).
           const config = loadConfig();
+          const by = body.by === 'manager' && !isOwner(req.headers) && !remote ? 'manager' : 'owner';
+          if (body.use) {
+            const switched = switchAccount(body.use, { project: body.project || null, manager: !!body.manager, sessions: !!body.sessions }, {
+              why: body.why, by, config, signIns: logins, answering: chat.responding, running: !!body.project && !body.sessions && liveRuns().some(l => l.project === body.project),
+            });
+            nudgeQueue();
+            return reply(res, 200, { switched, accounts: loginStates(loadConfig()) });
+          }
+          if (body.assist) {
+            const assist = startAssist(body.assist, { email: body.email ?? null, expectPlan: body.expectPlan ?? null, move: !!body.move, dir: body.dir ?? null, place: body.place ?? 'private', by }, {
+              config, users: dir => folderUsers(dir, foldersInUse(config)), open: openSignInWindow,
+            });
+            return reply(res, 200, { assist, accounts: loginStates(config) });
+          }
+          if (body.verify) {
+            const verified = await verifyAssist(body.verify, { exited: body.exited ?? null }, { config, read: readStatusIn });
+            if (verified.status === 'verified') checkLogin({ only: verified.account, config: loadConfig() });
+            nudgeQueue();
+            return reply(res, 200, { verified, accounts: loginStates(loadConfig()) });
+          }
+          if (body.confirm) {
+            const confirmed = confirmIdentity(body.confirm, { by: body.by === 'manager' && !isOwner(req.headers) && !remote ? 'manager' : 'owner', config });
+            nudgeQueue();
+            return reply(res, 200, { confirmed, accounts: loginStates(config) });
+          }
           if (body.check) checkLogin({ only: findAccount(config, body.check).id, config });
           const opened = body.login ? openAccountLogin(config, body.login, { dryRun: !!body.dryRun }) : null;
           if (opened?.opened) for (const delay of [60_000, 180_000, 420_000, 900_000]) setTimeout(() => checkLogin({ only: opened.account }), delay).unref();
@@ -1321,6 +1458,31 @@ export function startServer() {
         case '/api/costs': {
           const { projects } = loadConfig();
           return reply(res, 200, projectCosts({ projects, weeks: body.weeks, project: body.project, sessions: listSessions() }));
+        }
+        case '/api/consumption': {
+          // The consumption by purpose, area, project or agent (src/consumption.mjs), for the app's Usage section:
+          // { by, days, total, rows, answers, accounts, names (account id: name), over (the areas past usage_budget) }.
+          const config = loadConfig();
+          const days = body.days ?? 7;
+          const reach = Date.now() - (Number(days) + 7) * 86_400_000;
+          if (!Number.isFinite(reach)) throw new Error(t('Choose between 1 and 90 days.'));
+          const entries = spendSince(reach, { runs: listRuns() });
+          const samples = accountSamples(config, reach);
+          const result = consumption({ by: body.by ?? 'purpose', days, entries, samples });
+          const areas = result.by === 'area' ? result : consumption({ by: 'area', days, entries, samples });
+          return reply(res, 200, { ...result, names: Object.fromEntries(listAccounts(config).map(a => [a.id, a.name])), over: overBudget(areas, config.usage_budget ?? {}) });
+        }
+        case '/api/plan-usage': {
+          // What each project took of each account's plan in a period (src/consumption.mjs planUsage), for the chart
+          // atop Usage → Project costs: the period's windows reach back up to 92 days, plus a week for their readings.
+          const config = loadConfig();
+          const reach = Date.now() - 100 * 86_400_000;
+          const list = listAccounts(config);
+          const result = planUsage({
+            period: body.period ?? 'week', from: body.from, to: body.to, entries: spendSince(reach, { runs: listRuns() }),
+            samples: accountSamples(config, reach), accounts: list.map(a => a.id), legacy: legacyAccount(config)?.id ?? null,
+          });
+          return reply(res, 200, { ...result, names: Object.fromEntries(list.map(a => [a.id, a.name])) });
         }
         case '/api/costs/expense':
           return reply(res, 200, changeExpense(body, { projects: loadConfig().projects, by: 'owner' }));

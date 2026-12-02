@@ -9,30 +9,33 @@
 // processes by its command line. Ending a session stops its processes and everything under it.
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, createWriteStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
+import { attachmentAccess, deleteImages, imageFiles, moveImages, takeImages, withImages } from './attachments.mjs';
 import { browserServers } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
-import { accountEnv, accountHome, findAccount, openingAccount, sessionAccount } from './accounts.mjs';
+import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
+import { recordSpend, spendEntry } from './consumption.mjs';
 import { costActivity } from './costs.mjs';
-import { API, guardHooks, mainPushTarget, mainPushTargets, PUSH, publishing, pushesFile, readPushes } from './guard.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { computer, formatBytes, processes, refreshProcesses } from './machine.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
+import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
-import { isLocked, ownerKeyFile, refuseWhileLocked, secretsFolder } from './lockdown.mjs';
-import { updating } from './update.mjs';
+import { ownerKeyFile, secretsFolder } from './owner.mjs';
+import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
+import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
 // No new answer or turn starts while an update is installed or Chiefmate stops for the owner (src/power.mjs).
@@ -169,6 +172,12 @@ export function sessionFolder(config, profile) {
   throw new Error(t('Session "{name}" needs "project", "library_folder" or "cwd".', { name: profile.name }));
 }
 
+/** Whether a folder is Chiefmate's installation itself (the copy that runs). */
+export const isInstallation = (dir, root = ROOT) => {
+  const norm = d => path.resolve(String(d ?? '')).replace(/[\\/]+$/, '');
+  return process.platform === 'win32' ? norm(dir).toLowerCase() === norm(root).toLowerCase() : norm(dir) === norm(root);
+};
+
 /**
  * The first message: a short header and the blocks of the prompt builder the profile names, variables filled in. An
  * automatic profile always has one: the header, the project's sentence "about" it and the blocks found.
@@ -190,6 +199,8 @@ export function sessionPrompt(config, profile, folder) {
   const project = profile.auto ? config.projects?.[profile.project] : null;
   if (project) lines.push(`Project: ${project.name ?? profile.project}${project.site ? ` (${project.site})` : ''}. ${project.about ?? ''}`.trim());
   if (folder.copy) lines.push("This folder is Chiefmate's read-only copy of a library: it is reset from GitHub, so anything changed here is lost. Read it; write only where the owner tells you.");
+  // The free terminal says it among its rules (src/terminal.mjs).
+  if (!profile.terminal && isInstallation(folder.dir)) lines.push(installationNote(config.owner || 'the owner'));
   if (built?.text) lines.push('', built.text);
   return { text: lines.join('\n'), blocks: built?.blocks ?? [], details: built?.details ?? [], missing: built?.missing ?? [], unresolved: built?.unresolved ?? [], blocksGiven: !!built || !!project };
 }
@@ -223,7 +234,7 @@ export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()
 /**
  * The free terminal's own (src/terminal.mjs): Claude Code's default permission mode, whatever the folder's settings
  * say, so the owner approves each action in its prompts, and only the rules that keep the claude.ai reading's browser
- * profile, the owner's key and the secrets folder away from its file tools. No guard hook, no card.
+ * profile, the owner's key and the secrets folder away from its file tools.
  */
 export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', '--disallowedTools',
   ...denyRules(path.join(data, 'browser-profile')), ...denyRules(ownerKeyFile(path.join(data, 'security')), false), ...denyRules(secretsFolder(data))];
@@ -333,7 +344,7 @@ export function openConsole(name, cwd, args, onError = error => console.error(er
     return 'terminal';
   }
   const quote = s => `'${String(s).replaceAll("'", "''")}'`;
-  const command = `$Host.UI.RawUI.WindowTitle = ${quote(title)}; & ${quote(process.execPath)} ${quote(cli)} ${args.join(' ')}`;
+  const command = `$Host.UI.RawUI.WindowTitle = ${quote(title)}; & ${quote(process.execPath)} ${quote(cli)} ${args.map(quote).join(' ')}`;
   // "start" gives PowerShell a console window of its own. The line is written as cmd.exe reads it (no double quotes inside).
   spawn('cmd.exe', [`/d /c start "" powershell.exe -NoLogo -NoProfile -Command "${command}"`], { ...options, windowsHide: true, windowsVerbatimArguments: true }).once('error', onError).unref();
   return 'powershell';
@@ -370,14 +381,31 @@ function launch(session) {
 }
 
 /**
+ * The Claude account a new session of a profile opens on: { account, spare } (none for Codex). Its account out (the
+ * plan's usage ran out, or no one signed in): another one with usage left this time, told in one line ("spare"); one set
+ * on purpose (a project's own, the profile's, the owner's choice) never: it throws, and the session doesn't open.
+ */
+export function accountToOpen(config, profile, chosen = null) {
+  const account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
+  if (!account) return { account: null, spare: null };
+  accountEnv(account);
+  const own = ownAccount(config, profile, chosen);
+  const pick = accountFor(account, { config, own });
+  if (pick.out && own) {
+    throw new Error(t('The Claude account {account} {why}: the session did not open. {name} keeps to its own account and never moves to another one by itself.', { account: accountLabel(account), why: outReason(pick.out), name: profile.project ? config.projects?.[profile.project]?.name ?? profile.project : profile.name }));
+  }
+  if (!pick.spare) return { account, spare: null };
+  return { account: pick.account, spare: t('The account {from} {why}: this session opens on {to} and stays on it.', { from: accountLabel(account), why: outReason(pick.out), to: accountLabel(pick.account) }) };
+}
+
+/**
  * Opens a session from a profile: writes its first message and record, and starts it, in the app (the default) or,
  * with "window", in a window of its own. A profile has one session open in the app at a time: opening it again gives
  * that one ("existing"). When Codex is not signed in, asks the owner to sign in (as a step's "needs-you" does) and
  * starts the session once that is done. message: the owner's, sent with the first message, in the app (a "Work now"
- * conversation started again clean, src/worknow.mjs).
+ * conversation started again clean, src/worknow.mjs; "from": the one before, where its images were uploaded).
  */
 export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, message = null, config = loadConfig() } = {}) {
-  refuseWhileLocked(t('live session'));
   const found = findProfile(config, profileId);
   // "Work now" opens only from the owner's click on the project's page (openWork in src/worknow.mjs), in the app; the
   // owner's free terminal only through openTerminal (src/terminal.mjs), in a window.
@@ -392,25 +420,27 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // Resolved here and kept in the record: the window (Windows Terminal) doesn't get Chiefmate's environment.
   const command = toolCommand(profile.tool);
   // The Claude account it runs on, kept for its whole life (its conversation is in that account's configuration).
-  const account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
-  if (account) accountEnv(account);
+  const { account, spare } = accountToOpen(config, profile, chosen);
   ensureDir(SESSIONS);
   const base = `${stamp()}-${slug(profile.id)}`;
   let id = base;
   for (let n = 2; existsSync(recordFile(id)); n++) id = `${base}-${n}`;
   // The agent in charge has no command line: it reaches the manager with its requests (src/charge.mjs).
   writeFileSync(promptFile(id), `${profile.charge ? prompt.text : withManager(prompt.text, config, id)}\n`);
+  // The owner's message ("from": the conversation it was written to), with its images.
+  const { from, ...said } = message ?? {};
+  if (message) moveImages(`session/${from}`, `session/${id}`, said.images);
   const session = {
     id, profile: profile.id, name: profile.name, tool: profile.tool, project: profile.project, library_folder: profile.library_folder,
     cwd: folder.dir, readOnlyCopy: folder.copy, model: profile.model ?? (profile.tool === 'claude' ? config.default_model ?? null : null), command, blocks: prompt.written ? ['(written in the prompt builder)'] : prompt.blocks, missing: prompt.missing,
     // In a window, the first message always goes: it carries the manager's address (in the app, it goes with the owner's first message).
     firstMessage: prompt.blocksGiven || (mode === 'window' && !profile.charge),
     origin, created: now(), status: 'starting', requests: [], mode, ...(account ? { account: account.id } : {}), ...(profile.charge ? { charge: true, member: profile.member } : {}),
-    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run) } } : {}),
+    ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
-    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: message ? [message] : [], allowed: [] } : {}),
+    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: message ? [said] : [], allowed: [] } : {}),
     // In a window, Claude Code's own id too: after a restart of the computer, the window opens again in that conversation.
     ...(mode === 'window' && profile.tool === 'claude' ? { toolSession: randomUUID() } : {}),
   };
@@ -425,6 +455,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     reportEvent('needs_you', `The live session "${profile.name}" (Codex) waits for the owner to sign in to Codex ("codex login" in a terminal); it opens by itself afterwards.`);
     return session;
   }
+  if (spare) note(id, spare);
   return launch(session);
 }
 
@@ -435,17 +466,22 @@ export async function runSession(id) {
   const config = loadConfig();
   const tool = session.command?.command ? session.command : toolCommand(session.tool);
   let prompt = null;
-  // Opened again after the computer restarted: Claude Code carries on its conversation when it was saved.
-  const resume = !!session.reopened && savedConversation(session);
+  // Claude Code on the session's account, in that account's folder now (src/accounts.mjs); the window keeps that folder
+  // until it closes (configDir), and Chiefmate reads its conversation there.
+  const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
+  const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
+  // Opened again after the computer restarted: Claude Code carries on its conversation when it was saved, brought into
+  // the account's folder first when it is elsewhere (the account moved to a folder of its own meanwhile).
+  const resume = !!session.reopened && (folder ? followConversation(session.toolSession, account, { from: session.configDir ?? null, config }).status !== 'missing' : savedConversation(session));
   if (session.firstMessage && !resume) {
     const text = readFileSync(promptFile(id), 'utf8').trim();
     prompt = text.length <= MAX_PROMPT_ARG ? text : `Read the file ${promptFile(id)} whole and follow it: it opens this session.`;
   }
-  saveSession({ ...session, status: 'open', pid: process.pid, opened: now() });
+  saveSession({ ...session, status: 'open', pid: process.pid, opened: now(), ...(folder ? { configDir: folder } : {}) });
   console.log(`Chiefmate: ${session.name} (${session.tool}) in ${session.cwd}\n`);
   process.on('SIGINT', () => {}); // Ctrl+C belongs to the agent
   // Claude Code on the session's account (src/accounts.mjs): its CLAUDE_CONFIG_DIR, never another account in its place.
-  const env = session.tool === 'claude' ? environment({ ...sessionEnv(id), ...accountEnv(sessionAccount(config, session)) }) : codexEnvironment(sessionEnv(id));
+  const env = session.tool === 'claude' ? environment({ ...sessionEnv(id), ...accountEnv(account) }) : codexEnvironment(sessionEnv(id));
   const child = spawn(tool.command, [...tool.prefix, ...sessionArgs(session, config, prompt, browserServers(config, sessionMcp(config, session).servers, sessionBrowser(session)), { resume })], {
     cwd: session.cwd, stdio: 'inherit', env,
   });
@@ -468,11 +504,11 @@ export async function runSession(id) {
 }
 
 /**
- * Whether Claude Code saved the conversation of a session in a window (its file under the projects folder of its
- * account's configuration, ~/.claude or the account's CLAUDE_CONFIG_DIR, whatever folder name Claude Code gave it), so
- * it can be carried on.
+ * Whether Claude Code saved the conversation of a session in a window (its file under the projects folder of the
+ * configuration it ran in: the folder recorded when it opened, else its account's, ~/.claude or the account's
+ * CLAUDE_CONFIG_DIR, whatever folder name Claude Code gave it), so it can be carried on.
  */
-export function savedConversation(session, home = accountHome(sessionAccount(undefined, session), os.homedir())) {
+export function savedConversation(session, home = session.configDir ?? accountHome(sessionAccount(undefined, session), os.homedir())) {
   if (session.tool !== 'claude' || !/^[\w-]+$/.test(session.toolSession ?? '')) return false;
   const projects = path.join(home, 'projects');
   try {
@@ -485,11 +521,10 @@ export function savedConversation(session, home = accountHome(sessionAccount(und
 /**
  * After the computer restarted (a restart from Chiefmate, or a power cut or crash): the sessions in a window still open
  * then lost their window. Each opens again in its folder: Claude Code in the same conversation when it was saved, else
- * (and Codex, which can't be pointed at its own) a new one with the first message. Not in an emergency lockdown, and
- * only on Windows. boot: when the computer started (ms). dryRun: only the ids. Returns the ids.
+ * (and Codex, which can't be pointed at its own) a new one with the first message. Only on Windows. boot: when the computer started (ms). dryRun: only the ids. Returns the ids.
  */
 export function reopenWindows(boot, { dryRun = false } = {}) {
-  if (isLocked() || (process.platform !== 'win32' && !dryRun)) return [];
+  if (process.platform !== 'win32' && !dryRun) return [];
   const lost = listSessions().filter(s => s.mode === 'window' && ['starting', 'open'].includes(s.status) && Date.parse(s.opened ?? s.started ?? s.created) < boot);
   if (dryRun) return lost.map(s => s.id);
   for (const s of lost) {
@@ -543,17 +578,14 @@ export async function endSession(id, { fresh = false } = {}) {
 
 // Claude Code's tools in a session in the app: reading, editing and the terminal, with no prompt to ask first.
 const APP_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'TodoWrite', 'WebSearch', 'WebFetch', 'Agent', 'Task'];
-// What leaves this computer or changes where it goes: refused until the owner allows it in the app (a permission request).
-// These rules catch the commands that start with them; the guard (guard.mjs) catches the rest, however they are written
-// (git -C dir push, bash -c "git push", a pull request opened through GitHub's API), and refuses them the same way.
+// What leaves this computer or changes where it goes: Claude Code refuses the commands that start with these words until
+// the owner allows them in the app (a permission request).
 export const ASK_FIRST = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
 // The longest a turn may work before it is stopped.
 const TURN_MINUTES = 180;
 
 export const historyFile = id => path.join(SESSIONS, `${id}.jsonl`);
 const rawLog = id => path.join(SESSIONS, `${id}.raw.jsonl`);
-// What the guard refused in the turn going on, one tool call a line, read when the turn ends.
-const guardLog = id => path.join(SESSIONS, `${id}.guard.jsonl`);
 
 // The turns going on: id -> { since, pid, cancel, last: { at, text }, ending }.
 const live = new Map();
@@ -602,11 +634,35 @@ export function sessionHistory(id, from = null, limit = 400) {
   return { items, next: lines.length };
 }
 
-/** What the app shows of a turn going on. */
+/**
+ * What the app shows of a turn going on: since when, its last action, "waiting" ({ since, action, said }) while
+ * everything under way is a wait the agent set up (src/claude.mjs isWaitAction: a sign-in, a page, a build), and
+ * "reaching" when messages are on their way into it (reachTurn).
+ */
 export const turnOf = id => {
   const l = live.get(id);
-  return l ? { since: l.since, last: l.last } : null;
+  if (!l) return null;
+  return { since: l.since, last: l.last, ...(l.midTurn ? { reaching: true } : {}), ...(waitingOf(l) ? { waiting: waitingOf(l) } : {}) };
 };
+
+/** A turn's wait (see turnOf), or null: the calls under way are all waits; since the first one, with the agent's last words. */
+export function waitingOf(turn) {
+  const calls = [...(turn?.calls?.values() ?? [])];
+  if (!calls.length || !calls.every(c => c.wait)) return null;
+  const first = calls.reduce((a, b) => (a.at <= b.at ? a : b));
+  return { since: first.at, action: first.text, said: turn.said && turn.said.at <= first.at ? turn.said.text : null };
+}
+
+/**
+ * The owner's (or the manager's) message reaches the turn going on, in the same session, at its next safe point: the
+ * agent stops once the actions under way finish (a wait it set up is cut at once) and the next turn carries the queue
+ * on. Claude Code only: a turn of Codex can't stop that way, and the queue waits for its end. Returns whether it was asked.
+ */
+function reachTurn(turn) {
+  if (!turn || turn.midTurn) return !!turn?.midTurn;
+  if (turn.pausing || turn.ending || turn.interrupted || !turn.interrupt({ cutWaits: true })) return false;
+  return (turn.midTurn = true);
+}
 
 function appSession(id) {
   const session = readSession(id);
@@ -617,18 +673,21 @@ function appSession(id) {
 
 /**
  * The owner's message to a session in the app. It goes at once when the agent is free; while it works, the message
- * waits in the session's queue and goes with the others, in order, when the turn ends. A message to a session that
- * ended resumes it, in the same conversation of the tool. by: "manager" when the manager writes it at the owner's
- * request ("session say <id> ... --owner-asked"): the agent and the app see who wrote it. A "Work now" session gone
- * quiet is back at work: the crew going on in its project pauses again (wakeWork in src/worknow.mjs).
- * Returns { id, text, at, queued, position }.
+ * waits in the session's queue and reaches the turn going on at its next safe point (reachTurn), with the others, in
+ * order; with Codex, when the turn ends. A message to a session that ended resumes it, in the same conversation of the
+ * tool. by: "manager" when the manager writes it at the owner's request ("session say <id> ... --owner-asked"): the
+ * agent and the app see who wrote it. A "Work now" session gone quiet is back at work: the crew going on in its project
+ * pauses again (wakeWork in src/worknow.mjs).
+ * Returns { id, text, at, queued, position, midTurn }.
  */
-export function sayToSession(id, text, { by = 'owner' } = {}) {
+export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
   const message = clip(String(text ?? '').trim(), 20_000);
-  if (!message) throw new Error(t('Write a message.'));
   let session = appSession(id);
+  // The owner's images (src/attachments.mjs), uploaded to this session's conversation; a message may be only images.
+  const attached = by === 'owner' ? takeImages(`session/${session.id}`, images) : [];
+  if (!message && !attached.length) throw new Error(t('Write a message.'));
   if (session.status === 'ended') session = resumeSession(id);
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(by === 'manager' ? { by } : {}) };
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(by === 'manager' ? { by } : {}) };
   const quiet = session.work?.quiet ?? null;
   const sent = enqueue(quiet ? { ...session, work: { ...session.work, quiet: null } } : session, item);
   if (quiet) wakeWork(id, quiet).catch(error => console.error('Work now:', error.message));
@@ -637,10 +696,13 @@ export function sayToSession(id, text, { by = 'owner' } = {}) {
 
 function enqueue(session, item) {
   const { id } = session;
-  const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || isLocked() || (session.queue ?? []).length > 0;
+  const queued = live.has(id) || session.status !== 'open' || !!session.paused || held() || (session.queue ?? []).length > 0;
+  const going = live.get(id);
   saveSession({ ...session, queue: [...(session.queue ?? []), item] });
   deliverSession(id);
-  return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0 };
+  // A system notice waits for the end of the turn; a message of the owner's (or the manager's) reaches it now.
+  const midTurn = !!going && item.by !== 'system' && !held() && reachTurn(going);
+  return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0, ...(midTurn ? { midTurn } : {}) };
 }
 
 /**
@@ -660,6 +722,8 @@ export function removeQueued(id, itemId) {
   const session = appSession(id);
   const queue = (session.queue ?? []).filter(m => m.id !== itemId);
   saveSession({ ...session, queue });
+  // Its images never reached the agent: they go at once.
+  deleteImages(`session/${id}`, (session.queue ?? []).find(m => m.id === itemId)?.images);
   return queue;
 }
 
@@ -707,17 +771,55 @@ function turnText(config, session, items) {
   const mine = items.filter(m => !m.first);
   const first = items.find(m => m.first);
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
+  // The owner's message, with one line per image it carries (src/attachments.mjs).
+  const said = m => withImages(m.text, `session/${session.id}`, m.images, { tool: session.tool === 'codex' ? 'codex' : 'claude' });
+  if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' ? m : { ...m, text: said(m) })), by)].join('\n\n');
   if (first) parts.push(first.text);
   // A session opened with no first message: the manager's address goes with the owner's first one.
   else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id));
-  if (mine.length === 1 && !first && !mine[0].by) parts.push(mine[0].text);
+  if (mine.length === 1 && !first && !mine[0].by) parts.push(said(mine[0]));
   else if (mine.some(m => m.by === 'system')) {
     for (const m of mine) parts.push(m.by === 'system'
       ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
-      : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`);
-  } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`).join('\n\n')}`);
+      : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`);
+  } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`).join('\n\n')}`);
   return parts.join('\n\n');
 }
+
+/**
+ * The turn that carries on a turn stopped at a safe point for the messages sent while it went on (reachTurn): the
+ * messages, oldest first (a system notice that waited with them marked as such), and what to do with them. With none
+ * (taken back meanwhile), it only carries on.
+ */
+export function midTurnText(owner, items, by = () => '') {
+  const own = items.filter(m => m.by !== 'system');
+  if (!items.length) {
+    return `[System message from Chiefmate, not from ${owner}] Your turn was paused at a safe point for a message from ${owner}, who took it back before it reached you. Nothing else changed: carry on from where you stopped.`;
+  }
+  const one = own.length === 1;
+  const head = own.length ? `${one ? `A message from ${owner}` : `${own.length} messages from ${owner}, oldest first`}, sent while you were working` : 'Sent while you were working';
+  return [
+    `${head}. Chiefmate paused your turn at a safe point so that ${one ? 'it reaches' : 'they reach'} you now, in this same session: what you did and found is as you left it. A wait you had set up (a pause or a loop checking for something) was cut at once, and an action still running after 2 minutes was stopped: check it before you rely on it.`,
+    items.map(m => (m.by === 'system'
+      ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
+      : `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`)).join('\n\n'),
+    `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause: don't repeat it. If you were waiting for something (a sign-in, a page), check it again before waiting more.`,
+  ].join('\n\n');
+}
+
+/**
+ * What a turn of Claude Code in a live session reads and may not read: the deny rules every session keeps (and the
+ * agent in charge's own, "charge"), with the folder of this conversation's images open to it (--add-dir; only that
+ * folder of data/). Returns { addDirs, disallowed }.
+ */
+export function sessionAccess(session, charge = null, data = DATA) {
+  const disallowed = [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())];
+  const images = attachmentAccess(`session/${session.id}`, disallowed, data);
+  return { addDirs: [...(charge?.addDirs ?? []), ...images.addDirs], disallowed: images.disallowed };
+}
+
+/** A session's turn text, for the tests: what the agent reads of the queue's messages. */
+export const sessionTurnText = (config, session, items) => turnText(config, session, items);
 
 // Claude Code refuses --session-id for a session it already has ("Session ID ... is already in use"), and --resume
 // for one it never saved ("No conversation found"): a turn cut off by a restart may leave either behind.
@@ -733,30 +835,36 @@ const appSystem = owner => [
 
 /**
  * Starts the next turn of a session in the app, with its whole queue, when it is open and free; a turn paused for an
- * update carries on by itself. None starts while an update of Chiefmate is being installed, nor in an emergency
- * lockdown. Returns whether one started.
+ * update carries on by itself. None starts while an update of Chiefmate is being installed. Returns whether one started.
  */
 export function deliverSession(id) {
-  if (live.has(id) || held() || isLocked()) return false;
+  if (live.has(id) || held()) return false;
   const session = readSession(id);
-  if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused)) return false;
+  if (!session || session.mode !== 'app' || session.status !== 'open' || (!(session.queue ?? []).length && !session.paused && !session.midTurn)) return false;
   const items = session.queue ?? [];
   const config = loadConfig();
-  const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false };
+  // calls: the actions under way (their id: { at, text, wait }); said: the agent's last words in this turn.
+  const turn = { since: now(), last: null, pid: null, cancel: () => {}, interrupt: () => false, started: false, interrupted: false, ending: false, pausing: false, midTurn: false, calls: new Map(), said: null };
   live.set(id, turn);
   for (const m of items) {
     if (m.by === 'system') note(id, m.text, { by: m.by, notice: m.id, sent: m.at, error: m.error });
-    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), sent: m.at });
+    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(m.images?.length ? { images: m.images } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
   }
   if (session.paused && !items.length) note(id, t('The agent carries on after the update of Chiefmate.'));
   const prompt = turnText(config, session, items);
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null });
+  // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
+  const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
+  const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
+    if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(event.text, 300) };
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
     if (event.type === 'say') remember(id, { kind: 'say', text: event.text });
+    if (event.type === 'done') turn.calls.delete(event.id);
     if (event.type === 'action') {
       turn.last = { at: now(), text: event.text };
+      if (event.id) turn.calls.set(event.id, { at: turn.last.at, text: event.text, wait: !!event.wait });
       remember(id, { kind: 'action', text: event.text, ...(event.failed ? { failed: true } : {}) });
       // "Work now": a commit is a milestone the manager hears of.
       if (session.work && !event.failed && isCommit(event.text)) {
@@ -766,7 +874,6 @@ export function deliverSession(id) {
     }
   };
   const mcp = sessionMcp(config, session);
-  rmSync(guardLog(id), { force: true });
   // The agent in charge of a project: read only, its project alone, with no external tools (src/charge.mjs).
   let charge = null;
   if (session.charge) {
@@ -777,26 +884,29 @@ export function deliverSession(id) {
     }
   }
   const changes = projectChanges(config, session, turn);
-  // "Work now": a push of the main branch the owner allowed on its card (src/decisions.mjs) goes once through the
-  // guard, the only push it lets go without the session's permission to push.
-  const work = !!session.work && !charge;
-  const granted = work && readPushes(pushesFile()).some(g => g.status === 'allowed' && Date.parse(g.expires) > Date.now() && g.session === id);
-  const mainCard = work ? { grants: pushesFile(), session: id, mainCard: mainPushTargets(config) } : {};
   // News goes in the turn's own text: a resumed conversation reads nothing newer than its first instructions (see turnChanges).
   const withNews = (...lead) => (lead.some(Boolean) ? `${lead.filter(Boolean).join('\n\n')}\n\n## This turn\n\n${prompt}` : prompt);
   // One call of Claude Code; when its session is not where the turn count says (see SESSION_EXISTS), once more the other way.
   const claudeTurn = (resume, retried = false) => {
     if (charge?.error) throw new Error(charge.error);
+    // A conversation that goes on is brought into that folder first when it is elsewhere: the folder of the previous
+    // turn (the account moved to a folder of its own meanwhile), or another Chiefmate knows (src/resume.mjs).
+    if (resume && folder && !retried) {
+      const brought = followConversation(session.toolSession, account, { from: session.configDir ?? null, config });
+      if (brought.status === 'carried') note(id, t('The conversation was brought into the folder of the Claude account {account}, from {from}.', { account: account.name, from: brought.from }));
+    }
+    const access = sessionAccess(session, charge);
     const run = runClaude({
       dir: session.cwd, prompt: withNews(charge && !resume ? charge.requests : '', changes),
       system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
       tools: charge ? charge.tools : [...APP_TOOLS, ...mcp.tools, ...(session.allowed ?? []).filter(r => !ASK_FIRST.includes(r))],
-      disallowed: [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r) && !(granted && r === PUSH))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())], mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
-      addDirs: charge?.addDirs ?? [], hooks: guardHooks({ log: guardLog(id), allowed: charge ? [] : session.allowed ?? [], who: 'session', noMain: !!session.work, ...mainCard }),
-      attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: sessionAccount(config, session),
+      disallowed: access.disallowed, mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
+      addDirs: access.addDirs,
+      attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
+      spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' },
     });
-    Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: () => run.interrupt() });
+    Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')), interrupt: options => run.interrupt(options) });
     return run.promise.then(r => {
       const wrong = resume ? SESSION_MISSING : SESSION_EXISTS;
       if (r.ok || retried || turn.started || turn.interrupted || turn.ending || turn.pausing || !wrong.test(r.error ?? '')) return r;
@@ -806,7 +916,8 @@ export function deliverSession(id) {
   let promise;
   try {
     if (session.tool === 'codex') {
-      const run = runCodex({ session, prompt: withNews(changes), log: rawLog(id), onEvent });
+      const images = items.flatMap(m => imageFiles(`session/${id}`, m.images));
+      const run = runCodex({ session, prompt: withNews(changes), images, log: rawLog(id), onEvent });
       Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
       promise = run.promise;
     } else {
@@ -872,9 +983,6 @@ export function pauseSessionTurns(why = 'update') {
 /** Whether a turn of a live session is going on. */
 export const sessionTurnsGoingOn = () => live.size > 0;
 
-/** The emergency lockdown (src/lockdown.mjs): every turn going on stops at once. Returns how many. */
-export const stopSessionTurns = () => [...live.keys()].filter(interruptSession).length;
-
 /** After an update that did not go in, or after the restart: the sessions' turns and queues go on. */
 export function resumeSessions() {
   for (const s of listSessions().filter(x => x.mode === 'app' && x.status === 'open')) deliverSession(s.id);
@@ -895,34 +1003,18 @@ function finishTurn(id, turn, r) {
   if (turn.pausing && r.interrupted && !turn.ending && !turn.interrupted) {
     // Paused for an update: the next turn carries on by itself (see deliverSession), after the restart.
     session.paused = now();
+  } else if (turn.midTurn && r.interrupted && !turn.ending && !turn.interrupted) {
+    // Stopped at a safe point for the messages sent meanwhile (reachTurn): the next turn carries on with them at once.
+    session.midTurn = now();
   } else if (turn.interrupted && !turn.ending) {
     session.interrupted = now();
     note(id, t('You interrupted the agent. The conversation goes on: your next message tells it.'));
   } else if (!r.ok && !turn.ending && r.error) {
     note(id, t('The turn ended with an error: {error}', { error: clip(r.error, 600) }), { error: true });
   }
-  // What Claude Code or the guard refused for lack of permission: one request each, for the owner to allow or refuse.
-  const guarded = existsSync(guardLog(id)) ? readFileSync(guardLog(id), 'utf8').split('\n').filter(Boolean).flatMap(line => {
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
-  }) : [];
-  rmSync(guardLog(id), { force: true });
-  // "Work now": a push of the main branch of a project that lets it go through the owner's card ("main_push": "card")
-  // becomes that card in Decisions (src/decisions.mjs), never a permission request: the session's permission to push
-  // never lets the main branch go.
-  const all = [...(r.denials ?? []), ...guarded];
-  const targets = session.work && !session.charge ? mainPushTargets(loadConfig()) : [];
-  const mains = !targets.length ? [] : all.flatMap(d => {
-    const target = d?.tool_name === 'Bash' ? mainPushTarget(String(d.tool_input?.command ?? ''), d.cwd || session.cwd, targets) : null;
-    return target ? [{ d, target }] : [];
-  });
-  const carded = new Set(mains.map(m => m.d.tool_use_id).filter(Boolean));
-  if (mains.length) mainPushCards(id, session, mains);
-  // The agent in charge has nothing to ask permission for: it only reads, and sends requests to the manager.
-  const refused = all.filter(d => !mains.some(m => m.d === d) && !(d?.tool_use_id && carded.has(d.tool_use_id)));
+  // What Claude Code refused for lack of permission: one request each, for the owner to allow or refuse. The agent in
+  // charge has nothing to ask permission for: it only reads, and sends requests to the manager.
+  const refused = r.denials ?? [];
   if (session.charge && refused.length) note(id, t('The agent in charge tried to change something, which it never does: what is to be done goes to the manager as a request.'));
   for (const d of session.charge ? [] : refused) {
     const ask = permissionOf(d, session.cwd);
@@ -935,27 +1027,9 @@ function finishTurn(id, turn, r) {
     notify(t('Needs you: {title}', { title: session.name }), t('The agent asks to: {what}', { what: request.explain?.summary ?? request.what }), 'chiefmate:operations', { urgent: true });
   }
   saveSession(session);
+  // "Work now": the crew's runs pause once the session answered, never when it couldn't (src/worknow.mjs)
+  if (session.work?.pauseAfter?.length) pauseCrew(id, r).catch(error => console.error('Work now:', error.message));
   deliverSession(id);
-}
-
-/**
- * The pushes of the main branch a "Work now" session tried, as cards for the owner (src/decisions.mjs, loaded when
- * needed: it loads this module): a note in the conversation and a milestone for the manager, once per card.
- */
-function mainPushCards(id, session, mains) {
-  import('./decisions.mjs').then(({ addPushRequest }) => {
-    const config = loadConfig();
-    const latest = readSession(id);
-    for (const { d, target } of mains) {
-      const request = addPushRequest({ ...target, ...target.facts, command: String(d.tool_input?.command ?? ''), main: true, session: id, sessionName: session.name });
-      if (!request) continue;
-      note(id, t('The push of the main branch ({branch}) waits for your card in Decisions: {count} commit(s), {files} file(s), {migrations} migration(s). Once you allow it, the agent is told and sends it.', {
-        branch: request.branch, count: request.count, files: request.fileCount, migrations: request.migrationCount,
-      }));
-      if (latest?.work) milestone(config, latest, `the agent asks the owner, on a card, to push the main branch ${request.branch} to ${request.repo} (${request.count} commit(s))`, { kind: 'ask:main-push' });
-    }
-    if (latest?.work) saveSession(latest);
-  }).catch(error => note(id, t('The push of the main branch could not become a card: {error}', { error: error.message }), { error: true }));
 }
 
 /** A refused tool use, as a request: what it would do and the rule that allows it. */
@@ -964,11 +1038,11 @@ function permissionOf(denial, dir) {
   const input = denial?.tool_input ?? {};
   if (tool === 'Bash') {
     const command = String(input.command ?? '');
-    // Any part of the command may be the one refused ("cd x && git push", "git -C x push", "bash -c '...'").
-    const found = publishing(command)[0];
-    const rule = found?.rule ?? `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
-    const where = found?.dir && dir ? path.resolve(dir, found.dir) : dir;
-    return { tool, rule, what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(found?.part ?? command, where), command: clip(command, 2000) } };
+    // The part of the command refused ("cd x && git push"): the first that starts with the words of a rule of ASK_FIRST.
+    const ruleOf = text => `Bash(${words(text).slice(0, 2).join(' ')}:*)`;
+    const part = command.split(/&&|\|\||[;|\n]/).map(p => p.trim()).find(p => ASK_FIRST.includes(ruleOf(p)));
+    const rule = part ? ruleOf(part) : `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
+    return { tool, rule, what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(part ?? command, dir), command: clip(command, 2000) } };
   }
   const what = describeAction(tool, input, dir);
   return { tool, rule: tool, what, explain: { summary: what, where: dir ?? '', ...unknownEffect(), command: clip(JSON.stringify(input), 2000) } };
@@ -994,7 +1068,7 @@ function gitOut(dir, ...args) {
 /** "owner/name" for a GitHub address, the address itself otherwise. */
 const repoLabel = url => /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? '')?.[1] ?? url ?? '';
 
-/** The command refused (git push, gh pr, gh repo, git remote, tailscale serve or funnel, or any other), explained. */
+/** The command refused (git push, gh pr, gh repo, git remote, or any other), explained. */
 function explainCommand(command, dir) {
   const [program, group, ...args] = words(command);
   const origin = () => repoLabel(gitOut(dir, 'remote', 'get-url', 'origin')) || (dir ? path.basename(dir) : '?');
@@ -1005,15 +1079,6 @@ function explainCommand(command, dir) {
   };
   const plain = args.filter(a => !a.startsWith('-'));
   if (program === 'git' && group === 'push') return explainPush(args, dir);
-  if (publishing(command)[0]?.rule === API) {
-    // A change on GitHub through its API: the address says where; a POST to ".../pulls" opens a pull request.
-    const address = words(command).find(a => /^(https:\/\/api\.github\.com)?\/?(repos|user|orgs|gists|graphql)\b/i.test(a)) ?? '';
-    const repo = /repos\/([^/\s]+\/[^/\s?]+)/.exec(address)?.[1] ?? origin();
-    const opening = /repos\/[^/]+\/[^/]+\/pulls\/?$/.test(address) && !/\b(PATCH|PUT|DELETE)\b/i.test(command);
-    return opening
-      ? { summary: t("Open a pull request on {repo} through GitHub's API", { repo }), where: repo, change: t('A proposal of change appears there, with a title and a description, and whoever follows the repository is notified.'), undo: t('Partly: it can be closed, but it stays visible.'), risk: 'low', why: t('Nothing goes into the code until someone merges it.') }
-      : { summary: t('Change something on GitHub through its API ({address})', { address: address || '?' }), where: repo, ...unknownEffect() };
-  }
   if (program === 'gh' && group === 'pr') {
     const [action = 'status', ...rest] = plain;
     // The number, given alone (12, #12) or in its address (…/pull/12), wherever it comes among the options.
@@ -1063,50 +1128,6 @@ function explainCommand(command, dir) {
       archive: () => ({ summary: t('Archive {repo} on GitHub (read-only from then on)', { repo }), ...settings }),
     };
     return { where: repo, ...(of[action]?.() ?? { summary: t('Act on repositories on GitHub ({action})', { action }), ...unknownEffect() }) };
-  }
-  if (program === 'gh' && ['gist', 'release', 'workflow', 'secret'].includes(group)) {
-    const [action = '', name = '?'] = plain;
-    const repo = ghRepo();
-    const account = t('Your GitHub account');
-    const visible = args.includes('--public') || args.includes('-p');
-    const of = {
-      gist: action === 'create' && {
-        summary: visible ? t('Publish a public gist on GitHub') : t('Publish a secret gist on GitHub'), where: account,
-        change: visible ? t('The files appear on your account, visible to anyone on the internet.') : t('The files appear on your account, hidden from listings but open to anyone with the address.'),
-        undo: t('Partly: it can be deleted, but it may have been read or copied.'), risk: visible ? 'high' : 'medium', why: t('Whatever goes into it may be read by others.'),
-      },
-      release: action === 'create' && {
-        summary: t('Publish a release of {repo} on GitHub', { repo }), where: repo,
-        change: t('A new version appears on the repository page, with its notes and files, and whoever follows the repository is notified.'),
-        undo: t('Partly: it can be deleted, but the notifications have already gone.'), risk: 'medium', why: t('Others may download it straight away.'),
-      },
-      workflow: action === 'run' && {
-        summary: t('Start the workflow {name} on {repo} (GitHub Actions)', { name, repo }), where: repo,
-        change: t('GitHub runs the automation as it is written: it may test, build, publish or deploy.'),
-        undo: t('It depends on the workflow: what it published or deployed stays.'), risk: 'high', why: t('What it does is in the workflow, not in this command.'),
-      },
-      secret: action === 'set' && {
-        summary: t('Store the secret {name} on GitHub ({repo})', { name, repo }), where: repo,
-        change: t('The workflows of the repository get this value from then on.'),
-        undo: t('Partly: it can be changed or removed, but the workflows may have used it already.'), risk: 'high', why: t('A secret sent to the wrong place can leak.'),
-      },
-    };
-    return of[group] || { summary: t('Act on GitHub ({what})', { what: `gh ${group} ${action}`.trim() }), where: group === 'gist' ? account : repo, ...unknownEffect() };
-  }
-  if (program === 'tailscale' && ['serve', 'funnel'].includes(group)) {
-    // Serve shares a port of this computer on the tailnet, Funnel on the internet; reset and off stop sharing.
-    const where = t('This computer');
-    if (plain[0]?.toLowerCase() === 'reset' || plain.some(a => a.toLowerCase() === 'off')) {
-      // Allowed, the rule lets the whole group go for the session: sharing a port too, on the internet with Funnel.
-      const grant = group === 'funnel'
-        ? { risk: 'high', why: t('Allowing it also lets the agent open ports to the internet with Funnel for the rest of this session.') }
-        : { risk: 'medium', why: t('Allowing it also lets the agent share ports on your tailnet with Serve for the rest of this session.') };
-      return { summary: t('Turn off what this computer shares through Tailscale ({what})', { what: `tailscale ${group} ${args.join(' ')}`.trim() }), where, change: t("Your other devices stop reaching it, Chiefmate's remote access included if it goes this way."), undo: t('Yes: it can be shared again.'), ...grant };
-    }
-    // Not "tailscale serve reset" as the way back: it turns off everything shared, the remote access included.
-    return group === 'funnel'
-      ? { summary: t('Open a port of this computer to the internet (Tailscale Funnel)'), where, change: t('Anyone on the internet with the address reaches what answers on that port, with no sign-in.'), undo: t('Partly: it can be turned off, but it may have been reached already.'), risk: 'high', why: t('It is open to the whole internet.') }
-      : { summary: t('Share a port of this computer on your tailnet (Tailscale Serve)'), where, change: t('Your other devices, and whoever you shared the tailnet with, reach what answers on that port.'), undo: t('Yes: it can be turned off.'), risk: 'medium', why: t('What answers on that port stops being for this computer only.') };
   }
   if (program === 'git' && group === 'remote') {
     const [action, name = 'origin', url] = plain;
@@ -1167,8 +1188,11 @@ function explainPush(args, dir) {
  * events as JSON lines and the message through standard input. It may edit the session's folder and run commands
  * there (workspace-write), never asking (there is no one to ask): what its sandbox refuses comes back as a failed action.
  */
-export function codexArgs(session) {
-  const common = ['--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...(session.model ? ['-m', session.model] : [])];
+export function codexArgs(session, images = []) {
+  // The owner's images go with -i, each on its own (both "exec" and "exec resume" take it); "-i" takes several values,
+  // so they come first and the flag after them (--json) ends the list before the session and "-".
+  const attached = images.flatMap(file => ['-i', file]);
+  const common = [...attached, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...(session.model ? ['-m', session.model] : [])];
   return session.toolSession && (session.turns ?? 0) > 0 ? ['exec', 'resume', ...common, session.toolSession, '-'] : ['exec', ...common, '-C', session.cwd, '-'];
 }
 
@@ -1207,10 +1231,10 @@ export function codexItem(event, dir) {
 }
 
 /** One turn of Codex, headless. Returns { promise, cancel, pid }, as runClaude does; the result has "session" (the thread). */
-function runCodex({ session, prompt, log, onEvent }) {
+function runCodex({ session, prompt, images = [], log, onEvent }) {
   const tool = spawnable('codex');
   // Without Windows' app aliases on the PATH, which Codex's sandbox can't start (see codexEnvironment).
-  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session, images)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
   let failure = null;
@@ -1259,7 +1283,10 @@ function runCodex({ session, prompt, log, onEvent }) {
       out.end();
       const ok = finished && !failure && !canceled;
       const error = canceled ?? failure ?? (ok ? null : t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: 'Codex', code, output: clip(stderr.trim(), 600) }));
-      resolve({ ok, canceled: !!canceled, error, session: thread ?? session.toolSession ?? null, tokens });
+      const result = { ok, canceled: !!canceled, error, session: thread ?? session.toolSession ?? null, tokens };
+      // the consumption ledger, as a live session's Claude Code turn (src/consumption.mjs)
+      recordSpend(spendEntry({ spend: { purpose: 'live', project: session.project ?? null, agent: session.work ? 'work' : 'live' }, result, tool: 'codex', resumed: !!session.toolSession }));
+      resolve(result);
     });
   });
   return { promise, cancel, pid: child.pid };
@@ -1443,7 +1470,9 @@ function sessionLine(s, config) {
   if (s.terminal) return `${head}: ${terminalLine(config, s)}`;
   if (s.mode !== 'app') return `${head}: ${s.alive ? 'open' : 'starting'} since ${formatDateTime(s.started)}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.`;
   const phase = {
-    working: `the agent is working (turn since ${formatDateTime(s.turn?.since)}${s.turn?.last ? `, last action: ${clip(s.turn.last.text, 100)}` : ''})`,
+    working: s.turn?.waiting
+      ? `the agent is waiting since ${formatDateTime(s.turn.waiting.since)} (${clip(s.turn.waiting.said || s.turn.waiting.action, 120)}); a message reaches it at once`
+      : `the agent is working (turn since ${formatDateTime(s.turn?.since)}${s.turn?.last ? `, last action: ${clip(s.turn.last.text, 100)}` : ''})`,
     paused: 'its turn is paused for an update of Chiefmate and carries on by itself after the restart',
     permission: `asks the owner to allow: ${clip(s.request?.what, 120)}`,
     waiting: "the owner's turn (the agent waits for a message)",

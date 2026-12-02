@@ -13,6 +13,12 @@ import { SAMPLE_CSV, SAMPLE_PNG, sampleXlsx } from './fixtures.mjs';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = 47000 + Math.floor(Math.random() * 900);
 const base = `http://localhost:${port}`;
+// The opening of a stand-in for Claude Code: its prompt, from the plain input once it ends or, for a step (whose
+// turns go in as JSON lines, --input-format stream-json), from the first line; then the function given runs once.
+const READ_PROMPT = "let prompt = ''; const onPrompt = fn => { const streamed = process.argv.includes('--input-format'); let raw = ''; let fired = false; "
+  + "const fire = () => { if (!fired) { fired = true; fn(); } }; process.stdin.on('data', d => { raw += d; if (streamed && raw.includes('\\n')) { "
+  + "try { const c = JSON.parse(raw.slice(0, raw.indexOf('\\n'))).message.content; prompt = typeof c === 'string' ? c : c.map(b => b.text ?? '').join(''); } catch {} fire(); } }); "
+  + "process.stdin.on('end', () => { if (!streamed) prompt = raw; fire(); }); }; onPrompt(";
 // Records of its own, so nothing of the installation's conversation, runs or usage is read or changed; and a Claude
 // Code that does not exist, so nothing here can start a real answer.
 const data = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-data-'));
@@ -121,7 +127,8 @@ try {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
-    // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded,
+    // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded (but
+    // the one sentence of Needs you, In progress and Planning),
     // and the band at the top kept for what needs the owner (no info notices there).
     const styles = await (await fetch(`${base}/style.css`)).text();
     const phoneCss = [];
@@ -183,9 +190,16 @@ try {
     const costs = await (await post('/api/costs', { project: 'none', weeks: 1 })).json();
     expect(costs.projects?.length === 1 && costs.projects[0].weeks?.length === 1 && costs.projects[0].weeks[0].runs === 1,
       'project costs did not report the smoke run for the requested week');
+    // Each project's share of the plan in a period (Usage → Project costs): the owner's only, one block per account.
+    const protectedPlan = await keyless('/api/plan-usage', { period: 'window' });
+    expect(protectedPlan.status === 403, 'plan usage answered without the owner key');
+    const plan = await (await post('/api/plan-usage', { period: 'month' })).json();
+    expect(plan.unit === 'seven_day' && Array.isArray(plan.accounts) && plan.accounts.length >= 1 && plan.names, 'plan usage did not answer by account');
+    const badPlan = await post('/api/plan-usage', { period: 'custom', from: '2026-01-01', to: '2025-01-01' });
+    expect(badPlan.status === 400, 'plan usage accepted an end before its start');
     // Without the key (any other program of this computer), what is the owner's is refused and changes nothing; what an
     // agent may do goes on; a pairing code must be one the server gave; and the app's window opens nothing here.
-    for (const [route, body, more] of [['/api/lockdown', { action: 'release', confirm: true }], ['/api/manager', { message: 'As the owner' }],
+    for (const [route, body, more] of [['/api/manager', { message: 'As the owner' }],
       ['/api/decide', { card: 'none', action: 'approve' }], ['/api/away', { on: true }, { [OWNER_HEADER]: 'made-up' }]]) {
       const r = await keyless(route, body, more);
       const answer = await r.json().catch(() => ({}));
@@ -430,6 +444,33 @@ try {
     const removed = await post('/api/manager/remove', { id: 'smoke1' });
     expect(removed.ok && (await removed.json()).pending?.length === 0, 'a message was not taken out of the queue');
     expect((await post('/api/manager/remove', { id: 'smoke1' })).status === 404, 'removing a message twice did not answer 404');
+    // Images attached in the conversations (src/attachments.mjs), tiny made-up bytes: the upload has the checks every
+    // command has and the owner's key, takes only an image by its bytes, and its thumbnail never leaves the folder.
+    {
+      const bytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('made-up')]);
+      const upload = (conversation, body, headers = {}) => fetch(`${base}/api/attachments?conversation=${encodeURIComponent(conversation)}`, { method: 'POST', headers: { 'content-type': 'image/png', ...headers }, body });
+      const withKey = { 'x-chiefmate': '1', ...ownerHeader };
+      expect((await upload('manager', bytes)).status === 403, 'an image went up without the x-chiefmate header');
+      const unkeyed = await upload('manager', bytes, { 'x-chiefmate': '1' });
+      expect(unkeyed.status === 403 && (await unkeyed.json()).owner === true, "an image went up without the owner's key");
+      expect((await upload('manager', bytes, { ...withKey, origin: 'http://elsewhere.example' })).status === 403, 'an image went up from another site');
+      expect((await upload('manager', Buffer.from('<svg/>'), withKey)).status === 415, 'something that is no image went up');
+      expect((await upload('session/no-such-session', bytes, withKey)).status === 404 && (await upload('../x', bytes, withKey)).status === 404, 'an image went up to a conversation that does not exist');
+      const sent = await upload('manager', bytes, withKey);
+      const image = sent.ok ? await sent.json() : {};
+      expect(/^[0-9a-f]{20}\.png$/.test(image.id ?? ''), `an image did not go up: ${sent.status}`);
+      const thumb = await fetch(`${base}/api/attachments/manager/${image.id}`);
+      expect(thumb.ok && thumb.headers.get('content-type') === 'image/png' && Buffer.from(await thumb.arrayBuffer()).equals(bytes), 'an attached image was not served back as it went');
+      for (const tried of ['/api/attachments/manager/..%2F..%2Fconfig.json', '/api/attachments/manager/%2E%2E', `/api/attachments/session/x/${image.id}`]) {
+        expect((await fetch(base + tried)).status === 404, `${tried} did not answer 404`);
+      }
+      expect((await fetch(`${base}/api/attachments/manager/${image.id}`, { headers: { 'sec-fetch-site': 'cross-site' } })).status === 403, 'another site read an attached image');
+      expect((await post('/api/manager', { message: 'x', images: ['../x.png'] })).status === 400, 'a message with an image of no upload was taken');
+      // A message in the queue taken out takes its images with it.
+      const pendingFile = path.join(data, 'manager', 'pending.json');
+      writeFileSync(pendingFile, JSON.stringify([{ id: 'smoke2', text: '', images: [image.id], at: new Date().toISOString(), queued: true }]));
+      expect((await post('/api/manager/remove', { id: 'smoke2' })).ok && !existsSync(path.join(data, 'attachments', 'manager', image.id)), "a message taken out of the queue left its image");
+    }
     // The manager's answers failing (src/manager.mjs; a record made up here): the urgent notice with the error in one
     // line, for Chiefmate's own project's "Call engineering", and the alert the watchdog reads, without the stack.
     const failuresFile = path.join(data, 'manager', 'failures.json');
@@ -443,24 +484,8 @@ try {
     } finally {
       rmSync(failuresFile, { force: true });
     }
-    // The SOS at the top of the app (src/watch.mjs): in the state, the owner's only, a dry run that starts nothing, one
-    // rescue at a time; "Call engineering" builds its picture before "Work now" opens anything.
+    // "Call engineering" builds its picture before "Work now" opens anything.
     {
-      const sos = (await (await fetch(`${base}/api/state`)).json()).sos;
-      expect(sos && sos.going === null && !sos.refused && 'project' in sos && 'last' in sos, `the state has no SOS: ${JSON.stringify(sos)}`);
-      expect((await keyless('/api/sos', {})).status === 403, "the SOS called the rescuer without the owner's key");
-      const dry = await (await post('/api/sos', { dryRun: true })).json();
-      expect(dry.dryRun === true && !dry.started, `the SOS's dry run did more than say what it would do: ${JSON.stringify(dry)}`);
-      const watchFile = path.join(data, 'watch', 'state.json');
-      mkdirSync(path.dirname(watchFile), { recursive: true });
-      writeFileSync(watchFile, JSON.stringify({ rescuing: { pid: null, since: new Date().toISOString(), by: 'telegram' } }));
-      try {
-        const again = await (await post('/api/sos', {})).json();
-        const shown = (await (await fetch(`${base}/api/state`)).json()).sos;
-        expect(again.going?.by === 'telegram' && shown.going?.by === 'telegram', `an SOS while a rescue is at work was not held: ${JSON.stringify({ again, shown })}`);
-      } finally {
-        rmSync(watchFile, { force: true });
-      }
       const engineering = await post('/api/work-now', { project: 'no-such-project', incident: 'engineering', dryRun: true });
       expect(engineering.status === 400 && /no-such-project/.test((await engineering.json()).error ?? ''), '"Call engineering" failed before "Work now" (its picture of the emergency)');
     }
@@ -674,53 +699,6 @@ try {
     expect((await ask(remote.port, '/api/state', noSource)).status === 403, 'the remote access answered without the tailnet address of the device');
     expect((await ask(remote.port, '/api/state', { ...tailnet, 'x-forwarded-for': '127.0.0.1' })).status === 403, 'the remote access answered a request from this computer');
 
-    // The emergency lockdown (src/lockdown.mjs), engaged and released through the API. This server stops nothing for
-    // real (no queue, no runs, no hooks given), and the lockdown's state lives in the temporary data folder.
-    const engaged = await post('/api/lockdown', { action: 'engage', reason: 'Smoke test' });
-    const lockState = await (await fetch(`${base}/api/state`)).json();
-    expect(engaged.ok && lockState.lockdown?.active && lockState.lockdown.reason === 'Smoke test' && lockState.attention.items.some(i => i.kind === 'lockdown' && i.level === 'urgent'),
-      `the lockdown was not engaged, or the app does not show it: ${JSON.stringify(lockState.lockdown)}`);
-    const lockedMerge = await post('/api/merge', { run: 'smoke-feed' });
-    expect(lockedMerge.status === 400 && /lockdown|emergência/i.test((await lockedMerge.json()).error ?? ''), 'a merge was not refused in the lockdown');
-    const lockedAfar = await ask(remote.port, '/api/state', tailnet);
-    const lockedBody = JSON.parse(lockedAfar.text);
-    expect(lockedAfar.status === 423 && lockedBody.lockdown?.active && lockedBody.lockdown.reason === 'Smoke test' && lockedBody.language && !('runs' in lockedBody),
-      `the remote access answered in the lockdown, or without saying why: ${lockedAfar.status} ${lockedAfar.text.slice(0, 200)}`);
-    // The app itself still loads there, to show the lockdown instead of a lost connection; its data stays refused.
-    expect((await ask(remote.port, '/', tailnet)).status === 200, "the app's page did not load through the remote access in the lockdown");
-    expect((await ask(remote.port, '/', { host: remote.host })).status === 403, "the app's page loaded without a Tailscale login in the lockdown");
-    for (const disguised of ['/./api/state', '/%2e/api/state', '/ui/../api/state', `http://${remote.host}/api/state`]) {
-      expect((await ask(remote.port, disguised, tailnet)).status === 423, `the state answered through the remote access in the lockdown at ${disguised}`);
-    }
-    expect((await ask(remote.port, '/api/manager/interrupt', command, {})).status === 423, 'a command through the remote access was taken in the lockdown');
-    expect((await ask(remote.port, '/api/lockdown', command, { action: 'release', confirm: true })).status === 403, 'the lockdown was released through the remote access');
-    // The phone's lockdown screen: it opens the app (its files hold no data), reads the lockdown and sends the owner's
-    // note, even with the rest off.
-    const phonePage = await ask(remote.port, '/', tailnet);
-    expect(phonePage.status === 200 && /<html/i.test(phonePage.text), `the phone could not open the app in the lockdown: ${phonePage.status}`);
-    const phoneView = await ask(remote.port, '/api/lockdown', tailnet);
-    expect(phoneView.status === 200 && JSON.parse(phoneView.text).lockdown?.active === true, `the phone could not read the lockdown: ${phoneView.status}`);
-    const phoneNote = await ask(remote.port, '/api/lockdown', command, { action: 'note', note: 'Seen from the phone' });
-    expect(phoneNote.status === 200 && JSON.parse(phoneNote.text).lockdown?.notes?.at(-1)?.from === 'remote', `the phone's note was not kept: ${phoneNote.status} ${phoneNote.text}`);
-    expect(lockState.watch?.members?.length === 3, `the emergency watch is not in the org chart: ${JSON.stringify(lockState.watch)}`);
-    expect((await post('/api/lockdown', { action: 'release' })).status === 400, "the lockdown was released without the owner's confirmation");
-    const released = await post('/api/lockdown', { action: 'release', confirm: true, note: 'Released in the smoke test' });
-    const afterRelease = await (await fetch(`${base}/api/state`)).json();
-    expect(released.ok && !afterRelease.lockdown?.active && afterRelease.lockdown?.last?.reason === 'Smoke test' && afterRelease.lockdown.last.notes?.length === 2, 'the owner could not release the lockdown on this computer, or the notes were lost');
-    expect((await ask(remote.port, '/api/state', tailnet)).status === 200, 'the remote access stayed off after the release');
-    // Calling the owner outside the app (src/escalation.mjs): shown in the state with no secret, set up on this computer
-    // only (a PIN set here, refused through the remote access), and nothing sent to Telegram (no token in this data).
-    expect(afterRelease.escalation?.ready === false && afterRelease.escalation.telegram === null, `the escalation's view is missing: ${JSON.stringify(afterRelease.escalation)}`);
-    const pinSet = await post('/api/escalation', { action: 'pin', pin: '480215' });
-    const pinState = await (await fetch(`${base}/api/state`)).json();
-    expect(pinSet.ok && pinState.escalation.pin.set === true && !JSON.stringify(pinState).includes('480215'), 'the PIN was not set, or it shows in the state');
-    expect((await post('/api/escalation', { action: 'pin', pin: '123456' })).status === 400, 'an easy PIN was accepted');
-    expect((await ask(remote.port, '/api/escalation', command, { action: 'pin', pin: '480216' })).status === 403, 'the PIN was changed through the remote access');
-    expect((await post('/api/escalation', { action: 'test' })).status === 400, 'a test went out with no Telegram set up');
-    // The refused requests above (a login not allowed, an unknown address) became signals for the detection.
-    const signals = readFileSync(path.join(data, 'security', 'signals.jsonl'), 'utf8');
-    expect(/"kind":"login_failed"/.test(signals) && /"kind":"unknown_origin"/.test(signals), 'the refused requests were not noted for the detection');
-
     // The file viewer: an image, a CSV and a workbook open, read only, with the safety headers; what is outside its
     // folders, protected or asked by another site is refused; the remote access asks for its login here too.
     const fileUrl = (what, p, extra = '') => `/api/files/${what}?path=${encodeURIComponent(p)}${extra}`;
@@ -752,8 +730,21 @@ try {
     expect((await fetch(`${base}/api/files/run/smoke-feed`)).ok, "a run's files did not answer");
     expect((await fetch(`${base}/api/files/run/..%2Fsmoke-feed`)).status === 404, "a run's files answered a made-up id");
 
-    // The watchdog: its news for the manager (never delivered here), a look that changes nothing, and the rescue
-    // actions refused inside a step.
+    // The deliveries (src/deliveries.mjs): listed with no key, from the phone too; refused to another site; marking them
+    // read is the owner's, with its keys checked.
+    const deliveryList = await fetch(`${base}/api/deliveries`);
+    const deliveryView = await deliveryList.json();
+    expect(deliveryList.status === 200 && Array.isArray(deliveryView.entries) && typeof deliveryView.counts?.new === 'number' && Array.isArray(deliveryView.projects)
+      && deliveryList.headers.get('cache-control') === 'no-store', `the deliveries did not answer: ${deliveryList.status} ${JSON.stringify(deliveryView).slice(0, 200)}`);
+    expect((await fetch(`${base}/api/deliveries?project=no-such-project`)).status === 404, 'the deliveries answered a made-up project');
+    expect((await ask(port, '/api/deliveries', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, 'the deliveries answered another site');
+    expect((await ask(remote.port, '/api/deliveries', tailnet)).status === 200, 'the deliveries refused the remote access with an allowed login');
+    expect((await keyless('/api/deliveries/read', { all: true })).status === 403, 'deliveries were marked read without the owner\'s key');
+    expect((await post('/api/deliveries/read', { keys: ['../x'] })).status === 400, 'deliveries were marked read with a made-up key');
+    const allRead = await post('/api/deliveries/read', { all: true });
+    expect(allRead.status === 200 && (await allRead.json()).counts?.new === 0, 'marking every delivery read did not answer');
+
+    // The watchdog: its news for the manager (never delivered here) and a look that changes nothing.
     expect((await post('/api/watchdog', { text: 'smoke' })).status === 200, "the watchdog's news was refused");
     const cli = (args, env = {}) => execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), ...args], { env: { ...process.env, CHIEFMATE_PORT: String(port), ...env }, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
     // The manager's question with buttons (ask-owner): a card with one button per option; the answer closes it (the
@@ -807,10 +798,10 @@ try {
     } finally {
       rmSync(projectDir, { recursive: true, force: true });
     }
-    // The free terminal is the owner's only: refused to a step, the manager, a live session and the rescuer; the owner's
+    // The free terminal is the owner's only: refused to a step, the manager and a live session; the owner's
     // own terminal gets its dry run through the running Chiefmate.
-    const noAgent = { CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '' };
-    for (const agent of [{ CHIEFMATE_RUN: 'smoke-feed' }, { CHIEFMATE_MANAGER: '1' }, { CHIEFMATE_SESSION: 'smoke-session' }, { CHIEFMATE_RESCUER: '1' }]) {
+    const noAgent = { CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '' };
+    for (const agent of [{ CHIEFMATE_RUN: 'smoke-feed' }, { CHIEFMATE_MANAGER: '1' }, { CHIEFMATE_SESSION: 'smoke-session' }]) {
       let refusal = '';
       try {
         cli(['terminal', '--dry-run'], { ...noAgent, ...agent });
@@ -829,15 +820,8 @@ try {
     }
     expect(askRefused, 'a step of a run asked the owner with ask-owner');
     const look = JSON.parse(cli(['watch', '--dry-run', '--json']));
-    expect(look.health === true && Array.isArray(look.problems) && !look.rescue && !look.problems.some(p => p.id === 'server_down'), `the watchdog's look is wrong: ${JSON.stringify(look)}`);
+    expect(look.health === true && Array.isArray(look.problems) && !look.problems.some(p => p.id === 'server_down'), `the watchdog's look is wrong: ${JSON.stringify(look)}`);
     expect(!existsSync(path.join(data, 'watch', 'state.json')), "the watchdog's dry run saved its state");
-    let rescueRefused = false;
-    try {
-      cli(['rescue', 'restart', '--dry-run'], { CHIEFMATE_RUN: 'x' });
-    } catch (error) {
-      rescueRefused = /rescuer's and the owner's/.test(String(error.stderr));
-    }
-    expect(rescueRefused, 'a rescue action ran inside a step');
 
     // The radar from the command line: added (through the running Chiefmate), listed, and the owner's decisions
     // refused inside a step.
@@ -872,9 +856,6 @@ try {
     };
     const ownerRefused = /owner's key|chave do dono/;
     const idOf = out => Number(/#(\d+)/.exec(out ?? '')?.[1]);
-    // The agents' own commands are no signal for the emergency lockdown (src/lockdown.mjs): only the refusals below are.
-    const signalCount = () => (existsSync(path.join(data, 'security', 'signals.jsonl')) ? readFileSync(path.join(data, 'security', 'signals.jsonl'), 'utf8').split('\n').filter(Boolean).length : 0);
-    const signalsBefore = signalCount();
     try {
       const fromStep = refusal(['plan', 'propose', 'Sample', 'Smoke keyless proposal', '--summary', 'From a step.', '--agent', 'generalist', '--priority', 'low'], as.step);
       const keylessId = idOf(fromStep.out);
@@ -889,8 +870,6 @@ try {
       // A step's line for its bubble: not refused as the owner's (this run is over, so the server says only that).
       const said = refusal(['say', 'Comecei o teste'], as.step);
       expect(said.error && !ownerRefused.test(said.error), `a step's line for its bubble was refused as the owner's: ${said.out ?? said.error}`);
-      const signals = signalCount() - signalsBefore;
-      expect(signals === 0, `the manager's, a step's or a session's own commands left ${signals} signal(s) for the emergency lockdown`);
       for (const who of ['step', 'session']) {
         const r = refusal(['plan', 'triage', `${keylessId}`, '--recommend', 'later'], as[who]);
         expect(!r.out && (who === 'step' ? /only proposes/ : ownerRefused).test(r.error), `a ${who} triaged an item of the planning board: ${r.out ?? r.error}`);
@@ -1023,10 +1002,10 @@ try {
     const fake = path.join(fixture, 'fake-claude.mjs');
     Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
     const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
-    const { CONFIG_FILE, saveConfig } = await load('config');
+    const { CONFIG_FILE, loadConfig, saveConfig } = await load('config');
     const { execute, live } = await load('runs');
     const { recordUsage, readRun, saveRun } = await load('store');
-    const { doNow, nudgeQueue, startQueue } = await load('queue');
+    const { doNow, nudgeQueue, passMark, queueManagerLines, resume, startQueue } = await load('queue');
     // This process runs the copy's queue when nudged (only the process that starts the queue runs it), with no timer.
     startQueue({ timer: false });
     const resetsAt = Math.floor(Date.now() / 1000) + 3600;
@@ -1036,8 +1015,7 @@ try {
     writeFileSync(fake, [
       "import { readFileSync, writeFileSync } from 'node:fs';",
       `const file = ${JSON.stringify(CONFIG_FILE)};`,
-      "process.stdin.resume();",
-      "process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const config = JSON.parse(readFileSync(file, 'utf8'));",
       "  config.limits.pause_at_5h_window = config.nextLimit;",
       "  writeFileSync(file, JSON.stringify(config));",
@@ -1091,6 +1069,38 @@ try {
     await execute(requeued);
     expect(requeued.status === 'done' && requeued.steps.every(step => step.status === 'done'), 'the requeued run did not finish its remaining step');
 
+    // A pass past the limits (resume --ignore-limits) is good for that resumption only: the run starts over the limits
+    // and the step it resumes runs, then the next step checks them again. A pass not used yet stays on the record (a
+    // restart keeps it), one used before a restart is over, and a run saved with the old flag gets one pass at most.
+    settings(0.05, 0.05);
+    recordUsage(usage(0.11));
+    live.set('busy', { project: 'other' });
+    saveRun({ ...makeRun('passed'), status: 'paused', note: 'paused' });
+    resume('passed', true, 'manager');
+    const kept = readRun('passed');
+    expect(kept.status === 'queued' && passMark(kept)?.by === 'manager' && passMark(kept).step === null && !!passMark(kept).at, 'a pass past the limits was not kept, with who gave it and when');
+    expect(queueManagerLines(loadConfig(), [kept]).join(' ').includes('resumed past the limits by you'), "the manager's queue lines don't show the pass past the limits");
+    live.delete('busy');
+    await execute(kept);
+    expect(kept.status === 'waiting' && kept.steps.map(step => step.status).join() === 'done,pending' && !passMark(kept) && !passMark(readRun('passed')),
+      `a pass past the limits went on past the step it resumed: ${kept.status}, ${kept.steps.map(step => step.status)}`);
+    saveRun({ ...makeRun('used-pass'), limitPass: { by: 'owner', at: new Date().toISOString(), step: 1 } });
+    const used = readRun('used-pass');
+    await execute(used);
+    expect(used.status === 'waiting' && used.steps.every(step => step.status === 'pending') && !used.limitPass, 'a pass used before a restart let the run start over the limits');
+    saveRun({ ...makeRun('old-flag'), ignoreLimits: true });
+    const old = readRun('old-flag');
+    await execute(old);
+    expect(old.status === 'waiting' && old.steps.map(step => step.status).join() === 'done,pending' && !old.ignoreLimits && !old.limitPass, 'a run saved with the old flag went past more than one step');
+    live.set('busy', { project: 'other' });
+    resume('old-flag');
+    live.delete('busy');
+    const again = readRun('old-flag');
+    await execute(again);
+    expect(again.status === 'waiting' && again.steps.map(step => step.status).join() === 'done,pending', 'a run saved with the old flag got a second pass');
+    settings(0.70, 0.70);
+    recordUsage(usage(0.03));
+
     // With a free worker, "Do now" must register its hold before the queue can take another run.
     // The other run's project is unconfigured, so a regression cannot start an agent.
     const other = { ...makeRun('do-now-other'), project: 'unconfigured' };
@@ -1133,8 +1143,7 @@ try {
     const { agentMemoryFile, agentsView } = await load('agents');
     // The stand-in answers with a report and, at its end, the memory block a crew member returns.
     writeFileSync(fake, [
-      "process.stdin.resume();",
-      "process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       `  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done: nothing to change.\\n\\n~~~agent-memory\\n- keep the changes small in this project\\n~~~', num_turns: 1 }));`,
       "});",
     ].join('\n'));
@@ -1178,6 +1187,28 @@ try {
     const listed = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
     expect(/^ana +Ana · based on generalist · junior · active · demo, other/m.test(listed) && /record: 3 task\(s\)/.test(listed) && /memory in demo: 1 line\(s\)/.test(listed),
       `"agents show" does not show the agent's record and memory: ${listed}`);
+    // A model and an effort chosen for one task (--model, --effort): the edit of the run and a retry of its step change
+    // them, its crew step runs with them, and its record and the agent's say what it ran with.
+    const { editRun, retryRun } = await load('runs');
+    const { readRun: readSaved } = await load('store');
+    const levelled = createRun({ kind: 'task', projectId: 'demo', agent: 'ana', instruction: 'Smoke test.', model: 'sonnet', effort: 'medium' });
+    editRun(levelled.id, { effort: 'low' });
+    retryRun(levelled.id, { step: 1, model: 'haiku' });
+    let unknown = '';
+    try {
+      createRun({ kind: 'task', projectId: 'demo', agent: 'ana', instruction: 'Smoke test.', effort: 'huge' });
+    } catch (error) {
+      unknown = error.message;
+    }
+    const ranWith = readSaved(levelled.id);
+    await execute(ranWith);
+    const levelStep = ranWith.steps[0];
+    const levelRecord = readFileSync(path.join(records, 'manager', 'tools-quality.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)).find(r => r.run === levelled.id);
+    expect(levelStep.model === 'haiku' && levelStep.effort === 'low' && levelStep.levels === 'task' && /Unknown effort "huge"/.test(unknown),
+      `a task's model and effort were not the ones chosen for it: ${levelStep.model} ${levelStep.effort} ${levelStep.levels} ${unknown}`);
+    expect(levelRecord?.model === 'haiku' && levelRecord.effort === 'low' && levelRecord.levels === 'task', `the step's record does not say its model and effort: ${JSON.stringify(levelRecord)}`);
+    const shown = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
+    expect(/on haiku · low: 1 task\(s\), 100% approved with no correction/.test(shown), `"agents show" does not split the record by model and effort: ${shown}`);
     // The manager's situation with a project that has a team lead: its line, with the project's next queued run.
     saveConfig({
       quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
@@ -1246,7 +1277,7 @@ try {
       "import { existsSync, rmSync, writeFileSync } from 'node:fs';",
       `const once = ${JSON.stringify(once)};`,
       "const args = process.argv.slice(2);",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -1347,7 +1378,7 @@ try {
     writeFileSync(path.join(repo, 'app.md'), 'App\n');
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'Start');
-    const homes = { a: path.join(fixture, 'account-a'), b: path.join(fixture, 'account-b') };
+    const homes = { a: path.join(fixture, 'account-a'), b: path.join(fixture, 'account-b'), moved: path.join(fixture, 'account-b-own') };
     const plan = path.join(fixture, 'plan.json');
     const calls = path.join(fixture, 'calls.jsonl');
     const hung = path.join(fixture, 'hung');
@@ -1365,16 +1396,20 @@ try {
       "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
       "const home = process.env.CLAUDE_CONFIG_DIR;",
       "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const use = (tid, name, input, error = false) => { say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: tid, name, input }] } }); say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: tid, is_error: error, content: 'x' }] } }); };",
-      "  appendFileSync(calls, JSON.stringify({ id, resume, home, prompt }) + '\\n');",
+      "  appendFileSync(calls, JSON.stringify({ id, resume, home, prompt, compact: process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW ?? null }) + '\\n');",
       "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
       "  if (!resume) { mkdirSync(path.join(home, 'projects', 'demo'), { recursive: true }); writeFileSync(path.join(home, 'projects', 'demo', id + '.jsonl'), '{}\\n'); }",
       "  const steps = JSON.parse(readFileSync(plan, 'utf8')); const action = steps.shift(); writeFileSync(plan, JSON.stringify(steps));",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
       "  if (action === 'limit') {",
       "    writeFileSync('draft.md', 'Draft\\n'); use('w1', 'Write', { file_path: path.resolve('draft.md') }); use('b1', 'Bash', { command: 'npm test' });",
+      "    return say({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1764370800', session_id: id });",
+      "  }",
+      "  if (action === 'long') {",
+      "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Halfway there.' }], usage: { input_tokens: 5, cache_read_input_tokens: 190000, cache_creation_input_tokens: 1000 } } });",
       "    return say({ type: 'result', subtype: 'success', is_error: true, result: 'Claude AI usage limit reached|1764370800', session_id: id });",
       "  }",
       "  if (action === 'hang') {",
@@ -1440,6 +1475,36 @@ try {
       `the step back from the limit did not finish on the account b with the owner's answer read: ${limitDone.status} ${limitDone.result ?? ''}`);
     expect(limitDone.talk.find(m => m.id === 'm1')?.status === 'delivered', "the owner's message left undelivered at the limit is not marked delivered");
 
+    // The account moved to a folder of its own (the same account, a new folder) while a step was paused there: it goes
+    // on in its session in the new folder, its conversation brought from the folder it started in.
+    writeFileSync(plan, JSON.stringify(['limit', 'done']));
+    await execute(makeRun('resume-move'));
+    const beforeMove = readRun('resume-move').steps[0];
+    saveConfig({ ...settings('b'), accounts: [{ id: 'a', config_dir: homes.a }, { id: 'b', config_dir: homes.moved, legacy: true }] });
+    await execute(Object.assign(readRun('resume-move'), { status: 'queued' }));
+    const afterMove = madeCalls().at(-1);
+    expect(beforeMove.configDir === homes.b && afterMove.resume && afterMove.id === beforeMove.paused?.session && afterMove.home === homes.moved
+      && readRun('resume-move').status === 'done' && readRun('resume-move').steps[0].configDir === homes.moved,
+      `the step paused before its account's move did not go on in its session in the new folder: ${JSON.stringify({ before: beforeMove.configDir, resume: afterMove.resume, home: afterMove.home })}`);
+    saveConfig(settings('b'));
+
+    // Back from the account's limit past the prompt cache with a long context (the rule's hour shortened here): a new
+    // session, told what it did, with its instruction and the run's commits. Every call got the auto-compact window.
+    writeFileSync(plan, JSON.stringify(['long', 'done']));
+    await execute({ ...makeRun('resume-cold'), steps: [{ agent: 'generalist', status: 'pending', part: 'Finish the order page.' }] });
+    const coldPaused = readRun('resume-cold').steps[0].paused;
+    saveConfig({ ...settings('b'), cold_resume: { after_minutes: 0.001, above_tokens: 150000 } });
+    await new Promise(r => setTimeout(r, 100));
+    await execute(Object.assign(readRun('resume-cold'), { status: 'queued' }));
+    const cold = madeCalls().at(-1);
+    expect(coldPaused?.why === 'limit' && !cold.resume && cold.id !== coldPaused.session && readRun('resume-cold').status === 'done',
+      `the step back from a long pause with a long context did not go on in a new session: ${JSON.stringify({ paused: coldPaused ?? null, resume: cold.resume, status: readRun('resume-cold').status })}`);
+    for (const text of ['left for over an hour with a long context', '## Your part', 'Finish the order page.', "on this run's branch (the steps before yours included)"]) {
+      expect(cold.prompt.includes(text), `the step back from a long pause was not told: ${text}`);
+    }
+    expect(madeCalls().every(c => c.compact === '300000'), `a step's Claude Code did not get the auto-compact window: ${JSON.stringify(madeCalls().map(c => c.compact))}`);
+    saveConfig(settings('b'));
+
     // Cut off with no pause: the run as it was when the computer went down, back in the queue as after the restart,
     // with an edit the agent had not committed yet.
     const crash = async id => {
@@ -1504,6 +1569,383 @@ try {
   }
 }
 
+// Who is signed in to each account's folder (src/identity.mjs), in a copy with a stand-in for Claude Code that answers
+// "auth status --json" with a made-up identity kept in each folder: the first identities are pinned (and only a
+// fingerprint, the plan, the organization and a masked e-mail are kept); a step that signs another account in to its
+// folder holds the run before its next step, back in the queue, which starts nothing on that account until the
+// manager confirms it; then the run goes on and finishes.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-identity-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+    const homes = { team: path.join(fixture, 'claude-team'), max: path.join(fixture, 'claude-max') };
+    const status = (email, orgId, orgName, plan) => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: '2027-01-15T12:00:00.000Z' });
+    const ana = status('ana@example.com', 'org-team', 'Example Team', 'team');
+    const luca = status('luca@example.com', 'org-max', 'Example Max', 'max');
+    for (const [home, who] of [[homes.team, ana], [homes.max, luca]]) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, 'who.json'), who);
+      writeFileSync(path.join(home, '.credentials.json'), 'made-up');
+    }
+    const swap = path.join(fixture, 'swap-once');
+    writeFileSync(swap, '');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "if (args[0] === 'auth') {",
+      "  const who = path.join(home, 'who.json');",
+      "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
+      "  process.stdout.write(readFileSync(who, 'utf8')); process.exit(0);",
+      "}",
+      READ_PROMPT + "() => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      // the first step signs the Max account in to the Team folder, as a sign-in in the terminal would
+      `  if (existsSync(${JSON.stringify(swap)})) { rmSync(${JSON.stringify(swap)}); writeFileSync(path.join(home, 'who.json'), readFileSync(${JSON.stringify(path.join(homes.max, 'who.json'))}, 'utf8')); writeFileSync(path.join(home, '.credentials.json'), 'made-up, another'); }`,
+      "  say({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { loginStates, readSignIn, watchSignIns } = await load('claude');
+    const { confirmIdentity, identityHold } = await load('identity');
+    const { listAccounts } = await load('accounts');
+    const { readRun, saveRun } = await load('store');
+    const { nudgeQueue, queueManagerLines, startQueue } = await load('queue');
+    const { DATA } = await load('util');
+    saveConfig({
+      quick_model: false, max_parallel: 2, owner: 'Ana', default_account: 'max', limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
+      accounts: [{ id: 'team', name: 'Team', config_dir: homes.team, legacy: true }, { id: 'max', name: 'Max', config_dir: homes.max }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'team' } },
+    });
+    const [team, max] = listAccounts();
+    await readSignIn(team);
+    await readSignIn(max);
+    const kept = [path.join(DATA, 'claude-identity.json'), path.join(DATA, 'accounts', 'max', 'claude-identity.json')].map(f => (existsSync(f) ? readFileSync(f, 'utf8') : ''));
+    const states = loginStates();
+    expect(kept.every(k => k.includes('***@example.com')) && !kept.some(k => /ana@example\.com|luca@example\.com|org-team|org-max/.test(k))
+      && states.map(s => `${s.id}:${s.folder}:${s.state}:${s.identity?.email}`).join() === 'team:own:ok:a***@example.com,max:own:ok:l***@example.com',
+    `the first identities were not pinned, or more than the fingerprint, the plan, the organization and a masked e-mail was kept: ${JSON.stringify(states.map(s => [s.id, s.state, s.identity]))}`);
+    // a run of two steps on the Team account; its first step signs another account in to the folder
+    watchSignIns({ every: 0 });
+    startQueue({ timer: false });
+    saveRun({ id: 'identity-run', kind: 'task', project: 'demo', title: 'identity-run', created: new Date().toISOString(), status: 'queued', branch: 'identity-run', steps: [1, 2].map(() => ({ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' })) });
+    const settledRun = async want => {
+      for (let i = 0; i < 300 && !want(readRun('identity-run')); i++) await delay(100);
+      return readRun('identity-run');
+    };
+    nudgeQueue();
+    const heldRun = await settledRun(r => r.status === 'queued' && r.steps[0].status === 'done');
+    await delay(300);
+    nudgeQueue();
+    await delay(300);
+    const still = readRun('identity-run');
+    expect(heldRun.steps.map(s => s.status).join() === 'done,pending' && still.status === 'queued' && still.resumeFirst && identityHold(team)?.state === 'changed' && identityHold(team)?.other === 'max'
+      && queueManagerLines(undefined, [still]).join(' ').includes('WAITS for its Claude account Team (team)'),
+    `a step ran, or the run started again, after another account was signed in to its account's folder: ${JSON.stringify({ status: still.status, steps: still.steps.map(s => s.status), hold: identityHold(team) })}`);
+    // the manager confirms it: the run goes on and finishes
+    confirmIdentity('team', { by: 'manager' });
+    nudgeQueue();
+    const done = await settledRun(r => ['done', 'failed'].includes(r.status));
+    expect(done.status === 'done' && !identityHold(team) && loginStates().find(s => s.id === 'team').confirmed?.by === 'manager',
+      `the run did not go on once the manager confirmed the account: ${done.status} ${done.result ?? ''}`);
+  } catch (error) {
+    failures.push(`who is signed in to each account's folder: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// The manager's switch reaches a run going on from its next step (src/runs.mjs, stepAccount): a run of two steps on the
+// Team account, its project switched to the Max account (account-use --project) while step 1 runs; step 1 ends on Team
+// in Team's folder, step 2 is recorded with, and runs in, Max's.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-switch-run-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+    const homes = { team: path.join(fixture, 'claude-team'), max: path.join(fixture, 'claude-max') };
+    const status = (email, orgId, orgName, plan) => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: '2027-01-15T12:00:00.000Z' });
+    for (const [home, who] of [[homes.team, status('ana@example.com', 'org-team', 'Example Team', 'team')], [homes.max, status('luca@example.com', 'org-max', 'Example Max', 'max')]]) {
+      mkdirSync(home, { recursive: true });
+      writeFileSync(path.join(home, 'who.json'), who);
+      writeFileSync(path.join(home, '.credentials.json'), 'made-up');
+    }
+    // the first step's call waits for "go" (the switch made meanwhile); every call notes the folder it ran in
+    const first = path.join(fixture, 'first');
+    const go = path.join(fixture, 'go');
+    const ran = path.join(fixture, 'ran-in.txt');
+    writeFileSync(first, '');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { appendFileSync, existsSync, readFileSync, rmSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "if (args[0] === 'auth') {",
+      "  process.stdout.write(readFileSync(path.join(home, 'who.json'), 'utf8')); process.exit(0);",
+      "}",
+      READ_PROMPT + "async () => {",
+      `  appendFileSync(${JSON.stringify(ran)}, home + '\\n');`,
+      `  if (existsSync(${JSON.stringify(first)})) { rmSync(${JSON.stringify(first)}); for (let i = 0; i < 200 && !existsSync(${JSON.stringify(go)}); i++) await new Promise(r => setTimeout(r, 50)); }`,
+      "  process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 }) + '\\n');",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { readSignIn } = await load('claude');
+    const { listAccounts } = await load('accounts');
+    const { readRun, saveRun } = await load('store');
+    const { nudgeQueue, startQueue } = await load('queue');
+    const { switchAccount } = await load('switch');
+    saveConfig({
+      quick_model: false, max_parallel: 2, owner: 'Ana', default_account: 'max', limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
+      accounts: [{ id: 'team', name: 'Team', config_dir: homes.team, legacy: true }, { id: 'max', name: 'Max', config_dir: homes.max }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'team' } },
+    });
+    for (const account of listAccounts()) await readSignIn(account);
+    startQueue({ timer: false });
+    saveRun({ id: 'switch-run', kind: 'task', project: 'demo', title: 'switch-run', created: new Date().toISOString(), status: 'queued', branch: 'switch-run', steps: [1, 2].map(() => ({ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' })) });
+    const settled = async want => {
+      for (let i = 0; i < 300 && !want(readRun('switch-run')); i++) await delay(100);
+      return readRun('switch-run');
+    };
+    nudgeQueue();
+    await settled(r => r.steps[0].status === 'running' && !existsSync(first));
+    const record = switchAccount('max', { project: 'demo' }, { why: "Team's week near its end", running: true });
+    writeFileSync(go, '');
+    const done = await settled(r => ['done', 'failed'].includes(r.status));
+    const [one, two] = done.steps;
+    const folders = readFileSync(ran, 'utf8').trim().split('\n').map(f => path.resolve(f));
+    expect(record.applies === 'next_step' && done.status === 'done'
+      && one.account === 'team' && path.resolve(one.configDir) === path.resolve(homes.team)
+      && two.account === 'max' && path.resolve(two.configDir) === path.resolve(homes.max)
+      && folders.join() === [homes.team, homes.max].map(f => path.resolve(f)).join(),
+    `a switch made during a run did not reach its next step: ${JSON.stringify({ applies: record.applies, status: done.status, result: done.result, steps: done.steps.map(s => [s.account, s.configDir]), folders })}`);
+  } catch (error) {
+    failures.push(`a switch during a run reaches its next step: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// The manager's switch of an account and its assisted sign-in, end to end (src/switch.mjs, src/signin.mjs): a copy's own
+// server, with a made-up user folder (USERPROFILE) whose ~/.claude shows the Max account (the incident) and a stand-in
+// for Claude Code whose "auth login" calls BROWSER as Claude Code does on Windows (through cmd.exe, the address quoted)
+// and then signs the folder in. "account-use" switches a project and records it, and refuses a held account;
+// "account-login --assist --move" opens the window (hidden here), the page reaches the BROWSER whole and is only recorded,
+// Chiefmate checks who signed in, and only then the account points at its fresh folder, kept as the one whose records
+// predate accounts, with the user's setup carried. No window, no browser, nothing in the real user folder.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-assist-'));
+  let server = null;
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json', 'scripts/signin-browser.cmd']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const home = path.join(fixture, 'home');
+    const own = path.join(home, '.claude');
+    const maxHome = path.join(home, '.claude-max');
+    const fresh = path.join(home, '.claude-team');
+    const status = (email, orgId, orgName, plan) => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai', email, orgId, orgName, subscriptionType: plan, planTier: plan, loginExpiresAt: '2027-01-15T12:00:00.000Z' });
+    const luca = status('luca@example.com', 'org-max', 'Example Max', 'max');
+    for (const dir of [own, maxHome]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, 'who.json'), luca);
+      writeFileSync(path.join(dir, '.credentials.json'), 'made-up');
+    }
+    writeFileSync(path.join(own, 'CLAUDE.md'), '# Made-up notes');
+    writeFileSync(path.join(home, '.claude.json'), JSON.stringify({ theme: 'dark', hasCompletedOnboarding: true }));
+    const next = path.join(fixture, 'next-who.json'); // who signs in through the stand-in's "auth login"
+    writeFileSync(next, status('ana@example.com', 'org-team', 'Example Team', 'team'));
+    const record = path.join(fixture, 'browser-record.txt');
+    const page = 'https://claude.com/cai/oauth/authorize?code=true&client_id=made-up&redirect_uri=http%3A%2F%2Flocalhost%3A1%2Fcallback&login_hint=ana%40example.com';
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { existsSync, readFileSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      `const home = process.env.CLAUDE_CONFIG_DIR || ${JSON.stringify(own)};`,
+      "if (args[0] === 'auth' && args[1] === 'status') {",
+      "  const who = path.join(home, 'who.json');",
+      "  if (!existsSync(who)) { process.stdout.write(JSON.stringify({ loggedIn: false })); process.exit(1); }",
+      "  process.stdout.write(readFileSync(who, 'utf8')); process.exit(0);",
+      "}",
+      "if (args[0] === 'auth' && args[1] === 'login') {",
+      // as Claude Code's process library calls a .cmd on Windows: through cmd.exe, each part quoted and its specials escaped
+      "  const meta = /([()\\][%!^\"`<>&|;, *?])/g;",
+      `  const url = ${JSON.stringify(page)};`,
+      "  if (process.platform === 'win32') execFileSync('cmd.exe', ['/d', '/s', '/c', `\"${process.env.BROWSER.replace(meta, '^$1')} ${`\"${url}\"`.replace(meta, '^$1')}\"`], { windowsVerbatimArguments: true, windowsHide: true, stdio: 'ignore' });",
+      `  writeFileSync(path.join(home, 'who.json'), readFileSync(${JSON.stringify(next)}, 'utf8'));`,
+      "  writeFileSync(path.join(home, '.credentials.json'), 'made-up, new');",
+      "  console.log('Login successful.'); process.exit(0);",
+      "}",
+      "process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done', num_turns: 1 }) + '\\n');",
+    ].join('\n'));
+    mkdirSync(path.join(fixture, 'config'), { recursive: true });
+    const settingsFile = path.join(fixture, 'config', 'chiefmate.json');
+    writeFileSync(settingsFile, JSON.stringify({
+      owner: 'Ana', language: 'en', quick_model: false, default_account: 'team', manager_account: 'team',
+      accounts: [{ id: 'team', name: 'Team' }, { id: 'max', name: 'Max', config_dir: maxHome }],
+      projects: { demo: { name: 'Demo', repository: 'https://example.com/demo.git', account: 'team' } },
+    }));
+    const net = await import('node:net');
+    const free = await new Promise((resolve, reject) => {
+      const probe = net.createServer().once('error', reject).listen(0, '127.0.0.1', () => {
+        const { port: p } = probe.address();
+        probe.close(() => resolve(p));
+      });
+    });
+    const env = {
+      ...process.env, USERPROFILE: home, HOME: home, CHIEFMATE_PORT: String(free), CHIEFMATE_SMOKE: '1', CHIEFMATE_DATA: path.join(fixture, 'records'),
+      CHIEFMATE_CLAUDE: fake, CHIEFMATE_SIGNIN_RECORD: record, CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '',
+    };
+    server = spawn(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'server'], { cwd: fixture, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let said = '';
+    server.stdout.on('data', d => (said += d));
+    server.stderr.on('data', d => (said += d));
+    const cli = (args, extra = { CHIEFMATE_MANAGER: '1' }) => {
+      try {
+        return { ok: true, out: execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), ...args], { cwd: fixture, env: { ...env, ...extra }, stdio: 'pipe', windowsHide: true, encoding: 'utf8' }) };
+      } catch (error) {
+        return { ok: false, out: `${error.stdout ?? ''}${error.stderr ?? ''}` };
+      }
+    };
+    const until = async (check, tries = 150) => {
+      for (let i = 0; i < tries; i++) {
+        const value = await check();
+        if (value) return value;
+        await delay(200);
+      }
+      return null;
+    };
+    const up = await until(() => fetch(`http://127.0.0.1:${free}/api/health`, { headers: { host: `localhost:${free}` } }).then(r => r.ok).catch(() => false));
+    if (!up) throw new Error(`the copy's server did not start: ${said.slice(-2500)}`);
+    // the first reading: Team's folder (~/.claude) shows Max's account, so Team waits
+    const held = await until(() => (cli(['accounts']).out.match(/^Team \(team\)[\s\S]*?DUPLICATE/m) ? true : null));
+    expect(held, `the Team account on the shared folder showing Max's account was not held: ${cli(['accounts']).out}`);
+
+    // the manager's switch: the project moves to Max, recorded; a held account is refused
+    const moved = cli(['account-use', 'max', '--project', 'demo', '--why', "Team's folder shows another account"]);
+    const settings = () => JSON.parse(readFileSync(settingsFile, 'utf8'));
+    const switches = path.join(fixture, 'records', 'accounts', 'switches.json');
+    expect(moved.ok && moved.out.includes('Switched:') && settings().projects.demo.account === 'max' && existsSync(switches) && JSON.parse(readFileSync(switches, 'utf8'))[0]?.why === "Team's folder shows another account"
+      && cli(['accounts']).out.includes('Latest switches'),
+    `the manager's switch was not written, recorded or listed: ${moved.out}`);
+    const refused = cli(['account-use', 'team', '--sessions', '--why', 'back to Team']);
+    expect(!refused.ok && refused.out.includes('held for who is signed in') && !settings().sessions_account, `a switch to a held account went through: ${refused.out}`);
+    const noReason = cli(['account-use', 'max', '--manager']);
+    expect(!noReason.ok && noReason.out.includes('Say why'), `a switch without a reason went through: ${noReason.out}`);
+
+    // the move with the assisted sign-in: nothing changes until the sign-in is checked
+    const started = cli(['account-login', 'team', '--assist', '--move', '--dir', fresh, '--expect-plan', 'team', '--email', 'ana@example.com']);
+    expect(started.ok && started.out.includes('A sign-in window opened') && started.out.includes('a***@example.com'), `the assisted sign-in did not start: ${started.out}`);
+    const pointed = await until(() => settings().accounts.find(a => a.id === 'team')?.config_dir ?? null);
+    const team = settings().accounts.find(a => a.id === 'team');
+    expect(pointed && team.legacy === true && path.resolve(team.config_dir) === path.resolve(fresh), `the account was not pointed at its fresh folder once verified, kept as the legacy one: ${JSON.stringify(team)}`);
+    const recorded = existsSync(record) ? readFileSync(record, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : [];
+    expect(process.platform !== 'win32' || (recorded.length === 1 && recorded[0].url === page && recorded[0].place === 'private'),
+      `the sign-in page did not reach the BROWSER whole, or was not kept to a private window: ${JSON.stringify(recorded)}`);
+    expect(existsSync(path.join(fresh, 'CLAUDE.md')) && JSON.parse(readFileSync(path.join(fresh, '.claude.json'), 'utf8')).theme === 'dark' && readFileSync(path.join(own, 'who.json'), 'utf8') === luca,
+      "the user's setup was not carried into the fresh folder, or the shared folder was touched");
+    const after = await until(() => {
+      const out = cli(['accounts']).out;
+      return /^Team \(team\)[^\n]*its own folder[\s\S]*?signed in: a\*\*\*@example\.com, Example Team, plan team; fine/m.test(out) && !/^Team[\s\S]*?HELD/m.test(out.split('Max (max)')[0]) ? out : null;
+    }, 50);
+    expect(after && after.includes('assisted sign-in verified'), `the verified sign-in did not lift the hold or show in the listing: ${cli(['accounts']).out}`);
+    const kept = readFileSync(path.join(fixture, 'records', 'claude-identity.json'), 'utf8');
+    expect(!kept.includes('ana@example.com') && !kept.includes('org-team'), 'the e-mail or the organization id was kept');
+  } catch (error) {
+    failures.push(`the manager's switch and assisted sign-in: ${error.message}`);
+  } finally {
+    server?.kill();
+    await delay(500);
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
+// The manager's conversation follows its account (src/manager.mjs, src/resume.mjs): a new "manager_account" brings the
+// conversation into that account's folder instead of starting afresh, and so does the account's move to a folder of its
+// own; the next answer goes on in the same session there. In a copy, with a stand-in for Claude Code that keeps each
+// conversation under its CLAUDE_CONFIG_DIR and resumes only one saved there, as Claude Code does.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-follow-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const homes = { a: path.join(fixture, 'claude-a'), b: path.join(fixture, 'claude-b'), moved: path.join(fixture, 'claude-b-own') };
+    const calls = path.join(fixture, 'calls.jsonl');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';",
+      "import path from 'node:path';",
+      "const args = process.argv.slice(2);",
+      "const resume = args.includes('--resume');",
+      "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
+      READ_PROMPT + "() => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ id, resume, home }) + '\\n');`,
+      "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
+      "  mkdirSync(path.join(home, 'projects', 'chiefmate'), { recursive: true }); appendFileSync(path.join(home, 'projects', 'chiefmate', id + '.jsonl'), '{}\\n');",
+      "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Noted.' }] } });",
+      "  say({ type: 'result', subtype: 'success', is_error: false, result: 'Noted.', session_id: id, num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const manager = await load('manager');
+    const settings = (account, b = homes.b) => saveConfig({ quick_model: false, owner: 'Ana', manager_account: account, accounts: [{ id: 'a', config_dir: homes.a }, { id: 'b', config_dir: b }] });
+    const called = () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n').map(l => JSON.parse(l)) : []);
+    const settled = async () => {
+      for (let i = 0; i < 300 && manager.chat.responding; i++) await delay(100);
+    };
+    for (const [account, folder, text] of [['a', homes.b, 'First'], ['b', homes.b, 'Second'], ['b', homes.moved, 'Third']]) {
+      settings(account, folder);
+      manager.sendToManager(text);
+      await delay(50);
+      await settled();
+    }
+    const [first, second, third] = called();
+    expect(first && !first.resume && first.home === homes.a && second?.resume && second.id === first.id && second.home === homes.b
+      && third?.resume && third.id === first.id && third.home === homes.moved && called().length === 3,
+    `the manager's conversation did not follow its account and its folder: ${JSON.stringify(called())}`);
+  } catch (error) {
+    failures.push(`the manager's conversation following its account: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // The watchdog's checks, in this process with made-up states: no AI, nothing stopped, nothing told.
 try {
   const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
@@ -1542,117 +1984,15 @@ try {
     { pid: 18, parent: 99, name: 'git.exe', cmd: 'git fsmonitor--daemon run --detach', created: ago(40) },
   ];
   expect(watch.orphansIn(list, at).map(p => p.pid).join(',') === '10,14,15', `the orphans are wrong: ${watch.orphansIn(list, at).map(p => p.pid)}`);
-  const prompt = watch.rescuePrompt({ problems: [{ level: 'stuck', text: 'Something stuck.' }] }, { owner: 'Owner', language: 'pt-BR' });
-  expect(/rescue restart/.test(prompt) && /stop-orphans/.test(prompt) && /rescue resume/.test(prompt) && /Never change a file/.test(prompt) && /Brazilian Portuguese/.test(prompt), "the rescuer's instructions lack its closed list or rules");
-  const defaults = watch.watchSettings({ default_model: 'm' });
-  expect(defaults.rescuer && defaults.model === 'm' && defaults.maxMinutes === 15 && defaults.everyMinutes === 60, `the watchdog's defaults are wrong: ${JSON.stringify(defaults)}`);
 } catch (error) {
   failures.push(`watchdog checks: ${error.message}`);
 }
 
-// The owner's SOS (src/watch.mjs), in this process, with a made-up rescuer: one rescue at a time, never with the rescuer
-// off, a "socorro" sent meanwhile answered on Telegram, one sent before a rescue answered by its report, one read late
-// calling none, and the rescue's report (the shortcut's window, the manager, the record) with what its actions did, in
-// plain words; a failed SOS gives its place back, and one waiting on a place that lapsed calls the rescuer itself.
-try {
-  const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
-  // The watchdog's state where the modules keep it (their data folder, fixed at their first import).
-  const { DATA } = await import(pathToFileURL(path.join(root, 'src', 'util.mjs')).href);
-  const watchFile = path.join(DATA, 'watch', 'state.json');
-  const kept = existsSync(watchFile) ? readFileSync(watchFile, 'utf8') : null;
-  try {
-    rmSync(watchFile, { force: true });
-    const config = { owner: 'Owner', language: 'en', watchdog: {} };
-    const launched = [];
-    const launch = by => launched.push(by);
-    expect(watch.sosRefusal(config) === null, `the SOS was refused with nothing in its way: ${watch.sosRefusal(config)}`);
-    expect(watch.callRescuerNow({ config, launch, dryRun: true }).dryRun && !launched.length && !watch.readWatch().rescuing, "the SOS's dry run held the place or started the rescuer");
-    expect(watch.callRescuerNow({ config: { ...config, watchdog: { rescuer: false } }, launch }).refused && !launched.length, 'the SOS called a rescuer turned off');
-    const first = watch.callRescuerNow({ by: 'app', config, launch });
-    const second = watch.callRescuerNow({ by: 'telegram', sentAt: new Date().toISOString(), config, launch });
-    expect(first.started && second.going?.by === 'app' && launched.join() === 'app' && watch.readWatch().rescuing?.telegram === true,
-      `two rescues at once, or the "socorro" sent meanwhile not kept for the summary: ${JSON.stringify({ first, second, launched, rescuing: watch.readWatch().rescuing })}`);
-    const said = [];
-    const told = [];
-    const warned = [];
-    const noticed = [];
-    const record = await watch.sosNow({
-      by: 'app', claimed: true, config, print: line => said.push(line),
-      see: async () => ({ health: true, state: null, orphans: [], problems: [{ id: 'memory_low', level: 'warn', text: 'Low memory.', say: 'Only 5% of the memory is free.' }] }),
-      call: async (found, cfg, settings, { by, onAction }) => {
-        onAction('Ran node src/cli.mjs status');
-        // What "rescue restart" records when it acts (did, in src/watch.mjs).
-        const w = JSON.parse(readFileSync(watchFile, 'utf8'));
-        writeFileSync(watchFile, JSON.stringify({ ...w, acted: [...(w.acted ?? []), { at: new Date().toISOString(), text: 'Restarted Chiefmate: it answers again.' }] }));
-        return { ok: by === 'app' && found.problems.length === 1, error: null, summary: 'It was hung; I restarted it.', needs: '', report: 'The server did not answer.', actions: ['node src/cli.mjs rescue restart'], log: null };
-      },
-      answers: async () => true, notice: (...args) => noticed.push(args), tell: async text => told.push(text), warn: async message => warned.push(message),
-    });
-    const after = watch.readWatch();
-    expect(record.ok && record.by === 'app' && record.done.join() === 'Restarted Chiefmate: it answers again.' && !after.rescuing && after.rescues.at(-1).report === 'The server did not answer.',
-      `the SOS's rescue was not recorded with what its actions did: ${JSON.stringify({ record, after })}`);
-    expect(['Ran node src/cli.mjs status', 'Only 5% of the memory is free.', 'It was hung; I restarted it.', 'Restarted Chiefmate: it answers again.', 'The server did not answer.'].every(x => said.some(line => line.includes(x))),
-      `the shortcut's window did not show the checks, the progress, the diagnosis and what was done: ${JSON.stringify(said)}`);
-    expect(warned.length === 1 && warned[0].text.includes('It was hung') && told.length === 1 && told[0].includes("the SOS, from the app's SOS button") && told[0].includes('Low memory.') && noticed.length === 1,
-      `the "socorro" got no summary on Telegram, or the manager or the owner did not hear of the SOS: ${JSON.stringify({ warned, told, noticed })}`);
-    // An SOS failing before its rescue is recorded gives its place back, unless another rescue took it meanwhile.
-    const broke = async () => {
-      throw new Error('the checks broke');
-    };
-    const failed = await watch.sosNow({ by: 'shortcut', config, see: broke }).then(() => 'no error', error => error.message);
-    expect(failed === 'the checks broke' && !watch.readWatch().rescuing, `an SOS that failed kept its place: ${JSON.stringify({ failed, rescuing: watch.readWatch().rescuing })}`);
-    // A place kept would hold the next SOS here for 20 minutes: the check above fails, and the rest goes on without it.
-    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: null }));
-    const other = { pid: 4, since: new Date().toISOString(), by: 'watchdog' };
-    const taken = await watch.sosNow({
-      by: 'shortcut', config,
-      see: () => {
-        writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: other }));
-        return broke();
-      },
-    }).then(() => 'no error', error => error.message);
-    expect(taken === 'the checks broke' && watch.readWatch().rescuing?.pid === other.pid, `an SOS that failed gave back a place another rescue had taken: ${JSON.stringify(watch.readWatch().rescuing)}`);
-    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: null }));
-    // A "socorro" sent before that rescue started (Chiefmate was down): its report is the answer, with no new rescue.
-    const earlier = watch.callRescuerNow({ by: 'telegram', sentAt: new Date(Date.now() - 3600_000).toISOString(), config, launch });
-    expect(earlier.answered?.summary === 'It was hung; I restarted it.' && launched.join() === 'app' && watch.sosReply(earlier).includes('It was hung'), `a "socorro" sent before the last rescue started another: ${JSON.stringify(earlier)}`);
-    // One sent after the last rescue but read over 30 minutes later (the computer asleep, Chiefmate off on purpose):
-    // no rescuer, and the answer says to send it again; one sent 10 minutes ago calls it.
-    const minutesAgo = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
-    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescues: watch.readWatch().rescues.map(r => ({ ...r, since: minutesAgo(120), at: minutesAgo(115) })) }));
-    const late = watch.callRescuerNow({ by: 'telegram', sentAt: minutesAgo(45), config, launch });
-    expect(late.late && launched.join() === 'app' && !watch.readWatch().rescuing && watch.sosReply(late).includes('"socorro"') && watch.sosReply(late) !== watch.sosReply({ started: true }),
-      `a "socorro" read long after it was sent called the rescuer: ${JSON.stringify({ late, reply: watch.sosReply(late) })}`);
-    const recent = watch.callRescuerNow({ by: 'telegram', sentAt: minutesAgo(10), config, launch });
-    expect(recent.started && launched.join() === 'app,telegram', `a "socorro" sent 10 minutes ago did not call the rescuer: ${JSON.stringify(recent)}`);
-    // That call's process never took its place, which lapses: an SOS waiting on it calls the rescuer itself, never
-    // giving the older rescue's report as its result.
-    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: { ...watch.readWatch().rescuing, since: new Date(Date.now() - 116_000).toISOString() } }));
-    const waitSaid = [];
-    const waited = await watch.sosNow({
-      by: 'shortcut', config, print: line => waitSaid.push(line),
-      see: async () => ({ health: true, state: null, orphans: [], problems: [] }),
-      call: async () => ({ ok: true, error: null, summary: 'Nothing was wrong.', needs: '', report: '', actions: [], log: null }),
-      answers: async () => true, notice: () => {}, tell: async () => {}, warn: async () => {},
-    });
-    expect(waitSaid[0]?.includes(watch.calledBy('telegram')) && waited.by === 'shortcut' && waited.summary === 'Nothing was wrong.' && watch.readWatch().rescues.at(-1).by === 'shortcut' && !watch.readWatch().rescuing && !waitSaid.some(line => line.includes('It was hung')),
-      `an SOS waiting on a place that lapsed gave an older rescue's report, or called no rescuer: ${JSON.stringify({ waited, waitSaid })}`);
-    // The watchdog's own rescue holds its place too: no SOS while it works.
-    writeFileSync(watchFile, JSON.stringify({ ...watch.readWatch(), rescuing: { pid: process.pid, since: new Date().toISOString(), by: 'watchdog' } }));
-    expect(watch.callRescuerNow({ by: 'app', config, launch }).going?.by === 'watchdog' && launched.join() === 'app,telegram', 'an SOS started a rescue while the watchdog\'s was at work');
-  } finally {
-    if (kept === null) rmSync(watchFile, { force: true });
-    else writeFileSync(watchFile, kept);
-  }
-} catch (error) {
-  failures.push(`the SOS: ${error.message}`);
-}
-
 // The watchdog with Chiefmate's server down (src/watch.mjs), in this process: the real look, port and listener on a
 // free port with nothing on it (Windows), never the real start. Its note of being alive stopped with no stop from
-// Chiefmate: the watchdog starts it again at once (a made-up start that opens a made-up Chiefmate there), with no
-// rescuer, and tells it; a start that brings nothing back leaves it to the rescuer (made up), whose record says it
-// still doesn't answer; a recent note, as in an update's restart, starts nothing by itself.
+// Chiefmate: the watchdog starts it again at once (a made-up start that opens a made-up Chiefmate there) and tells it;
+// a start that brings nothing back is an urgent notice for the owner and the manager, and its record says it still
+// doesn't answer; a recent note, as in an update's restart, starts nothing by itself.
 if (process.platform === 'win32') {
   try {
     const watch = await import(pathToFileURL(path.join(root, 'src', 'watch.mjs')).href);
@@ -1687,7 +2027,6 @@ if (process.platform === 'win32') {
         };
         const calls = [];
         const stopped = [];
-        const seenBy = [];
         const told = [];
         const noticed = [];
         const start = async () => {
@@ -1700,20 +2039,15 @@ if (process.platform === 'win32') {
           await new Promise(resolve => fake.listen(free, '127.0.0.1', resolve));
           return true;
         };
-        const call = async found => {
-          calls.push('rescuer');
-          seenBy.push(...found.problems.map(p => p.text));
-          return { ok: true, error: null, summary: 'Started it.', needs: '', report: '', actions: [], log: null };
-        };
         const stop = async pids => {
           calls.push('stop');
           stopped.push(...pids);
         };
-        const result = await watch.watchOnce({ config, see, start, stop, call, answers: async () => !!fake, notice: (...args) => noticed.push(args), tell: async text => told.push(text) });
+        const result = await watch.watchOnce({ config, see, start, stop, notice: (...args) => noticed.push(args), tell: async text => told.push(text) });
         fake?.close();
         fake = null;
         const { processes: _list, ...shown } = result;
-        return { result: shown, calls, stopped, seenBy, told, noticed, after: watch.readWatch() };
+        return { result: shown, calls, stopped, told, noticed, after: watch.readWatch() };
       };
       const off = power.offOnPurpose(readState().power);
       // The server's own Claude Code, started before its last note, is stopped before the start; a process that took
@@ -1725,15 +2059,15 @@ if (process.platform === 'win32') {
       ];
       const back = await round({ beatAgo: 12, starts: true, processes: left });
       const down = back.after.downs ?? [];
-      expect(!off && back.calls.join() === 'stop,start' && back.stopped.join() === '9101' && !back.result.rescue && !back.result.problems.some(p => p.id === 'server_down') && down.length === 1 && down[0].answers === true && down[0].pid === process.pid
+      expect(!off && back.calls.join() === 'stop,start' && back.stopped.join() === '9101' && !back.result.problems.some(p => p.id === 'server_down') && down.length === 1 && down[0].answers === true && down[0].pid === process.pid
         && down[0].stopped?.join() === 'claude.exe 9101' && back.told.length === 1 && back.told[0].includes('went down') && back.told[0].includes('started it again') && back.told[0].includes('claude.exe 9101') && back.noticed.length === 1 && !back.after.seen?.server_down,
-        `a Chiefmate whose server went down was not started again at once (after stopping what its crew left), or the rescuer was called, or it was not told: ${JSON.stringify({ off, ...back })}`);
+        `a Chiefmate whose server went down was not started again at once (after stopping what its crew left), or it was not told: ${JSON.stringify({ off, ...back })}`);
       const failed = await round({ beatAgo: 12, starts: false });
-      expect(failed.calls.join() === 'start,rescuer' && failed.seenBy.some(text => text.includes('nothing listens on its port') && text.includes('started it again at once')) && failed.result.rescue?.answers === false
-        && !!failed.result.rescue?.needs && failed.after.downs?.at(-1)?.answers === false && failed.after.rescues?.at(-1)?.answers === false,
-        `a start that brought nothing back was not left to the rescuer, or its record does not say Chiefmate still doesn't answer: ${JSON.stringify(failed)}`);
+      expect(failed.calls.join() === 'start' && failed.told.some(text => text.includes('nothing listens on its port') && text.includes('started it again at once'))
+        && failed.noticed.at(-1)?.[3]?.urgent === true && failed.after.downs?.at(-1)?.answers === false,
+        `a start that brought nothing back was no urgent notice, or its record does not say Chiefmate still doesn't answer: ${JSON.stringify(failed)}`);
       const restarting = await round({ beatAgo: 1, starts: true });
-      expect(restarting.calls.join() === 'rescuer' && !restarting.after.downs?.length && !restarting.seenBy.some(text => text.includes('nothing listens')),
+      expect(!restarting.calls.length && !restarting.after.downs?.length && !restarting.told.some(text => text.includes('nothing listens')),
         `a recent note of being alive (an update's restart) was taken for a server gone: ${JSON.stringify(restarting)}`);
     } finally {
       fake?.close();
@@ -1975,7 +2309,7 @@ try {
     "import { appendFileSync } from 'node:fs';",
     'const args = process.argv.slice(2);',
     "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt }) + '\\n');`,
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -2061,7 +2395,7 @@ try {
 // breaks before Claude Code gets anything (gathering the situation, as "queue is not defined" did on 2026-11-28) gives
 // what it had back to the queue: the owner's message, an agent's and the news, none lost. The second failure in a row
 // opens the alert: the owner's urgent notification, once, the notice with "Call engineering" and the watchdog's warning
-// (never for the rescuer), which calls the owner on the emergency channel; meanwhile the queue waits for its next try
+// for the owner and the manager; meanwhile the queue waits for its next try
 // without holding an update. The next answer gets everything, told it waited, and closes the alert; the same error of
 // Chiefmate's own code again opens it, told only once.
 try {
@@ -2076,7 +2410,7 @@ try {
     "import { appendFileSync } from 'node:fs';",
     'const args = process.argv.slice(2);',
     "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt }) + '\\n');`,
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -2126,11 +2460,9 @@ try {
     const notice = attentionItems({ config: { projects: {} }, managerFailing: { ...alert, project: 'chiefmate' } }).find(i => i.kind === 'manager-failing');
     expect(notice?.level === 'urgent' && notice.project === 'chiefmate' && notice.text === alert.text, `the notice of the manager failing is not urgent, or not for Chiefmate's own project: ${JSON.stringify(notice)}`);
     const found = watch.findProblems({ health: true, state: { running: [], queue: [], update: {}, manager: { failing: alert } }, memory: { free: 8, total: 16 } });
-    let sent = null;
-    await watch.callOwner(found, { send: async message => ((sent = message), { channels: ['telegram'], errors: [] }) });
-    expect(found.length === 1 && found[0].id === `manager_failing:${alert.since}` && found[0].level === 'warn' && !!found[0].call && sent?.subject === found[0].call && sent.text.includes('queue is not defined'),
-      `the watchdog did not take the manager failing as a warning (never for the rescuer) that calls the owner: ${JSON.stringify({ found, sent })}`);
-    const incident = watch.engineeringBrief({ owner: 'Owner', manager: manager.managerIncident(), watch: {} });
+    expect(found.length === 1 && found[0].id === `manager_failing:${alert.since}` && found[0].level === 'warn' && found[0].text.includes('queue is not defined'),
+      `the watchdog did not take the manager failing as a warning: ${JSON.stringify(found)}`);
+    const incident = watch.engineeringBrief({ owner: 'Owner', manager: manager.managerIncident() });
     expect(/The error: ReferenceError: queue is not defined\nWhere: scripts\/smoke\.mjs:\d+/.test(incident) && incident.includes('The stack:') && incident.includes('The latest failures') && incident.includes('Owner called engineering'),
       `"Call engineering" lacks the error, its place, the stack or the record: ${incident}`);
 
@@ -2381,7 +2713,7 @@ try {
   writeFileSync(fake, [
     "const args = process.argv.slice(2);",
     "const id = args[args.indexOf('--resume') + 1] && args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
     "  if (args.includes('--resume')) { say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Understood.' }] } }); say({ type: 'result', subtype: 'success', result: 'Report after: ' + prompt.split('\\n')[3], session_id: id, num_turns: 1 }); return; }",
@@ -2404,6 +2736,112 @@ try {
   const back = await resumed.promise;
   expect(resumed.args[resumed.args.indexOf('--resume') + 1] === 'smoke-session', 'the step was not resumed in the same session');
   expect(back.ok && back.text === 'Report after: Use the other file', `the resumed session did not get the owner's message as its next turn: ${back.text ?? back.error}`);
+
+  // A step's process stays alive for the owner's message (defects 58 and 61): the stand-in starts a command in the
+  // background (2.5 s) and a "browser" (a program that runs until the process ends), then an action; the message sent
+  // during the action ends the turn with Claude Code's interrupt once the action finishes, and goes in as the next turn
+  // of the same process, with the browser still up; the background command finishes, and only then does the process end.
+  const spawns = path.join(data, 'live-spawns.txt');
+  const bgDone = path.join(data, 'live-bg-done.txt');
+  const browserPid = path.join(data, 'live-browser.pid');
+  const liveFake = path.join(data, 'fake-claude-live.mjs');
+  writeFileSync(liveFake, `import { appendFileSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+appendFileSync(${JSON.stringify(spawns)}, process.pid + '\\n');
+const streamed = process.argv.includes('--input-format');
+let raw = '';
+let turn = 0;
+let work = null;
+let bg = null;
+let browser = null;
+const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const onLine = line => {
+  const e = JSON.parse(line);
+  if (e.type === 'control_request' && e.request.subtype === 'interrupt') {
+    clearTimeout(work);
+    say({ type: 'control_response', response: { subtype: 'success', request_id: e.request_id } });
+    say({ type: 'user', message: { content: [{ type: 'text', text: '[Request interrupted by user]' }] } });
+    say({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'smoke-live', num_turns: 2, usage: { input_tokens: 10, output_tokens: 5 } });
+    return;
+  }
+  const text = e.message.content.map(b => b.text).join('');
+  turn++;
+  if (turn === 1) {
+    say({ type: 'system', subtype: 'init', session_id: 'smoke-live', model: 'm' });
+    bg = spawn(process.execPath, ['-e', 'setTimeout(() => require("fs").writeFileSync(' + JSON.stringify(${JSON.stringify(bgDone)}) + ', "ok"), 2500)'], { stdio: 'ignore' });
+    browser = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(${JSON.stringify(browserPid)}, String(browser.pid));
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm run smoke', run_in_background: true } }] } });
+    say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'running in the background' }] } });
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: 'npm test' } }] } });
+    setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: 'ok' }] } }), 700);
+    work = setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: 'smoke-live', num_turns: 2 }), 30000);
+  } else {
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Understood.' }] } });
+    const kept = text.includes('still running') ? 'told' : 'not told';
+    say({ type: 'result', subtype: 'success', result: 'Report after: ' + (text.includes('Keep the login') ? 'Keep the login' : '?') + ', browser ' + (alive(browser.pid) ? 'up' : 'gone') + ', ' + kept, session_id: 'smoke-live', num_turns: 1, usage: { input_tokens: 7, output_tokens: 3 } });
+  }
+};
+process.stdin.on('data', d => {
+  raw += d;
+  for (let at = raw.indexOf('\\n'); at >= 0; at = raw.indexOf('\\n')) {
+    const line = raw.slice(0, at);
+    raw = raw.slice(at + 1);
+    if (line.trim()) onLine(line);
+  }
+});
+// as Claude Code does: with its input over, it waits for the commands in the background, then ends with its programs
+process.stdin.on('end', () => {
+  const end = () => { browser?.kill(); process.exit(0); };
+  if (bg && bg.exitCode === null) bg.on('exit', end);
+  else end();
+});
+if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: 'not streamed' });
+`);
+  process.env.CHIEFMATE_CLAUDE = liveFake;
+  const { liveTurn } = await import(src('runs.mjs'));
+  const liveRun = { id: 'smoke-talk-live', title: 'Generalist: smoke', project: 'none', status: 'running', created: new Date().toISOString(), steps: [{ agent: 'generalist', status: 'running' }], requests: [], talk: [] };
+  const l = { run: liveRun.id, memory: liveRun, agent: 'generalist', step: 1, talking: true, heldUntil: 0, actions: [] };
+  live.set(liveRun.id, l);
+  const owner = { owner: 'Owner', language: 'en' };
+  let sentAt = null;
+  const liveProc = runClaude({
+    dir: data, prompt: 'Work', model: 'm', session: { id: 'smoke-live' }, log: path.join(data, 'fake-live.jsonl'),
+    nextTurn: ended => liveTurn(liveRun, 1, l, ended, { config: owner, save: () => {} }),
+    onEvent: e => {
+      if (e.type === 'action' && e.text.includes('npm test')) {
+        sentAt = Date.now();
+        talkTo(liveRun.id, 'Keep the login');
+      }
+    },
+  });
+  l.process = { cancel: liveProc.cancel, interrupt: liveProc.interrupt, deliver: liveProc.deliver };
+  const liveResult = await liveProc.promise;
+  live.delete(liveRun.id);
+  const took = Date.now() - (sentAt ?? Date.now());
+  const pids = readFileSync(spawns, 'utf8').trim().split('\n');
+  const message = liveRun.talk.find(m => m.who === 'owner');
+  expect(liveProc.args.includes('--input-format') && pids.length === 1 && pids[0] === String(liveProc.pid),
+    `the owner's message started another process for the step: ${pids.length} processes`);
+  expect(liveResult.ok && !liveResult.interrupted && liveResult.text === 'Report after: Keep the login, browser up, told',
+    `the message did not reach the agent in the same process with its browser up: ${liveResult.text || liveResult.error}`);
+  expect(existsSync(bgDone), 'the command in the background was cut by the message');
+  expect(message?.status === 'delivered' && message.via === 'live' && l.reply === message.id && took >= 600 && took < 20_000,
+    `the message was not delivered once the action under way finished: ${JSON.stringify(message)}, ${took} ms`);
+  expect(liveResult.tokens.input === 17 && liveResult.tokens.output === 8 && liveResult.turns === 3,
+    `the turns of one process were not added up: ${JSON.stringify(liveResult.tokens)}, ${liveResult.turns} turns`);
+  try {
+    process.kill(Number(readFileSync(browserPid, 'utf8')));
+  } catch {
+    // ended with the stand-in, as it should
+  }
+  // The step stops (paused, canceled) or the turn failed: no next turn, the messages stay for the step's own loop.
+  const waiting = { id: 'smoke-talk-wait', talk: [{ id: 'w1', who: 'owner', step: 1, text: 'Later', status: 'pending' }] };
+  const nexts = [[{ pauseRequest: 'update' }, {}], [{ cancelRequest: 'canceled' }, {}], [{}, { error: true }], [{}, { limit: true }]]
+    .map(([state, ended]) => liveTurn(waiting, 1, { actions: [], ...state }, ended, { config: owner, save: () => {} }));
+  expect(nexts.every(n => n === null) && waiting.talk[0].status === 'pending', 'a stopping step took the owner\'s message as its next turn');
+  expect(liveTurn(waiting, 1, { actions: [] }, {}, { config: owner, save: () => {} })?.includes('Later') && waiting.talk[0].via === 'live', 'a pending message was not handed over as the next turn');
   process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
 } catch (error) {
   failures.push(`direct talk checks: ${error.message}`);
@@ -2443,7 +2881,7 @@ try {
       "const args = process.argv.slice(2);",
       "const resume = args.includes('--resume');",
       "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ resume, id, prompt, account: process.env.CLAUDE_CONFIG_DIR ?? null, at: Date.now() }) + '\\n');`,
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -2550,8 +2988,8 @@ try {
 
 // A crew step on Codex and on Grok (src/tools.mjs), in this process, with stand-ins for both programs (nothing real
 // runs): the agent's instructions at the top of the prompt, the text and actions in the step's log, the session kept,
-// Chiefmate's guard given to Codex as its hook and Grok's deny rules noted as the guard's refusals, and an interruption
-// that waits for the action under way.
+// Codex in its sandbox with no hook, Grok's deny rules shown as Chiefmate's refusals, and an interruption that waits for
+// the action under way.
 try {
   const { runTool } = await import(pathToFileURL(path.join(root, 'src', 'tools.mjs')).href);
   const { t } = await import(pathToFileURL(path.join(root, 'src', 'i18n.mjs')).href);
@@ -2560,17 +2998,16 @@ try {
   const fakeCodex = path.join(toolsDir, 'fake-codex.mjs');
   writeFileSync(fakeCodex, [
     "const args = process.argv.slice(2);",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  const resume = args[1] === 'resume';",
     "  say({ type: 'thread.started', thread_id: resume ? args[args.length - 2] : 'thread-smoke' });",
-    "  say({ type: 'item.completed', item: { id: 'w', type: 'error', message: '`--dangerously-bypass-hook-trust` is enabled.' } });",
     "  say({ type: 'item.started', item: { id: 'c1', type: 'command_execution', command: 'powershell.exe -Command \\'npm test\\'' } });",
     "  if (prompt.includes('SLOW')) { setTimeout(() => say({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'npm test', exit_code: 0 } }), 700); setTimeout(() => {}, 30000); return; }",
     "  say({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'npm test', exit_code: 0 } });",
     "  say({ type: 'item.completed', item: { id: 'f1', type: 'file_change', changes: [{ kind: 'update', path: process.cwd() + '/README.md' }] } });",
-    "  const hook = args.find(a => a.startsWith('hooks.PreToolUse=')) ?? '';",
-    "  const report = resume ? 'Resumed: ' + prompt.trim() : (prompt.startsWith('## Your role') ? 'ROLE ' : 'NO ROLE ') + (hook.includes('guard.mjs') ? 'GUARD' : 'NO GUARD') + (args.includes('workspace-write') || args.includes('sandbox_mode=\"workspace-write\"') ? ' SANDBOX' : '');",
+    "  const hook = args.some(a => a.startsWith('hooks.'));",
+    "  const report = resume ? 'Resumed: ' + prompt.trim() : (prompt.startsWith('## Your role') ? 'ROLE ' : 'NO ROLE ') + (hook ? 'HOOK' : 'NO HOOK') + (args.includes('workspace-write') || args.includes('sandbox_mode=\"workspace-write\"') ? ' SANDBOX' : '');",
     "  say({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: report } });",
     "  say({ type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 4, output_tokens: 3 } });",
     "});",
@@ -2596,9 +3033,9 @@ try {
 
   const codexLog = path.join(toolsDir, '01-generalist.jsonl');
   const events = [];
-  const codex = runTool('codex', { ...base, prompt: 'Do the task', session: { id: 'not-yet' }, log: codexLog, guardLog: path.join(toolsDir, '01-generalist.guard.jsonl'), onEvent: e => events.push(e) });
+  const codex = runTool('codex', { ...base, prompt: 'Do the task', session: { id: 'not-yet' }, log: codexLog, onEvent: e => events.push(e) });
   const done = await codex.promise;
-  expect(done.ok && done.text === 'ROLE GUARD SANDBOX' && done.session === 'thread-smoke', `the Codex step did not end with its report, its guard and its sandbox: ${JSON.stringify(done)}`);
+  expect(done.ok && done.text === 'ROLE NO HOOK SANDBOX' && done.session === 'thread-smoke', `the Codex step did not end with its report and its sandbox, with no hook: ${JSON.stringify(done)}`);
   expect(!codex.args.includes('-m') && codex.args.includes('--ignore-user-config'), "a Claude model went to Codex, or Codex read the owner's own configuration");
   expect(done.tokens.input === 10 && done.tokens.cacheRead === 4 && done.turns === 1, `Codex's usage was not counted: ${JSON.stringify(done.tokens)}`);
   expect(events.some(e => e.type === 'action' && e.doing === t('running the tests')) && events.some(e => e.type === 'action' && /README\.md/.test(e.text)) && !events.some(e => e.failed),
@@ -2606,23 +3043,20 @@ try {
   const feed = readFileSync(codexLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
   expect(feed.every(e => e.type === 'assistant') && feed.some(e => e.message.content[0].type === 'tool_use') && existsSync(path.join(toolsDir, '01-generalist.raw.jsonl')),
     "the Codex step's log is not in the shape the agent's panel reads, or its raw output was not kept");
-  const again = await runTool('codex', { ...base, prompt: 'Use the other file', session: { id: done.session, resume: true }, log: codexLog, guardLog: 'g' }).promise;
+  const again = await runTool('codex', { ...base, prompt: 'Use the other file', session: { id: done.session, resume: true }, log: codexLog }).promise;
   expect(again.ok && again.text === 'Resumed: Use the other file' && again.session === 'thread-smoke', `the Codex step was not resumed in the same thread: ${JSON.stringify(again)}`);
   const started = Date.now();
-  const slow = runTool('codex', { ...base, prompt: 'SLOW', session: { id: 'x' }, log: path.join(toolsDir, 'slow.jsonl'), guardLog: 'g', onEvent: e => e.type === 'action' && slow.interrupt() });
+  const slow = runTool('codex', { ...base, prompt: 'SLOW', session: { id: 'x' }, log: path.join(toolsDir, 'slow.jsonl'), onEvent: e => e.type === 'action' && slow.interrupt() });
   const stopped = await slow.promise;
   const took = Date.now() - started;
   expect(stopped.interrupted && !stopped.error && took >= 600 && took < 20_000, `the Codex step's interruption did not wait for the action under way (${took} ms): ${JSON.stringify(stopped)}`);
 
   const grokLog = path.join(toolsDir, '02-writer.jsonl');
-  const guardLog = path.join(toolsDir, '02-writer.guard.jsonl');
   const said = [];
-  const grok = await runTool('grok', { ...base, prompt: 'Write', session: { id: 'grok-session-1' }, log: grokLog, guardLog, onEvent: e => said.push(e) }).promise;
+  const grok = await runTool('grok', { ...base, prompt: 'Write', session: { id: 'grok-session-1' }, log: grokLog, onEvent: e => said.push(e) }).promise;
   expect(grok.ok && grok.text === 'ROLE NO OWN CONFIG DENY' && grok.session === 'grok-session-1', `the Grok step did not end with its report, its deny rules and without the owner's configuration: ${JSON.stringify(grok)}`);
-  expect(said.some(e => e.type === 'say' && e.text === 'Checking the tree.') && said.some(e => e.failed && e.text.includes(t("Refused by Chiefmate's guard: {reason}", { reason: '' }).trim())),
-    `Grok's text was not put together, or its refusal was not shown as the guard's: ${JSON.stringify(said)}`);
-  const refusal = existsSync(guardLog) ? JSON.parse(readFileSync(guardLog, 'utf8').trim().split('\n')[0]) : null;
-  expect(refusal?.tool_input?.command === 'git -C . push origin main', `Grok's refusal was not noted as the guard notes its own: ${JSON.stringify(refusal)}`);
+  expect(said.some(e => e.type === 'say' && e.text === 'Checking the tree.') && said.some(e => e.failed && e.text.includes(t("Refused by Chiefmate's rules: {reason}", { reason: '' }).trim())),
+    `Grok's text was not put together, or its refusal was not shown as Chiefmate's: ${JSON.stringify(said)}`);
   expect(existsSync(`${grokLog}.prompt.md`) && readFileSync(`${grokLog}.prompt.md`, 'utf8').includes('You are the generalist.'), "the Grok step's prompt file does not carry the agent's instructions");
   delete process.env.CHIEFMATE_CODEX;
   delete process.env.CHIEFMATE_GROK;
@@ -2647,11 +3081,14 @@ try {
   expect(!text({ step: run.review, project: config.projects.p, finalReview: true }).includes('Corrections:'), 'the final review asked for corrections before any crew step ran');
   // Every crew step goes to its agent's record (src/agents.mjs): the review says what it fixed, member by member.
   const twoSteps = { ...run, steps: [{ agent: 'generalist', status: 'done', tool: 'claude' }, { agent: 'designer', status: 'done', tool: 'claude' }] };
+  // A level 1 choice within the task goes to the manager (or the lead) with chat say, not to the owner (defect 83).
+  const rules = text({ step: run.steps[0], project: config.projects.p, finalReview: false });
+  expect(/A level 1 choice within your task[^\n]*not Owner's to make: ask it first of the manager with `[^`]* chat say "[^\n]*not with needs-you/.test(rules), "a crew step is not told to ask a level 1 choice of the manager before the owner");
   const both = text({ run: twoSteps, step: run.review, project: config.projects.p, finalReview: true, previous: twoSteps.steps });
-  expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work');
+  expect(both.includes('"Corrections: generalist: two claims without a source; designer: none"') && both.includes('"Retouches: none"') && !both.includes('ran on Codex'), 'the final review does not ask what it fixed in each member\'s work, apart from its retouches');
   expect(text({ step: run.steps[0], project: config.projects.p, finalReview: false }).includes('~~~agent-memory') && !both.includes('~~~agent-memory'),
     "a crew step does not get its memory, or the final review does");
-  Object.assign(run.steps[0], { status: 'done', tool: 'codex', durationMs: 3 * 60000, report: 'Done.' });
+  Object.assign(run.steps[0], { status: 'done', tool: 'codex', durationMs: 3 * 60000, report: 'Done.', model: 'gpt-x', effort: 'medium', levels: 'task', tokens: { input: 1000, output: 3000 } });
   const review = text({ step: run.review, project: config.projects.p, finalReview: true, previous: run.steps });
   expect(review.includes('ran on Codex') && review.includes('"Corrections:"') && !review.includes('## Working on'), 'the final review does not ask what it fixed in the work done on Codex, or left Claude Code');
   Object.assign(run, { status: 'done', checks: [{ command: 'npm test', ok: true }] });
@@ -2661,6 +3098,8 @@ try {
   const out = execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'tools'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
   expect(/^Codex: 2 step\(s\), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min/m.test(out) && /^Grok: 0 step\(s\)/m.test(out) && /^ {2}task: 2 step\(s\)/m.test(out),
     `"tools" does not sum up the records by tool and kind of task: ${out}`);
+  expect(/^By model and effort/m.test(out) && /^ {2}gpt-x · medium: 2 step\(s\), 50% approved with no correction, 1 corrected by the review, 0 failed, mean 3 min, mean 4k tokens; 2 chosen for the task$/m.test(out),
+    `"tools" does not compare the steps by model and effort: ${out}`);
   expect(existsSync(path.join(data, 'manager', 'tools-quality.jsonl')), 'the records are not in data/manager/tools-quality.jsonl');
 } catch (error) {
   failures.push(`task tool checks: ${error.message}`);
@@ -3172,46 +3611,6 @@ try {
   expect(args.includes('--strict-mcp-config') && JSON.parse(args[args.indexOf('--mcp-config') + 1]).mcpServers.browser, 'the MCP servers do not come only from Chiefmate');
   expect(settings.claudeMdExcludes?.includes(userFolder), "the user's ~/.claude/CLAUDE.md is not excluded");
 
-  // The guard of the crew and the manager: a publication written any way is refused and noted; nothing else is.
-  const { crewGuard } = await import(src('runs.mjs'));
-  const guardDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-guard-'));
-  try {
-    const guardLog = path.join(guardDir, 'guard.jsonl');
-    const guarded = JSON.parse(claudeArgs({ model: 'm', hooks: crewGuard(guardLog) }).find((a, i, all) => all[i - 1] === '--settings'));
-    const hook = guarded.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command ?? '';
-    const refuses = command => /"permissionDecision":"deny"/.test(execFileSync(hook, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command } }) }));
-    const publish = ['git -C . push origin main', 'gh api repos/a/b/pulls -f title=T -f head=h', 'cd x && git push', 'bash -c "gh pr create --fill"', 'git -c a=b remote add up u', 'gh gist create notes.md --public', 'gh release create v1', 'tailscale funnel --bg 3000',
-      'node src/cli.mjs chat say "ok" && git push origin main'];
-    // A heredoc's text that only goes into a file is data, not a command; so is the quoted text of a command that only
-    // takes it as text: a message naming a push, with 2>&1, a search for a command in backquotes, a message by a heredoc.
-    const written = "cat > t.mjs <<'EOF'\ngh pr create\ngit push origin main\nEOF";
-    const texts = ['node src/cli.mjs chat say "Done; git push origin main stays with Chiefmate" 2>&1', 'grep -n "\\`gh release create\\`" README.md',
-      "node src/cli.mjs defect report \"$(cat <<'EOF'\nRefused: gh pr create; git push origin main\nEOF\n)\""];
-    const wrong = [...publish.filter(c => !refuses(c)), ...['git status', 'gh api repos/a/b/pulls', 'git commit -m "no git push here"', 'gh release list', 'tailscale serve status', written, ...texts].filter(refuses)];
-    const noted = readFileSync(guardLog, 'utf8').trim().split('\n').length;
-    expect(hook.includes('guard.mjs') && !hook.includes('--allow') && !wrong.length && noted === publish.length,
-      `the guard of the crew and the manager misjudged what publishes: ${JSON.stringify({ hook, wrong, noted })}`);
-    // In an emergency lockdown, the guard refuses every command. A command reaching into a protected folder is refused
-    // and noted for the detection. (The lockdown's state and signals are in the temporary data folder.)
-    const security = path.join(data, 'security');
-    mkdirSync(security, { recursive: true });
-    writeFileSync(path.join(security, 'lockdown.json'), JSON.stringify({ active: true, since: new Date().toISOString(), reason: 'smoke' }));
-    const lockedRefused = refuses('git status');
-    rmSync(path.join(security, 'lockdown.json'));
-    const profileRefused = refuses(`ls "${path.join(data, 'browser-profile')}"`);
-    const protectedNoted = readFileSync(path.join(security, 'signals.jsonl'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l))
-      .some(s => s.kind === 'protected_access' && s.refused === true && s.cwd && s.command?.startsWith('ls '));
-    expect(lockedRefused && !refuses('git status') && profileRefused && protectedNoted,
-      `the guard misjudged the lockdown or a protected folder: ${JSON.stringify({ lockedRefused, profileRefused, protectedNoted })}`);
-    // A folder a command creates outside the agent's own is noted, for the emergency watch (src/sentinel.mjs).
-    const outside = path.join(guardDir, 'made-outside');
-    execFileSync(hook, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 'm', tool_input: { command: `mkdir "${outside.replaceAll('\\', '/')}"` }, cwd: path.join(guardDir, 'work') }) });
-    const created = readFileSync(path.join(security, 'created.jsonl'), 'utf8');
-    expect(created.includes(JSON.stringify(outside).slice(1, -1)), `the folder made outside the agent's own was not noted: ${created}`);
-  } finally {
-    rmSync(guardDir, { recursive: true, force: true });
-  }
-
   const doc = [
     '# Environments', '// selection: one', '## Office', 'Work from {PLACE}.', 'PLACE = the office',
     '# Projects', '// selection: one', '## Sample project', '// tags: code', '// access: browser', '// CODE = SAMPLE',
@@ -3451,7 +3850,7 @@ try {
     let saved = null;
     ctx.saveChanges('ctx', { notes: 'Hello' }, { config: ctxConfig, save: c => (saved = c) });
     expect(saved?.projects.ctx.notes === 'Hello' && ctx.readHistory('ctx')[0]?.changes[0]?.field === 'projects.ctx.notes', "a saved change was not recorded in the project's history");
-    // The main branch through the owner's card ("main_push": "card", src/guard.mjs): turned on and off from the same form.
+    // The main branch through the owner's card ("main_push": "card", src/decisions.mjs): turned on and off from the same form.
     const mainOn = ctx.applyChanges(ctxConfig, 'ctx', { mainPush: true });
     const mainOff = ctx.applyChanges(mainOn.config, 'ctx', { mainPush: false });
     expect(mainOn.config.projects.ctx.main_push === 'card' && mainOn.changed.map(c => c.field).join() === 'projects.ctx.main_push' && !('main_push' in mainOff.config.projects.ctx)
@@ -3497,7 +3896,7 @@ try {
   // A stand-in answers the quick call: the run gets its title and summary, and keeps what was given.
   const fake = path.join(data, 'fake-quick.mjs');
   writeFileSync(fake, [
-    "process.stdin.resume(); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     "  const tools = process.argv.indexOf('--tools');",
     "  const text = tools > 0 && process.argv[tools + 1] === '' ? JSON.stringify({ title: 'Builder: highlight the blocks', summary: 'Shows the blocks. So the owner sees them.' }) : 'tools were on';",
     "  console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: text, num_turns: 1 }));",
@@ -4018,17 +4417,16 @@ try {
   failures.push(`undoing decisions: ${error.message}`);
 }
 
-// The manager's push, allowed once by the owner, in this process with a made-up repository (no network): the guard
-// refuses it and it becomes a card; allowed, the same push goes once (then refused again); never the main branch, a
-// forced push, another branch or folder, nor after the grant expires. "cli.mjs push" sends only a granted push.
+// The manager's pushes, in this process with a made-up repository and a local folder as its remote (no network): a
+// branch other than the main one goes at once through "cli.mjs push" (never from a step); the main branch of a project
+// without "main_push": "card" is refused; with it, the main branch opens the owner's card with what goes and, allowed,
+// goes once, only with the commits its card showed.
 const pushDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-push-'));
 try {
   process.env.CHIEFMATE_SMOKE = '1';
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
-  const { plainPush, pushFacts, readPushes } = await import(src('guard.mjs'));
-  const { crewGuard } = await import(src('runs.mjs'));
-  const { claudeArgs } = await import(src('claude.mjs'));
-  const { addPushRequest, answerPush, decide, decisionCards, openPushes, pushesFile, pushRequestsFrom } = await import(src('decisions.mjs'));
+  const { pushFacts, pushLogFile, readPushes } = await import(src('pushes.mjs'));
+  const { answerPush, decide, decisionCards, openPushes, pushBranch, pushesFile } = await import(src('decisions.mjs'));
   const { attentionItems } = await import(src('attention.mjs'));
   const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim();
   const repo = path.join(pushDir, 'clone');
@@ -4042,67 +4440,21 @@ try {
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'First change');
   git(repo, 'branch', 'feature');
-  git(repo, 'remote', 'add', 'origin', 'https://github.com/example-org/sample.git');
-  git(repo, 'remote', 'add', 'local', bare);
+  git(repo, 'remote', 'add', 'origin', bare);
   git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk');
-
-  // What can be allowed: one plain push of one branch, alone; the main branch and a forced push never.
-  const kinds = {
-    'git push origin feature': 'ok', 'git -C sub push -u origin HEAD:feature': 'ok', 'git push -q origin refs/heads/feature': 'ok',
-    'git push --force origin feature': 'forced', 'git push origin +feature': 'forced', 'git push --force-with-lease origin feature': 'forced',
-    'git push --mirror origin': 'forced', 'git push --delete origin feature': 'forced', 'git push origin :feature': 'forced', 'git push -fu origin feature': 'forced',
-    'git push origin main': 'main', 'git push origin HEAD:master': 'main', 'git push origin refs/heads/main': 'main',
-    'git push -u origin feature 2>&1': 'ok', 'cd x && git push --set-upstream origin feature 2>/dev/null': 'ok', 'git push -u origin main 2>&1': 'main', 'git push -f origin feature 2>&1': 'forced',
-    'git push': 'shape', 'git push origin': 'shape', 'cd x; git push origin feature': 'shape', 'cd x | git push origin feature': 'shape', 'git -c a=b push origin feature': 'shape',
-    'git push origin feature > out.txt': 'shape', 'git push origin feature 2>&1 | tail': 'shape', 'cd $X && git push origin feature': 'shape',
-    // Redirections count only unquoted at the end: a quoted "2>&1" or ">" is one more branch for git. A backquote runs a
-    // command for the folder.
-    'git push origin feature "2>&1"': 'shape', "git push origin feature '>' nul": 'shape', 'git push 2>&1 origin feature': 'shape',
-    'git -C "`echo x`" push origin feature': 'shape', 'cd "`echo x`" && git push origin feature': 'shape',
-    'git push origin $B': 'shape', 'git push --tags origin feature': 'shape', 'git push origin a b': 'shape', 'bash -c "git push origin feature"': 'shape',
+  const remoteTip = branch => {
+    try {
+      return git(bare, 'rev-parse', '--verify', '--quiet', `refs/heads/${branch}`);
+    } catch {
+      return '';
+    }
   };
-  const misjudged = Object.entries(kinds).filter(([c, k]) => (plainPush(c, repo).branch ? 'ok' : plainPush(c, repo).refused) !== k);
-  expect(!misjudged.length, `the guard misjudged which pushes the owner may allow: ${misjudged.map(([c]) => `${c} -> ${JSON.stringify(plainPush(c, repo))}`).join('; ')}`);
-  const facts = pushFacts(plainPush('git push origin feature', repo));
-  expect(facts.repo === 'example-org/sample' && !facts.main && facts.count === 1 && facts.commits[0].endsWith('First change') && pushFacts(plainPush('git push origin trunk', repo)).main,
+  const facts = pushFacts({ dir: repo, remote: 'origin', src: 'feature', branch: 'feature' });
+  expect(!facts.main && facts.count === 1 && facts.commits[0].endsWith('First change') && pushFacts({ dir: repo, remote: 'origin', src: 'trunk', branch: 'trunk' }).main,
     `what a push would send is wrong, or the remote's default branch is not the main one: ${JSON.stringify(facts)}`);
 
-  // The manager's hook: refused and noted; the refusal becomes a card (not for the main branch).
-  const log = path.join(pushDir, 'guard.jsonl');
-  const settings = JSON.parse(claudeArgs({ model: 'm', hooks: crewGuard(log, pushesFile()) }).find((a, i, all) => all[i - 1] === '--settings'));
-  const hook = settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command ?? '';
-  const goes = (command, cwd = repo) => !/"permissionDecision":"deny"/.test(execFileSync(hook, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command }, cwd }) }));
-  expect(hook.includes('--grants') && !goes('git push origin feature') && !goes('git push origin main'), `the manager's push went without the owner: ${hook}`);
-  const history = path.join(pushDir, 'guard-history.jsonl');
-  const made = pushRequestsFrom(log, history);
-  expect(made.length === 1 && made[0].branch === 'feature' && made[0].repo === 'example-org/sample' && !existsSync(log), `a refused push did not become one request: ${JSON.stringify(made)}`);
-  expect(readFileSync(history, 'utf8').trim().split('\n').length === 2, "the manager's refusals were not kept in its guard history");
-  const pushes = openPushes();
-  const cards = decisionCards({ config: { projects: {} }, attention: attentionItems({ config: { projects: {} }, pushes }), pushes });
-  const card = cards.find(c => c.kind === 'push');
-  expect(card?.approve && card.level === 'urgent' && card.title.includes('feature') && card.detail.includes('First change'), `the push request is not a card: ${JSON.stringify(cards)}`);
-  expect((await decide({ card: card.id, action: 'approve' }, cards)).done === 'allowed', 'the owner could not allow the push from its card');
-  // Allowed: another branch, another folder and a forced push are still refused; the push itself goes once.
-  const other = path.join(pushDir, 'other');
-  expect(!goes('git push origin other') && !goes('git push origin feature', other) && !goes('git push --force origin feature') && !goes('git push origin HEAD:feature'),
-    'an allowed push let another branch, folder, source or a forced push through');
-  expect(!goes('git push -u local feature 2>&1') && !goes('git push -u origin main 2>&1') && !goes('git push -f origin feature 2>&1'),
-    'an allowed push let another remote, the main branch or a forced push through when written with -u or 2>&1');
-  // The same push written another way (-u, its messages redirected, a cd before it) is the push the owner allowed.
-  expect(goes(`cd ${JSON.stringify(repo)} && git push -u origin feature 2>&1`, pushDir) && readPushes(pushesFile()).find(p => p.id === card.push)?.status === 'used' && !goes('git push origin feature'),
-    'the allowed push did not go once in an equivalent form, or was not used up');
-  // A grant for the main branch, or expired, lets nothing through; a refusal is recorded.
-  const later = new Date(Date.now() + 600_000).toISOString();
-  writeFileSync(pushesFile(), JSON.stringify([...readPushes(pushesFile()),
-    { id: 'g-main', status: 'allowed', repo: 'example-org/sample', branch: 'main', src: 'main', dir: repo, remote: 'origin', expires: later },
-    { id: 'g-old', status: 'allowed', repo: 'example-org/sample', branch: 'feature', src: 'feature', dir: repo, remote: 'origin', expires: new Date(Date.now() - 1000).toISOString() },
-  ]));
-  expect(!goes('git push origin main') && !goes('git push origin feature'), 'a grant for the main branch, or an expired one, let a push through');
-  const refusedOne = addPushRequest({ ...plainPush('git push origin feature', repo), ...facts, command: 'git push origin feature' });
-  expect(answerPush(refusedOne.id, false).status === 'refused' && !openPushes().length, 'a refused push is still waiting');
-
-  // The command line: refused without a grant and inside a step; with one, it pushes once (to a local remote).
-  // As the manager would run it: not inside a step (the smoke test itself may run inside one).
+  // The command line, as the manager runs it (not inside a step: the smoke test itself may run inside one). The settings
+  // in use here have no project with "main_push": "card".
   const { CHIEFMATE_RUN, CHIEFMATE_STEP, ...outside } = process.env;
   const cli = (args, env = {}) => {
     try {
@@ -4111,71 +4463,54 @@ try {
       return { ok: false, out: String(error.stderr ?? error.message) };
     }
   };
-  expect(!cli([repo, 'feature']).ok, 'cli.mjs push sent a push the owner had not allowed');
-  const local = addPushRequest({ ...plainPush('git push local feature', repo), ...pushFacts(plainPush('git push local feature', repo)), command: 'git push local feature' });
-  answerPush(local.id, true);
-  expect(!cli([repo, 'feature'], { CHIEFMATE_RUN: 'r1' }).ok, 'a step of a run pushed through cli.mjs push');
-  const sent = cli([repo, 'feature']);
-  expect(sent.ok && git(bare, 'rev-parse', 'refs/heads/feature') === git(repo, 'rev-parse', 'feature') && !cli([repo, 'feature']).ok,
-    `cli.mjs push did not send the allowed push once: ${sent.out}`);
+  const fromStep = cli([repo, 'feature'], { CHIEFMATE_RUN: 'r1' });
+  expect(!fromStep.ok && /never pushes/.test(fromStep.out) && !remoteTip('feature'), `a step of a run pushed through cli.mjs push: ${fromStep.out}`);
+  const mainRefused = cli([repo, 'trunk']);
+  expect(!mainRefused.ok && /only through a merge/.test(mainRefused.out) && !remoteTip('trunk') && !openPushes().length,
+    `the main branch of a project without "main_push": "card" was not refused: ${mainRefused.out}`);
 
-  // The main branch (here "trunk", the remote's default) through the owner's card, only in a project with
-  // "main_push": "card": a plain push of it alone is refused and becomes a card with what goes (commits, files,
-  // migrations); allowed, it goes once. A forced push, a deleted branch, a push with an option, and any push of the
-  // main branch of a project without the setting are always refused, card or not.
-  const { guardHooks, mainPushTarget, mainPushTargets, pushLogFile } = await import(src('guard.mjs'));
+  // The main branch (here "trunk", the remote's default) of a project with "main_push": "card": a card with what goes
+  // (commits, files, migrations); allowed, it goes once.
   mkdirSync(path.join(repo, 'db', 'migrations'), { recursive: true });
   writeFileSync(path.join(repo, 'db', 'migrations', '001_init.sql'), 'create table t (id int);');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'Add a migration');
   const withCard = { projects: { sample: { name: 'Sample', main_push: 'card', local_clone: repo } } };
-  const withoutCard = { projects: { sample: { name: 'Sample', local_clone: repo } } };
-  const targets = mainPushTargets(withCard);
-  const mainLog = path.join(pushDir, 'main-guard.jsonl');
-  const commandOf = hooks => hooks.PreToolUse[0].hooks[0].command;
-  const passes = (h, command, cwd = repo) => !/"permissionDecision":"deny"/.test(execFileSync(h, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command }, cwd }) }));
-  const mainHook = commandOf(crewGuard(mainLog, pushesFile(), targets));
-  const noCardHook = commandOf(crewGuard(mainLog, pushesFile(), mainPushTargets(withoutCard)));
-  expect(targets.length === 1 && !passes(mainHook, 'git push origin trunk') && !passes(mainHook, 'git push --force origin trunk') && !passes(mainHook, 'git push origin --delete trunk') && !passes(mainHook, 'git push -u origin trunk'),
-    'a push of the main branch went before the owner allowed it on its card');
-  const mainMade = pushRequestsFrom(mainLog, null, withCard);
-  const mainAsked = mainMade[0];
-  expect(mainMade.length === 1 && mainAsked.main && mainAsked.branch === 'trunk' && mainAsked.project === 'sample' && mainAsked.count === 2 && mainAsked.fileCount === 2
-    && mainAsked.migrationCount === 1 && mainAsked.migrations[0] === 'db/migrations/001_init.sql', `a push of the main branch did not become one request with what goes: ${JSON.stringify(mainMade)}`);
-  passes(mainHook, 'git push origin trunk');
-  expect(!pushRequestsFrom(mainLog, null, withoutCard).length, 'a push of the main branch became a request in a project without the setting');
+  const asked = pushBranch({ dir: repo, branch: 'trunk', config: withCard });
+  const mainAsked = asked.waiting;
+  expect(!asked.pushed && !asked.again && mainAsked?.main && mainAsked.branch === 'trunk' && mainAsked.project === 'sample' && mainAsked.count === 2 && mainAsked.fileCount === 2
+    && mainAsked.migrationCount === 1 && mainAsked.migrations[0] === 'db/migrations/001_init.sql' && !remoteTip('trunk'),
+    `the main branch of a card project did not open one request with what goes: ${JSON.stringify(asked)}`);
+  expect(pushBranch({ dir: repo, branch: 'trunk', config: withCard }).again && openPushes().length === 1, 'asking again opened a second request');
   const mainPushes = openPushes();
   const mainCards = decisionCards({ config: withCard, attention: attentionItems({ config: withCard, pushes: mainPushes }), pushes: mainPushes });
   const mainCard = mainCards.find(c => c.main);
+  const withoutCard = { projects: { sample: { name: 'Sample', local_clone: repo } } };
   const hiddenCards = decisionCards({ config: withoutCard, attention: attentionItems({ config: withoutCard, pushes: mainPushes }), pushes: mainPushes });
   expect(mainCard?.approve && mainCard.approval === 3 && mainCard.title.includes('trunk') && /\b2\b.*\b2\b.*\b1\b/.test(mainCard.title) && mainCard.detail.includes('db/migrations/001_init.sql') && !hiddenCards.length,
     `the push of the main branch is not a card with what goes at a glance, or shows in a project without the setting: ${JSON.stringify(mainCards)}`);
   expect((await decide({ card: mainCard.id, action: 'approve' }, mainCards)).done === 'allowed', 'the owner could not allow the push of the main branch from its card');
-  expect(!passes(mainHook, 'git push --force origin trunk') && !passes(mainHook, 'git push -u origin trunk') && !passes(mainHook, 'git push origin :trunk') && !passes(noCardHook, 'git push origin trunk'),
-    'an allowed push of the main branch let a forced push, an option, a deletion or a project without the setting through');
-  // The grant serves only the commits its card showed: one made after it needs a new card.
+  // The grant serves only the commits its card showed: one made after it is no push of it.
   writeFileSync(path.join(repo, 'later.txt'), 'later');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'Later');
-  expect(!passes(mainHook, 'git push origin trunk'), 'the main branch went with a commit its card did not show');
+  expect(pushBranch({ dir: repo, branch: 'trunk', config: withCard }).waiting && !remoteTip('trunk'), 'the main branch went with a commit its card did not show');
   git(repo, 'reset', '-q', '--hard', 'HEAD~1');
-  expect(passes(mainHook, `cd ${JSON.stringify(repo)} && git push origin trunk 2>&1`, pushDir) && !passes(mainHook, 'git push origin trunk'), 'the allowed push of the main branch did not go once');
+  const once = pushBranch({ dir: repo, branch: 'trunk', config: withCard });
+  expect(once.pushed && once.main && remoteTip('trunk') === git(repo, 'rev-parse', 'trunk') && readPushes(pushesFile()).find(p => p.id === mainAsked.id)?.status === 'used',
+    `the allowed push of the main branch did not go: ${JSON.stringify(once)}`);
+  writeFileSync(path.join(repo, 'after.txt'), 'after');
+  git(repo, 'add', '.');
+  git(repo, 'commit', '-q', '-m', 'After');
+  const twice = pushBranch({ dir: repo, branch: 'trunk', config: withCard });
+  expect(twice.waiting && remoteTip('trunk') !== git(repo, 'rev-parse', 'trunk'), 'the grant of the main branch let a second push go');
   const written = readFileSync(pushLogFile(pushesFile()), 'utf8');
   expect(/"event":"allowed"[^\n]*"main":true/.test(written) && /"event":"used"[^\n]*"main":true/.test(written), `the push of the main branch was not written down: ${written}`);
-  // A "Work now" session: its permission to push never lets the main branch go; it takes only its own grant, and the
-  // manager never takes it.
-  const sessionHook = commandOf(guardHooks({ log: mainLog, allowed: ['Bash(git push:*)'], who: 'session', noMain: true, grants: pushesFile(), session: 'smoke-work', mainCard: targets }));
-  const fromSession = mainPushTarget('git push origin trunk', repo, targets);
-  const sessionAsked = addPushRequest({ ...fromSession, ...fromSession.facts, command: 'git push origin trunk', main: true, session: 'smoke-work', sessionName: 'Work now' });
-  expect(!passes(sessionHook, 'git push origin trunk') && sessionAsked?.session === 'smoke-work' && answerPush(sessionAsked.id, true).status === 'allowed',
-    'a "Work now" session pushed the main branch on its permission to push, or its card could not be allowed');
-  expect(!passes(mainHook, 'git push origin trunk') && passes(sessionHook, 'git push origin trunk') && !passes(sessionHook, 'git push origin trunk'),
-    "the session's grant for the main branch went to the manager, or did not go once for the session");
-  // The command line: a grant for the main branch of a project without the setting (the settings in use here have
-  // none) sends nothing.
-  const viaCli = addPushRequest({ ...fromSession, ...fromSession.facts, command: 'git push origin trunk', main: true });
-  answerPush(viaCli.id, true);
-  expect(!cli([repo, 'trunk']).ok && readPushes(pushesFile()).find(p => p.id === viaCli.id)?.status === 'allowed', 'cli.mjs push sent the main branch of a project without the setting');
+  expect(answerPush(twice.waiting.id, false).status === 'refused' && !openPushes().some(p => p.id === twice.waiting.id), 'a refused push is still waiting');
+  // A branch other than the main one: at once, with no card.
+  const sent = cli([repo, 'feature']);
+  expect(sent.ok && /^Pushed feature/.test(sent.out) && remoteTip('feature') === git(repo, 'rev-parse', 'feature') && !openPushes().length,
+    `a branch other than the main one did not go at once, with no card: ${sent.out}`);
 } catch (error) {
   failures.push(`the manager's push: ${error.message}`);
 } finally {
@@ -4183,18 +4518,14 @@ try {
 }
 
 // The manager's new private repository, with a stand-in for gh and a local folder as GitHub (no network): asked through
-// cli.mjs repo-create, it becomes a card and nothing is created; allowed, it is created private, becomes the folder's
-// "origin" and gets its branch, once, for that name and folder only; never public, never a name that exists, never
-// from a step of a run. The guard still refuses the manager "gh repo create" and points to repo-create.
+// cli.mjs repo-create, it is created at once, with no card: private, the folder's "origin", with its branch; never
+// public, never a name that exists, never from a step of a run.
 const repoDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-repo-'));
 try {
   process.env.CHIEFMATE_SMOKE = '1';
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
-  const { plainPush, pushFacts, readPushes } = await import(src('guard.mjs'));
-  const { crewGuard } = await import(src('runs.mjs'));
-  const { claudeArgs } = await import(src('claude.mjs'));
-  const { answerRepo, decide, decisionCards, openRepoRequests, pushesFile, reposFile } = await import(src('decisions.mjs'));
-  const { attentionItems } = await import(src('attention.mjs'));
+  const { pushFacts } = await import(src('pushes.mjs'));
+  const { decisionCards } = await import(src('decisions.mjs'));
   const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim();
   const folder = name => {
     const dir = path.join(repoDir, name);
@@ -4239,54 +4570,26 @@ try {
   const ghCalls = () => (existsSync(ghLog) ? readFileSync(ghLog, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : []);
   const bare = path.join(github, 'sample-owner', 'new-thing.git');
 
-  // Never public, never a bad name or one that exists, never from a step: nothing is asked.
+  // Never public, never a bad name or one that exists, never from a step: nothing is created.
   const refusals = [
     cli(['new-thing', '--from', proj]), cli(['new-thing', '--public', '--from', proj]), cli(['new-thing', '--private', '--internal', '--from', proj]),
     cli(['bad name', '--private', '--from', proj]), cli(['..', '--private', '--from', proj]), cli(['new-thing', '--private', '--from', path.join(repoDir, 'none')]),
     cli(['new-thing', '--private', '--from', proj], { CHIEFMATE_RUN: 'r1' }),
   ];
   const taken = cli(['taken', '--private', '--from', proj]);
-  expect(!refusals.some(r => r.ok) && !taken.ok && /already exists/.test(taken.out) && !openRepoRequests().length,
+  expect(!refusals.some(r => r.ok) && !taken.ok && /already exists/.test(taken.out) && !ghCalls().some(a => a[1] === 'create') && !existsSync(bare),
     `a public repository, a bad name, a name that exists or a step's request was not refused: ${refusals.map(r => r.ok).join()} / ${taken.out}`);
 
-  // Asked: a card, nothing created; asked again, the same card.
-  const asked = cli(['new-thing', '--private', '--from', proj, '--description', 'A sample project']);
-  expect(asked.ok && /Waiting for the owner/.test(asked.out) && !existsSync(bare) && !ghCalls().some(a => a[1] === 'create'), `asking for a repository created it, or failed: ${asked.out}`);
-  expect(cli(['new-thing', '--private', '--from', proj, '--description', 'A sample project']).ok && openRepoRequests().length === 1, 'asking again made a second request');
-  const repos = openRepoRequests();
-  const cards = decisionCards({ config: { projects: {} }, attention: attentionItems({ config: { projects: {} }, repos }), repos, pushes: [], questions: [] });
-  const card = cards.find(c => c.kind === 'repo');
-  expect(card?.approve && card.level === 'urgent' && card.title.includes('sample-owner/new-thing') && card.title.includes(proj) && card.detail.includes('A sample project') && card.detail.includes('First change'),
-    `the repository request is not a card: ${JSON.stringify(cards)}`);
-  expect((await decide({ card: card.id, action: 'approve' }, cards)).done === 'allowed', 'the owner could not allow the repository from its card');
-
-  // Allowed for that name and folder only: another folder asks again instead.
-  const otherDir = folder('other');
-  const other = cli(['new-thing', '--private', '--from', otherDir]);
-  expect(other.ok && /Waiting for the owner/.test(other.out) && !existsSync(bare), `the grant created the repository for another folder: ${other.out}`);
-  answerRepo(openRepoRequests().find(r => r.dir === otherDir).id, false);
-
-  // Created once: private, the folder's origin, its branch sent and known as the main one.
-  const made = cli(['new-thing', '--private', '--from', proj]);
+  // Created at once, with no card: private, the folder's origin, its branch sent and known as the main one.
+  const made = cli(['new-thing', '--private', '--from', proj, '--description', 'A sample project']);
   const create = ghCalls().find(a => a[1] === 'create');
   expect(made.ok && /Created the private repository sample-owner\/new-thing/.test(made.out) && create?.join(' ') === 'repo create sample-owner/new-thing --private --description A sample project',
-    `the repository was not created private: ${made.out} ${JSON.stringify(create)}`);
+    `the repository was not created private at once: ${made.out} ${JSON.stringify(create)}`);
   expect(git(bare, 'rev-parse', 'refs/heads/trunk') === git(proj, 'rev-parse', 'HEAD') && git(proj, 'config', 'remote.origin.url') === 'https://github.com/sample-owner/new-thing.git',
     "the folder did not get the repository as origin, or its branch was not sent");
-  expect(readPushes(reposFile()).find(r => r.id === card.repoRequest)?.status === 'created' && !cli(['new-thing', '--private', '--from', proj]).ok,
-    'the grant was not used up, or the repository was created twice');
-  expect(pushFacts(plainPush('git push origin trunk', proj)).main && plainPush('git push origin main', proj).refused === 'main',
-    "the new repository's branch is not its main branch for later pushes");
-
-  // The guard: the manager's "gh repo create" is refused and points to repo-create; repo-create itself is not refused.
-  const hookOf = grants => JSON.parse(claudeArgs({ model: 'm', hooks: crewGuard(path.join(repoDir, 'guard.jsonl'), grants) }).find((a, i, all) => all[i - 1] === '--settings')).hooks.PreToolUse[0].hooks[0].command;
-  const answer = (hook, command) => execFileSync(hook, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command }, cwd: proj }) });
-  const manager = hookOf(pushesFile());
-  const ghCreate = ['gh', 'repo', 'create', 'sample-owner/x', '--public', '--source', '.', '--push'].join(' ');
-  const refused = answer(manager, ghCreate);
-  expect(/"permissionDecision":"deny"/.test(refused) && refused.includes('repo-create') && /"permissionDecision":"deny"/.test(answer(hookOf(null), ghCreate)),
-    `the guard let the manager or the crew create a repository with gh: ${refused}`);
-  expect(!/deny/.test(answer(manager, `node src/cli.mjs repo-create x --private --from "${proj}"`)), 'the guard refused the repo-create command itself');
+  expect(!decisionCards({ config: { projects: {} }, pushes: [], questions: [] }).some(c => c.kind === 'repo') && !cli(['new-thing', '--private', '--from', proj]).ok,
+    'creating a repository left a card, or it was created twice');
+  expect(pushFacts({ dir: proj, remote: 'origin', src: 'trunk', branch: 'trunk' }).main, "the new repository's branch is not its main branch for later pushes");
 } catch (error) {
   failures.push(`the manager's new repository: ${error.message}`);
 } finally {
@@ -4298,18 +4601,16 @@ try {
 // through the command line becomes a card and nothing changes; allowed, it is made once, for that repository or folder
 // only; a deletion or a move whose target changed since its card gets a new card instead; never from a step, never
 // another account's repository or Chiefmate's own, never a personal or Chiefmate's folder, and a missing permission to
-// delete is explained. The guard refuses the manager those changes through gh, GitHub's API or a deletion in a shell.
+// delete is explained.
 const cleanDir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cleanup-'));
 try {
   process.env.CHIEFMATE_SMOKE = '1';
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
-  const { decide, decisionCards, pushesFile, undoDecision } = await import(src('decisions.mjs'));
+  const { decide, decisionCards, undoDecision } = await import(src('decisions.mjs'));
   const { cleanupFile, cleanupLine, openCleanups, repoTargetFacts } = await import(src('cleanup.mjs'));
   const { attentionItems } = await import(src('attention.mjs'));
-  const { readPushes } = await import(src('guard.mjs'));
+  const { readPushes } = await import(src('pushes.mjs'));
   const { newsMessage } = await import(src('manager.mjs'));
-  const { crewGuard } = await import(src('runs.mjs'));
-  const { claudeArgs } = await import(src('claude.mjs'));
   const git = (dir, ...args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true }).trim();
   const home = path.join(cleanDir, 'home');
   const docs = path.join(home, 'Documents');
@@ -4465,23 +4766,6 @@ try {
   expect(moved.ok && /Moved .*old-project to the Recycle Bin/.test(moved.out) && !existsSync(old) && existsSync(path.join(bin, 'old-project', 'notes.txt')), `the folder was not moved to the Recycle Bin: ${moved.out}`);
   expect(newsMessage('Owner', [{ kind: 'cleanup_allowed', text: 'Allowed', at: new Date().toISOString() }]).includes('For the cleanup_allowed events'), 'the manager is not told what to do with an allowed cleanup');
 
-  // The guard: the manager's changes through gh, GitHub's API or a deletion in a shell are refused, with the command to
-  // use; the commands themselves are not. Its signals go to a folder of their own.
-  const hookOf = grants => JSON.parse(claudeArgs({ model: 'm', hooks: crewGuard(path.join(cleanDir, 'guard.jsonl'), grants) }).find((a, i, all) => all[i - 1] === '--settings')).hooks.PreToolUse[0].hooks[0].command;
-  const answer = (hook, command) => execFileSync(hook, {
-    shell: true, encoding: 'utf8', env: { ...process.env, CHIEFMATE_DATA: path.join(cleanDir, 'hook-data') }, input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', tool_input: { command }, cwd: cleanDir }),
-  });
-  const manager = hookOf(pushesFile());
-  const nowhere = `${path.parse(cleanDir).root.replaceAll('\\', '/')}chiefmate-smoke-nowhere/old-project`;
-  const refusedNow = {
-    delete: answer(manager, 'gh repo delete sample-owner/old-site --yes'), api: answer(manager, 'gh api -X PATCH repos/sample-owner/old-site -F archived=true'),
-    public: answer(manager, 'gh repo edit sample-owner/old-api --visibility public --accept-visibility-change-consequences'), rm: answer(manager, `rm -rf "${nowhere}"`),
-    crew: answer(hookOf(null), 'gh repo delete sample-owner/old-site --yes'),
-  };
-  const denied = text => /"permissionDecision":"deny"/.test(text);
-  expect(Object.values(refusedNow).every(denied) && refusedNow.delete.includes('repo-delete') && refusedNow.api.includes('repo-archive') && refusedNow.public.includes('never done') && refusedNow.rm.includes('folder-trash'),
-    `the guard let the manager or the crew change a repository or delete a folder another way: ${JSON.stringify(refusedNow)}`);
-  expect(!denied(answer(manager, 'node src/cli.mjs repo-delete sample-owner/old-site')) && !denied(answer(manager, `node src/cli.mjs folder-trash "${nowhere}"`)), 'the guard refused the cleanup commands themselves');
 } catch (error) {
   failures.push(`the owner's cleanup: ${error.message}`);
 } finally {
@@ -4500,23 +4784,25 @@ try {
   const fakeClaude = path.join(liveDir, 'fake-claude.mjs');
   writeFileSync(fakeClaude, [
     "import { appendFileSync } from 'node:fs';",
-    "import { execSync } from 'node:child_process';",
     "const args = process.argv.slice(2);",
     "const id = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : args[args.indexOf('--session-id') + 1];",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ tool: 'claude', args, prompt, session: process.env.CHIEFMATE_SESSION }) + '\\n');`,
     "  if (prompt.includes('already there') && args.includes('--session-id')) { process.stderr.write('Error: Session ID ' + id + ' is already in use.'); process.exit(1); }",
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+    // A wait it sets up (a loop checking for a sign-in), or an action that works for 1.5 s; the turn's end only after 20 s.
+    "  if (prompt.includes('WAIT-LOOP') || prompt.includes('SLOW-ACTION')) {",
+    "    const loop = prompt.includes('WAIT-LOOP');",
+    "    say({ type: 'assistant', message: { content: [{ type: 'text', text: loop ? 'Sign in on the page; I wait up to 10 minutes.' : 'Running the tests.' }] } });",
+    "    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Bash', input: { command: loop ? 'until test -f signed-in; do sleep 5; done' : 'npm test' } }] } });",
+    "    if (!loop) setTimeout(() => say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'ok' }] } }), 1500);",
+    "    setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: id, num_turns: 2 }), 20000);",
+    "    return;",
+    "  }",
     "  say({ type: 'assistant', message: { content: [{ type: 'text', text: (args.includes('--resume') ? 'Again: ' : 'First: ') + prompt.split('\\n')[0] }, { type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'git status' } }] } });",
     "  say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't1', content: 'ok' }] } });",
     "  const denials = prompt.includes('push it') ? [{ tool_name: 'Bash', tool_use_id: 't2', tool_input: { command: 'git push origin main' } }] : [];",
-    // As Claude Code does: the guard's hook runs before a command, through the shell, with the call on standard input.
-    "  if (prompt.includes('through the API')) {",
-    "    const hook = JSON.parse(args[args.indexOf('--settings') + 1]).hooks.PreToolUse[0].hooks[0].command;",
-    "    const run = command => execSync(hook, { input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't3', tool_input: { command } }), encoding: 'utf8' });",
-    `    appendFileSync(${JSON.stringify(path.join(liveDir, 'guard.txt'))},JSON.stringify([run('cd x && gh api repos/a/b/pulls -f title=T -f head=h'), run('git -C sub push origin main'), run('git status'), run('tailscale funnel --bg 3000'), run('tailscale serve reset')]));`,
-    "  }",
     "  const wait = prompt.includes('waiting for the environment test') ? 750 : prompt.includes('take long') ? 20000 : 300;",
     "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'done', session_id: id, num_turns: 1, permission_denials: denials }), wait);",
     "});",
@@ -4527,7 +4813,7 @@ try {
     "const args = process.argv.slice(2);",
     "if (args[0] === 'login') process.exit(0);",
     "const thread = args.includes('resume') ? args[args.length - 2] : 'thread-1';",
-    "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+    READ_PROMPT + "() => {",
     `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ tool: 'codex', args, prompt, session: process.env.CHIEFMATE_SESSION }) + '\\n');`,
     "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
     "  say({ type: 'thread.started', thread_id: thread });",
@@ -4582,67 +4868,6 @@ try {
     const allowed = called().at(-1);
     expect(allowed.prompt.includes('allowed this') && !allowed.args.includes('Bash(git push:*)'), 'the permission given did not reach the agent, or the push is still refused');
 
-    // The guard: a publication written any other way is refused too, and becomes a request; what was allowed goes.
-    const { publishing } = await import(pathToFileURL(path.join(root, 'src', 'guard.mjs')).href);
-    const rules = c => publishing(c).map(f => f.rule.slice(5, -3)).join();
-    const guarded = {
-      'git -C ../x push': 'git push', 'cd x && git --no-pager -c a=b push origin HEAD': 'git push', 'bash -c "git push"': 'git push', 'FOO=1 git.exe push': 'git push',
-      'gh api repos/a/b/pulls -f title=T': 'gh api', 'gh api -X POST repos/a/b/pulls': 'gh api', 'curl -X POST https://api.github.com/repos/a/b/pulls -d @pr.json': 'gh api',
-      'git -C x remote set-url origin u': 'git remote', 'gh pr create --fill': 'gh pr',
-      'git status && git log': '', 'git commit -m "explain git push"': '', 'gh api repos/a/b/pulls': '', 'curl https://api.github.com/repos/a/b': '',
-      // What only reads publishes nothing; what writes, however placed, does.
-      'gh pr view 12': '', 'gh pr list --repo a/b --state open': '', 'gh -R a/b pr checks 3': '', 'gh pr diff 3': '', 'gh pr status': '', 'gh repo view a/b --json name': '', 'gh repo list': '',
-      'gh pr --repo a/b merge 3': 'gh pr', 'gh repo create x --public': 'gh repo', 'gh pr': 'gh pr', 'gh repo delete a/b': 'gh repo',
-      // A port of this computer shared through Tailscale (Serve on the tailnet, Funnel on the internet); only status looks.
-      'tailscale serve --bg 4748': 'tailscale serve', 'cd x && tailscale.exe Funnel 443': 'tailscale funnel', 'tailscale serve status --json': '', 'tailscale status': '',
-      // An instruction for Chiefmate's command line, a commit message or an issue's body that only names a command is
-      // text, when the whole command is in plain words; what the command itself does still counts.
-      'node src/cli.mjs task p generalist "Fix it.\ngh pr create, then git push (gh repo view)"': '', 'git commit -m "Guard\n\ngit push origin main stays refused"': '',
-      'gh issue create --title "Guard" --body "Refused:\ngh pr create --fill; git push"': '', 'gh pr create --title "x" --body "y; git push"': 'gh pr',
-      // Text that a shell, inline code, git itself, a script or a --check runs is still looked at.
-      'echo "git push" | sh': 'git push', 'eval "git push"': 'git push', 'node -e "run(\'git push\')"': 'git push', 'gh alias set p --shell "git push"': 'git push',
-      'python tool.py "a; git push"': 'git push', 'git commit -m "$(git push origin x)"': 'git push', 'git commit -m "`git push origin x`"': 'git push',
-      'git commit -m "x\\" "; git push origin x"': 'git push', 'git rebase --exec "git push origin x" main': 'git push', 'git submodule foreach "git push"': 'git push',
-      'git -c core.editor=x commit -m "a; git push"': 'git push', 'node src/cli.mjs needs-you "Done?" --wait --check "git push origin x"': 'git push',
-      'node src/cli.mjs task p generalist "a; git push" | sh': 'git push',
-      // Only reading the remote or GitHub, and a message to the manager that only quotes a command, publish nothing.
-      'git remote -v': '', 'git -C x remote get-url origin': '', 'git remote show origin': '', 'echo "git remote -v"': '', 'gh pr list': '', 'gh pr -R a/b view 3': '', 'gh issue list': '', 'gh repo view': '',
-      'node src/cli.mjs chat say "Refused: git push -u origin x 2>&1; git remote add y z"': '', "node src/cli.mjs chat say 'run `git push origin x`'": '',
-      'node src/cli.mjs chat say "$(git push origin x)"': 'git push', 'node src/cli.mjs chat say "`git push origin x`"': 'git push', 'node src/cli.mjs chat say hi && git push origin x': 'git push',
-      'node C:/x/src/cli.mjs defect report "Refused: git push origin x; gh pr create.\nExpected: C:\\Users ok"': '',
-      // So is the text of a command made only of commands that take it as text, after cd, with 2>&1, in escaped
-      // backquotes, written by a heredoc or by node -e into notes; a backquote bash runs, a pipe to a shell, still count.
-      'cd x && node src/cli.mjs chat say "Done; \\`git push origin x\\` stays with Chiefmate" 2>&1': '', 'grep -rn "gh pr create\\|git push" src | head': '',
-      "node src/cli.mjs chat say \"$(cat <<'EOF'\ngh pr create; git push origin x\nEOF\n)\"": '', "node -e \"require('fs').appendFileSync('n.md', 'gh pr create; git push origin x')\"": '',
-      'grep -n "gh pr create; git push origin x" notes.md | sh': 'gh pr,git push',
-      // A message that bash or PowerShell would read another way (an escaped quote, $'...', a comment, $(...) after a
-      // backslash, curly quotes) is looked at whole: what runs after it is found.
-      'node src/cli.mjs chat say "x\\" "; git push origin x': 'git push', "node src/cli.mjs chat say $'x\\' '; git push origin x": 'git push',
-      'node src/cli.mjs chat say hi #"\ngit push origin x\n"': 'git push', 'node src/cli.mjs chat say "\\$(git push origin x)"': 'git push',
-      'node src/cli.mjs chat say "a\u201c; git push origin x;\u201d"': 'git push',
-      'git remote add y z': 'git remote', 'gh pr merge 3': 'gh pr',
-    };
-    const misread = Object.entries(guarded).filter(([c, r]) => rules(c) !== r);
-    expect(!misread.length, `the guard misreads what a command publishes: ${misread.map(([c]) => `${c} -> ${rules(c) || '(nothing)'}`).join('; ')}`);
-    sessions.sayToSession(s.id, 'Open it through the API');
-    await idle(s.id);
-    const hooked = JSON.parse(called().at(-1).args[called().at(-1).args.indexOf('--settings') + 1]).hooks?.PreToolUse?.[0]?.hooks?.[0]?.command ?? '';
-    const [api, sideways, plainGit, funnel, reset] = JSON.parse(readFileSync(path.join(liveDir, 'guard.txt'), 'utf8'));
-    expect(hooked.includes('guard.mjs') && hooked.includes('--allow "Bash(git push:*)"') && [api, funnel, reset].every(d => JSON.parse(d).hookSpecificOutput?.permissionDecision === 'deny') && sideways === '' && plainGit === '',
-      `the guard did not refuse a pull request opened through the API or a Tailscale Serve or Funnel, or refused what was allowed or harmless: ${JSON.stringify([hooked, api, sideways, plainGit, funnel, reset])}`);
-    const asked = rule => sessions.readSession(s.id).requests.find(r => r.kind === 'permission' && r.status === 'open' && r.rule === rule);
-    const viaApi = asked('Bash(gh api:*)');
-    expect(viaApi?.explain?.summary === "Open a pull request on a/b through GitHub's API" && viaApi.explain.command.startsWith('cd x && gh api'), `what the guard refused did not become a request explained in plain words: ${JSON.stringify(viaApi)}`);
-    // A Tailscale Funnel gets the same card as a publication: the port opened to the internet, at high risk.
-    const toInternet = asked('Bash(tailscale funnel:*)');
-    expect(toInternet?.explain?.summary === 'Open a port of this computer to the internet (Tailscale Funnel)' && toInternet.explain.risk === 'high', `a Tailscale Funnel the guard refused did not become a request explained in plain words: ${JSON.stringify(toInternet)}`);
-    // Turning Serve off says so, and that allowing it lets the agent share ports for the rest of the session.
-    const turnOff = asked('Bash(tailscale serve:*)');
-    expect(turnOff?.explain?.summary === 'Turn off what this computer shares through Tailscale (tailscale serve reset)' && turnOff.explain.why.includes('share ports'), `a Tailscale Serve turned off did not become a request explained in plain words: ${JSON.stringify(turnOff)}`);
-    sessions.answerPermission(s.id, viaApi.id, false);
-    sessions.answerPermission(s.id, toInternet.id, false);
-    sessions.answerPermission(s.id, turnOff.id, false);
-
     sessions.sayToSession(s.id, 'Please take long');
     for (let i = 0; i < 50 && !sessions.turnOf(s.id)?.last; i++) await new Promise(r => setTimeout(r, 100));
     expect(sessions.interruptSession(s.id), 'a turn going on could not be interrupted');
@@ -4652,6 +4877,36 @@ try {
     expect(called().at(-1).prompt.includes('interrupted your previous turn') && sessions.readSession(s.id).status === 'open', 'after an interruption, the next message did not tell the agent');
     const line = sessions.sessionsLine(liveConfig, noMachine);
     expect(line.includes(`[${s.id}]`) && line.includes('session log') && line.includes('Last said'), `the manager's line about the sessions is incomplete: ${line}`);
+
+    // A message sent mid-turn reaches the agent at its next safe point, in the same session: a wait it set up (a loop
+    // checking for a sign-in) is shown with its reason and cut at once; an action that works is waited for.
+    sessions.sayToSession(s.id, 'Sign in please. WAIT-LOOP');
+    for (let i = 0; i < 50 && !sessions.turnOf(s.id)?.waiting; i++) await new Promise(r => setTimeout(r, 100));
+    const waiting = sessions.turnOf(s.id)?.waiting;
+    expect(waiting?.said?.includes('I wait up to 10 minutes') && waiting.action.includes('until test -f'), `a wait the agent set up is not shown with its reason: ${JSON.stringify(sessions.turnOf(s.id))}`);
+    expect(sessions.sessionsLine(liveConfig, noMachine).includes('the agent is waiting since'), "the manager's line does not say the agent waits");
+    const before = called().length;
+    const pressed = Date.now();
+    const reached = sessions.sayToSession(s.id, 'I signed in. OWNER-SIGNED');
+    expect(reached.midTurn && reached.queued, `a message sent mid-turn was not on its way into the turn: ${JSON.stringify(reached)}`);
+    for (let i = 0; i < 100 && called().length === before; i++) await new Promise(r => setTimeout(r, 50));
+    const carriedOn = called()[before];
+    expect(carriedOn && Date.now() - pressed < 4000, `the wait was not cut at once for the message (${Date.now() - pressed} ms)`);
+    expect(carriedOn?.args[carriedOn.args.indexOf('--resume') + 1] === sid && carriedOn.prompt.includes('sent while you were working') && carriedOn.prompt.includes('OWNER-SIGNED'),
+      `the message did not reach the agent in the same session: ${carriedOn?.prompt}`);
+    await idle(s.id);
+    const owners = sessions.sessionHistory(s.id).items.filter(e => e.kind === 'owner');
+    expect(owners.at(-1)?.midTurn && owners.at(-1).text.includes('OWNER-SIGNED') && !sessions.readSession(s.id).midTurn, 'the history does not mark the message that reached the agent mid-turn');
+    sessions.sayToSession(s.id, 'Run the tests. SLOW-ACTION');
+    for (let i = 0; i < 50 && !sessions.turnOf(s.id)?.last; i++) await new Promise(r => setTimeout(r, 100));
+    const slow = called().length;
+    const sentSlow = Date.now();
+    const onItsWay = sessions.sayToSession(s.id, 'And then stop. OWNER-STOP');
+    expect(onItsWay.midTurn && !sessions.turnOf(s.id)?.waiting && sessions.turnOf(s.id)?.reaching, 'a message sent while an action works is not on its way, or the action passes for a wait');
+    for (let i = 0; i < 200 && called().length === slow; i++) await new Promise(r => setTimeout(r, 50));
+    const gap = Date.now() - sentSlow;
+    expect(gap >= 1000 && gap < 8000 && called()[slow]?.prompt.includes('OWNER-STOP'), `the message did not wait for the action under way, or never came (${gap} ms)`);
+    await idle(s.id);
 
     // An update pauses the turn at a safe point; it carries on by itself, in the same session (here at once: no update runs).
     sessions.sayToSession(s.id, 'Please take long again');
@@ -5603,7 +5858,8 @@ try {
 // only through the owner's button (never as a profile, in a window or with a prompt), the first message with the
 // project's context (the documentation's index, notes, memory, the earlier session's summary, the rules), the choice
 // when the crew is on the project (a made-up run going on), the summary kept for the next session, the idle check,
-// the manager's line and news, and the guard that never lets a push reach the main branch. Nothing opens or starts.
+// the manager's line and news. Nothing opens or starts, but a conversation quiet for a day, started again with a
+// stand-in for Claude Code.
 try {
   process.env.CHIEFMATE_SMOKE = '1';
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
@@ -5612,7 +5868,6 @@ try {
   const { checkIdleWork, openSession, planSession, planWork } = await import(src('sessions.mjs'));
   const { live } = await import(src('runs.mjs'));
   const { NEWS_EVENTS } = await import(src('news.mjs'));
-  const { guardHooks } = await import(src('guard.mjs'));
   const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-work-'));
   const library = path.join(temp, 'library');
   mkdirSync(path.join(library, 'Docs Delta'), { recursive: true });
@@ -5708,9 +5963,9 @@ try {
     saveRun({ ...readRun('smoke-paused-run'), status: 'canceled', ended: quiet });
   }
   // Gone quiet (IDLE_MINUTES): the crew's run the session paused goes back to the queue at once, and the session stays
-  // open, marked "quiet", shown in the app and set apart in the manager's line. The owner's message takes the mark off
-  // and pauses again the crew's run going on in the project (a made-up one), kept in its "held". A session in "login"
-  // stands in for one open, so no turn starts.
+  // open, marked "quiet" since its last activity, shown in the app and set apart in the manager's line. The owner's
+  // message takes the mark off, and the crew's run going on in the project (a made-up one) pauses again once the agent
+  // answers, kept in its "held". A session in "login" stands in for one open, so no turn starts.
   const { endSession, sayToSession, sessionHistory, sessionsState } = await import(src('sessions.mjs'));
   live.set('smoke-work-again', { run: 'smoke-work-again', project: 'delta', title: 'Busy again', agent: 'generalist', since: quiet, actions: [] });
   try {
@@ -5718,17 +5973,19 @@ try {
     writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...record, id: 'smoke-work-quiet', work: { copy: false, held: ['smoke-quiet-run'], titles: { 'smoke-quiet-run': 'A quiet task' } } }));
     await work.closeWork('smoke-work-quiet', { ended: false });
     const rested = readSession('smoke-work-quiet');
-    expect(readRun('smoke-quiet-run')?.status === 'queued' && rested.status === 'open' && !rested.work.held.length && !!rested.work.quiet,
+    expect(readRun('smoke-quiet-run')?.status === 'queued' && rested.status === 'open' && !rested.work.held.length && rested.work.quiet === quiet,
       `a "Work now" session gone quiet kept the crew's run paused, or did not stay open marked quiet: ${JSON.stringify(rested.work)}`);
     const holds = work.holdsCrew(rested.work);
     const shown = sessionsState(made, { sessions: [], supported: false }).open.find(s => s.id === 'smoke-work-quiet');
     expect(shown?.quiet === (holds ? rested.work.quiet : null) && work.workLine([rested], made).includes('open but quiet'), `the app or the manager's line does not show the session gone quiet: ${JSON.stringify(shown)}`);
     writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...rested, status: 'login' }));
     sayToSession('smoke-work-quiet', 'Back to the menu.');
-    for (let i = 0; i < 100 && holds && !readSession('smoke-work-quiet')?.work?.held?.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    for (let i = 0; i < 100 && holds && !readSession('smoke-work-quiet')?.work?.pauseAfter?.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
     const back = readSession('smoke-work-quiet');
-    expect(!back.work.quiet && back.queue?.[0]?.text === 'Back to the menu.' && (!holds || (back.work.held.includes('smoke-work-again') && live.get('smoke-work-again').pauseRequest === 'owner')),
-      `the owner's message to a quiet "Work now" session did not pause the crew's run again: ${JSON.stringify(back.work)}`);
+    expect(!back.work.quiet && back.queue?.[0]?.text === 'Back to the menu.' && (!holds || (back.work.pauseAfter.includes('smoke-work-again') && !live.get('smoke-work-again').pauseRequest)),
+      `the owner's message to a quiet "Work now" session does not pause the crew's run again once the agent answers: ${JSON.stringify(back.work)}`);
+    await work.pauseCrew('smoke-work-quiet', { ok: true });
+    expect(!holds || (readSession('smoke-work-quiet').work.held.includes('smoke-work-again') && live.get('smoke-work-again').pauseRequest === 'owner'), "the crew's run did not pause again once the agent answered");
   } finally {
     live.delete('smoke-work-again');
     saveRun({ ...readRun('smoke-quiet-run'), status: 'canceled', ended: quiet });
@@ -5753,25 +6010,49 @@ try {
   const noted = sessionHistory('smoke-work-stale').items.map(e => e.text).join('\n');
   expect(restarted.status === 'ended' && !!restarted.work.summarized && /a new one started clean|uma nova começou limpa/.test(noted),
     `the conversation quiet for a day did not end with its note and summary before the new one: ${JSON.stringify(restarted.work)} ${noted}`);
-  // The guard of a "Work now" session: with pushing allowed, a branch of the work goes; the main branch never does,
-  // however it is named (HEAD is the branch checked out). Before pushing is allowed, a push that could never go is
-  // refused at once, without a permission request for the owner (nothing in the log); a branch of the work asks.
-  const hookFor = (allowed, log) => guardHooks({ log, allowed, who: 'session', noMain: true }).PreToolUse[0].hooks[0].command;
-  const hook = hookFor(['Bash(git push:*)'], path.join(temp, 'guard.jsonl'));
-  const denies = (command, { cwd = temp, h = hook } = {}) => /"permissionDecision":"deny"/.test(execFileSync(h, { shell: true, encoding: 'utf8', cwd, input: JSON.stringify({ tool_name: 'Bash', tool_use_id: 't', cwd, tool_input: { command } }) }));
-  expect(denies('git push origin main') && denies('git push') && denies('git push --force origin feature') && !denies('git push origin feature/menu'), 'a "Work now" session may push to the main branch, or may not push a branch of the work once allowed');
-  expect(!denies('git push -u origin feature/menu 2>&1') && denies('git push -u origin main 2>&1') && denies('git push -f origin feature/menu 2>&1'),
-    'a "Work now" session may not push its branch with -u and 2>&1 once allowed, or may push the main branch or force that way');
-  const repo = path.join(temp, 'repo');
-  execFileSync('git', ['init', '-q', repo], { windowsHide: true });
-  execFileSync('git', ['-C', repo, 'symbolic-ref', 'HEAD', 'refs/heads/main'], { windowsHide: true });
-  const mainAsHead = denies('git push origin HEAD', { cwd: repo }) && denies('git push -u origin heads/main', { cwd: repo });
-  execFileSync('git', ['-C', repo, 'symbolic-ref', 'HEAD', 'refs/heads/feature/menu'], { windowsHide: true });
-  expect(mainAsHead && !denies('git push -u origin HEAD', { cwd: repo }), 'a "Work now" session may push the main branch as HEAD, or may not push its own branch as HEAD');
-  const askLog = path.join(temp, 'asked.jsonl');
-  const asking = hookFor([], askLog);
-  const mainNotAsked = denies('git push origin main', { h: asking }) && !existsSync(askLog);
-  expect(mainNotAsked && denies('git push origin feature/menu', { h: asking }) && existsSync(askLog), 'before pushing is allowed, a push to the main branch became a permission request, or a branch of the work did not');
+  // For real, with a stand-in for Claude Code. What would keep the new one from opening is told with the old one kept
+  // as it is. Then the owner's message, with an image, and a second one sent meanwhile: both go to the same new one.
+  const { imageFile, saveImage } = await import(src('attachments.mjs'));
+  const { listSessions, turnOf } = await import(src('sessions.mjs'));
+  const asked = path.join(temp, 'asked.jsonl');
+  const fake = path.join(temp, 'fake-claude.mjs');
+  writeFileSync(fake, [
+    "import { appendFileSync } from 'node:fs';",
+    READ_PROMPT + "() => {",
+    `  appendFileSync(${JSON.stringify(asked)}, JSON.stringify({ prompt, session: process.env.CHIEFMATE_SESSION }) + '\\n');`,
+    "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+    "  say({ type: 'system', subtype: 'init', session_id: 'x', model: 'm' });",
+    "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'On it.' }] } });",
+    "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'done', session_id: 'x', num_turns: 1 }), 300);",
+    "});",
+  ].join('\n'));
+  const noClaude = process.env.CHIEFMATE_CLAUDE;
+  process.env.CHIEFMATE_CLAUDE = fake;
+  try {
+    const keep = { ...staleRecord, id: 'smoke-work-day', toolSession: '22222222-2222-4222-8222-222222222222' };
+    writeFileSync(path.join(sessions, 'smoke-work-day.json'), JSON.stringify(keep));
+    const image = saveImage('session/smoke-work-day', Buffer.from('89504e470d0a1a0a00', 'hex'));
+    const off = { ...made, projects: { delta: { ...made.projects.delta, account: 'no-such-account' } } };
+    const unopened = await work.sayToWork('smoke-work-day', 'Fix the footer.', { config: off }).then(() => null, error => error.message);
+    expect(/no-such-account/.test(unopened ?? '') && readSession('smoke-work-day').status === 'open' && work.staleWork(readSession('smoke-work-day')),
+      `a new conversation that could not open ended the old one all the same: ${unopened} ${readSession('smoke-work-day').status}`);
+    const first = work.sayToWork('smoke-work-day', 'Fix the footer.', { images: [image.id], config: made });
+    const second = work.sayToWork('smoke-work-day', 'And the header.', { config: made });
+    const [one, two] = await Promise.all([first, second]);
+    const id = one.session.id;
+    for (let i = 0; i < 100 && (turnOf(id) || (readSession(id)?.queue ?? []).length); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    const turns = readFileSync(asked, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(c => c.session === id).map(c => c.prompt);
+    expect(one.session.fresh === 'smoke-work-day' && two.session.id === id && readSession('smoke-work-day').status === 'ended'
+      && listSessions().filter(s => s.project === 'delta' && s.work && s.status === 'open').map(s => s.id).join() === id,
+    `the owner's messages to a conversation quiet for a day did not go to one new conversation: ${JSON.stringify([one.session.id, two.session.id, readSession('smoke-work-day').status])}`);
+    expect(turns[0]?.includes('## A conversation started again') && turns[0].includes('Fix the footer.') && turns.filter(p => p.includes('And the header.')).length === 1,
+      `the new conversation did not get both messages, the first one in its first turn: ${JSON.stringify(turns.map(p => p.slice(-200)))}`);
+    expect(existsSync(imageFile(`session/${id}`, image.id)) && !existsSync(imageFile('session/smoke-work-day', image.id)) && turns[0]?.includes(imageFile(`session/${id}`, image.id)),
+      "the message's image did not go with it to the new conversation");
+    await endSession(id);
+  } finally {
+    process.env.CHIEFMATE_CLAUDE = noClaude;
+  }
   rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
 } catch (error) {
   failures.push(`work now checks: ${error.message}`);
@@ -5787,7 +6068,7 @@ try {
   process.env.CHIEFMATE_SMOKE = '1';
   const load = name => import(pathToFileURL(path.join(root, 'src', `${name}.mjs`)).href);
   try {
-    const { askOwner, callOnDuty, confirmByOwnerWords, deferRequest, finishRequest, openCalls, parkRun, parkWaitingWhileAway, pollRequest, setOnCall } = await load('needs');
+    const { askOwner, callOnDuty, confirmByOwnerWords, deferRequest, finishRequest, openCalls, parkRun, parkWaitingWhileAway, pollRequest, setOnCall, settleByManager } = await load('needs');
     const { live } = await load('runs');
     const { listRuns, readRun, saveRun } = await load('store');
     const { focus, queued } = await load('queue');
@@ -5833,6 +6114,25 @@ try {
     } catch (error) {
       expect(/Only the manager/.test(String(error.stderr ?? error.message)), `calls done outside the manager failed for another reason: ${error.stderr ?? error.message}`);
     }
+    // The manager settles a call itself (data it has, a level 1 choice): it leaves the owner's call bar, and the step,
+    // the call, the step's log, the run's conversation and the record say so; a level 2 question stays the owner's.
+    const toSettle = going('smoke-settle', 'settle-sample');
+    const asked = await askOwner({ run: toSettle.run.id, step: 1, what: 'Which port does the sample app use?', wait: true });
+    const settled = settleByManager(toSettle.run.id, asked.id, { what: 'Port 4321, from the project settings', as: 'data' });
+    const polledSettled = pollRequest(toSettle.run.id, asked.id);
+    expect(settled.status === 'done' && settled.by === 'manager' && settled.resolved?.as === 'data' && polledSettled.resolved?.what === 'Port 4321, from the project settings'
+      && !openCalls().some(c => c.id === asked.id), `the call the manager settled is not closed as its own, or is still in the owner's call bar: ${JSON.stringify(settled)}`);
+    const settledRun = readRun(toSettle.run.id);
+    expect(settledRun.talk?.some(m => m.who === 'manager' && m.via === 'manager' && m.request === asked.id && /Settled by the manager: Port 4321/.test(m.text))
+      && toSettle.l.actions.some(a => /The manager settled "Which port[^"]*" itself: Port 4321/.test(a.text ?? '')), "the settled call is not in the run's conversation or the step's log");
+    const settledEntry = (await load('store')).readDecisionLog().findLast(e => e.ref === `${toSettle.run.id}:${asked.id}`);
+    expect(settledEntry?.by === 'manager' && /Settled by the manager: Port 4321/.test(settledEntry.answer ?? ''), `the settled call is not on record as the manager's: ${JSON.stringify(settledEntry)}`);
+    const choice = await askOwner({ run: toSettle.run.id, step: 1, what: 'Publish the page now or keep it private?', options: 'Publish|Keep private' });
+    expect(await Promise.resolve().then(() => settleByManager(toSettle.run.id, choice.id, { what: 'Publish', as: 'choice', level: 2 })).then(() => false, e => /level 2 call stays with the owner/.test(e.message))
+      && readRun(toSettle.run.id).requests.find(r => r.id === choice.id)?.status === 'open' && openCalls().some(c => c.id === choice.id), 'a level 2 question was settled by the manager, or left the call bar');
+    const small = settleByManager(toSettle.run.id, choice.id, { what: 'Keep private: the task only drafts it', as: 'choice', level: '1' });
+    expect(small.status === 'done' && small.resolved?.level === 1 && !openCalls().some(c => c.id === choice.id), 'a level 1 choice within the run was not settled by the manager');
+    live.delete(toSettle.run.id);
     // Away mode: a call older than "park_after_minutes" parks its run by itself; a newer one doesn't.
     const away = going('smoke-away', 'away-sample');
     const fresh = going('smoke-fresh', 'fresh-sample');
@@ -5876,10 +6176,13 @@ try {
       && openCalls().some(c => c.id === holding.id && !c.deferred && !c.waiting), `"Not now" undone did not bring the call back: ${JSON.stringify(laterEntry)}`);
     // Answered after its step stopped waiting: the step still at work hears it at its next safe point (src/talk.mjs),
     // at once, so that answer can't be undone.
-    Object.assign(ends.l, { talking: true, step: 1 });
+    // It goes as the next turn of the same process (deliver), so the browser keeps the sign-in the owner just made.
+    Object.assign(ends.l, { talking: true, step: 1, delivered: 0 });
+    ends.l.process.deliver = () => ++ends.l.delivered > 0;
     const lateAnswer = finishRequest(ends.run.id, holding.id, 'owner', null, 'Use the test key.');
     const lateTalk = ends.run.talk?.find(m => m.who === 'owner' && m.request === holding.id);
-    expect(lateTalk?.status === 'pending' && lateTalk.text.includes('Sign in to the bank') && lateTalk.text.includes('Use the test key.') && ends.l.interrupted === 1
+    delete ends.l.process.deliver;
+    expect(lateTalk?.status === 'pending' && lateTalk.text.includes('Sign in to the bank') && lateTalk.text.includes('Use the test key.') && ends.l.delivered === 1 && ends.l.interrupted === 0
       && !lateAnswer.logged && !lateAnswer.undo_until && readDecisionLog().some(e => e.ref === `${ends.run.id}:${holding.id}` && e.to === 'answered' && e.final),
       `an answer given after the step went on did not reach it at once, on record: ${JSON.stringify(lateTalk)}`);
     ends.l.talking = false;
@@ -5932,7 +6235,7 @@ try {
     deferRequest(parking.run.id, parkingCall.id);
     expect(parking.l.pauseRequest === 'park' && parking.l.holdWhile?.() === false, 'a call left for later while its run parked kept the run held');
     live.delete(parking.run.id);
-    for (const id of ['smoke-park', 'smoke-park-next', 'smoke-away', 'smoke-fresh', 'smoke-ends', 'smoke-parked-later', 'smoke-parking-later'])saveRun(Object.assign(readRun(id), { status: 'canceled', ended: new Date().toISOString() }));
+    for (const id of ['smoke-park', 'smoke-park-next', 'smoke-away', 'smoke-fresh', 'smoke-ends', 'smoke-parked-later', 'smoke-parking-later', 'smoke-settle'])saveRun(Object.assign(readRun(id), { status: 'canceled', ended: new Date().toISOString() }));
 
     // A file the antivirus probably took: the project's queue waits, the notice carries the steps, it goes on once the file is back.
     const { checkQuarantine, holdForQuarantine, quarantineHold, releaseQuarantine } = await load('quarantine');
@@ -6013,9 +6316,7 @@ try {
     Object.assign(process.env, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
     writeFileSync(fake, [
       "import { writeFileSync } from 'node:fs';",
-      'let input = "";',
-      "process.stdin.on('data', d => (input += d));",
-      "process.stdin.on('end', () => {",
+      READ_PROMPT + "() => { const input = prompt;",
       "  const say = event => console.log(JSON.stringify(event));",
       "  say({ type: 'system', subtype: 'init', session_id: 's-quarantine', model: 'claude-opus-5-5' });",
       "  if (input.includes('quarantined by the antivirus')) writeFileSync(" + JSON.stringify(told) + ', input);',
@@ -6089,19 +6390,21 @@ try {
     git(repo, 'add', '-A');
     git(repo, 'commit', '-q', '-m', 'Start');
     // The stand-in: for A, it leaves a new file and a changed one (and a page as Playwright saves it) and "works" on until
-    // it is parked; resumed, it keeps the turn it got and ends. For B, it writes its own file and ends.
+    // it is parked; resumed, it keeps the turn it got and ends. For B, it writes its own file and ends. Each keeps a
+    // note in its scratch folder (.tmp/), and B tells whether it found A's there.
     const fake = path.join(fixture, 'fake-claude.mjs');
     const turn = path.join(fixture, 'resumed-turn.txt');
+    const bSaw = path.join(fixture, 'b-saw.txt');
     writeFileSync(fake, [
-      "import { mkdirSync, writeFileSync } from 'node:fs';",
+      "import { existsSync, mkdirSync, writeFileSync } from 'node:fs';",
       "const args = process.argv.slice(2);",
-      "let prompt = ''; process.stdin.on('data', d => (prompt += d)); process.stdin.on('end', () => {",
+      READ_PROMPT + "() => {",
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
       `  if (args.includes('--resume')) { writeFileSync(${JSON.stringify(turn)}, prompt); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }`,
-      "  if (!prompt.includes('Park the file')) { writeFileSync('b.md', 'B\\n'); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }",
-      "  writeFileSync('new.md', 'New\\n'); writeFileSync('app.md', 'App by A\\n');",
+      `  if (!prompt.includes('Park the file')) { writeFileSync(${JSON.stringify(bSaw)}, String(existsSync('.tmp/a-notes.md') || existsSync('.tmp'))); mkdirSync('.tmp', { recursive: true }); writeFileSync('.tmp/b-notes.md', 'B'); writeFileSync('b.md', 'B\\n'); return say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 }); }`,
+      "  writeFileSync('new.md', 'New\\n'); writeFileSync('app.md', 'App by A\\n'); mkdirSync('.tmp'); writeFileSync('.tmp/a-notes.md', 'A');",
       "  mkdirSync('.playwright-mcp'); writeFileSync('.playwright-mcp/page-1.yml', '- heading \"Inbox\"\\n');",
       "  const browserFiles = args.find((a, i) => args[i - 1] === '--add-dir' && a.includes('chiefmate-browser'));",
       "  if (browserFiles) writeFileSync(browserFiles + '/page-2.yml', '- heading \"Orders\"\\n');",
@@ -6120,7 +6423,8 @@ try {
     saveConfig({
       quick_model: false, max_parallel: 3, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
       mcp_servers: { playwright: { command: 'npx', args: ['@playwright/mcp@latest'] } },
-      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, mcp: ['playwright'] } },
+      // The check fails when it sees a scratch folder: Chiefmate's checks run without it.
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, mcp: ['playwright'], checks: ['node -e "process.exit(require(\'fs\').existsSync(\'.tmp\') ? 1 : 0)"'] } },
     });
     const makeRun = (id, created, instruction) => ({
       id, kind: 'task', project: 'demo', title: id, instruction, created, status: 'queued', branch: `chiefmate/${id}`, steps: [{ agent: 'generalist', status: 'pending', part: instruction }],
@@ -6158,6 +6462,11 @@ try {
     expect(pickNext(queued(), [], 3, Date.now(), copyHolders()).some(r => r.id === second.id), "a parked run still keeps its project's working copy");
     await execute(readRun(second.id));
     expect(readRun(second.id).status === 'done', `the next run of the project did not go on while the other was parked: ${readRun(second.id).result ?? readRun(second.id).note}`);
+    // It started without the parked run's scratch, which was kept aside, and its checks didn't see its own.
+    const store = path.join(fixture, 'workspaces', '.scratch', 'demo');
+    expect(readFileSync(bSaw, 'utf8') === 'false' && existsSync(path.join(store, first.id, 'tmp', 'a-notes.md')) && existsSync(path.join(copy, '.tmp', 'b-notes.md')),
+      `the next run found the parked run's scratch folder, or it was not kept aside: ${existsSync(bSaw) && readFileSync(bSaw, 'utf8')}`);
+    expect(readRun(second.id).checks?.length === 1 && readRun(second.id).checks.every(c => c.ok), `the project's checks saw the scratch folder: ${JSON.stringify(readRun(second.id).checks)}`);
     // What a run left in the copy, then the owner's answer: the parked run resumes first, on its own branch.
     writeFileSync(path.join(copy, 'app.md'), 'Left by another run\n');
     writeFileSync(path.join(copy, 'stray.md'), 'Left by another run\n');
@@ -6173,6 +6482,9 @@ try {
     expect(existsSync(turn) && /parked your run/.test(readFileSync(turn, 'utf8')) && readFileSync(turn, 'utf8').includes('Allow the file in the antivirus'),
       'the resumed step was not told it was parked and what the owner answered');
     expect(git(copy, 'ls-tree', '-r', '--name-only', second.branch).split('\n').includes('b.md'), "the next run's branch lost its work");
+    // The parked run got its own scratch back; the delivered run's was kept aside, then deleted.
+    expect(existsSync(path.join(copy, '.tmp', 'a-notes.md')) && !existsSync(path.join(copy, '.tmp', 'b-notes.md')) && !existsSync(path.join(store, second.id)) && !existsSync(path.join(store, first.id)),
+      `the parked run did not get its scratch folder back alone, or the delivered run's was kept: ${existsSync(store) ? readdirSync(store).join(',') : 'no store'}`);
   } catch (error) {
     failures.push(`parked run in a run: ${error.stack ?? error.message}`);
   } finally {

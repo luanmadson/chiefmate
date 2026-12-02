@@ -13,12 +13,12 @@ export const MARKS = { report: 'report', alarm: 'alarm', failure: 'failure', 'ne
 /** Each event's kind: every one of NEWS_EVENTS (src/news.mjs), and an agent's message. */
 export const EVENT_TONES = {
   back: 'report', autopilot_report: 'report',
-  lockdown: 'alarm', security_warning: 'alarm', memory_alert: 'alarm',
+  memory_alert: 'alarm', account_identity: 'alarm', login_ending: 'needs', account_signin: 'info', account_twins: 'needs',
   run_failed: 'failure', merge_failed: 'failure', conflict: 'failure', update_blocked: 'failure', watchdog: 'failure',
   needs_you: 'needs', pr_ready: 'needs', run_parked: 'needs', quarantine: 'needs',
   run_finished: 'done', merged: 'done', update_installed: 'done',
   run_paused: 'info', usage_alert: 'info', session_ended: 'info', plan_proposed: 'info', idle: 'info', away: 'info',
-  owner_decided: 'info', push_allowed: 'info', repo_allowed: 'info', cleanup_allowed: 'info', owner_request: 'info', power: 'info',
+  owner_decided: 'info', push_allowed: 'info', cleanup_allowed: 'info', owner_request: 'info', power: 'info',
   owner_working: 'info', defect: 'info', focus: 'info', session_spare: 'info', lead_forward: 'info', agent_message: 'info',
   window_reset: 'info',
 };

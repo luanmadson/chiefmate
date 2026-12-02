@@ -3,15 +3,15 @@
 // would, typing with the keyboard open. It prints what it measured and saves the captures, the keyboard drawn as a gray
 // block. Everything it starts ends with it; its folders are in .tmp/phone-keyboard/. See README.md here.
 //   node scripts/phone-keyboard/run.mjs [--phones android,iphone,desktop] [--screens a,b] [--prefix after] [--out <dir>]
-//     [--app-from <folder>] [--keep]
+//     [--app-from <folder>] [--keep] [--names laptop=desktop,iphone=phone]
 import { execFileSync, spawn } from 'node:child_process';
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
-import { config, LONG_CALL, seedBase, seedRuns } from './seed.mjs';
+import { clonesOf, config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
 import { FLOWS } from './flows.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -23,11 +23,14 @@ const arg = (name, fallback) => {
 const PHONES = {
   android: { width: 412, height: 915, keyboard: 330, ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' },
   desktop: { width: 1440, height: 900, keyboard: 0, desktop: true },
+  laptop: { width: 1366, height: 768, keyboard: 0, desktop: true }, // a common laptop screen
   iphone: { width: 390, height: 844, keyboard: 340, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1' },
 };
 const phones = arg('phones', 'android,iphone').split(',');
 const screens = arg('screens', 'call-answer,call-question,agent-panel,manager,live-session').split(',');
 const prefix = arg('prefix', 'shot');
+// the name each model takes in the captures' names ("laptop=desktop,iphone=phone"); by default its own
+const names = Object.fromEntries(arg('names', '').split(',').filter(Boolean).map(x => x.split('=')));
 const WORK = path.join(ROOT, '.tmp', 'phone-keyboard'); // its working folders, in the copy's scratch folder
 const out = path.resolve(arg('out', path.join(WORK, 'out')));
 const keep = process.argv.includes('--keep'); // keeps the temporary app and data after the run, to look at them
@@ -37,6 +40,8 @@ for (const s of screens) if (!FLOWS[s]) throw new Error(`Unknown screen ${s}: ${
 const APP = path.join(WORK, 'app');
 const DATA = path.join(WORK, 'data');
 const PROFILE = path.join(WORK, 'profile');
+const HOMES = path.join(DATA, 'homes'); // the made-up accounts' folders (the accounts scene)
+const CLONES = clonesOf(HOMES); // the made-up projects' clones (the deliveries scene)
 const freePort = () => new Promise(resolve => {
   const s = net.createServer().listen(0, '127.0.0.1', () => {
     const { port } = s.address();
@@ -45,12 +50,12 @@ const freePort = () => new Promise(resolve => {
 });
 
 // The app as it is in the working copy, copied fresh: the server, the crew and the interface.
-function copyApp(port) {
+function copyApp(port, scene) {
   rmSync(APP, { recursive: true, force: true });
   for (const part of ['src', 'agents', 'ui']) cpSync(path.join(FROM, part), path.join(APP, part), { recursive: true });
   cpSync(path.join(FROM, 'package.json'), path.join(APP, 'package.json'));
   mkdirSync(path.join(APP, 'config'), { recursive: true });
-  writeFileSync(path.join(APP, 'config', 'chiefmate.json'), JSON.stringify(config(port), null, 2));
+  writeFileSync(path.join(APP, 'config', 'chiefmate.json'), JSON.stringify(config(port, scene, HOMES), null, 2));
 }
 
 let server = null;
@@ -58,11 +63,18 @@ async function startServer(scene) {
   await stopServer();
   proxy?.forget();
   const port = await freePort();
-  copyApp(port);
+  copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
-  seedBase(DATA);
+  seedBase(DATA, { charge: scene !== 'projects' });
+  if (scene === 'projects') seedProjects(DATA);
+  rmSync(CLONES, { recursive: true, force: true });
+  // the deliveries scene: its clones and finished runs, there before the index is first built
+  const delivered = scene === 'deliveries' ? seedDeliveries(DATA, CLONES) : null;
+  if (scene === 'images') seedImages(DATA); // made-up prints in the conversations
+  // the accounts scene: a stand-in Claude Code that only says who is signed in to each made-up folder
+  const stand = scene === 'accounts' ? seedAccounts(DATA, HOMES) : null;
   const env = {
-    ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: path.join(DATA, 'no-claude.exe'),
+    ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: stand ?? path.join(DATA, 'no-claude.exe'),
     CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '',
   };
   const child = spawn(process.execPath, [path.join(APP, 'src', 'cli.mjs'), 'server'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -80,14 +92,14 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = scene === 'none' ? null : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces'));
+  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces')));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
     if (!r.ok) throw new Error(`The long call was refused: ${await r.text()}`);
     runs.long = await r.json();
   }
-  server = { child, port, runs };
+  server = { child, port, runs, scene };
   return server;
 }
 async function stopServer() {
@@ -151,7 +163,8 @@ async function open(page, hash) {
   if (page.model === 'android') await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height, deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
   await page.send('Page.navigate', { url: 'about:blank' });
   await sleep(100);
-  await page.send('Page.navigate', { url: hash.startsWith('/') ? `${page.base}${hash}` : `${page.base}/?v=${++page.n}${hash}` });
+  // a full address opens the app as it is on the computer (the accounts' flows on the computer: its sign-in buttons)
+  await page.send('Page.navigate', { url: hash.startsWith('http') ? hash : hash.startsWith('/') ? `${page.base}${hash}` : `${page.base}/?v=${++page.n}${hash}` });
   for (let i = 0; i < 100; i++) {
     await sleep(100);
     const ready = await page.eval("/Chiefmate \\d/.test(document.querySelector('#version')?.textContent ?? '') && document.visibilityState").catch(() => false);
@@ -270,6 +283,28 @@ async function capture(page, file) {
 }
 
 // ---------- The run ----------
+// The accounts scene's run going on: the made-up run is no process of the temporary Chiefmate, so the state shows it
+// at work here, with its pass past the limits as the server gives it (passMark in src/queue.mjs).
+// The projects scene: the shop's run at work, and the site's live session on the agent's turn (no Claude Code runs
+// here); each project's pulse made again from the state so changed, when the app's version has one (src/pulse.mjs).
+let pulseOf = null;
+async function patchState(state) {
+  if (!['accounts', 'projects'].includes(server?.scene) || !server.runs?.going) return;
+  const id = server.runs.going;
+  if (!(state.running ?? []).some(r => r.id === id)) {
+    const run = JSON.parse(readFileSync(path.join(DATA, 'runs', `${id}.json`), 'utf8'));
+    state.running = [...(state.running ?? []), {
+      ...run, step: 1, agent: run.steps[0].agent, stepStarted: run.started, context: null, actions: [], talking: false,
+      doing: server.scene === 'projects' ? 'Recortando as fotos da coleção' : 'Escrevendo a página de receitas',
+      pastLimits: run.limitPass ? { by: run.limitPass.by, at: run.limitPass.at, step: run.limitPass.step } : null, speech: null,
+    }];
+  }
+  if (server.scene !== 'projects') return;
+  const live = (state.sessions?.open ?? []).find(s => s.id === server.runs.session);
+  if (live) Object.assign(live, { phase: 'working', turn: { since: new Date(Date.now() - 60_000).toISOString(), last: { text: 'Editando o cabeçalho do site' } } });
+  pulseOf ??= await import(pathToFileURL(path.join(APP, 'src', 'pulse.mjs')).href).then(m => m.projectPulse, () => false);
+  if (pulseOf) state.pulse = pulseOf(state);
+}
 let proxy = null;
 let browser = null;
 const results = [];
@@ -279,23 +314,23 @@ const stop = async () => {
   await stopServer();
   proxy?.close();
   proxy = null;
-  if (!keep) for (const dir of [APP, DATA]) rmSync(dir, { recursive: true, force: true });
+  if (!keep) for (const dir of [APP, DATA, CLONES]) rmSync(dir, { recursive: true, force: true });
 };
 process.on('SIGINT', () => stop().then(() => process.exit(130)));
 try {
   const proxyPort = await freePort();
   const base = `http://phone.test:${proxyPort}`;
-  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA });
+  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA, patchState });
   browser = await launch({ profile: PROFILE, args: [`--host-resolver-rules=MAP phone.test 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${base}`] });
   painter = await newPage(browser.cdp);
   for (const screen of screens) {
     const flow = FLOWS[screen];
     for (const model of phones) {
-      if (model === 'desktop' && !flow.desktop) continue; // the computer only where a flow says so
+      if (PHONES[model].desktop && !flow.desktop) continue; // the computer only where a flow says so
       await startServer(flow.scene);
       const page = await phonePage(browser.cdp, model, base);
       const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: hash => open(page, hash), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), measure: o => measure(page, o), sleep };
-      ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${model}.png`));
+      ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${names[model] ?? model}.png`));
       let result;
       try {
         result = await flow.run(ctx);

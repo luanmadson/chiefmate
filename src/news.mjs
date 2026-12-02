@@ -6,7 +6,8 @@
 // (src/defects.mjs), the session would renew with much of it unused (src/spending.mjs), a window reset of claude.ai
 // (src/windowreset.mjs)), Chiefmate tells the manager in a short system message, and
 // the manager writes the owner a notice in the conversation (and triages the proposals). Events close together (within
-// WINDOW_MS) go as one message; while the manager answers, they wait in the conversation's queue. The setting
+// WINDOW_MS) go as one message, and the routine ones wait for a digest (ROUTINE_EVENTS); while the manager answers,
+// they wait in the conversation's queue. The setting
 // "manager_updates" turns this off or picks the events.
 //
 // Away mode: the owner tells the manager from the app that they are away ("away"). The work goes on
@@ -23,17 +24,18 @@ import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 export const NEWS_EVENTS = [
   'run_finished', 'run_failed', 'run_paused', 'pr_ready', 'merged', 'merge_failed', 'needs_you',
   'update_installed', 'update_blocked', 'memory_alert', 'usage_alert', 'session_ended', 'plan_proposed',
-  'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'owner_request',
-  'lockdown', 'security_warning', 'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
-  'conflict', 'lead_forward', 'window_reset',
+  'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
+  'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
+  'conflict', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
 ];
 
-// The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push, a new
-// repository or a cleanup the owner allowed (for a short time), the owner's "Work now" sessions (src/worknow.mjs), the
-// emergency lockdown, the session put in "Spend all" for the owner or offered to them (src/spending.mjs) and a window
-// reset of claude.ai used, refused or waiting for the owner (src/windowreset.mjs): always told to the manager, whatever
-// "manager_updates" says.
-const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'repo_allowed', 'cleanup_allowed', 'lockdown', 'security_warning', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset'];
+// The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
+// cleanup the owner allowed (for a short time), the owner's "Work now" sessions (src/worknow.mjs), the session put in "Spend all" for the owner or offered to them (src/spending.mjs), a window
+// reset of claude.ai used, refused or waiting for the owner (src/windowreset.mjs) and a Claude account's folder showing
+// another identity, the same as another account's or no one signed in (src/identity.mjs, which holds its crew until the
+// manager confirms it), the result of an assisted sign-in (src/signin.mjs) and two accounts showing identical usage
+// readings (the identity check's second net): always told to the manager, whatever "manager_updates" says.
+const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins'];
 
 /**
  * While the owner is away, these events wait for the summary when they are back (such as the session put in "Spend
@@ -47,6 +49,31 @@ export const HELD_WHILE_AWAY = [
 
 // Events within a minute of the first one go to the manager together.
 export const WINDOW_MS = 60_000;
+
+/**
+ * Routine news that asks nothing of the manager now: always these kinds, and the ones whose reporter says so (a run
+ * ended with nothing pending, a pull request its team lead reviewed at level 1, a low-priority proposal). They wait
+ * for a digest every "manager_digest_minutes" (DIGEST_MINUTES; 0 or "off": at once, as the rest), or go earlier with
+ * an event that can't wait or a message of the owner's.
+ */
+export const ROUTINE_EVENTS = ['update_installed', 'session_ended', 'merged'];
+export const DIGEST_MINUTES = 30;
+export const isRoutine = (kind, routine = false) => ROUTINE_EVENTS.includes(kind) || routine === true;
+
+/** How long routine news waits for its digest, in ms (5 to 240 minutes), or 0 when it goes at once. */
+export function digestMs(config = {}) {
+  const v = config?.manager_digest_minutes;
+  if (v === 0 || v === false || String(v).trim().toLowerCase() === 'off') return 0;
+  const n = Number(v);
+  return (v != null && v !== '' && Number.isFinite(n) ? Math.min(240, Math.max(5, n)) : DIGEST_MINUTES) * 60_000;
+}
+
+/** When the gathered news goes (ms): a minute after the first event that can't wait, or the digest's time after the first routine one. */
+export function newsDue(events, digest) {
+  const due = events.map(e => Date.parse(e.at) + (e.digest ? digest : WINDOW_MS));
+  return due.length ? Math.min(...due) : null;
+}
+
 const MAX_EVENTS = 30;
 // Kept on disk: an update is installed right before Chiefmate restarts, and the news must survive it.
 const newsFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'news.json');
@@ -69,10 +96,14 @@ export function newsSettings(config = loadConfig()) {
 }
 
 let timer = null;
-function schedule(first) {
-  if (timer) return;
-  const wait = Math.max(0, WINDOW_MS - (Date.now() - Date.parse(first ?? now())));
-  timer = setTimeout(() => flushNews().catch(error => console.error('News:', error.message)), wait);
+let timerDue = null;
+// Sets the flush for the earliest due event; a later timer gives way to an earlier one.
+function schedule(events, config) {
+  const due = newsDue(events, digestMs(config ?? loadConfig()));
+  if (due == null || (timer && timerDue <= due)) return;
+  clearTimeout(timer);
+  timerDue = due;
+  timer = setTimeout(() => flushNews().catch(error => console.error('News:', error.message)), Math.max(0, due - Date.now()));
   timer.unref?.();
 }
 
@@ -81,14 +112,17 @@ function schedule(first) {
  * about. Returns the event, or null when the settings leave it out. The smoke test's server never tells the manager.
  * later: only kept on disk, for the next Chiefmate to start (the watchdog, when Chiefmate doesn't answer).
  * urgent: handed over at once, without waiting for the minute (an owner's merge that failed).
+ * routine: it asks nothing now, so it waits for the digest (see ROUTINE_EVENTS).
  */
-export function reportEvent(kind, text, { config, later = false, urgent = false, ref = null } = {}) {
+export function reportEvent(kind, text, { config, later = false, urgent = false, ref = null, routine = false } = {}) {
   if (process.env.CHIEFMATE_SMOKE || !NEWS_EVENTS.includes(kind)) return null;
   try {
-    const settings = newsSettings(config ?? loadConfig());
+    config ??= loadConfig();
+    const settings = newsSettings(config);
     if (!OWNER_EVENTS.includes(kind) && (!settings.enabled || !settings.events.has(kind))) return null;
     // ref: lets an owner's decision undone take its news back before the manager reads it (withdrawNews).
-    const event = { kind, text: String(text ?? '').trim(), at: now(), ...(ref ? { ref } : {}) };
+    const digest = !urgent && isRoutine(kind, routine) && digestMs(config) > 0;
+    const event = { kind, text: String(text ?? '').trim(), at: now(), ...(ref ? { ref } : {}), ...(digest ? { digest: true } : {}) };
     const state = readState();
     if (state.away && HELD_WHILE_AWAY.includes(kind)) {
       saveState({ ...state, away: { ...state.away, held: [...(state.away.held ?? []), event].slice(-MAX_EVENTS) } });
@@ -98,7 +132,7 @@ export function reportEvent(kind, text, { config, later = false, urgent = false,
     list.push(event);
     writeJson(newsFile(), list.slice(-MAX_EVENTS));
     if (urgent && !later) flushNews().catch(error => console.error('News:', error.message));
-    else if (!later) schedule(list[0].at);
+    else if (!later) schedule(list.slice(-MAX_EVENTS), config);
     return event;
   } catch (error) {
     console.error('News:', error.message); // the news never gets in the way of what happened
@@ -106,13 +140,20 @@ export function reportEvent(kind, text, { config, later = false, urgent = false,
   }
 }
 
-/** Hands the events gathered so far to the manager (as one message, or into its queue). Returns the queued item. */
-export async function flushNews() {
+/** Takes the events gathered so far out of the news (the digest's too), for a message that goes now. */
+export function takeNews() {
   clearTimeout(timer);
   timer = null;
+  timerDue = null;
   const events = readNews();
+  if (events.length) writeJson(newsFile(), []);
+  return events;
+}
+
+/** Hands the events gathered so far to the manager (as one message, or into its queue). Returns the queued item. */
+export async function flushNews() {
+  const events = takeNews();
   if (!events.length) return null;
-  writeJson(newsFile(), []);
   const { deliverNews } = await import('./manager.mjs'); // here, not at the top: manager.mjs imports runs.mjs
   return deliverNews(events);
 }
@@ -141,11 +182,12 @@ export function withdrawNews(ref) {
 
 /** At start: the news left when Chiefmate stopped (such as "update installed") goes once its minute is up. */
 export function startNews() {
-  // Older than an hour (Chiefmate was off for long): no longer news.
+  // Older than an hour past its time (Chiefmate was off for long): no longer news.
   const all = readNews();
-  const events = all.filter(e => Date.now() - Date.parse(e.at) < 3600_000);
+  const digest = digestMs(loadConfig());
+  const events = all.filter(e => Date.now() - Date.parse(e.at) < 3600_000 + (e.digest ? digest : 0));
   if (events.length !== all.length) writeJson(newsFile(), events);
-  if (events.length) schedule(events[0].at);
+  if (events.length) schedule(events);
 }
 
 // ---------- Away mode ----------

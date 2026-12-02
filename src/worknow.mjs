@@ -16,13 +16,14 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { docsDir } from './access.mjs';
+import { moveImages, takeImages } from './attachments.mjs';
 import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { readMemory } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { listRuns, readRun } from './store.mjs';
-import { clip, DATA, ensureDir, languageName, now, WORKSPACES } from './util.mjs';
+import { clip, DATA, ensureDir, languageName, now, ROOT, WORKSPACES } from './util.mjs';
 import { noTrace } from './workspace.mjs';
 
 export const WORK_TOOLS = ['claude', 'codex'];
@@ -144,11 +145,11 @@ ${owner}'s "Work now" conversation before this one had been quiet since ${format
 ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detached at their clone's commit and kept between sessions: an earlier session may have left it on a branch of its own, so check git status first): ${where.dir}. A run of the crew goes on in the project meanwhile. Before you commit, create a branch named for the work (nothing that mentions Chiefmate); ${owner}'s clone sees it at once.` : `${owner}'s own clone of the project: ${where.dir}.`}${crew.length ? `\nThe crew's run${crew.length > 1 ? 's' : ''} in this project: ${crew.map(c => `"${c.title}"${c.paused ? ` (paused at ${owner}'s click; it resumes when this session ends, or after ${IDLE_MINUTES} minutes with no activity, and pauses again when ${owner} writes)` : ' (going on, in its own working copy)'}`).join('; ')}.` : ''}`);
   const rules = [
     project.main_push === 'card'
-      ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "git push <remote> <main branch>" alone, with no option. Chiefmate refuses it and shows ${owner} a card with what goes; once they allow it, you are told, and you run the same command again, once. Never a forced push, never a deleted branch.`
+      ? `Never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app. This project has no pull requests: when ${owner} asks you to send its main branch to GitHub, run "node ${path.join(ROOT, 'src', 'cli.mjs').replaceAll('\\', '/')} push <this folder> <main branch>". It sends nothing yet: it shows ${owner} a card with what goes; once they allow it, run the same command again, once. Never a forced push, never a deleted branch.`
       : `Never push to the main branch, and never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app.`,
     ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    'Chiefmate\'s guard and its emergency lockdown stay on: when an action is refused, say what you wanted to run and why, and stop.',
+    'When an action is refused, say what you wanted to run and why, and stop.',
   ];
   parts.push(`## The rules that still hold\n${rules.map(r => `- ${r}`).join('\n')}`);
   parts.push(...projectSections(config, projectId, { member: profile.member, cloneOf, sessions }));
@@ -337,36 +338,26 @@ export const workMode = (config = loadConfig()) => (['copy', 'ask'].includes(con
  */
 export const holdsCrew = (work, config = loadConfig()) => !!work && !work.copy && !work.released && workMode(config) !== 'copy';
 
-/** When a session in the app was last active: its last turn, else when it opened or was resumed. */
-const lastActive = s => [s.lastTurn?.at, s.resumed, s.started, s.created].filter(Boolean).sort().pop() ?? null;
+/**
+ * Since when a session in the app is quiet: its "quiet" mark, kept until the owner writes (a system notice's turn doesn't
+ * change it), else its last turn, or when it opened or was resumed.
+ */
+const quietSince = s => s.work?.quiet ?? [s.lastTurn?.at, s.resumed, s.started, s.created].filter(Boolean).sort().pop() ?? null;
 
 /**
  * Whether a "Work now" session open in the app has been quiet for FRESH_HOURS, with no turn going on and nothing
  * waiting to go: when the owner comes back to it, it starts again clean (openWork, sayToWork).
  */
 export function staleWork(session, at = Date.now()) {
-  if (!session?.work || session.mode !== 'app' || session.status !== 'open' || session.working || session.paused || (session.queue ?? []).length) return false;
-  const last = lastActive(session);
+  if (!session?.work || session.mode !== 'app' || session.status !== 'open' || session.working || session.paused || session.midTurn || (session.queue ?? []).length) return false;
+  const last = quietSince(session);
   return !!last && at - Date.parse(last) >= FRESH_HOURS * 3_600_000;
 }
 
-/**
- * Pauses the crew's runs at a safe point for a session (pauseLive in src/runs.mjs): each is held while the session is
- * open and keeps it in its "held" (not let go on by the owner, releaseWork, nor by the session going quiet, closeWork);
- * otherwise, at its safe point, it goes back to the queue. Returns the runs asked.
- */
-async function holdCrew(sessions, id, crew) {
-  if (!crew.length) return [];
-  const { pauseLive } = await import('./runs.mjs');
-  const holdWhile = run => () => {
-    const s = sessions.readSession(id);
-    return s?.status !== 'ended' && (s?.work?.held ?? []).includes(run);
-  };
-  const paused = crew.filter(c => pauseLive(c.run, 'owner', { holdWhile: holdWhile(c.run) }));
-  const work = sessions.readSession(id)?.work ?? {};
-  if (paused.length) sessions.updateWork(id, { held: [...new Set([...(work.held ?? []), ...paused.map(c => c.run)])], titles: { ...work.titles, ...Object.fromEntries(paused.map(c => [c.run, c.title])) } });
-  return paused;
-}
+// The projects' "Work now" openings, one at a time each: a second click, or a message sent meanwhile, finds the session
+// the first one opened. And, by project, the conversation being ended for a new one to take its place (openNow).
+const opening = new Map();
+const restarting = new Map();
 
 /**
  * "Work now", the owner's click on a project's page: opens (or brings back) the project's session at once. When a run
@@ -379,9 +370,13 @@ async function holdCrew(sessions, id, crew) {
  * back: it ends with its summary and the new one opens from it ("fresh": the old one's id), with "message" (the owner's,
  * from sayToWork) in its first turn.
  */
-export async function openWork(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, config = loadConfig() } = {}) {
-  const { refuseWhileLocked } = await import('./lockdown.mjs');
-  refuseWhileLocked(t('live session'));
+export function openWork(projectId, options = {}) {
+  const next = (opening.get(projectId) ?? Promise.resolve()).then(() => openNow(projectId, options)).finally(() => restarting.delete(projectId));
+  opening.set(projectId, next.catch(() => {}));
+  return next;
+}
+
+async function openNow(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, config = loadConfig() }) {
   const sessions = await import('./sessions.mjs');
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
@@ -390,6 +385,11 @@ export async function openWork(projectId, { tool = 'claude', choice = null, dryR
   const stale = staleWork(open);
   if (open && !stale) {
     if (about && !dryRun) sessions.sayToSession(open.id, `## Why ${config.owner || 'the owner'} called you now\n${about}`);
+    // The owner's message to a conversation this one took the place of meanwhile (sayToWork).
+    if (message && !dryRun) {
+      moveImages(`session/${message.from}`, `session/${open.id}`, message.images);
+      sessions.sayToSession(open.id, message.text, { images: message.images });
+    }
     return { ...open, existing: true };
   }
   const clone = sessions.projectClone(project);
@@ -399,22 +399,26 @@ export async function openWork(projectId, { tool = 'claude', choice = null, dryR
   if (crew.length && !choice) return { conflict: crew };
   const copy = crew.length > 0 && choice === 'copy';
   const dir = copy ? await separateCopy(clone, projectId, { dryRun }) : clone;
-  // The conversation quiet for a day ends first, so its summary is in the new one's context.
-  let fresh = null;
+  const where = { dir, copy, crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
+  // The conversation quiet for a day ends first, so its summary is in the new one's context; what would keep the new one
+  // from opening (its account out of usage, say) is told before that.
   if (stale) {
-    fresh = { since: lastActive(open), ...(message ? { message: true } : {}) };
+    where.fresh = { since: quietSince(open), ...(message ? { message: true } : {}) };
     if (!dryRun) {
+      sessions.accountToOpen(config, sessions.planWork(config, profileId, where).profile);
+      // Until the new one is open, a message to the old conversation waits for it (sayToWork).
+      restarting.set(projectId, open.id);
       await sessions.endSession(open.id, { fresh: true });
-      fresh.summary = readWorkNotes(projectId, 3).some(n => n.session === open.id);
+      where.fresh.summary = readWorkNotes(projectId, 3).some(n => n.session === open.id);
     }
   }
-  const where = { dir, copy, crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}), ...(fresh ? { fresh } : {}) };
   if (dryRun) {
     const { profile, prompt } = sessions.planWork(config, profileId, where);
     return { dryRun: true, profile: profile.id, tool, cwd: dir, copy, crew: where.crew, prompt: prompt.text, ...(stale ? { fresh: open.id } : {}) };
   }
-  const session = await sessions.openSession(profileId, { config, work: where, ...(message ? { message } : {}) });
-  if (choice === 'pause') await holdCrew(sessions, session.id, crew);
+  // The crew's runs pause only once the session answered (pauseCrew, from its first turn that went through): a session
+  // that can't answer (its account out of usage, say) never stops the crew.
+  const session = await sessions.openSession(profileId, { config, work: { ...where, pause: choice === 'pause' && crew.length > 0 }, ...(message ? { message } : {}) });
   tellManager(openedNews(config, sessions.readSession(session.id) ?? session, where.crew), config);
   return { ...(sessions.readSession(session.id) ?? session), ...(stale ? { fresh: open.id } : {}) };
 }
@@ -425,24 +429,54 @@ export async function openWork(projectId, { tool = 'claude', choice = null, dryR
  * with the project's context as it is now, that summary and the message in its first turn; the answer then carries the
  * new session ("session"). Any other message, and the manager's, goes as always (sayToSession).
  */
-export async function sayToWork(id, text, { by = 'owner' } = {}) {
+export async function sayToWork(id, text, { by = 'owner', images = null, config = loadConfig() } = {}) {
   const sessions = await import('./sessions.mjs');
   const session = sessions.readSession(id);
-  if (by !== 'owner' || !staleWork(session)) return sessions.sayToSession(id, text, { by });
+  if (by !== 'owner' || !(staleWork(session) || restarting.get(session?.project) === id)) return sessions.sayToSession(id, text, { by, images });
   const message = clip(String(text ?? '').trim(), 20_000);
-  if (!message) throw new Error(t('Write a message.'));
-  const config = loadConfig();
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now() };
+  const attached = takeImages(`session/${id}`, images);
+  if (!message && !attached.length) throw new Error(t('Write a message.'));
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}) };
   // No question in the middle of a message: the old conversation's way ("copy" stays "copy"), else the crew pauses.
   const choice = session.work.copy || workMode(config) === 'copy' ? 'copy' : 'pause';
-  const opened = await openWork(session.project, { tool: session.tool, choice, message: item, config });
+  const opened = await openWork(session.project, { tool: session.tool, choice, message: { ...item, from: id }, config });
   return { ...item, queued: false, position: 0, session: opened };
+}
+
+/**
+ * After a turn of a "Work now" session that still has the crew's runs to pause (its "pauseAfter", set when it opened
+ * with "pause", or when the owner came back to it, wakeWork): the turn went through (ok), so they pause now at a safe point; it ended on the plan's usage limit, so
+ * they are let go and the owner reads why in the session; another failure keeps them for the next turn. Returns
+ * "paused", "let_go" or "kept". Runs after the turn's record is saved; pause and update stand in for the tests.
+ */
+export async function pauseCrew(id, r, { sessions = null, pause = null } = {}) {
+  sessions ??= await import('./sessions.mjs');
+  const session = sessions.readSession(id);
+  const runs = session?.work?.pauseAfter ?? [];
+  if (!runs.length) return null;
+  const titles = session.work.titles ?? {};
+  if (!r?.ok && !r?.limit) return 'kept';
+  sessions.updateWork(id, { pauseAfter: [] });
+  if (!r.ok) {
+    sessions.noteSession(id, t("This session couldn't answer ({why}), so the crew's task was not paused and goes on: {titles}.", { why: clip(r.error || r.limit?.text || t('usage limit'), 200), titles: runs.map(run => `"${titles[run] ?? run}"`).join(', ') }), { error: true });
+    return 'let_go';
+  }
+  pause ??= (await import('./runs.mjs')).pauseLive;
+  // Held while the session is open and the owner hasn't let it go on (releaseWork); otherwise, at its safe point,
+  // the run goes back to the queue (src/runs.mjs).
+  const holdWhile = run => () => {
+    const s = sessions.readSession(id);
+    return s?.status !== 'ended' && (s?.work?.held ?? []).includes(run);
+  };
+  const paused = session.status === 'ended' ? [] : runs.filter(run => pause(run, 'owner', { holdWhile: holdWhile(run) }));
+  sessions.updateWork(id, { held: [...new Set([...(session.work.held ?? []), ...paused])], titles });
+  return 'paused';
 }
 
 /**
  * "Let it go on", the owner's click on the session's notice: the crew's runs it paused go on now, in the crew's own
  * working copy, while the owner keeps working in their clone. A run already paused goes back to the queue; one still
- * pausing goes back by itself at its safe point (holdWhile in holdCrew). The session holds the crew no more, even when
+ * pausing goes back by itself at its safe point (holdWhile in pauseCrew). The session holds the crew no more, even when
  * the owner comes back to it after it went quiet (holdsCrew). Returns the runs given back.
  */
 export async function releaseWork(id) {
@@ -450,8 +484,9 @@ export async function releaseWork(id) {
   const session = sessions.readSession(id);
   if (!session?.work) throw new Error(t('Session not found.'));
   const held = session.work.held ?? [];
+  // the runs not paused yet (the session hasn't answered) are let go too
+  if (held.length || session.work.pauseAfter?.length) sessions.updateWork(id, { held: [], pauseAfter: [], released: now() });
   if (!held.length) return [];
-  sessions.updateWork(id, { held: [], released: now() });
   const { resume } = await import('./queue.mjs');
   for (const run of held) if (readRun(run)?.status === 'paused') resume(run);
   const config = loadConfig();
@@ -464,7 +499,7 @@ export async function releaseWork(id) {
 /**
  * A "Work now" session ended (by the owner; "fresh": quiet for FRESH_HOURS, as the owner came back to it, see openWork)
  * or went quiet for IDLE_MINUTES: its summary is written and kept, the crew's runs it paused go back to the queue (one
- * still pausing goes back by itself at its safe point, holdWhile in holdCrew) and the manager is told. Gone quiet, it
+ * still pausing goes back by itself at its safe point, holdWhile in pauseCrew) and the manager is told. Gone quiet, it
  * stays open, marked "quiet", until the owner writes again (wakeWork). Returns the summary.
  */
 export async function closeWork(id, { ended = true, fresh = false } = {}) {
@@ -477,30 +512,32 @@ export async function closeWork(id, { ended = true, fresh = false } = {}) {
   const since = session.work.summarized ?? null;
   const items = sessions.sessionHistory(id, null, 600).items.filter(e => !since || (e.at ?? '') > since);
   const held = session.work.held ?? [];
-  sessions.updateWork(id, { summarized: now(), held: [], quiet: ended ? null : now() });
+  sessions.updateWork(id, { summarized: now(), held: [], pauseAfter: [], quiet: ended ? null : quietSince(session) ?? now() });
   // Only the runs still paused: one canceled or failed meanwhile stays as it is.
   const { resume } = await import('./queue.mjs');
   const resumed = held.filter(run => readRun(run)?.status === 'paused' && resume(run) === 'queued');
   if (!ended && held.length) {
-    sessions.noteSession(id, t("No activity for {minutes} minutes: the crew's task goes on now in its own working copy: {titles}. When you write again, the crew's task going on in this project pauses again at a safe point.", { minutes: IDLE_MINUTES, titles: held.map(run => `"${session.work.titles?.[run] ?? run}"`).join(', ') }));
+    sessions.noteSession(id, t("No activity for {minutes} minutes: the crew's task goes on now in its own working copy: {titles}. When you write again, the crew's task going on in this project pauses again at a safe point, once the agent answers.", { minutes: IDLE_MINUTES, titles: held.map(run => `"${session.work.titles?.[run] ?? run}"`).join(', ') }));
   }
   const { askQuick } = await import('./digest.mjs');
   const summary = await summarize(config, session, items, askQuick);
   if (summary) sessions.noteSession(id, t('Summary kept for the next conversation. Done: {done}{open}', { done: summary.done, open: summary.open ? ` ${t('Left open: {open}', { open: summary.open })}` : '' }));
+  // The owner wrote again while the summary was written: the manager already heard that they are back (wakeWork).
+  const back = !ended && !sessions.readSession(id)?.work?.quiet;
   const about = sessionAbout(config, session);
   const nothing = since ? 'Nothing new since its last summary.' : 'Nothing was done.';
   const what = fresh ? `quiet for over ${FRESH_HOURS} hours, the conversation ended as ${owner} came back to it, and a new one starts clean from its summary`
-    : ended ? 'the session ended' : `no activity for ${IDLE_MINUTES} minutes; the session stays open`;
+    : ended ? 'the session ended' : back ? `the summary of what was done before ${owner} came back` : `no activity for ${IDLE_MINUTES} minutes; the session stays open`;
   const crew = ended ? (resumed.length ? ` The crew's run ${resumed.join(', ')} went back to the queue.` : '')
-    : ` Meanwhile the crew and the queue go on in this project as usual${resumed.length ? ` (the crew's run ${resumed.join(', ')} went back to the queue)` : ''}${holdsCrew(session.work, config) ? `; when ${owner} writes again, the crew's run going on there pauses again at a safe point, and you are told` : ''}.`;
+    : back ? '' : ` Meanwhile the crew and the queue go on in this project as usual${resumed.length ? ` (the crew's run ${resumed.join(', ')} went back to the queue)` : ''}${holdsCrew(session.work, config) ? `; when ${owner} writes again, the crew's run going on there pauses again at a safe point once the agent answers, and you are told` : ''}.`;
   tellManager(`${about}: ${what}. ${summary ? `Done: ${clip(summary.done, 500)}${summary.open ? ` Left open: ${clip(summary.open, 400)}` : ''}` : nothing}${crew}`, config);
   return summary;
 }
 
 /**
  * The owner back in a "Work now" session gone quiet (their message: sayToSession takes its "quiet" mark off): the
- * crew's runs going on in the project pause again at a safe point, as when it opened (holdsCrew), and the manager is
- * told. quiet: since when it was quiet. Returns the runs held.
+ * crew's runs going on in the project pause again at a safe point once the agent answers, as when it opened (pauseCrew,
+ * holdsCrew), and the manager is told. quiet: since when it was quiet. Returns the runs to pause.
  */
 export async function wakeWork(id, quiet = null) {
   const sessions = await import('./sessions.mjs');
@@ -509,11 +546,14 @@ export async function wakeWork(id, quiet = null) {
   const config = loadConfig();
   const owner = config.owner || 'the owner';
   const holds = holdsCrew(session.work, config);
-  const paused = holds ? await holdCrew(sessions, id, await crewOn(session.project)) : [];
-  if (paused.length) sessions.noteSession(id, t("You are back: the crew's task pauses again at a safe point while you work: {titles}.", { titles: paused.map(c => `"${c.title}"`).join(', ') }));
+  const going = holds ? await crewOn(session.project) : [];
+  if (going.length) {
+    sessions.updateWork(id, { pauseAfter: going.map(c => c.run), titles: { ...session.work.titles, ...Object.fromEntries(going.map(c => [c.run, c.title])) } });
+    sessions.noteSession(id, t("You are back: once the agent answers, the crew's task pauses again at a safe point while you work: {titles}.", { titles: going.map(c => `"${c.title}"`).join(', ') }));
+  }
   const crew = !holds ? 'The crew goes on in this project, as while it was quiet.'
-    : paused.length ? `The crew's run ${paused.map(c => c.run).join(', ')} in this project pauses again at a safe point, until the session ends or goes quiet again.`
+    : going.length ? `The crew's run ${going.map(c => c.run).join(', ')} in this project pauses again at a safe point once the agent answers, until the session ends or goes quiet again.`
       : 'No run of the crew is going on in this project now.';
   tellManager(`${sessionAbout(config, session)}: ${owner} is back, writing again after a quiet stretch${quiet ? ` (since ${formatDateTime(quiet)})` : ''}. ${crew} Manage the queue again as while ${owner} works: queue no new work on this project unless ${owner} asks for it, and hold back a queued run of it that would conflict.`, config);
-  return paused.map(c => c.run);
+  return going.map(c => c.run);
 }

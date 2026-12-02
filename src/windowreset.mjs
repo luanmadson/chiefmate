@@ -11,7 +11,6 @@ import path from 'node:path';
 import { accountData, findAccount, manyAccounts, projectAccount } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, formatPercent, t } from './i18n.mjs';
-import { isLocked } from './lockdown.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { held } from './power.mjs';
@@ -345,7 +344,6 @@ export function reasonText(code, lang) {
     no_confirm: () => t("The confirmation's button was not found: it was not confirmed.", {}, lang),
     still_open: () => t('The confirmation stayed open after the click.', {}, lang),
     signed_out: () => t('The reading profile is signed out of claude.ai.', {}, lang),
-    lockdown: () => t('The emergency lockdown engaged while the page opened: nothing was clicked.', {}, lang),
     error: () => t('The page could not be used.', {}, lang),
   };
   return (reasons[code] ?? (() => t('The usage page could not be read.', {}, lang)))();
@@ -355,7 +353,7 @@ const using = new Set();
 const who = (by, owner) => (by === 'auto' ? 'the automatic mode' : by === 'manager' ? 'the manager' : owner);
 
 /**
- * Uses one window reset of an account now, on its claude.ai page: refused in a lockdown, with the reading off or not
+ * Uses one window reset of an account now, on its claude.ai page: refused with the reading off or not
  * signed in, or while another one of the account goes on. Then the account's usage as the page shows it (store.mjs),
  * its runs waiting for the 5-hour window back in the queue, the manager's news and the owner's notification. Returns
  * the attempt kept in the record: { at, by, used, reason, reasonText, left, five_hour, released, ... }.
@@ -365,7 +363,6 @@ export async function useWindowReset(id, { config = loadConfig(), by = 'owner', 
   const { read = readUsagePage, signed = signedIn, saveUsage = noteWindowReset, release = releaseWindowWaits, report = reportEvent, tell = notify, file = null } = stand;
   const account = readerAccount(config, id ?? null);
   if (account.missing) throw new Error(t('Unknown Claude account: {id}', { id: account.id }));
-  if (isLocked()) throw new Error(t('Refused: Chiefmate is in emergency lockdown ({what}). Only the owner can release it, in the app or the command line on this computer.', { what: t('a window reset') }));
   if (process.env.CHIEFMATE_SMOKE) throw new Error(t("The smoke test's Chiefmate never opens claude.ai."));
   if (!readerSettings(config).enabled) throw new Error(t('The claude.ai reading is off: turn it on in Usage before using a window reset.'));
   if (!signed(account)) throw new Error(t("The account's reading profile is not signed in to claude.ai: sign in first, from its card in Usage."));
@@ -421,10 +418,10 @@ let checking = false;
 /**
  * Every minute (the server): for each account read on claude.ai whose window reset is worth it now (resetFacts), once
  * per window: with its automatic mode on, uses one; off (or after a try that failed), tells the owner at once, an
- * urgent notification that shows in away mode too (the app's card is resetNotices). Nothing in a lockdown or on
- * standby ("stopped"). "facts", "use", "tell", "report", "stopped" and "file" are the tests'.
+ * urgent notification that shows in away mode too (the app's card is resetNotices). Nothing on standby
+ * ("stopped"). "facts", "use", "tell", "report", "stopped" and "file" are the tests'.
  */
-export async function checkWindowResets({ config = loadConfig(), at = Date.now(), facts = null, use = useWindowReset, tell = notify, report = reportEvent, stopped = () => isLocked() || held(), file = null } = {}) {
+export async function checkWindowResets({ config = loadConfig(), at = Date.now(), facts = null, use = useWindowReset, tell = notify, report = reportEvent, stopped = () => held(), file = null } = {}) {
   if (checking || stopped() || !readerSettings(config).enabled) return [];
   checking = true;
   const done = [];

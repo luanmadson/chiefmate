@@ -1,13 +1,14 @@
 // What a step that comes back to its work knows of it. After a pause (an update, a restart, the account's usage running
 // out in the middle of a call, a switch of account), the step goes on in the same Claude Code session while it exists,
-// carried to the step's new account when the account changed; otherwise it starts a new session told that it is a
-// resumption: what the previous attempt did, its commits and their files, what it left uncommitted, the checks it ran
+// carried to the step's new account when the account changed; otherwise (or when it was left past the prompt cache
+// with a long context: a cold resumption, coldResume) it starts a new session told that it is a resumption: what the previous attempt did, its commits and their files, what it left uncommitted, the checks it ran
 // and its conversation with the owner and the manager. The owner's answers to its calls always reach it, as decisions
 // already taken.
-import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { accountHome } from './accounts.mjs';
+import { accountHome, knownHomes, sameFolder } from './accounts.mjs';
+import { contextOf } from './claude.mjs';
 import { formatDateTime } from './i18n.mjs';
 import { clip, now } from './util.mjs';
 
@@ -26,29 +27,136 @@ export function conversationFile(home, session) {
   return null;
 }
 
+/** A session's saved conversation under a configuration folder (home): { file, home, at (when it was last written) }, or null. */
+function copyIn(home, session) {
+  const file = home ? conversationFile(home, session) : null;
+  if (!file) return null;
+  try {
+    return { file, home, at: statSync(file).mtimeMs };
+  } catch {
+    return null;
+  }
+}
+
+/** The newest copy of a session's conversation among configuration folders (homes): { file, home, at }, or null. */
+export function newestConversation(session, homes = []) {
+  let best = null;
+  for (const home of homes) {
+    const copy = copyIn(home, session);
+    if (copy && (!best || copy.at > best.at)) best = copy;
+  }
+  return best;
+}
+
 /**
- * Brings a step's Claude Code conversation to the account it goes on with: each account keeps its conversations in its
- * own configuration folder, where --resume on another account would not find them. The conversation's file, and the
- * folder of its subagents' and tools' outputs beside it, are copied to the same place under the new account (home: the
- * user folder, where Claude Code's own configuration is). Returns "same" (both accounts share one configuration
- * folder), "carried", "there" (only the new account has it) or "missing".
+ * Brings a session's Claude Code conversation into a configuration folder (target), where --resume looks for it: each
+ * account keeps its conversations in its own folder. It comes from the folder it last ran in (from), when that copy is
+ * newer than the target's or the target has none; with none in either, from the newest copy among the other folders
+ * Chiefmate knows (others: ~/.claude and every account's own). Only that conversation's file and the folder of its
+ * subagents' and tools' outputs beside it are copied, the newer copy winning; nothing else in those folders is read.
+ * Returns { status: "there" (the target has the newest copy), "carried" or "missing", from (the folder it came from) }.
+ */
+export function bringConversation(session, target, { from = null, others = [] } = {}) {
+  const here = copyIn(target, session);
+  const last = from && !sameFolder(from, target) ? copyIn(from, session) : null;
+  let source = last && (!here || last.at > here.at) ? last : null;
+  if (!here && !last) source = newestConversation(session, others.filter(h => !sameFolder(h, target) && !(from && sameFolder(h, from))));
+  if (!source) return { status: here ? 'there' : 'missing', from: null };
+  try {
+    // an older copy of the target is replaced where it is; else the conversation goes under the same project's name
+    const place = here ? path.dirname(here.file) : path.join(target, 'projects', path.basename(path.dirname(source.file)));
+    mkdirSync(place, { recursive: true });
+    cpSync(source.file, path.join(place, `${session}.jsonl`));
+    const outputs = path.join(path.dirname(source.file), session);
+    if (existsSync(outputs)) cpSync(outputs, path.join(place, session), { recursive: true });
+    return { status: 'carried', from: source.home };
+  } catch {
+    return { status: here ? 'there' : 'missing', from: null };
+  }
+}
+
+/**
+ * Brings a session's conversation into its account's folder before it is resumed there (bringConversation): from the
+ * folder it last ran in (from: recorded when it started), else from the other folders Chiefmate knows (knownHomes).
+ * Returns bringConversation's answer with "home": the account's folder, where the session goes on.
+ */
+export function followConversation(session, account, { from = null, config, home = os.homedir() } = {}) {
+  const target = accountHome(account, home);
+  return { ...bringConversation(session, target, { from, others: knownHomes(config, home) }), home: target };
+}
+
+/**
+ * Brings a step's Claude Code conversation to the account it goes on with (bringConversation, from the folder of the
+ * account it ran on; home: the user folder, where Claude Code's own configuration is). Returns "same" (both accounts
+ * share one configuration folder), "carried", "there" (the new account has the newest copy) or "missing".
  */
 export function carryConversation(session, from, to, home = os.homedir()) {
   const source = accountHome(from, home);
   const target = accountHome(to, home);
-  if (path.resolve(source) === path.resolve(target)) return 'same';
-  const file = conversationFile(source, session);
-  if (!file) return conversationFile(target, session) ? 'there' : 'missing';
+  if (sameFolder(source, target)) return 'same';
+  return bringConversation(session, target, { from: source }).status;
+}
+
+/** After this long a pause outlasts the prompt cache (an hour, in the plan): going on rereads the whole context at the price of writing it to the cache. */
+export const COLD_AFTER_MINUTES = 60;
+/** Above this context (tokens), a step back from such a pause starts a new session told what it did: a shorter read. */
+export const COLD_CONTEXT = 150_000;
+
+/**
+ * "cold_resume" in the settings, the project's over the installation's: { "after_minutes": 60, "above_tokens": 150000 },
+ * each one defaulting as above; false or "off": a step always goes on in its session. Returns { after (ms), above } or null.
+ */
+export function coldRule(config = {}, project = {}) {
+  const set = project?.cold_resume ?? config?.cold_resume;
+  if (set === false || set === null || String(set).trim().toLowerCase() === 'off') return null;
+  const n = (v, d) => (Number(v) > 0 ? Number(v) : d);
+  return { after: n(set?.after_minutes, COLD_AFTER_MINUTES) * 60_000, above: n(set?.above_tokens, COLD_CONTEXT) };
+}
+
+const TAIL = 2_000_000;
+
+/**
+ * What a step's log (Claude Code's stream-json, as runClaude writes it) says of its session's end: { context (the tokens
+ * of its last turn, a subagent's left out; 0 when none), at (when the log was last written, ms; null with no log) }.
+ */
+export function sessionEnd(file) {
+  if (!file || !existsSync(file)) return { context: 0, at: null };
+  const fd = openSync(file, 'r');
+  let text = '';
+  let at = null;
   try {
-    const place = path.join(target, 'projects', path.basename(path.dirname(file)));
-    mkdirSync(place, { recursive: true });
-    cpSync(file, path.join(place, `${session}.jsonl`));
-    const outputs = path.join(path.dirname(file), session);
-    if (existsSync(outputs)) cpSync(outputs, path.join(place, session), { recursive: true });
-    return 'carried';
-  } catch {
-    return 'missing';
+    const stat = fstatSync(fd);
+    at = stat.mtimeMs;
+    const start = Math.max(0, stat.size - TAIL);
+    const buffer = Buffer.alloc(stat.size - start);
+    readSync(fd, buffer, 0, buffer.length, start);
+    text = buffer.toString('utf8');
+  } finally {
+    closeSync(fd);
   }
+  const lines = text.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (!lines[i].includes('"assistant"')) continue;
+    let event;
+    try {
+      event = JSON.parse(lines[i]);
+    } catch {
+      continue;
+    }
+    if (event.type !== 'assistant' || event.parent_tool_use_id) continue;
+    const used = contextOf(event.message?.usage);
+    if (used) return { context: used, at };
+  }
+  return { context: 0, at };
+}
+
+/**
+ * Whether a step back from a pause starts a new session told what it did (a cold resumption) rather than going on in
+ * its session: its session last worked longer ago than the rule's "after" (since: ms) and its context is above the
+ * rule's "above". No rule (off), or nothing known of either, and it goes on in its session.
+ */
+export function coldResume({ rule, context = 0, since = null, at = Date.now() }) {
+  return !!rule && Number.isFinite(since) && at - since >= rule.after && context > rule.above;
 }
 
 const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit|Delete)$/;
@@ -177,7 +285,12 @@ export function decisionLines(requests, owner = 'the owner') {
   if (!requests?.length) return [];
   return [
     `Decisions ${owner} already took on your calls (needs-you): they stand, so follow them and don't ask again.`,
-    ...requests.map(r => `- You asked${r.at ? ` (${formatDateTime(r.at)})` : ''}: "${clip(oneLine(r.what), 300)}"${r.options?.length ? ` [${r.options.join(' | ')}]` : ''}. ${owner} answered${r.done ? ` (${formatDateTime(r.done)})` : ''}: ${answerText(r)}.`),
+    ...requests.map(r => {
+      const when = r.done ? ` (${formatDateTime(r.done)})` : '';
+      // Settled by the manager itself (src/needs.mjs, settleByManager): it stands as well.
+      const answered = r.resolved ? `The manager settled it itself, without ${owner}${when}: "${clip(r.resolved.what, 600)}"` : `${owner} answered${when}: ${answerText(r)}`;
+      return `- You asked${r.at ? ` (${formatDateTime(r.at)})` : ''}: "${clip(oneLine(r.what), 300)}"${r.options?.length ? ` [${r.options.join(' | ')}]` : ''}. ${answered}.`;
+    }),
   ];
 }
 
@@ -281,6 +394,7 @@ export function resumeSection({ started, stopped, lost, work, seen, conversation
     resume: 'its session could not be resumed',
     carry: 'its conversation could not be brought to the Claude account the step now runs on',
     retry: 'the step is being redone',
+    cold: 'its last session was left for over an hour with a long context: rereading it all would cost more than this summary',
   }[lost] ?? null;
   const goOn = lost === 'retry'
     ? 'Keep what still holds, and follow your instruction where it asks for something else.'

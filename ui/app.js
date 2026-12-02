@@ -9,6 +9,10 @@ import {
   announce, blinkTitle, callKey, callOfLink, callsLayout, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
+import { docImage, mdTable } from './docs.js';
+import { tableViewHtml } from './charts.js';
+import { Deliveries, deliveriesProject } from './deliveries.js';
+import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -32,6 +36,20 @@ async function api(route, body) {
       ? { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: JSON.stringify(body) }
       : { cache: 'no-store' },
   );
+  return answerOf(r, owner);
+}
+
+/** An image attached in a conversation ("manager", or "session/<id>"), sent as it is: { id, size, mime }. */
+async function uploadImage(conversation, blob) {
+  const owner = onThisComputer() ? localStorage.getItem(OWNER_KEY) : null;
+  const r = await fetch(`/api/attachments?conversation=${encodeURIComponent(conversation)}`, {
+    method: 'POST', headers: { 'content-type': blob.type || 'application/octet-stream', 'x-chiefmate': '1', ...(owner ? { 'x-chiefmate-owner': owner } : {}) }, body: blob,
+  });
+  return answerOf(r, owner);
+}
+
+/** A command's answer: its data, or the error to show (without the owner's key here, a window to pair opens). */
+async function answerOf(r, owner) {
   const data = await r.json().catch(() => ({}));
   if (r.status === 403 && data.owner) {
     // No key here, or one Chiefmate no longer has: a window with a new pairing code opens.
@@ -88,7 +106,7 @@ function confirmDialog(title, text, yes, final = '') {
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true }));
 }
 
-// ---------- Strong confirmation: hold the button for HOLD_MS, or type the word (lockdown, stop, shut down) ----------
+// ---------- Strong confirmation: hold the button for HOLD_MS, or type the word (stop, shut down, restart, delete) ----------
 
 const HOLD_MS = 2000;
 const plainWord = s => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
@@ -239,11 +257,24 @@ const ABS_IN_TEXT = /(^|[\s(“"'])([A-Za-z]:[\\/](?![\\/])[^\s<>"'`|*?]+)/g;
 const REL_IN_TEXT = new RegExp(`(^|[\\s(“"'])(${REL})(?=$|[\\s),.;:!?”"'])`, 'giu');
 const fileLink = (p, label) => `<a class="file-link" role="button" tabindex="0" data-file="${esc(p)}">${label}</a>`;
 
-function inline(s) {
+/**
+ * A document's image (md() with "doc", in the viewer): from the same copy or run branch through the viewer; one on the
+ * web is never loaded, only linked (nothing leaves the computer unless the owner opens it); any other scheme is plain text.
+ */
+function docImageHtml(alt, src, doc) {
+  const where = docImage(src, doc);
+  if (where?.remote) return `<a class="doc-remote" href="${esc(where.remote)}" target="_blank" rel="noopener noreferrer">${esc(t('Image on the web, not loaded: {name}', { name: alt || baseName(where.remote) }))}</a>`;
+  if (!where) return `<span class="hint">[${esc(alt || src)}]</span>`;
+  return `<img class="doc-image" loading="lazy" src="${esc(fileUrl('raw', where.ref))}" alt="${esc(alt)}">`;
+}
+
+/** A line's formatting: code, paths, links, bold; doc (a document's place in the viewer): its images too. */
+function inline(s, doc = null) {
   // Code and paths first, kept aside so the rest of the formatting doesn't touch them.
   const kept = [];
   const keep = html => `\u0000${kept.push(html) - 1}\u0000`;
   const text = String(s ?? '').replace(/\u0000/g, '')
+    .replace(doc ? /!\[([^\]\n]*)\]\(\s*(<[^>\n]+>|[^\s)]+)(?:\s+"[^"\n]*")?\s*\)/g : /(?!)/g, (m, alt, src) => keep(docImageHtml(alt, src, doc)))
     .replace(/`([^`]+)`/g, (m, c) => keep(ABS_PATH.test(c) || REL_PATH.test(c) || NAME_PATH.test(c) ? fileLink(c, `<code>${esc(c)}</code>`) : `<code>${esc(c)}</code>`))
     .replace(/\[([^\]\n\u0000]+)\]\((#(?:log|project)\/(?:[\w.-]|%[\da-f]{2})+)\)/gi, (_, label, href) => keep(`<a href="${esc(href)}">${esc(label)}</a>`))
     .replace(ABS_IN_TEXT, (m, before, p) => {
@@ -260,23 +291,24 @@ function inline(s) {
     .replace(/\u0000(\d+)\u0000/g, (m, i) => kept[Number(i)]);
 }
 
-/** Simple markdown: paragraphs, headings, lists, code and tables (shown as fixed text). */
-function md(text) {
+/** Simple markdown: paragraphs, headings, lists, code and tables (shown as fixed text).
+ * doc (a document in the viewer: its { path } or { run, file }): headings by level, tables as tables, and its images. */
+function md(text, { doc = null } = {}) {
   const parts = [];
   let paragraph = [];
   let list = null;
   let code = null;
   let table = null;
   const closeParagraph = () => {
-    if (paragraph.length) parts.push(`<p>${paragraph.map(inline).join('<br>')}</p>`);
+    if (paragraph.length) parts.push(`<p>${paragraph.map(l => inline(l, doc)).join('<br>')}</p>`);
     paragraph = [];
   };
   const closeList = () => {
-    if (list) parts.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i)}</li>`).join('')}</${list.tag}>`);
+    if (list) parts.push(`<${list.tag}>${list.items.map(i => `<li>${inline(i, doc)}</li>`).join('')}</${list.tag}>`);
     list = null;
   };
   const closeTable = () => {
-    if (table) parts.push(`<pre>${esc(table.join('\n'))}</pre>`);
+    if (table) parts.push(docTableHtml(doc && mdTable(table), doc) ?? `<pre>${esc(table.join('\n'))}</pre>`);
     table = null;
   };
   for (const line of String(text ?? '').replace(/\r/g, '').split('\n')) {
@@ -301,7 +333,8 @@ function md(text) {
     const heading = line.match(/^#{1,6}\s+(.*)$/);
     if (heading) {
       closeParagraph(); closeList();
-      parts.push(`<h4>${inline(heading[1])}</h4>`);
+      const level = doc ? Math.min(line.match(/^#+/)[0].length + 1, 5) : 4; // "#" -> h2 ... "####" and deeper -> h5
+      parts.push(`<h${level}>${inline(heading[1], doc)}</h${level}>`);
       continue;
     }
     const item = line.match(/^\s*(?:[-*]|(\d+)[.)])\s+(.*)$/);
@@ -327,6 +360,13 @@ function md(text) {
   if (code) parts.push(`<pre>${esc(code.join('\n'))}</pre>`);
   closeParagraph(); closeList(); closeTable();
   return parts.join('');
+}
+
+/** A document's table (mdTable in ui/docs.js) in a box of its own that scrolls sideways on a narrow screen; null: none. */
+function docTableHtml(table, doc) {
+  if (!table) return null;
+  const cell = (tag, c, i) => `<${tag}${table.align[i] ? ` class="align-${table.align[i]}"` : ''}>${inline(c, doc)}</${tag}>`;
+  return `<div class="doc-table"><table><thead><tr>${table.head.map((c, i) => cell('th', c, i)).join('')}</tr></thead><tbody>${table.rows.map(r => `<tr>${r.map((c, i) => cell('td', c, i)).join('')}</tr>`).join('')}</tbody></table></div>`;
 }
 
 const clockTime = iso => (iso ? new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' }) : '');
@@ -695,6 +735,17 @@ const liveDot = () => '<span class="live-dot" aria-hidden="true"></span>';
 /** A mission run missed while Chiefmate was off or on standby (src/schedule.mjs): "late, runs now", with when it was due. */
 const lateTag = r => (r?.due ? `<span class="tag late" title="${esc(t('Due at {when}', { when: shortDate(r.due) }))}">${esc(t('Late, runs now'))}</span>` : '');
 
+/** A run's pass past the limits in words: who allowed it, when, and the one step it lets run (src/queue.mjs, passMark). */
+function passText(p) {
+  const who = p.by === 'owner' ? t('Allowed by you') : p.by === 'manager' ? t('Allowed by the manager') : p.by === 'agent' ? t('Allowed by an agent') : t('Allowed before Chiefmate kept who');
+  const what = p.step ? t('only step {n} runs past the limits', { n: p.step }) : t('only the step it resumes runs past the limits');
+  return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
+}
+/** A run going past the limits this once: its tag, the facts in its title. */
+const passTag = r => (r?.pastLimits ? `<span class="tag past-limits" title="${esc(passText(r.pastLimits))}">${esc(t('Past the limits'))}</span>` : '');
+/** The same facts in a line of their own, for where a title can't be read (a phone). */
+const passLine = (r, tag = 'span') => (r?.pastLimits ? `<${tag} class="past-limits-why">${esc(passText(r.pastLimits))}</${tag}>` : '');
+
 /** The runs going on now, oldest first (runs of different projects go on at the same time). */
 const going = () => (online && state ? state.running ?? (state.current ? [state.current] : []) : []);
 const stepLine = a => t('{title}: {agent} (step {n} of {total})', { title: a.title, agent: a.agent ? agentName(a.agent, a.project) : t('preparing'), n: a.step ?? 1, total: a.steps.length });
@@ -704,7 +755,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project (also shown in the project's "builder" tab).
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'builder', 'log', 'usage', 'project', 'session'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'usage', 'project', 'session'];
 const pageProject = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[0]) : null);
 const PROJECT_TABS = ['overview', 'charge', 'live', 'manager', 'crew', 'tasks', 'planning', 'files', 'context', 'builder'];
 const pageTab = () => {
@@ -719,7 +770,16 @@ const builderTarget = () => (builderHash() ? builderProjectOf() : pageProject() 
 const pageSession = () => (location.hash.startsWith('#session/') ? decodeURIComponent(location.hash.slice('#session/'.length)) : null);
 const pageLiveSession = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[2] ?? '') : '');
 const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
-const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'manager');
+// The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
+const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
+const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
+const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
+  : VIEWS.includes(hashView()) ? hashView() : 'manager');
+// The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
+const deliveries = new Deliveries({
+  api, t, esc, locale, draw, toast, openFile, view: currentView,
+  project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+});
 const touchScreen = () => matchMedia('(pointer: coarse)').matches;
 const phoneQuery = matchMedia('(max-width: 600px)'); // the phone layout of ui/style.css
 /** In a message field, Enter sends and Shift+Enter starts a new line; on a touch screen, Enter starts a new line and the Send button sends. */
@@ -850,6 +910,7 @@ function showView() {
   if (!(view === 'project' && pageTab() === 'manager')) placeChat();
   if (view !== 'session' && !(view === 'project' && ['live', 'charge'].includes(pageTab()))) stopLive();
   if (view === 'session' && state) drawSessionPage();
+  if (state) deliveries.draw(state.deliveries);
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
   // A project's page lights Projects; a session's page, Operations (where the sessions are listed).
   const section = { project: 'projects', session: 'operations' }[view] ?? view;
@@ -859,7 +920,7 @@ function showView() {
   // Another page: the call bar folds back to its first call (an answer being written keeps its draft).
   [callsOpen, callAnswer] = [false, null];
   if (state) drawAlerts();
-  $('#project-jump').value = pageProject() ?? '';
+  if (state) drawProjectStrip();
   // Not on a touch screen: the keyboard would cover half of it at every visit.
   if (view === 'manager' && !touchScreen()) setTimeout(() => $('#message').focus(), 0);
   if (view === 'project' && state) {
@@ -918,23 +979,91 @@ phoneQuery.addEventListener('change', () => {
 const projectLink = (id, label = projectName(id)) =>
   state?.projects.some(p => p.id === id) ? `<a class="project-link" href="#project/${encodeURIComponent(id)}" title="${esc(t("Open the project's page"))}">${esc(label)}</a>` : esc(label);
 
-/** The selector at the top: every project, to go straight to its page. */
-function drawProjectJump() {
-  const options = `<option value="">${esc(t('Projects…'))}</option>${state.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name ?? p.id)}</option>`).join('')}`;
-  if (draw('#project-jump', options, options)) $('#project-jump').value = pageProject() ?? '';
+// ---------- The project tabs: one per project under the title bar, each with its pulse (src/pulse.mjs) ----------
+
+// Each state's mark, in line art on a 12 px grid; never the color alone: the tab also says it in words.
+const TAB_MARKS = {
+  needs: '<rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/><path d="M6 3.4v3.6M6 8.2v.6" stroke="var(--on-accent)" stroke-width="1.5"/>',
+  yours: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
+  working: '<circle cx="6" cy="6" r="3.6" fill="currentColor"/>',
+  queued: '<path d="M1.5 3.2h9M1.5 6h9M1.5 8.8h5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+  paused: '<path d="M4 2.2v7.6M8 2.2v7.6" fill="none" stroke="currentColor" stroke-width="1.7"/>',
+  idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+};
+const OPEN_STATES = ['needs_owner', 'owner_live', 'agent_working'];
+
+/**
+ * A project's tab in words: [the mark, the short word on the tab, the whole sentence for its label and title]. The mark
+ * shows the work going on (an agent working, the owner's turn) even when something also waits for the owner, whose
+ * count the tab shows apart.
+ */
+function tabLook(p) {
+  const working = p.live.filter(agentsTurn);
+  const yours = p.live.filter(s => !agentsTurn(s));
+  const crew = p.crew.map(r => (r.agent ? agentName(r.agent, p.id) : t('preparing')));
+  const doing = [
+    ...yours.map(liveLine),
+    ...working.map(liveLine),
+    ...p.crew.map(r => t('Crew at work: {who}, {title}', { who: r.agent ? agentName(r.agent, p.id) : t('preparing'), title: r.title })),
+  ];
+  const waits = p.queued ? t('In the queue: {count}', { count: p.queued }) : '';
+  const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
+  const needs = p.needs.count ? t('Needs you: {count}', { count: p.needs.count }) : '';
+  const word = p.needs.count ? t('Needs you')
+    : yours.some(s => s.turn === 'owner') ? t('Your turn')
+      // a session in its own window (turn null): Chiefmate can't see whose turn it is
+      : yours.length ? t('Live session')
+      : working.length ? t("Agent's turn")
+        : crew.length ? t('Crew: {who}', { who: crew.join(', ') })
+          : p.queued ? waits
+            : p.hold ? held
+              : t('Idle');
+  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.queued ? 'queued' : p.hold ? 'paused' : 'idle';
+  const sentence = [needs, ...doing, doing.length ? '' : waits, held].filter(Boolean).join('; ') || t('Idle');
+  return [mark, word, `${p.name}: ${sentence}`];
 }
-$('#project-jump').addEventListener('change', event => {
-  const id = event.target.value;
-  if (id) location.hash = `#project/${encodeURIComponent(id)}`;
-  event.target.blur();
-});
+
+function tabHtml(p) {
+  const [mark, word, sentence] = tabLook(p);
+  const current = pageProject() === p.id;
+  const count = p.needs.count ? `<span class="ptab-count"${p.needs.urgent ? ' data-urgent' : ''} aria-hidden="true">${p.needs.count}</span>` : '';
+  return `<a class="ptab" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-mark="${mark}"${p.needs.urgent ? ' data-urgent' : ''}${current ? ' aria-current="page"' : ''} aria-label="${esc(sentence)}" title="${esc(sentence)}">
+      <svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>
+      <span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(p.name)}</span><span class="ptab-state">${esc(word)}</span></span>${count}
+    </a>`;
+}
+
+/**
+ * The tabs: what is open (something waits for you, your live session, an agent or the crew at work) first, the latest
+ * activity first (the pulse's order); then the others; "All projects" at the end opens the Projects section.
+ */
+function drawProjectStrip() {
+  const pulse = online ? state.pulse : null;
+  const strip = $('#project-strip');
+  strip.hidden = !pulse?.projects.length;
+  if (strip.hidden) return;
+  const open = pulse.projects.filter(p => OPEN_STATES.includes(p.state));
+  const rest = pulse.projects.filter(p => !OPEN_STATES.includes(p.state));
+  const html = `<div class="pstrip-tabs">${open.map(tabHtml).join('')}${open.length && rest.length ? '<span class="pstrip-sep" aria-hidden="true"></span>' : ''}${rest.map(tabHtml).join('')}</div>
+    <a class="pstrip-all" href="#projects"${currentView() === 'projects' ? ' aria-current="page"' : ''}><span class="long">${esc(t('All projects'))}</span><span class="short">${esc(t('All'))}</span></a>`;
+  if (draw('#project-strip', JSON.stringify([pulse.projects, pageProject(), currentView(), language()]), html)) showCurrentTab();
+}
+
+/** The current project's tab in view, when the strip scrolls sideways (a phone, many projects). */
+function showCurrentTab() {
+  const tab = $(`#project-strip .ptab[aria-current="page"]`);
+  const box = tab?.parentElement;
+  if (!tab || !box) return;
+  const left = tab.offsetLeft - box.offsetLeft;
+  if (left < box.scrollLeft || left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
+}
 
 // ---------- Fixed parts: presence, counters and the status bar ----------
 
 /** The manager's presence in words: [text, kind, the face's look]. */
 function presence() {
   let text, kind, look;
-  if (!online) [text, kind, look] = lockedAfar ? [t('Emergency lockdown'), 'error', 'offline'] : [t('No connection to Chiefmate'), 'error', 'offline'];
+  if (!online) [text, kind, look] = [t('No connection to Chiefmate'), 'error', 'offline'];
   else if (state.ai.claude.found === false) [text, kind, look] = [t('Claude Code not found'), 'error', 'offline'];
   else if (state.ai.account.status === 'rejected') [text, kind, look] = [t('Account limit reached'), 'warn', 'waiting'];
   else if (going().length > 1) [text, kind, look] = [t('On duty: {count} runs at once', { count: going().length }), 'info', 'working'];
@@ -1020,244 +1149,6 @@ $('#away-pace').addEventListener('change', async event => {
   }
 });
 
-// ---------- Emergency lockdown (src/lockdown.mjs) ----------
-
-// The lockdown seen through the remote access, which then refuses the state: { active, since, reason }, or null.
-let lockedAfar = null;
-
-/**
- * The red button, in the power dialog, apart from the everyday buttons: engages the lockdown after a strong
- * confirmation (hold for 2 seconds or type the word). Hidden while it is on.
- */
-function drawLockdownButton() {
-  const button = $('#lockdown');
-  button.hidden = !online || !!state?.lockdown?.active;
-  if (button.hidden) return;
-  const label = t('Engage the emergency lockdown…');
-  button.title = t('Emergency lockdown: stops every run, the queue, the agents and their browsers at once, and refuses pushes, merges and the remote access until you release it on this computer.');
-  button.setAttribute('aria-label', `${label}. ${button.title}`);
-  draw('#lockdown', label, esc(label));
-}
-
-$('#lockdown').addEventListener('click', async () => {
-  if ($('#power-dialog').open) $('#power-dialog').close();
-  const yes = await strongConfirm(
-    t('Emergency lockdown'),
-    t("Stop everything now? The runs, the queue, the manager, the live sessions and the crew's browsers stop at once; pushes, merges, new repositories, external actions and the remote access are refused. Only you can release it, on this computer."),
-    t('Lock down now'),
-    t('EMERGENCY'),
-  );
-  if (!yes) return;
-  try {
-    await api('/api/lockdown', { action: 'engage', reason: t('Engaged by the owner in the app') });
-    toast(t('Emergency lockdown on: everything was stopped.'));
-    refresh();
-  } catch (error) {
-    toast(error.message);
-  }
-});
-
-/** The red band at the top while the lockdown is on, on every page. */
-function lockdownBand() {
-  const l = online ? state?.lockdown : lockedAfar;
-  if (!l?.active) return '';
-  const action = onThisComputer()
-    ? `<button type="button" class="button small lockdown-release" data-lockdown-review>${esc(t('Review and release'))}</button>`
-    : `<span class="lockdown-note">${esc(t('Release it on the computer where Chiefmate runs.'))}</span>`;
-  return `<div class="lockdown-band" role="alert">
-      <strong>${esc(t('EMERGENCY LOCKDOWN'))}</strong>
-      <span>${esc(t('Since {time}: {reason}', { time: shortDate(l.since), reason: l.reason ?? '' }))}</span>
-      <span class="lockdown-note">${esc(watchLine(l) || (online ? t('Everything is stopped. Pushes, merges, new repositories, external actions and the remote access are refused.') : t('Everything is stopped, and the remote access shows nothing else until you release it.')))}</span>
-      ${action}
-    </div>`;
-}
-
-/** What the emergency watch (src/sentinel.mjs) is doing about the alarm, in one line, or ''. */
-function watchLine(l) {
-  const s = l?.sentinel;
-  if (s?.status === 'reviewing') return t('Everything is stopped. Sentinel (Emergency watch) is checking whether it is a false alarm.');
-  if (s?.status === 'escalated') return t('Sentinel (Emergency watch) kept everything stopped: it needs you.');
-  return '';
-}
-
-const VERDICT_NAMES = () => ({ false_alarm: t('false alarm'), real: t('real'), uncertain: t('uncertain') });
-const yesNo = v => (v === null || v === undefined ? t("couldn't check") : v ? t('yes') : t('no'));
-
-/** The emergency watch's report: who, what ran or was refused, what was checked, each analyst's verdict and why it stays. */
-function watchReportHtml(s) {
-  if (!s || s.status === 'off') return '';
-  if (s.status === 'reviewing') return `<p class="lockdown-watch">${esc(t('Sentinel (Emergency watch) is checking it now: the checks in code, then two analysts. Everything stays stopped meanwhile.'))}</p>`;
-  const people = (s.incident?.involved ?? []).map(x => `<li>
-      <strong>${esc(x.agent ? `${t(x.agent.name)}${x.agent.title ? ` (${t(x.agent.title)})` : ''}` : x.who ?? '—')}</strong>
-      ${esc([x.projectName && t('project: {name}', { name: x.projectName }), x.task && t('task: {title}', { title: x.task }), x.step && t('step {n} of {total}', { n: x.step, total: x.steps ?? '?' })].filter(Boolean).join(' · '))}
-      <div><code>${esc(x.command)}</code></div>
-      <div class="muted">${esc([x.cwd && t('in {folder}', { folder: x.cwd }), x.refused ? t('refused by the guard') : t('it ran')].filter(Boolean).join(' · '))}</div>
-    </li>`).join('');
-  const c = s.checks ?? {};
-  const changes = c.protected === null || c.protected === undefined ? t("couldn't check") : c.protected.length ? c.protected.map(x => `${x.path} (${x.what})`).join('; ') : t('none');
-  const out = c.outbound === null || c.outbound === undefined ? t("couldn't check") : c.outbound.length ? c.outbound.map(x => x.command).join('; ') : t('none');
-  const types = { own_folder_delete: t('deleting a folder the same step created'), github_read: t('reading GitHub with a command taken for a publication') };
-  const checks = [
-    [t('Refused or harmless'), yesNo(c.refused || c.harmless)],
-    [t('Changes in protected places'), changes],
-    [t('Sent out'), out],
-    [t('Kind of alarm'), types[c.type] ?? t('not on the list the watch may release')],
-    [t('Second alarm in 24 h'), yesNo(c.repeat)],
-    [t('Involves the manager'), yesNo(c.manager)],
-  ].map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('');
-  const tools = { claude: 'Claude Code', codex: 'Codex' };
-  const verdicts = (s.verdicts ?? []).map((v, i) => `<li><strong>${esc(t('Analyst {letter}', { letter: 'AB'[i] }))}</strong> (${esc(tools[v.tool] ?? v.tool)}): ${esc(VERDICT_NAMES()[v.verdict] ?? v.verdict)}, ${esc(t('confidence {n}%', { n: Math.round((v.confidence ?? 0) * 100) }))}${v.reason ? ` · ${esc(v.reason)}` : ''}${v.error ? ` <span class="muted">(${esc(v.error)})</span>` : ''}</li>`).join('');
-  const why = (s.decision?.reasons ?? []).map(r => reasonName(r)).join('; ');
-  return `<div class="lockdown-watch">
-      <div class="label">${esc(t('Sentinel (Emergency watch)'))}</div>
-      ${s.status === 'escalated' ? `<p><strong>${esc(t('Kept stopped for you'))}:</strong> ${esc(why)}</p>` : ''}
-      ${people ? `<ul class="lockdown-evidence">${people}</ul>` : ''}
-      <dl class="facts">${checks}</dl>
-      ${verdicts ? `<ul class="lockdown-evidence">${verdicts}</ul>` : ''}
-    </div>`;
-}
-
-/** Why the watch kept the lockdown, in words (src/sentinel.mjs, REASONS). */
-const reasonName = key => ({
-  ran: t('the command ran and is not known to be harmless'),
-  protected_unknown: t("the protected places couldn't be compared with their state before"),
-  protected_changed: t('something changed in a protected place'),
-  outbound_unknown: t("it couldn't check whether anything was sent out"),
-  outbound: t('something may have been sent out'),
-  type: t('this kind of alarm is not on the list the watch may release'),
-  analysts: t('the analysts did not both say false alarm'),
-  analysts_disagree: t('the analysts disagree'),
-  unsure: t('an analyst said false alarm without enough confidence'),
-  repeat: t('it is the second alarm within {hours} hours', { hours: 24 }),
-  manager: t('it involves the manager'),
-  new_evidence: t('more evidence came while it reviewed'),
-  engaged_again: t('someone engaged the lockdown again while it reviewed'),
-  error: t('its review failed'),
-}[key] ?? key);
-
-/** What triggered the lockdown and what it stopped, for the owner to read before releasing it. */
-function lockdownSummaryHtml(l) {
-  const who = { owner: t('you'), auto: t('the automatic detection'), manager: t('the manager'), step: t('an agent at work') }[l.by] ?? l.by;
-  const where = { app: t('the app'), remote: t('the remote access'), cli: t('the command line'), detection: t('the detection') }[l.from] ?? l.from;
-  const names = { runs: t('runs'), manager: t("manager's answer"), sessions: t('live session turns'), browsers: t('browsers') };
-  const stopped = Object.entries(l.stopped ?? {}).filter(([k]) => names[k]).map(([k, n]) => `${names[k]}: ${n}`).join(' · ') || t('nothing was going on');
-  const evidence = (l.evidence ?? []).map(e => `<li><span class="muted">${esc(shortDate(e.at))}</span> ${esc(e.what)}${e.who ? ` (${esc(e.who)})` : ''}: <code>${esc(e.command ?? e.detail)}</code>${e.cwd ? ` <span class="muted">${esc(t('in {folder}', { folder: e.cwd }))}</span>` : ''}</li>`).join('');
-  const notes = (l.notes ?? []).map(n => `<li><span class="muted">${esc(shortDate(n.at))}</span> ${esc(n.text)}</li>`).join('');
-  return `<p>${esc(t('Since {time}, engaged by {who} from {where}.', { time: shortDate(l.since), who, where }))}</p>
-    <p><strong>${esc(t('Reason'))}:</strong> ${esc(l.reason ?? '')}</p>
-    <p><strong>${esc(t('What was stopped'))}:</strong> ${esc(stopped)}</p>
-    ${evidence ? `<div class="label">${esc(t('Evidence'))}</div><ul class="lockdown-evidence">${evidence}</ul>` : ''}
-    ${watchReportHtml(l.sentinel)}
-    ${escalationSummaryHtml(l.escalation)}
-    ${notes ? `<div class="label">${esc(t('Your notes'))}</div><ul class="lockdown-evidence">${notes}</ul>` : ''}
-    <p class="muted">${esc(t('After the release, the queue goes on. The runs it stopped stay canceled until you resume them.'))}</p>`;
-}
-
-/** Whether the owner was called outside the app (src/escalation.mjs), and what they chose on Telegram. */
-function escalationSummaryHtml(x) {
-  if (!x) return '';
-  const where = (x.channels ?? []).map(c => (c === 'telegram' ? 'Telegram' : t('e-mail'))).join(', ');
-  const errors = (x.errors ?? []).map(e => e.error).join('; ');
-  const lines = [where ? t('Called you on {where} at {time}.', { where, time: shortDate(x.at) })
-    : errors ? t("Couldn't reach you outside the app: {errors}", { errors }) : t('Not called outside the app: Telegram and the e-mail are not set up.')];
-  const names = { keep: t('Keep stopped'), release: t('Release'), pin_blocked: t('blocked after wrong PINs') };
-  for (const d of x.decisions ?? []) lines.push(t('On Telegram, {time}: {choice}.', { time: shortDate(d.at), choice: names[d.action] ?? d.action }));
-  return `<p class="muted">${lines.map(esc).join('<br>')}</p>`;
-}
-
-/** Sends the owner's note on the alarm: kept in its record, and told to the manager as the owner's message. */
-async function sendLockdownNote(note) {
-  await api('/api/lockdown', { action: 'note', note });
-  toast(t('Note sent: it is in the alarm record and goes to the manager.'));
-}
-
-document.addEventListener('click', event => {
-  if (!event.target.closest('[data-lockdown-review]')) return;
-  const l = state?.lockdown;
-  if (!l?.active) return;
-  const dialog = $('#lockdown-dialog');
-  $('#lockdown-summary').innerHTML = lockdownSummaryHtml(l);
-  $('#lockdown-reviewed').checked = false;
-  $('#lockdown-release').disabled = true;
-  $('#lockdown-note').value = '';
-  dialog.returnValue = '';
-  dialog.showModal();
-  dialog.addEventListener('close', async () => {
-    const note = $('#lockdown-note').value.trim();
-    try {
-      if (dialog.returnValue === 'note' && note) {
-        await sendLockdownNote(note);
-      } else if (dialog.returnValue === 'yes' && $('#lockdown-reviewed').checked) {
-        await api('/api/lockdown', { action: 'release', confirm: true, note });
-        toast(t('Lockdown released: the queue goes on.'));
-      } else if (note) {
-        // Kept locked, with a note: the note still goes.
-        await sendLockdownNote(note);
-      }
-      refresh();
-    } catch (error) {
-      toast(error.message);
-    }
-  }, { once: true });
-});
-$('#lockdown-reviewed').addEventListener('change', event => {
-  $('#lockdown-release').disabled = !event.target.checked;
-});
-
-/**
- * The phone's screen during a lockdown (the remote access answers 423 to everything else): what triggered it, the
- * watch's report and a field for the owner's note; the release stays on the computer. Returns whether it was drawn.
- */
-async function drawLockdownScreen() {
-  let data;
-  try {
-    const r = await fetch('/api/lockdown', { cache: 'no-store' });
-    if (!r.ok) return false;
-    data = await r.json();
-  } catch {
-    return false;
-  }
-  const l = data.lockdown;
-  if (!l?.active) return false;
-  // Opened during the lockdown: the owner's language, read once.
-  if (!started && language() !== (data.language || 'en')) {
-    await setLanguage(data.language);
-    translatePage();
-  }
-  let screen = $('#lockdown-screen');
-  if (!screen) {
-    screen = document.createElement('section');
-    screen.id = 'lockdown-screen';
-    screen.className = 'lockdown-screen';
-    screen.setAttribute('role', 'alert');
-    screen.innerHTML = `<div class="lockdown-band"><strong>${esc(t('EMERGENCY LOCKDOWN'))}</strong><span class="lockdown-note">${esc(t('Release it on the computer where Chiefmate runs.'))}</span></div>
-      <div class="lockdown-screen-body"><div data-lockdown-screen-summary></div>
-        <label class="label" for="lockdown-screen-note">${esc(t('Your note (it goes to the manager and stays in the alarm record)'))}</label>
-        <textarea id="lockdown-screen-note" rows="3"></textarea>
-        <div class="actions left"><button type="button" class="button" data-lockdown-screen-send>${esc(t('Send note'))}</button></div>
-      </div>`;
-    document.body.append(screen);
-    screen.querySelector('[data-lockdown-screen-send]').addEventListener('click', async () => {
-      const field = $('#lockdown-screen-note');
-      if (!field.value.trim()) return;
-      try {
-        await sendLockdownNote(field.value.trim());
-        field.value = '';
-        drawLockdownScreen();
-      } catch (error) {
-        toast(error.message);
-      }
-    });
-  }
-  const html = lockdownSummaryHtml(l);
-  const box = screen.querySelector('[data-lockdown-screen-summary]');
-  if (box.drawn !== html) {
-    box.innerHTML = html;
-    box.drawn = html;
-  }
-  return true;
-}
-
 // ---------- Power modes (src/power.mjs): standby, stop Chiefmate, shut the computer down ----------
 
 // The power symbol in line art.
@@ -1335,7 +1226,7 @@ async function confirmPower(action) {
     if (preview.unsaved.length) lines.push(t('Changes not committed: {folders}.', { folders: preview.unsaved.map(u => t('{folder} ({count} file(s))', { folder: u.folder, count: u.files })).join('; ') }));
     if (notSent) lines.push(t('There is text not sent in the app: it will be lost.'));
   }
-  // Stopping Chiefmate and shutting down take a strong confirmation, as the lockdown: no accidental click.
+  // Stopping Chiefmate and shutting down take a strong confirmation: no accidental click.
   if (['stop', 'shutdown'].includes(action)) return strongConfirm(mode.title, lines.join('\n\n'), mode.yes, t('SHUT DOWN'));
   return confirmDialog(mode.title, lines.join('\n\n'), mode.yes);
 }
@@ -1360,70 +1251,6 @@ document.addEventListener('click', event => {
   if (!button || button.disabled) return;
   if (button.closest('#power-dialog')) $('#power-dialog').close();
   setPower(button.dataset.power);
-});
-
-// ---------- The SOS (src/watch.mjs): the watchdog's rescuer or engineering, at once ----------
-
-/** Who called a rescue, in the owner's words. */
-const sosCaller = by => ({ app: t("the app's SOS button"), shortcut: t('the desktop shortcut'), telegram: t('Telegram'), terminal: t('a terminal') })[by] ?? t('the watchdog');
-
-/** The SOS at the top of every page: marked while the rescuer is at work; its dialog follows the state while open. */
-function drawSos() {
-  const going = online && !!state?.sos?.going;
-  $('#sos').classList.toggle('going', going);
-  $('#sos').title = going ? t('The rescuer is at work: see how it goes') : t('Call the rescuer or engineering now');
-  if ($('#sos-dialog').open) drawSosDialog();
-}
-
-/** The SOS dialog: its two calls, then the rescue going on, or the last one's diagnosis, what it did and what needs you. */
-function drawSosDialog() {
-  const s = online ? state?.sos ?? {} : null;
-  const going = s?.going ?? null;
-  const engineering = s?.project ? `data-call-engineering="${esc(s.project)}"` : 'disabled';
-  draw('#sos-options', JSON.stringify([!!s, s?.refused, !!going, s?.project]), `
-    <button type="button" class="power-mode" data-sos-rescue${!s || s.refused || going ? ' disabled' : ''}><strong>${esc(t('Call the rescuer'))}</strong><span>${esc(t('It checks Chiefmate and, when one fits, restarts it, stops processes the crew left behind or resumes a run: nothing else. It takes a few minutes; its diagnosis shows here.'))}</span></button>
-    <button type="button" class="power-mode" ${engineering}><strong>${esc(t('Call engineering'))}</strong><span>${esc(!s ? t("Chiefmate doesn't answer: Work now opens once it is back.") : s.project ? t("Opens Work now on Chiefmate with its team lead, who gets the state, the recent errors of the manager and of the server, and the rescuer's last report.") : t('Chiefmate is not among your projects: add it to call engineering here.'))}</span></button>`);
-  const last = s?.last;
-  const lines = [];
-  if (!s) lines.push(`<p class="hint">${esc(t("Chiefmate doesn't answer. On this computer, the desktop shortcut \"Chiefmate SOS\" calls the rescuer even so; the watchdog also checks every 10 minutes and calls it by itself when Chiefmate is stopped."))}</p>`);
-  else if (s.refused) lines.push(`<p class="hint">${esc(s.refused)}</p>`);
-  if (going) lines.push(`<p class="sos-going">${esc(t('The rescuer is at work since {time}, called by {who}. Its diagnosis shows here when it ends, in a few minutes.', { time: clockTime(going.since), who: sosCaller(going.by) }))}</p>`);
-  if (last) {
-    lines.push(`<div class="sos-last">
-      <div class="label">${esc(t('Last rescue · {when} · called by {who}', { when: shortDate(last.at), who: sosCaller(last.by) }))}</div>
-      <p>${last.ok ? `<strong>${esc(t('Diagnosis'))}:</strong> ${esc(last.summary || t('the rescuer gave no summary.'))}` : esc(t('The rescuer could not act: {error}', { error: last.error ?? '?' }))}</p>
-      <p><strong>${esc(t('What it did'))}:</strong> ${esc(last.done?.length ? last.done.join(' ') : t('nothing.'))}</p>
-      <p${last.needs ? ' class="sos-needs"' : ''}><strong>${esc(t('Needs you'))}:</strong> ${esc(last.needs || t('no.'))}</p>
-      ${last.report ? `<details data-keep-open="sos-report"><summary>${esc(t("The rescuer's report"))}</summary><pre>${esc(last.report)}</pre></details>` : ''}
-    </div>`);
-  }
-  draw('#sos-status', JSON.stringify([!!s, s?.refused, going, last?.at]), lines.join(''));
-}
-
-function openSosDialog() {
-  drawSosDialog();
-  $('#sos-dialog').showModal();
-}
-
-/** "Call the rescuer": the watchdog's rescuer now, in a process of its own; the dialog shows how it goes. */
-async function callRescuer(button) {
-  button.disabled = true;
-  try {
-    const r = await api('/api/sos', {});
-    toast(r.refused ?? (r.going ? t('The rescuer is already at work: its diagnosis shows here when it ends.') : t('The rescuer is on its way: its diagnosis shows here in a few minutes.')));
-    await refresh();
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    delete signatures['#sos-options'];
-    drawSosDialog();
-  }
-}
-
-document.addEventListener('click', event => {
-  if (event.target.closest('[data-sos-open]')) return openSosDialog();
-  const rescue = event.target.closest('[data-sos-rescue]');
-  if (rescue && !rescue.disabled) callRescuer(rescue);
 });
 
 /** The project in focus: the run going on now, else the next one in the queue. */
@@ -1492,17 +1319,20 @@ function steerUntilIso(choice = steerUntil) {
   return new Date(d.getTime() + Number(choice) * 3600_000).toISOString();
 }
 
-/** A project's activity: who works there now, its queue, its memory and its live sessions. */
+/** A project's activity: who works there now, its live sessions open (its pulse), its queue and its memory. */
 function steerActivity(id) {
   const runs = going().filter(a => a.project === id);
   const queued = (state.queue ?? []).filter(r => r.project === id).length;
   const machine = state.computer?.projects.find(p => p.id === id);
-  return { runs, queued, ram: machine?.ram ?? 0, session: !!machine?.session, measured: !!state.computer?.supported };
+  const live = liveOf(id);
+  return { runs, queued, live, ram: machine?.ram ?? 0, session: live.length > 0 || !!machine?.session, measured: !!state.computer?.supported };
 }
 
-/** The card's state, in words and color: working, paused by you, waiting for the focus, queued or stopped. */
+/** The card's state, in words and color: working (the crew, or an agent's turn live), your turn live, paused by you, waiting for the focus, queued or stopped. */
 function steerState(p, act) {
-  if (act.runs.length) return [t('Working now'), 'ok', 'working'];
+  if (act.runs.length || act.live.some(agentsTurn)) return [t('Working now'), 'ok', 'working'];
+  if (act.live.some(s => s.turn === 'owner')) return [t('Your turn'), 'accent', 'live'];
+  if (act.live.length) return [t('Live session'), 'accent', 'live'];
   if (p.hold === 'paused') return [t('Paused by you'), 'warn', 'paused'];
   if (p.hold === 'all') return [t('Paused: everything is paused'), 'warn', 'paused'];
   if (p.hold === 'focus') return [t('Waiting for the focus to end'), 'neutral', 'waiting'];
@@ -1513,11 +1343,14 @@ function steerState(p, act) {
 function steerCard(p) {
   const act = steerActivity(p.id);
   const [label, level, kind] = steerState(p, act);
+  // what waits for you there, as its tab says: a way to Needs you
+  const needs = pulseOf(p.id)?.needs.count ?? 0;
   const who = act.runs.map(a => {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
     return `<div class="steer-who"${opensPanel(a.id)}>${liveDot()}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
-  }).join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
+  }).concat(act.live.map(s => `<div class="steer-who">${agentsTurn(s) ? liveDot() : ''}<a href="${esc(sessionHash({ ...s, project: p.id }))}">${esc(liveLine(s))}</a><span class="hint"> · ${esc(s.name)}</span></div>`))
+    .join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
   const meta = [];
   // what waits behind the work going on, and what happens to it
   if (act.runs.length && act.queued) meta.push(t('In the queue: {count}', { count: act.queued }));
@@ -1534,6 +1367,7 @@ function steerCard(p) {
   return `<article class="steer-card" data-state="${kind}">
     <div class="steer-card-head"><span class="steer-name">${projectLink(p.id)}</span><span class="state state-${level}">${esc(label)}</span></div>
     ${who}
+    ${needs ? `<a class="steer-needs" href="#needs-you">${esc(t('Needs you: {count}', { count: needs }))}</a>` : ''}
     <div class="steer-meta hint">${meta.map(esc).join(' · ')}</div>
     <div class="steer-options" role="group" aria-label="${esc(t('{project}: active, paused or in focus', { project: projectName(p.id) }))}">${buttons}</div>
   </article>`;
@@ -1571,7 +1405,7 @@ function drawSteer() {
   }
   draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight()]), top);
   const cards = s.projects.map(steerCard).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, going().map(a => [a.id, a.project, a.agent, a.title]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -1636,7 +1470,19 @@ document.addEventListener('change', event => {
   $('[data-steer-apply]').disabled = !steerPick.chosen.size;
 });
 
+/** In progress's line of usage: the account's 5-hour window and week, with the way to Usage. */
+function drawProgressUsage() {
+  const account = online ? state.usage?.account : null;
+  const html = account
+    ? `${esc([account.five_hour?.used, account.seven_day?.used].some(x => typeof x === 'number')
+      ? t('Usage: 5-hour window {five}, week {week}.', { five: percent(account.five_hour?.used), week: percent(account.seven_day?.used) })
+      : t('Usage: not read yet.'))} <a href="#usage">${esc(t('See Usage'))}</a>`
+    : '';
+  draw('#progress-usage', html, html);
+}
+
 function drawCounters() {
+  drawProgressUsage();
   const runs = going().length;
   const count = online ? state.queue.length : 0;
   const waiting = count ? t('{count} in the queue', { count }) : '';
@@ -1817,13 +1663,21 @@ function attnMark(list, label = '', count = false) {
   return `<span class="attn-mark" data-level="${level}" role="img" aria-label="${esc(text)}" title="${esc(text)}">${n > 1 || count ? n : ''}</span>`;
 }
 
+/** A notice's assisted sign-in of its account: in its own folder, or in a folder of its own for one on the terminal's. */
+function assistButton(i) {
+  const shared = (state.accounts ?? []).find(a => a.id === i.account)?.login?.folder === 'shared';
+  const label = shared ? t('Move to a folder of its own') : i.kind === 'login' && /signed_out$/.test(i.id) ? t('Sign in') : t('Renew the sign-in');
+  return `<button type="button" class="button small" data-account-assist="${esc(i.account)}"${shared ? ' data-move' : ''}>${esc(label)}</button>`;
+}
+
 /**
  * A notice: its level, what happened, where and when, and what to do (act, open, or mark as seen). "brief" (the band at
  * the top): a permission asked without its facts nor Allow, only the way to the page that shows them.
  */
 function attnNotice(i, brief = false) {
   const r = i.request;
-  const where = [r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? relative(i.at) : ''].filter(Boolean).join(' · ');
+  // an account's alarm or switch the manager handles (src/attention.mjs) says so: it comes after what needs the owner
+  const where = [i.manager ? t('The manager handles it') : '', r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? relative(i.at) : ''].filter(Boolean).join(' · ');
   const links = [
     r?.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '',
     r?.openError ? esc(r.openError) : '',
@@ -1844,9 +1698,10 @@ function attnNotice(i, brief = false) {
     : i.kind === 'manager-failing' && i.project ? `<button type="button" class="button small" data-call-engineering="${esc(i.project)}">${esc(t('Call engineering'))}</button>${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}`
     // an account's work waiting for its 5-hour window while a window reset would give it back (src/windowreset.mjs): use one now
     : i.kind === 'window-reset' && i.account ? `<button type="button" class="button small" data-window-reset-use="${esc(i.account)}">${esc(t('Use one window reset now'))}</button>`
-    // an account no one signed in to yet (src/claude.mjs): its sign-in window
-    : i.kind === 'login' && i.account && offered('account-login') ? `<button type="button" class="button small" data-account-login="${esc(i.account)}">${esc(t('Sign in'))}</button>${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
-    : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
+    // an account's sign-in to make or renew (src/claude.mjs), and one on the terminal's folder to move: its assisted
+    // sign-in (src/signin.mjs), on this computer
+    : (i.kind === 'login' || i.id.startsWith('account-shared:')) && i.account && offered('account-assist') ? `${assistButton(i)}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
+    : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(['account', 'account-switch'].includes(i.kind) ? t('See the account') : t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
   return `<div class="attn" data-level="${i.level}"${i.seen ? ' data-seen' : ''}>
       <span class="attn-level"><span class="attn-mark" data-level="${i.level}" aria-hidden="true"></span>${esc(i.seen ? t('Seen') : levelName(i.level))}</span>
       <div class="attn-text"><span class="attn-title">${esc(i.title)}</span> ${esc(i.text)}${brief ? '' : requestWhy(r)}${brief || !r?.run ? '' : requestReply(r.run, r, ' small')}${where || links.length ? `<span class="hint">${[esc(where), ...links].filter(Boolean).join(' · ')}</span>` : ''}${brief ? '' : permissionFacts(r?.explain, r?.id)}</div>
@@ -1942,7 +1797,7 @@ function callHtml(c, count) {
     `<button type="button" class="button secondary small" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}">${esc(t('Open'))}</button>`,
     question ? '' : `<button type="button" class="button small" data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}">${esc(t('I did it'))}</button>`,
     `<button type="button" class="button${question && !answering ? '' : ' secondary'} small" data-call-answer="${esc(key)}" aria-expanded="${answering}">${esc(t('Answer here'))}</button>`,
-    `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Operations for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
+    `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in the In progress section for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
   ].join('');
   // A long text shows its first lines; "See more" (shown by markLongCalls when the text is cut) opens it whole.
   const whole = callsWhole.has(key);
@@ -2058,10 +1913,9 @@ function markLongCalls() {
 window.addEventListener('resize', markLongCalls);
 
 function alertsHtml() {
-  // A permission asked shows there without its facts, as a way to them. The lockdown has its own red band, and the
-  // crew's calls their bar, on every page, in focus mode and under the folded header too; the other notices are then
-  // in their line's marks.
-  const band = `${lockdownBand()}${callsBar()}`;
+  // A permission asked shows there without its facts, as a way to them. The crew's calls have their bar, on every page,
+  // in focus mode and under the folded header too; the other notices are then in their line's marks.
+  const band = callsBar();
   if (focusMode() || topFolded()) return band;
   const list = bandItems();
   const fresh = unseen(list);
@@ -2088,25 +1942,39 @@ function bandItems(view = currentView()) {
   const phone = phoneQuery.matches;
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
-  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'project' && ofProject(pageProject())(i)));
-  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i) && i.kind !== 'lockdown');
+  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && ownerNeed(i)) || (view === 'project' && ofProject(pageProject())(i)));
+  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i));
 }
 
-/** The notices that have a decision card: they count in the Decisions tab, not in their own section's. */
+/**
+ * A notice listed in Needs you with no card: a call or a live session's request (not left for later), or a board item
+ * waiting for your action. In Progress and Planning leave them there; the call bar still shows the calls everywhere.
+ */
+const ownerNeed = i => (i.kind === 'needs' && !(i.request?.run && i.request.deferred)) || (i.view === 'planning' && i.kind !== 'decision');
+
+/** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
 
-/** Each section of the menu with what needs you there: the decision cards for Decisions, the notices for the others. */
+/** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others. */
 function navSections() {
   const carded = cardedIds();
   const list = attnItems().filter(i => !carded.has(i.id));
   return [...document.querySelectorAll('.nav a[data-view]')].map(a => {
     const view = a.dataset.view;
     const name = a.firstElementChild?.textContent ?? '';
-    // Decisions counts what needs you: the cards of level 1 are the manager's to settle, and a card with no Approve now
-    // (a failed Approve, a conflict) waits for its fix.
-    const items = view === 'decisions' ? decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold) : list.filter(i => i.view === view);
+    // Needs you counts everything that waits for you, as the projects' tabs do (the pulse's needs, src/pulse.mjs): the
+    // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls,
+    // a live session's requests and the board's items waiting for your action. Planning's own notices are there.
+    const items = view === 'decisions' ? needsItems() : list.filter(i => i.view === view && !ownerNeed(i));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
+}
+
+/** Everything that waits for you, from the projects' pulse (plus what has no project; never a level 1 card), each with its level for the mark. */
+function needsItems() {
+  const pulse = online ? state?.pulse : null;
+  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
+  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items].map(n => ({ ...n, level: n.urgent ? 'urgent' : 'important' }));
 }
 
 /** A mark beside each section in the menu: the color of its most urgent notice and how many there are (urgent pulses). */
@@ -2128,7 +1996,7 @@ function drawNavAttention() {
 function drawStatusbar() {
   $('#statusbar').classList.toggle('offline', !online); // a lost connection shows on phones even while typing
   if (!online) {
-    const text = lockedAfar ? t('Emergency lockdown: release it on the computer where Chiefmate runs.') : t('No connection to Chiefmate. Trying again…');
+    const text = t('No connection to Chiefmate. Trying again…');
     draw('#statusbar', `off ${text}`, `<div class="group">${stateHtml([text, 'error'])}</div>`);
     return;
   }
@@ -2149,11 +2017,16 @@ function drawStatusbar() {
     return `<span class="${cls}"${title}><span class="sb-long">${esc(name)}</span><span class="sb-short">${esc(short)}</span> <span class="num">${percent(w?.used)}</span>${renews ? ` · ${esc(renews)}` : ''}</span>`;
   };
   const left5h = spare(account.five_hour, now, t);
+  // With more than one account, each one's 5-hour window and week, short (its name in full on a computer)
+  const accounts = state.accounts ?? [];
+  const perAccount = accounts.length > 1 ? accounts.map(a => {
+    const title = t('{account}: 5-hour window {window}, plan week {week}.', { account: a.name, window: percent(a.usage?.five_hour?.used), week: percent(a.usage?.seven_day?.used) });
+    return `<span class="sb-account" title="${esc(title)}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('5 h'))} <span class="num">${percent(a.usage?.five_hour?.used)}</span> · ${esc(t('Week'))} <span class="num">${percent(a.usage?.seven_day?.used)}</span></span>`;
+  }) : null;
   const right = [
     `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
     left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
-    usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour),
-    usage('sb-week', t("Plan's week"), t('Week'), account.seven_day),
+    ...(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]),
     `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
   ].join('');
   const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;
@@ -2183,11 +2056,11 @@ function drawClock() {
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
 const decisionKind = c => ({
-  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'), repo: t('New repository'),
+  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'),
   cleanup: { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action],
 })[c.kind] ?? '';
-// A push, a new repository or a cleanup the manager asks is allowed (once) or refused: no "Not now".
-const allowOrRefuse = c => ['push', 'repo', 'cleanup'].includes(c.kind);
+// A main-branch push or a cleanup the manager asks is allowed (once) or refused: no "Not now".
+const allowOrRefuse = c => ['push', 'cleanup'].includes(c.kind);
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
 // fix of a conflict whose work you already approved is the manager's to merge too.
 const managerSettles = c => c.approval === 1 || !!c.approvedBefore;
@@ -2227,10 +2100,10 @@ function decisionCardHtml(c) {
   const choices = c.kind === 'question'
     ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
     : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
-      : c.approve ? button('approve', label({ push: t('Allow push'), repo: t('Allow creation'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
+      : c.approve ? button('approve', label({ push: t('Allow push'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
   const buttons = [
     choices,
-    // Someone else's review only informs: "Hide" sends it to the archive. A push, a repository or a cleanup the manager
+    // Someone else's review only informs: "Hide" sends it to the archive. A main-branch push or a cleanup the manager
     // asks is allowed or refused.
     c.seen || allowOrRefuse(c) ? '' : button('later', c.thirdParty ? label(t('Hide')) : label(t('Not now'), t('Later')), ' secondary'),
     c.thirdParty ? '' : button('discard', label(allowOrRefuse(c) ? t('Refuse') : t('Discard')), ' danger'),
@@ -2271,21 +2144,32 @@ function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
   const yours = cards.filter(c => !managerSettles(c));
-  // What you can decide first; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
-  const fresh = [...yours.filter(c => !c.seen && !c.hold), ...yours.filter(c => !c.seen && c.hold)];
+  // What you can decide first, the urgent ones on top; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
+  const now = yours.filter(c => !c.seen && !c.hold);
+  const fresh = [...now.filter(c => c.level === 'urgent'), ...now.filter(c => c.level !== 'urgent'), ...yours.filter(c => !c.seen && c.hold)];
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const fold = (key, title, list) => (list.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${list.map(decisionCardHtml).join('')}</details>` : '');
   const rest = fold('later', t('Left for later ({count})', { count: later.length }), later)
     + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
   const log = decisionLogNow();
-  const html = (cards.length
-    ? `${fresh.some(c => !c.hold) ? '' : `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>`}${fresh.map(decisionCardHtml).join('')}${rest}`
-    : `<div class="panel empty">${esc(t('Nothing waits for your decision. New pull requests, proposals and questions from the manager show up here.'))}</div>`)
+  // With no card: a live session's request (urgent, on top), the board's items waiting for your action (under the cards);
+  // the crew's calls are in the call bar above, said in one line.
+  const carded = cardedIds();
+  const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i));
+  const calls = attnItems().filter(inCallBar).length;
+  const urgent = others.filter(i => i.level === 'urgent');
+  const after = others.filter(i => i.level !== 'urgent');
+  const callLine = calls ? `<p class="needs-calls hint">${esc(t('{count} call(s) from the crew: in the bar at the top of the page.', { count: calls }))}</p>` : '';
+  const nothing = !fresh.some(c => !c.hold) && !others.length && !calls;
+  const html = callLine + attnList(urgent, t('Requests')) + (cards.length
+    ? `${nothing ? `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>` : ''}${fresh.map(decisionCardHtml).join('')}`
+    : nothing ? `<div class="panel empty">${esc(t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>` : '')
+    + attnList(after, t('Also waiting for you')) + (cards.length ? rest : '')
     + decisionHistoryHtml(log);
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
-  if (draw('#decisions', JSON.stringify([cards, log, language()]), html)) {
+  if (draw('#decisions', JSON.stringify([cards, others, calls, log, language()]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
   }
 }
@@ -2356,12 +2240,10 @@ $('#decisions').addEventListener('click', async event => {
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
   if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
-  // Allowing a push is confirmed too: it lets the manager (or the session that asked) send that branch to GitHub once
-  // (the main branch, with its risk). The permission can be taken back until it is used; what is sent stays sent.
+  // Allowing a main-branch push is confirmed too: it lets the manager send that branch to GitHub once, with its risk.
+  // The permission can be taken back until it is used; what is sent stays sent.
   const used = t('You can take the permission back until it is used; what is sent to GitHub then stays there.');
-  if (c.kind === 'push' && action === 'approve' && !(await confirmDialog(t('Allow this push'), `${c.title}. ${c.what} ${c.change}${c.main ? ` ${c.risk}` : ''}`, t('Allow push'), used))) return;
-  // And creating a repository: the manager may then create it, private, and send the folder once.
-  if (c.kind === 'repo' && action === 'approve' && !(await confirmDialog(t('Allow this repository'), `${c.what} ${c.change}`, t('Allow creation'), used))) return;
+  if (c.kind === 'push' && action === 'approve' && !(await confirmDialog(t('Allow this push'), `${c.title}. ${c.what} ${c.change} ${c.risk ?? ''}`.trim(), t('Allow push'), used))) return;
   // And a cleanup: archiving or making a repository private is confirmed; deleting one or moving a folder to the
   // Recycle Bin (level 3) takes a strong confirmation. The permission can be taken back until the manager uses it.
   if (c.kind === 'cleanup' && action === 'approve') {
@@ -2392,8 +2274,8 @@ $('#decisions').addEventListener('click', async event => {
         already_merged: t('Branch already merged'), branch_deleted: t('Local branch deleted'),
         waiting_fix: t('Already approved: nothing was merged again. The card shows how its fix goes.'),
         approved: t('Approved: it becomes a task for its agent, in its turn.'),
-        allowed: c.session ? t('Allowed: the session is told and may send it once now.') : t('Allowed: the manager may send it once now.'),
-        refused: c.session ? t('Refused: the session is told.') : t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
+        allowed: t('Allowed: the manager may send it once now.'),
+        refused: t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
       }[r.done] ?? word);
     }
   } catch (error) {
@@ -2410,8 +2292,8 @@ const newsEvent = kind => ({
   run_finished: t('run finished'), run_failed: t('run failed'), run_paused: t('run paused'), pr_ready: t('pull request ready'), merged: t('merged'),
   merge_failed: t('merge failed'), needs_you: t('needs you'), update_installed: t('update installed'), update_blocked: t('update blocked'),
   memory_alert: t('memory alert'), usage_alert: t('usage alert'), session_ended: t('live session ended'), plan_proposed: t('new proposal'),
-  idle: t('empty queue'), autopilot_report: t('autopilot report'), watchdog: t('watchdog'), lockdown: t('emergency lockdown'), security_warning: t('security warning'),
-  away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), repo_allowed: t('repository allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
+  idle: t('empty queue'), autopilot_report: t('autopilot report'), watchdog: t('watchdog'),
+  away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'),
@@ -2425,6 +2307,157 @@ const senderName = s => {
   if (s?.kind === 'step') return t('{agent} · step {step} of {run}', { agent, step: s.step ?? '?', run: s.name ?? s.id });
   return agent;
 };
+
+const IMAGE_ICON = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="2.5" width="13" height="11" rx="1"/><circle cx="5.5" cy="6" r="1.3"/><path d="M1.5 12.5l4-4 3 3 2-2 4 4"/></svg>';
+
+/**
+ * The thumbnails of a message's images (conversation: "manager" or "session/<id>"), each opening the image whole in the
+ * app's viewer (a new tab with Ctrl or the middle button). One deleted after 30 days becomes a short line in its place
+ * (see the "error" listener below).
+ */
+function imagesHtml(conversation, ids) {
+  if (!ids?.length) return '';
+  return `<div class="msg-images">${ids.map(id => `<a class="msg-image" href="${esc(imageUrl(conversation, id))}" target="_blank" rel="noopener" data-attachment title="${esc(t('Open the image'))}"><img src="${esc(imageUrl(conversation, id))}" alt="${esc(t('Attached image'))}" loading="lazy"></a>`).join('')}</div>`;
+}
+
+/** An attached image, whole, in the file viewer (#viewer): fit to the screen or at its size, and a tab of its own. */
+function openAttachment(link) {
+  viewer.token++;
+  Object.assign(viewer, { info: { kind: 'image', name: t('Attached image'), ref: {} }, zoom: false, sheet: 0, gallery: [], index: -1 });
+  $('#viewer-name').textContent = t('Attached image');
+  $('#viewer-name').title = '';
+  $('#viewer-facts').textContent = link.closest('.msg')?.querySelector('.msg-meta')?.textContent ?? '';
+  $('#viewer-tools').innerHTML = `<button type="button" class="button secondary small" data-viewer="zoom" aria-pressed="false">${esc(t('Actual size'))}</button><a class="button secondary small" href="${esc(link.href)}" target="_blank" rel="noopener">${esc(t('Open in a tab'))}</a>`;
+  const body = $('#viewer-body');
+  body.dataset.kind = 'image';
+  body.innerHTML = `<div class="viewer-stage"><img src="${esc(link.href)}" alt="${esc(t('Attached image'))}" data-viewer="zoom"></div>`;
+  if (!$('#viewer').open) $('#viewer').showModal();
+}
+
+document.addEventListener('click', event => {
+  const link = event.target.closest?.('a[data-attachment]');
+  // Ctrl, Shift or the middle button: the browser's own new tab or window.
+  if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  openAttachment(link);
+});
+
+// ---------- Images attached to a message (ui/images.js; src/attachments.mjs on the server) ----------
+
+// Each message field's images before it goes: its conversation, and the chips { key, url, status, id, error }. Each
+// image goes up as soon as it is chosen, pasted or dropped; the message then carries the ids.
+const attachments = {
+  manager: { field: '#message', conversation: () => 'manager', list: [], box: null },
+  live: { field: '#live-text', conversation: () => (liveChat.id ? `session/${liveChat.id}` : null), list: [], box: null },
+};
+let imageKeys = 0;
+
+/** The image as it goes: reduced when its long side is over IMAGE_SIDE (a PNG stays PNG); refused when unreadable. */
+async function fitImage(file) {
+  let bitmap = null;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    // Not one the browser draws: one of the kinds taken goes as it is (the server checks its bytes).
+    if (IMAGE_TYPES.includes(file.type)) return file;
+    throw new Error(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+  }
+  const target = resizeTo(bitmap.width, bitmap.height, file.type);
+  if (!target) {
+    bitmap.close?.();
+    return file;
+  }
+  const canvas = document.createElement('canvas');
+  Object.assign(canvas, { width: target.width, height: target.height });
+  const context = canvas.getContext('2d');
+  if (target.type === 'image/jpeg') {
+    context.fillStyle = '#fff'; // JPEG has no transparency
+    context.fillRect(0, 0, target.width, target.height);
+  }
+  context.drawImage(bitmap, 0, 0, target.width, target.height);
+  bitmap.close?.();
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, target.type, 0.88));
+  if (!blob) throw new Error(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+  return blob;
+}
+
+/** Adds images to a message field (which: "manager" or "live"), up to MAX_IMAGES, each sent up at once. */
+async function addImages(which, files) {
+  const a = attachments[which];
+  const conversation = a.conversation();
+  if (!conversation) return;
+  for (const file of files) {
+    if (a.list.length >= MAX_IMAGES) {
+      toast(t('At most {count} images per message.', { count: MAX_IMAGES }));
+      break;
+    }
+    if (!String(file.type).startsWith('image/')) {
+      toast(t('Only PNG, JPEG, WebP and GIF images can be attached.'));
+      continue;
+    }
+    const chip = { key: `i${++imageKeys}`, url: URL.createObjectURL(file), status: 'uploading', id: null, error: null };
+    a.list.push(chip);
+    drawImageChips(which);
+    try {
+      const blob = await fitImage(file);
+      if (blob.size > MAX_IMAGE_BYTES) throw new Error(t('The image is too big: at most {size} MB.', { size: MAX_IMAGE_BYTES / 1024 / 1024 }));
+      const saved = await uploadImage(conversation, blob);
+      Object.assign(chip, { status: 'ready', id: saved.id });
+    } catch (error) {
+      Object.assign(chip, { status: 'error', error: error.message });
+      toast(error.message);
+    }
+    // Taken out meanwhile, or the field moved to another session's conversation: it stays out.
+    if (a.list.includes(chip) && a.conversation() === conversation) drawImageChips(which);
+  }
+}
+
+/** The ids of the images ready to go with the message, or null (with a word) while one is still going up. */
+function readyImages(which) {
+  const list = attachments[which].list;
+  if (list.some(c => c.status === 'uploading')) {
+    toast(t('Wait: an image is still being sent.'));
+    return null;
+  }
+  return list.filter(c => c.status === 'ready').map(c => c.id);
+}
+
+function clearImages(which) {
+  const a = attachments[which];
+  for (const c of a.list) URL.revokeObjectURL(c.url);
+  a.list = [];
+  drawImageChips(which);
+}
+
+/** The chips of the images about to go, each with its state in words (going up, not sent and why) and a button to take it out. */
+function drawImageChips(which) {
+  const a = attachments[which];
+  if (!a.box) return;
+  a.box.hidden = !a.list.length;
+  const state = c => (c.status === 'uploading' ? `<span class="image-state">${esc(t('Sending the image…'))}</span>`
+    : c.status === 'error' ? `<span class="image-state"><strong>${esc(t('Not sent:'))}</strong> ${esc(c.error)}</span>` : '');
+  a.box.innerHTML = a.list.map(c => `<span class="image-chip ${c.status}">
+      <span class="image-thumb"><img src="${esc(c.url)}" alt="${esc(t('Attached image'))}"></span>${state(c)}
+      <button type="button" class="image-remove" data-image-remove="${esc(c.key)}" aria-label="${esc(t('Remove image'))}" title="${esc(t('Remove image'))}">×</button></span>`).join('');
+}
+
+// An image that no longer loads: in a message (deleted after 30 days), its placeholder; in a chip (a file that is no
+// image), a plain frame instead of the browser's broken picture.
+document.addEventListener('error', event => {
+  if (event.target?.tagName !== 'IMG') return;
+  const thumb = event.target.closest('.image-thumb');
+  if (thumb) {
+    thumb.classList.add('broken');
+    thumb.innerHTML = IMAGE_ICON;
+    return;
+  }
+  const link = event.target.closest('[data-attachment]');
+  if (!link) return;
+  const gone = document.createElement('span');
+  gone.className = 'msg-image gone';
+  gone.innerHTML = `${IMAGE_ICON}<span>${esc(t('Image deleted after 30 days.'))}</span>`;
+  link.replaceWith(gone);
+}, true);
 
 let chatScrolled = false;
 function drawChat() {
@@ -2462,7 +2495,7 @@ function drawChat() {
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
     // The manager's mark is not shown: its kind is.
     const text = you ? m.text : takeMark(m.text).text;
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div></div>`;
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
@@ -2550,7 +2583,7 @@ function drawChatQueue() {
     : `<div class="queued-msg" data-pending="${esc(m.id)}">
       <div class="msg-head"><span class="tag">${esc(g.responding && g.midAnswer ? t('on its way') : t('queued'))}</span><span class="msg-meta">${esc([clockTime(m.at), m.edited ? t('edited') : ''].filter(Boolean).join(' · '))}</span>
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
-      <div class="msg-body">${md(m.text)}</div>
+      <div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
   return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
 }
@@ -2580,7 +2613,11 @@ function drawBridge() {
   else if (account.status === 'allowed_warning') accountLine = t('Account: close to the limit');
   const update = state?.update ?? {};
   let updateLine = online ? t('Chiefmate {version}, up to date', { version: state.version }) : '';
-  if (online && update.waiting && update.blocked === 'changes') updateLine = t('Update waiting: files were changed by hand here');
+  // Out of the main branch: the approved updates don't come in until it goes back (src/update.mjs).
+  if (online && update.offMain) updateLine = update.offMain.gone
+    ? t('Updates stopped: Chiefmate is on the branch {branch}, which is not on GitHub', update.offMain)
+    : t('Updates stopped: Chiefmate is on the branch {branch}, not on {main}', update.offMain);
+  else if (online && update.waiting && update.blocked === 'changes') updateLine = t('Update waiting: files were changed by hand here');
   else if (online && update.waiting && update.blocked === 'checks') updateLine = t('Update not installed: the new version failed its checks');
   else if (online && update.waiting && update.blocked === 'merge') updateLine = t("Update waiting: this installation's branch has commits of its own");
   else if (online && update.waiting && update.mode === 'wait') updateLine = t('Update approved: it installs when the crew is free');
@@ -2642,8 +2679,16 @@ const holdTag = h => `<span class="tag held" title="${esc(holdWhy(h))}">${esc(h.
 const holdWhy = h => (h.doNow ? t('Waits for “{title}” to end (Do now)', { title: h.doNow.title })
   : h.reason ? t('Why: {reason}', { reason: h.reason }) : h.by === 'owner' ? t('No reason given') : t('Held by the manager, no reason given'));
 
-/** A run's marks in the queue: do now, held (by whom), resumes first. */
-const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}`;
+/** Why a run waits for its Claude account (src/identity.mjs, identityHold), in one line a phone shows too. */
+function accountHoldWhy(h) {
+  const account = (state.accounts ?? []).find(a => a.id === h.account)?.name ?? h.account;
+  return h.state === 'signing_in' ? t('Waits for your sign-in to {account} to be checked', { account })
+    : h.state === 'signed_out' ? t('No one is signed in to {account}: it waits for the sign-in', { account })
+      : t('The folder of {account} shows another account: it waits for the manager', { account });
+}
+
+/** A run's marks in the queue: do now, held (by whom), waiting for its account's sign-in, resumes first, past the limits. */
+const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.accountHold ? `<span class="tag held" title="${esc(t("Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it."))}">${esc(t('Waiting for its account'))}</span>` : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
 
 /**
  * A queued run's controls: up and down (within the list shown: prev and next, or the whole queue), Release when held,
@@ -2674,9 +2719,21 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
 function queueStart(r, expected) {
   const steer = state.steer?.projects.find(p => p.id === r.project)?.hold ?? null;
   if (r.hold) return r.hold.doNow ? t('after the “Do now” run') : r.hold.by === 'owner' ? t('when you release it') : t('when the manager releases it');
+  if (r.waitsForCopy) return t('after the paused run of its project');
+  if (r.accountHold) return { signing_in: t('once the sign-in is checked'), signed_out: t('once someone signs in to it') }[r.accountHold.state] ?? t('when the manager confirms its account');
   if (steer) return { paused: t('when you resume its project'), all: t('when you resume the work'), focus: t('when the focus ends') }[steer];
   if (r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew) return `${shortDate(r.notBefore)} (${relative(r.notBefore)})`;
   return expected();
+}
+
+/** Why the "Do now" run can't start yet (src/queue.mjs, doNowBlock) and what lets it start, in one sentence; the others go on. */
+function doNowBlocked(d) {
+  const b = d.blocked;
+  const account = id => (state.accounts ?? []).find(a => a.id === id)?.name ?? id;
+  if (b.why === 'copy') return t('it can’t start yet: “{title}” is paused and keeps the working copy of {project}. It starts once that run resumes and ends; the other runs go on meanwhile.', { title: b.title ?? b.run, project: projectName(d.project) });
+  if (b.why === 'limit') return t('it can’t start yet: its Claude account is at its usage limit until {time}. It starts then by itself; the other runs go on meanwhile.', { time: shortDate(b.until) });
+  if (b.why === 'sign_in') return t('it can’t start yet: the Claude account {account} waits for a sign-in. It starts once the sign-in is checked; the other runs go on meanwhile.', { account: account(b.account) });
+  return t('it can’t start yet: your free terminal is open on {project}. It starts once you close it or let the crew go on; the other runs go on meanwhile.', { project: projectName(d.project) });
 }
 
 /** The owner's "Do now" in force: which run goes first, which wait, and the button that lets them go now. */
@@ -2684,8 +2741,9 @@ function doNowBand() {
   const d = state.queueControl?.doNow;
   if (!d) return '';
   const waits = d.scope === 'all' ? t('every other run waits until it ends') : t('the other runs of {project} wait until it ends', { project: projectName(d.project) });
+  const text = d.blocked ? doNowBlocked(d) : `${waits}, ${t('then they go on by themselves.')}`;
   return `<div class="do-now-band" role="status"><span class="tag do-now">${esc(t('Do now'))}</span>
-    <span class="do-now-text"><strong>${esc(d.title)}</strong> · ${esc(projectName(d.project))}: ${esc(waits)}, ${esc(t('then they go on by themselves.'))}</span>
+    <span class="do-now-text"><strong>${esc(d.title)}</strong> · ${esc(projectName(d.project))}: ${esc(text)}</span>
     <button type="button" class="button secondary small" data-queue="do-now-end">${esc(t('Release the others'))}</button></div>`;
 }
 
@@ -2727,12 +2785,12 @@ function drawQueue() {
     return room-- > 0 ? t('in a moment') : t('when a run ends');
   };
   // the run the server starts next (focus in src/queue.mjs): the first free one ready now, else the one that waits the least
-  const startable = list.filter(r => !steerHold(r.project) && !r.hold);
+  const startable = list.filter(r => !steerHold(r.project) && !r.hold && !r.accountHold);
   const soon = r => !r.notBefore || new Date(r.notBefore).getTime() <= Date.now() + skew;
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
-      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}</td>
+      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
     </tr>`);
@@ -2744,7 +2802,7 @@ function drawQueue() {
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -2906,10 +2964,11 @@ function liveCard(a, key) {
   return `<div class="panel live${online ? '' : ' stalled'}"${a.agent ? opensPanel(a.id) : ''}>
       ${face(working, look, 56, `${who}: ${t('Running')}`)}
       <div class="live-main">
-        <div class="live-label">${online ? liveDot() : ''}<span class="label">${esc(t('Running now'))}</span>${lateTag(a)}</div>
+        <div class="live-label">${online ? liveDot() : ''}<span class="label">${esc(t('Running now'))}</span>${lateTag(a)}${passTag(a)}</div>
         <div class="live-title" title="${esc(a.title)}">${esc(a.title)}</div>
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
+        ${passLine(a, 'div')}
       </div>
       <div class="live-clock"><span class="label">${esc(t('Elapsed'))}</span><strong>${ticking(a.started)}</strong></div>
       <div class="live-speech" id="${key}-speech"></div>
@@ -2960,7 +3019,7 @@ function drawRun(a) {
   if (block && block.dataset.level !== (a.needsYou ? 'urgent' : '')) block.dataset.level = a.needsYou ? 'urgent' : '';
   const statuses = a.steps.map(s => s.status);
   const working = a.agent ? member(a.agent, a.project) : null;
-  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status]), liveCard(a, k))) {
+  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits]), liveCard(a, k))) {
     delete signatures[`#${k}-last`];
     delete signatures[`#${k}-speech`];
   }
@@ -3029,8 +3088,9 @@ function drawOperations() {
     for (const key of Object.keys(signatures)) if (key.startsWith('#op-')) delete signatures[key];
   }
   // What needs you in the crew's work (requests, failed runs, pull requests, finished tasks), above the runs.
-  const carded = cardedIds(); // the pull requests waiting for you are in Decisions
-  const notices = attnList(attnItems().filter(i => ['operations', 'log'].includes(i.view) && !carded.has(i.id)), t('Waiting for you'), { archived: true });
+  // the pull requests, calls and requests waiting for you are in Needs you
+  const carded = cardedIds();
+  const notices = attnList(attnItems().filter(i => ['operations', 'log'].includes(i.view) && !carded.has(i.id) && !ownerNeed(i)), t('Notices'), { archived: true });
   draw('#op-attention', notices, notices);
   drawQueue();
   drawSessions();
@@ -3049,6 +3109,8 @@ function drawOperations() {
 
 function sessionState(x) {
   if (x.status === 'login') return [t('Waiting for you to sign in'), 'warn'];
+  // A wait the agent set up (a sign-in, a page): how long, at a glance.
+  if (x.mode === 'app' && x.phase === 'working' && x.turn?.waiting) return [t('Waiting for {time}', { time: elapsed(x.turn.waiting.since) }), 'warn'];
   if (x.mode === 'app') {
     return {
       working: [t('Working'), 'info'], paused: [t('Paused for an update'), 'info'], permission: [t('Asks your permission'), 'warn'], waiting: [t('Your turn'), 'ok'], ended: [t('Ended'), 'neutral'],
@@ -3060,6 +3122,11 @@ function sessionState(x) {
 }
 
 const sessionWhere = x => (x.project ? projectName(x.project) : x.folder ?? x.cwd ?? '');
+
+/** The messages waiting in a session's queue, as a tag beside its state ('' with none). */
+const queueTag = x => (x.queued ? ` <span class="tag">${esc(t('{count} in the queue', { count: x.queued }))}</span>` : '');
+// What the draw keys need so a session's wait shows its minutes as they pass.
+const waitKey = x => (x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching);
 
 /** What the owner's free terminal does to the crew of its project (src/terminal.mjs), in one line, or ''. */
 function terminalCrewLine(x) {
@@ -3074,7 +3141,7 @@ function terminalCrewLine(x) {
 function sessionTable(open) {
   const rows = open.map(x => `<tr>
       <td><span class="primary">${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
-      <td>${stateHtml(sessionState(x))}</td>
+      <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
       <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
       <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
       <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}${x.terminal && x.project && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
@@ -3100,7 +3167,7 @@ function drawSessions() {
       ${sessionTable(s.open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : `<p class="hint">${esc(t('No session profiles yet: add them under "sessions" in the settings (see the README).'))}</p>`}
     </div>`;
-  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held]), profiles]), html);
+  draw('#op-sessions', JSON.stringify([s.open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.released, x.held, x.queued, waitKey(x), language()]), profiles]), html);
 }
 
 // ---------- A live session's conversation, in the app ----------
@@ -3134,6 +3201,7 @@ function openLive(id) {
     Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false });
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
     $('#live-text').value = '';
+    clearImages('live'); // they were for the other session's conversation
     liveChat.timer = setInterval(pollLive, 1500);
     pollLive();
   }
@@ -3162,8 +3230,15 @@ async function pollLive() {
 /** A session's phase, in words, for the line above the conversation. */
 function livePhaseLine(x) {
   if (x.status === 'login') return t('Sign in to Codex ("codex login" in a terminal): the session starts by itself afterwards.');
+  const turn = x.phase === 'working' ? x.turn ?? {} : {};
+  if (turn.waiting) {
+    // its last period off: the sentence around it ends with one
+    const why = String(turn.waiting.said || turn.waiting.action || '').replace(/\s+/g, ' ').trim().replace(/\.$/, '');
+    return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
+  }
+  if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
   return {
-    working: t('The agent is working. Your messages wait in the queue and go when it finishes this turn.'),
+    working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),
     permission: t('The agent asks your permission for something: see below.'),
     waiting: t('Your turn: the agent waits for your message.'),
@@ -3188,7 +3263,7 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc(clockTime(e.sent ?? e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'request') {
@@ -3206,7 +3281,8 @@ function liveFeedHtml(x) {
   if (!liveChat.items.length) html += `<div class="msg system">${esc(liveChat.data ? t('No messages yet. Write below to start.') : t('Loading…'))}</div>`;
   if (x.phase === 'working') {
     const last = x.turn?.last;
-    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(t('working…'))} · ${ticking(x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
+    const wait = x.turn?.waiting;
+    html += `<div class="msg manager typing"><div class="msg-head"><span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
   }
   return html;
 }
@@ -3232,6 +3308,7 @@ function drawLive() {
   const actions = [
     system,
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
+    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt" data-live-interrupt title="${esc(t('Interrupt stops the agent now; the conversation goes on.'))}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
@@ -3239,15 +3316,15 @@ function drawLive() {
   const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end, or after 30 minutes with no activity.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>`
     // Quiet for a day: the next message starts a new conversation. Gone quiet: the crew went back to work in the project.
     : x.work && !ended && x.stale ? `<div class="live-phase">${esc(t('Quiet for over a day: your next message ends this conversation with its summary and starts a new one, with the project as it is now.'))}</div>`
-      : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is working on this project meanwhile. When you write again, its task here pauses at a safe point.', { time: shortDate(x.quiet) }))}</div>` : '';
+      : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is free to work on this project meanwhile. When you write again, its task here pauses at a safe point, once the agent answers.', { time: shortDate(x.quiet) }))}</div>` : '';
   const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
-    <div class="live-facts">${stateHtml(sessionState(x))}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
-    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, system, language()]), head);
+    <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
+    <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
+  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language()]), head);
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, !!d, language()]), liveFeedHtml(x))) {
+  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language()]), liveFeedHtml(x))) {
     if (atBottom || !liveChat.scrolled) {
       box.scrollTop = box.scrollHeight;
       liveChat.scrolled = !!d;
@@ -3262,11 +3339,12 @@ function drawLive() {
 
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
-  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
+  const reachesNow = x.tool !== 'codex' && x.phase === 'working';
+  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
-      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div></div>`).join('')}`;
-  draw('#live-queue', JSON.stringify([x.id, queue, language()]), queue.length ? queued : '');
+      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
+  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
@@ -3284,7 +3362,7 @@ function drawProjectLive(id) {
   const profiles = (state.sessions?.profiles ?? []).filter(p => p.project === id && !open.some(x => x.profile === p.id));
   const noClone = noCloneAttr(projectPage.data?.id === id ? projectPage.data : null);
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
-      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}
+      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   const html = `<div class="live-list">
       ${open.map(card).join('')}
@@ -3292,7 +3370,7 @@ function drawProjectLive(id) {
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length ? '' : `<p class="hint">${esc(t("A conversation with Claude Code or Codex here in the app, in your clone of the project: you see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."))}</p>`}`;
-  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
+  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
   if (!chosen) {
     stopLive();
     return;
@@ -3305,7 +3383,7 @@ function drawProjectLive(id) {
 function drawSessionPage() {
   const id = pageSession();
   const x = allSessions().find(s => s.id === id);
-  const html = `<div class="view-header"><div><h1>${esc(x?.name ?? t('Live session'))}</h1><p>${esc(t('A conversation with the agent, here in the app.'))} <a href="#operations">${esc(t('All the sessions, in Operations'))}</a></p></div></div>`;
+  const html = `<div class="view-header"><div><h1>${esc(x?.name ?? t('Live session'))}</h1><p>${esc(t('A conversation with the agent, here in the app.'))} <a href="#operations">${esc(t('All the sessions, in the In progress section'))}</a></p></div></div>`;
   draw('#session-page', JSON.stringify([id, x?.name, language()]), html);
   placeLive($('#view-session'));
   openLive(id);
@@ -3313,13 +3391,15 @@ function drawSessionPage() {
 
 async function sendLive() {
   const text = $('#live-text').value;
-  if (!text.trim() || !liveChat.id) return;
+  const images = readyImages('live');
+  if (!images || (!text.trim() && !images.length) || !liveChat.id) return;
   stopDictation($('#live-text'));
   $('#live-send').disabled = true;
   try {
-    const m = await api('/api/session/say', { id: liveChat.id, text });
+    const m = await api('/api/session/say', { id: liveChat.id, text, ...(images.length ? { images } : {}) });
     $('#live-text').value = '';
     fitField($('#live-text'));
+    clearImages('live');
     // A "Work now" conversation quiet for a day started again clean with this message: the new one is shown.
     if (m.session) {
       toast(t('This conversation had been quiet for over a day: it ended with its summary, and your message opens a new one, with the project as it is now.'));
@@ -3327,7 +3407,8 @@ async function sendLive() {
       location.hash = sessionHash(m.session);
       return;
     }
-    if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
+    if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
+    else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
     refresh();
   } catch (error) {
@@ -3393,7 +3474,6 @@ function drawCrew() {
   drawTeamSummary();
   drawTeams();
   drawCallsSettings();
-  drawEscalation();
   drawPromptBuilder();
   if (!$('#task-project').options.length) {
     $('#task-project').innerHTML = state.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
@@ -3448,6 +3528,12 @@ function recordLong(s) {
     count: s.count, clean: s.clean, rate: share(s.clean, s.count), corrected: s.corrected, failed: s.failed, mean,
   });
 }
+
+/** The record by the model and effort the steps ran with, one line each: tasks, with no correction, mean time and tokens. */
+const levelsHtml = list => list.map(x => `<div>${esc(t('{model} · {effort}: {count} task(s), {rate} with no correction, {minutes} min, {tokens} tokens', {
+  model: x.model ?? t('default'), effort: x.effort ?? t('default'), count: x.count, rate: share(x.clean, x.count),
+  minutes: x.meanMs ? Math.max(1, Math.round(x.meanMs / 60000)) : '—', tokens: x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '—',
+}))}</div>`).join('');
 
 /** What the record suggests for the rank: only a suggestion, the manager proposes and you decide. */
 function adviceText(x) {
@@ -3510,6 +3596,7 @@ function agentCard(a, m, project) {
     [t('Works on'), `${toolBadge(a)} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span> ${m && !inactive ? effortPick(m, { project }) : effortBadge(a.effort)}`],
     [t('Track record'), esc(recordLong(a.record.all))],
     ...(here ? [[t('In this project'), esc(recordShort(here))]] : []),
+    ...(a.record.byLevels?.length ? [[t('By model and effort'), levelsHtml(a.record.byLevels)]] : []),
     ...(a.record.defects ? [[t('Defects found'), esc(t('{count} defect(s) of Chiefmate reported', { count: a.record.defects }))]] : []),
     [t('Last activity'), esc(a.record.all.last ? relative(a.record.all.last) : '—')],
   ];
@@ -3778,49 +3865,8 @@ function drawTeams() {
     <div class="team">
       <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}
-    </div>`).join('')}${watchTeamHtml(state.watch)}</div>`;
+    </div>`).join('')}</div>`;
   if (!pickingEffort('#teams')) draw('#teams', html, html);
-}
-
-/** The emergency watch (src/sentinel.mjs), its own team: the Sentinel and its two analysts, each with name and role. */
-function watchTeamHtml(w) {
-  if (!w) return '';
-  const look = { sentinel: { color: '#c96a5d', face: 'cap' }, 'analyst-a': { color: '#8a93a0' }, 'analyst-b': { color: '#8a93a0' } };
-  const members = w.members.map(m => `<div class="team-member">${face({ ...m, ...look[m.id] }, online ? (m.status === 'working' ? 'working' : 'idle') : 'offline', 30)}<div><div class="name">${esc(`${m.name} (${m.title})`)}</div><div class="hint">${esc(m.role)}</div></div><div class="team-side">${stateHtml(m.status === 'working' ? [t('Reviewing an alarm'), 'warn'] : [t('On watch'), 'ok'])}</div></div>`).join('');
-  return `<div class="team">
-      <div class="team-top"><h3>${esc(t('Emergency watch'))}</h3><span class="hint">${esc(w.on ? t('Reviews every automatic alarm') : t('Off: every alarm waits for you'))}</span></div>
-      ${members}
-    </div>`;
-}
-
-// ---------- Calling you outside the app (src/escalation.mjs): Telegram, the PIN and the e-mail ----------
-
-let escalationLink = null; // the last link to the bot, while its code is good
-
-/** Where each part of the setup stands, in words. */
-function escalationStatus(e, key) {
-  if (key === 'telegram') return e.telegram ? t('Bot @{bot} checked.', { bot: e.telegram.bot }) : t('Not set up.');
-  if (key === 'link') return !e.telegram ? t('Save the token first.') : e.telegram.linking ? t('Waiting for your Start in Telegram…') : t('{count} chat(s) linked.', { count: e.telegram.chats });
-  if (key === 'pin') return e.pin.blocked ? t('Blocked after wrong PINs: set it again to use Telegram again.') : e.pin.set ? t('Set: only its salted hash is kept.') : t('Not set: releasing by Telegram needs it.');
-  if (key === 'email') return e.email ? t('To {to}, through {host}.', { to: e.email.to, host: e.email.host }) : t('Not set up (optional).');
-  return '';
-}
-
-function drawEscalation() {
-  const e = state.escalation;
-  if (!e) return draw('#escalation', '', '');
-  const facts = [['Telegram', 'telegram'], [t('Linked chat'), 'link'], ['PIN', 'pin'], [t('E-mail'), 'email']]
-    .map(([k, key]) => `<dt>${esc(k)}</dt><dd data-esc-status="${key}">${esc(escalationStatus(e, key))}</dd>`).join('');
-  const html = `<div class="panel">
-      <div class="label">${esc(t('Calling you outside the app'))}</div>
-      <p class="hint">${esc(t('When an emergency lockdown waits for you, Chiefmate writes to your own Telegram bot (Release with your PIN, Keep stopped, Details), or sends an e-mail when Telegram fails. Nothing else is sent: a false alarm the watch released stays here.'))}</p>
-      <dl class="facts">${facts}</dl>
-      ${e.ready ? '' : `<p>${stateHtml([t('Not set up: an escalation reaches you only in the app.'), 'warn'])}</p>`}
-      <div class="actions left"><button type="button" class="button small" data-escalation-open>${esc(e.ready ? t('Change') : t('Set up'))}</button></div>
-    </div>`;
-  draw('#escalation', JSON.stringify(e), html);
-  // The setup open: its statuses follow (a chat just linked), without touching what is being typed.
-  if ($('#escalation-dialog').open) for (const box of $('#escalation-steps').querySelectorAll('[data-esc-status]')) box.textContent = escalationStatus(e, box.dataset.escStatus);
 }
 
 /** This browser's notification of the calls (ui/calls.js): "on", "off", "ask", "blocked", "windows" or "none". */
@@ -3828,7 +3874,7 @@ const callsNotify = () => notifyState({ Notification: window.Notification, here:
 
 /**
  * The Calls panel (Crew): how long a step waits for you (the settings' needs_you.max_wait_minutes), that away mode
- * doesn't wait, this browser's notification and sound (kept in the browser) and the on-call outside the app (off).
+ * doesn't wait, and this browser's notification and sound (kept in the browser).
  */
 function drawCallsSettings() {
   const c = state.calls;
@@ -3851,7 +3897,6 @@ function drawCallsSettings() {
         <dt>${esc(t('In away mode'))}</dt><dd>${esc(t('No wait: the call stays open and the step goes on with what it can.'))}</dd>
         <dt>${esc(t("This browser's notification"))}</dt><dd>${esc(notifyText)}${notifyButton ? ` <button type="button" class="button secondary small" data-calls-notify="${notifyButton[0]}">${esc(notifyButton[1])}</button>` : ''}</dd>
         <dt>${esc(t("This browser's sound"))}</dt><dd>${esc(sound ? t('On: a short chime for each new call.') : t('Off: no sound.'))} <button type="button" class="button secondary small" data-calls-sound="${sound ? 'off' : 'on'}" aria-pressed="${sound}">${esc(sound ? t('Turn off') : t('Turn on'))}</button> <button type="button" class="button secondary small" data-calls-sound="test">${esc(t('Test'))}</button></dd>
-        <dt>${esc(t('On-call outside the app (Telegram)'))}</dt><dd>${esc(c.onCall.enabled && c.onCall.channel ? t('On.') : t('Off: nothing is sent. Telegram calls you today only for an emergency lockdown (below).'))}</dd>
       </dl>
     </div>`;
   draw('#calls-settings', JSON.stringify([c, notify, sound, language()]), html);
@@ -3891,99 +3936,6 @@ document.addEventListener('click', async event => {
     if (sound === 'on') wakeAudio();
   }
   drawCallsSettings();
-});
-
-/** The setup, step by step: the bot from BotFather, the chat linked with /start, the PIN, the e-mail and a test. */
-function fillEscalationDialog() {
-  const e = state.escalation;
-  const box = $('#escalation-steps');
-  // What was typed in the fields that are not secret stays.
-  const kept = Object.fromEntries([...box.querySelectorAll('input:not([type="password"]), select')].map(x => [x.id, x.value]));
-  const m = e.email ?? {};
-  const field = (id, label, value = '', type = 'text', extra = '') => `<label>${esc(label)}<input id="esc-${id}" type="${type}" value="${esc(value)}" autocomplete="off" ${extra}></label>`;
-  const link = escalationLink && Date.parse(escalationLink.until) > Date.now() && e.telegram?.linking
-    ? `<p><a href="${esc(escalationLink.link)}" target="_blank" rel="noopener noreferrer">${esc(escalationLink.link)}</a><br><span class="hint">${esc(t('Or send "{command}" to @{bot}.', { command: escalationLink.command, bot: escalationLink.bot }))}</span></p>` : '';
-  box.innerHTML = `
-    <div class="escalation-step">
-      <div class="label">${esc(t('1. Your bot'))}</div>
-      <p class="hint">${esc(t('In Telegram, open @BotFather, send /newbot, choose a name and a username ending in "bot", and paste the token it gives here. It stays on this computer, out of git.'))}</p>
-      <p data-esc-status="telegram">${esc(escalationStatus(e, 'telegram'))}</p>
-      ${field('token', t('Token'), '', 'password')}
-      <div class="actions left"><button type="button" class="button small" data-esc="token">${esc(t('Save the token'))}</button>${e.telegram ? `<button type="button" class="button secondary small" data-esc="remove-telegram">${esc(t('Remove Telegram'))}</button>` : ''}</div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('2. Your chat'))}</div>
-      <p class="hint">${esc(t('Open the link on your phone and press Start: only the chats linked this way get the calls, and nobody else gets an answer.'))}</p>
-      <p data-esc-status="link">${esc(escalationStatus(e, 'link'))}</p>
-      ${link}
-      <div class="actions left"><button type="button" class="button small" data-esc="link" ${e.telegram ? '' : 'disabled'}>${esc(t('Get the link'))}</button></div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('3. Your PIN'))}</div>
-      <p class="hint">${esc(t('Release on Telegram asks for it. 6 to 12 digits; only its salted hash is kept; each alarm has a single-use code that expires in 30 minutes; 3 wrong PINs block the release by Telegram.'))}</p>
-      <p data-esc-status="pin">${esc(escalationStatus(e, 'pin'))}</p>
-      <div class="fields">${field('pin', t('PIN'), '', 'password', 'inputmode="numeric"')}${field('pin2', t('The same PIN again'), '', 'password', 'inputmode="numeric"')}</div>
-      <div class="actions left"><button type="button" class="button small" data-esc="pin">${esc(t('Save the PIN'))}</button></div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('4. E-mail, when Telegram fails (optional)'))}</div>
-      <p class="hint">${esc(t("It only warns you: the actions stay on Telegram and in the app. Use your provider's SMTP, with an app password where it asks for one."))}</p>
-      <p data-esc-status="email">${esc(escalationStatus(e, 'email'))}</p>
-      <div class="fields">
-        ${field('host', t('SMTP server'), m.host ?? '')}
-        <label>${esc(t('Security'))}<select id="esc-security">${['starttls', 'tls'].map(s => `<option value="${s}"${(m.security ?? 'starttls') === s ? ' selected' : ''}>${s === 'tls' ? 'TLS (465)' : 'STARTTLS (587)'}</option>`).join('')}</select></label>
-        ${field('port', t('Port'), m.port ?? '', 'text', 'inputmode="numeric"')}
-        ${field('user', t('Login'), m.user ?? '')}
-        ${field('pass', t('Password'), '', 'password', `placeholder="${esc(m.host ? t('Kept; type to change') : '')}"`)}
-        ${field('from', t('Sender'), m.from ?? '', 'email')}
-        ${field('to', t('Your address'), m.to ?? '', 'email')}
-      </div>
-      <div class="actions left"><button type="button" class="button small" data-esc="email">${esc(t('Save the e-mail'))}</button>${e.email ? `<button type="button" class="button secondary small" data-esc="remove-email">${esc(t('Remove the e-mail'))}</button>` : ''}</div>
-    </div>
-    <div class="escalation-step">
-      <div class="label">${esc(t('5. Test'))}</div>
-      <div class="actions left"><button type="button" class="button small" data-esc="test-telegram" ${e.telegram?.chats ? '' : 'disabled'}>${esc(t('Send a test to Telegram'))}</button><button type="button" class="button secondary small" data-esc="test-email" ${e.email ? '' : 'disabled'}>${esc(t('Send a test e-mail'))}</button></div>
-    </div>`;
-  for (const [id, value] of Object.entries(kept)) if (box.querySelector(`#${id}`)) box.querySelector(`#${id}`).value = value;
-}
-
-document.addEventListener('click', event => {
-  if (!event.target.closest('[data-escalation-open]') || !state?.escalation) return;
-  $('#escalation-steps').innerHTML = '';
-  fillEscalationDialog();
-  $('#escalation-dialog').showModal();
-});
-
-$('#escalation-dialog').addEventListener('click', async event => {
-  const button = event.target.closest('[data-esc]');
-  if (!button) return;
-  const action = button.dataset.esc;
-  const value = id => $(`#esc-${id}`)?.value.trim() ?? '';
-  let body;
-  if (action === 'token') body = { action: 'token', token: value('token') };
-  else if (action === 'link') body = { action: 'link' };
-  else if (action === 'pin') {
-    if (value('pin') !== value('pin2')) return toast(t('The two PINs differ.'));
-    body = { action: 'pin', pin: value('pin') };
-  } else if (action === 'email') body = { action: 'email', host: value('host'), security: value('security'), port: value('port'), user: value('user'), pass: $('#esc-pass').value, from: value('from'), to: value('to') };
-  else if (action.startsWith('test-')) body = { action: 'test', channel: action.slice(5) };
-  else if (action.startsWith('remove-')) {
-    const channel = action.slice(7);
-    if (!(await confirmDialog(t('Remove'), channel === 'telegram' ? t('Chiefmate forgets the token and the linked chats.') : t('Chiefmate forgets the e-mail settings and the password.'), t('Remove')))) return;
-    body = { action: 'remove', channel };
-  } else return;
-  button.disabled = true;
-  try {
-    const r = await api('/api/escalation', body);
-    state.escalation = r.escalation;
-    if (r.link) escalationLink = r.link;
-    toast(action.startsWith('test-') ? t('Test sent: check that it arrived.') : t('Saved.'));
-    fillEscalationDialog();
-    drawEscalation();
-  } catch (error) {
-    toast(error.message);
-    button.disabled = false;
-  }
 });
 
 function drawPromptBuilder() {
@@ -4070,7 +4022,8 @@ async function refreshDetail(force = false) {
         : q.status === 'open' ? [t('Waiting for your action'), 'warn'] : [t('Done'), 'ok'];
       // Parked while it waited, or marked done by the manager on the owner's words in the conversation.
       const parked = q.status === 'open' && r.parked?.request === q.id ? ` · ${esc(t('Parked: it resumes first once you answer'))}` : '';
-      const done = q.ownerSaid ? ` · ${esc(t('Marked done by the manager on your words: "{words}"', { words: q.ownerSaid }))}`
+      const done = q.resolved ? ` · ${esc(t('Settled by the manager: {what}', { what: q.resolved.what }))}`
+        : q.ownerSaid ? ` · ${esc(t('Marked done by the manager on your words: "{words}"', { words: q.ownerSaid }))}`
         : q.answer || q.note ? ` · ${esc(t('Your answer: {answer}', { answer: [q.answer, q.note].filter(Boolean).join(' — ') }))}` : '';
       return `<div>${stateHtml(status)} ${esc(q.what)}${q.url ? ` · <a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : ''}${parked}${q.status === 'open' ? `${requestWhy(q)} ${requestButtons(r.id, q, ' small')}${requestReply(r.id, q, ' small')}` : done}</div>`;
     }).join('')}</div>`
@@ -4134,6 +4087,67 @@ function windowResetHtml(a) {
       </div>`;
 }
 
+/** Who is signed in to a folder, in a few words: "a***@example.com · Example Team · team". */
+const whoText = id => (id ? [id.email, id.org, id.plan].filter(Boolean).join(' · ') : '');
+
+/**
+ * An account's state at a glance (who is signed in to its folder, src/identity.mjs, and its sign-in's end): its label
+ * and color, a line on what it means ("yours": what only the owner can do), and its action, the assisted sign-in
+ * (src/signin.mjs) in its own folder or, for one on the terminal's folder, in a folder of its own ("move").
+ */
+function accountState(a, list = []) {
+  const login = a.login ?? {};
+  const shared = login.folder === 'shared';
+  const assist = login.assist;
+  const w = login.warning;
+  const sign = label => ({ label: shared ? t('Move to a folder of its own and sign in') : label, move: shared });
+  if (assist?.status === 'waiting') {
+    const expected = whoText(assist.expect);
+    return {
+      label: t('Waiting for your sign-in'), kind: 'accent', yours: true, action: null,
+      note: expected ? t('Sign in with {expected} in the private window that opened on the computer, then click Authorize. Chiefmate checks it by itself.', { expected })
+        : t('Sign in with the account of {account} in the private window that opened on the computer, then click Authorize. Chiefmate checks it by itself.', { account: a.name }),
+    };
+  }
+  if (login.state === 'changed' || login.state === 'duplicate') {
+    const other = list.find(x => x.id === login.hold?.other)?.name ?? login.hold?.other ?? '';
+    return {
+      label: login.state === 'duplicate' && other ? t('The same account as {other}', { other }) : t('Another account signed in'), kind: 'urgent', action: sign(t('Sign in with the right account')),
+      note: t('Its folder shows another account than its own. Its crew waits; the manager checks it and asks for your sign-in if needed.'),
+    };
+  }
+  if (login.state === 'signed_out' || login.signedOut) {
+    return login.hold
+      ? { label: t('Signed out'), kind: 'error', yours: true, action: sign(t('Sign in')), note: t('No one is signed in to its folder any more, and its crew waits. Only you can sign it in again.') }
+      : { label: t('Not signed in yet'), kind: 'warn', yours: true, action: sign(t('Sign in')), note: t("No one signed in to this account yet: its projects don't run.") };
+  }
+  if (w?.step === 'expired') return { label: t('Sign-in expired'), kind: 'error', yours: true, action: sign(t('Renew the sign-in')), note: t('Its work stops until you sign in again. Only you can.') };
+  if (w) {
+    return {
+      label: w.step === '1d' ? t('Sign-in about to end') : t('Sign-in ending soon'), kind: w.step === '1d' ? 'urgent' : 'warn', yours: true, action: sign(t('Renew the sign-in')),
+      note: t('It ends {when} at the latest, maybe earlier. Renew it before then: only you can.', { when: shortDate(w.expires) }),
+    };
+  }
+  // the last assisted sign-in, for a day after it ended: checked, or the wrong account (nothing was switched)
+  const recent = assist && Date.now() - Date.parse(assist.ended ?? assist.since) < 24 * 3600_000 ? assist : null;
+  const lastSignIn = recent?.status === 'wrong' ? t('The last sign-in brought {who}, the wrong account: nothing was switched.', { who: whoText(recent.seen) || '—' })
+    : recent?.status === 'verified' ? t('Signed in and checked {when}.', { when: shortDate(recent.ended ?? recent.since) }) : '';
+  const note = [shared ? t('Signing in to another account in your terminal would replace it here too, until it has a folder of its own.') : '', lastSignIn].filter(Boolean).join(' ');
+  if (login.state === 'unknown') return { label: t('Not checked yet'), kind: 'neutral', note, action: shared ? sign('') : null };
+  return { label: t('All good'), kind: 'ok', note, action: shared ? sign('') : null };
+}
+
+/** A switch of the manager (src/switch.mjs) in the owner's words: what moved, from when, and the reason. */
+function accountSwitchText(s, list = []) {
+  const name = id => (id ? list.find(a => a.id === id)?.name ?? id : '—');
+  const facts = { from: name(s.from), to: name(s.to), project: s.project ? projectName(s.project) : '' };
+  const moved = s.what === 'manager' ? t("The manager's conversation goes from {from} to {to}", facts)
+    : s.what === 'sessions' ? (s.project ? t('New sessions of {project} go from {from} to {to}', facts) : t('New sessions go from {from} to {to}', facts))
+      : t('The project {project} goes from {from} to {to}', facts);
+  const when = { after_answer: ` (${t('once its answer ends')})`, next_step: ` (${t('from its next step')})` }[s.applies] ?? '';
+  return `${moved}${when}. ${s.by === 'owner' ? t('Your reason: {why}', { why: s.why }) : t("The manager's reason: {why}", { why: s.why })}`;
+}
+
 /**
  * The Claude accounts (src/accounts.mjs), side by side, when the settings list more than one: each with its 5-hour
  * window and week in colored bars, when each renews, what the session will leave unused, its mode (its own buttons),
@@ -4142,7 +4156,7 @@ function windowResetHtml(a) {
 function accountsPanel() {
   const list = state.accounts ?? [];
   const names = new Map((state.projects ?? []).map(p => [p.id, p.name || p.id]));
-  const renews = w => (w?.resets ? t('renews {when} ({relative})', { when: shortDate(w.resets), relative: relative(w.resets) }) : t('not measured yet'));
+  const renews = w => (w?.expired ? t('renewed {when}, no new reading yet', { when: shortDate(w.resets) }) : w?.resets ? t('renews {when} ({relative})',{ when: shortDate(w.resets), relative: relative(w.resets) }) : t('not measured yet'));
   const card = a => {
     const u = a.usage ?? {};
     const f = a.forecast;
@@ -4150,10 +4164,7 @@ function accountsPanel() {
     const mode = s.boost ? t('Spend all until {time}', { time: clockTime(s.boost.until) }) : s.configured?.mode === 'custom' ? t('Custom') : SESSION_MODES().find(m => m[0] === s.mode)?.[1] ?? s.mode;
     const spare = f ? t('About {left} of the window left unused at the renewal, at this pace.', { left: percent(f.left) }) : '';
     const login = a.login ?? {};
-    const signIn = (login.signedOut || login.warning) && offered('account-login')
-      ? `<button type="button" class="button small" data-account-login="${esc(a.id)}">${esc(login.signedOut ? t('Sign in') : t('Renew the sign-in'))}</button>`
-      : '';
-    const loginLine = login.signedOut ? t('Not signed in yet') : login.expires ? t('Signed in until {when}', { when: shortDate(login.expires) }) : login.checked ? t('Sign-in not read') : '';
+    const st = accountState(a, list);
     const resets = (state.plan?.resets ?? []).filter(g => g.available && g.account === a.id);
     // the reading of its usage page on claude.ai, on a browser profile of its own (src/usagepage.mjs), when it is on
     const reader = state.plan?.reader?.enabled ? (state.plan.readers ?? []).find(r => r.account === a.id) : null;
@@ -4162,26 +4173,43 @@ function accountsPanel() {
       : reader.status?.read_at ? `<div class="hint">${esc(t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }))}</div>` : '';
     const tabs = SESSION_MODES().map(([key, label, about]) =>
       `<button type="button" class="tab${key === s.configured?.mode ? ' active' : ''}" aria-pressed="${key === s.configured?.mode}" data-session-mode="${key}" data-account="${esc(a.id)}" title="${esc(about)}">${esc(label)}</button>`).join('');
-    return `<div class="account-card">
-      <div class="account-head"><strong>${esc(a.name)}</strong>${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="hint">${esc(loginLine)}</span>${signIn}</div>
+    // its folder, who is signed in (and who should be, when another one is), until when, and whether its crew waits
+    const facts = [
+      [t('Folder'), login.folder === 'shared' ? t('Shared with your terminal: the manager moves it to a folder of its own') : t('Its own'), login.folder === 'shared' ? 'warn' : ''],
+      [t('Signed in'), whoText(login.identity) || (login.state === 'unknown' ? t('Not read yet') : t('No one')), ''],
+      ...(['changed', 'duplicate'].includes(login.state) && login.pinned ? [[t('Expected'), whoText(login.pinned), '']] : []),
+      [t('Sign-in'), login.expires ? `${t('valid until {when}', { when: shortDate(login.expires) })} (${relative(login.expires)})` : '—', login.warning?.step === 'expired' ? 'error' : login.warning ? 'warn' : ''],
+      ...(login.hold ? [[t('Crew'), login.hold.state === 'signing_in' ? t('waits for the sign-in to be checked') : login.hold.state === 'signed_out' ? t('waits for the sign-in') : t('waits for the manager'), 'error']] : []),
+    ];
+    const action = st.action && offered('account-assist')
+      ? `<button type="button" class="button account-action" data-account-assist="${esc(a.id)}"${st.action.move ? ' data-move' : ''}>${esc(st.action.label)}</button>`
+      : st.action ? `<div class="hint account-elsewhere">${esc(t('To sign in, open the app on the computer where Chiefmate runs.'))}</div>` : '';
+    const switches = (state.accountSwitches ?? []).filter(s => s.from === a.id || s.to === a.id).slice(0, 5);
+    return `<div class="account-card" data-state="${esc(st.kind)}">
+      <div class="account-head"><strong>${esc(a.name)}</strong>${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="account-state">${stateHtml([st.label, st.kind])}</span></div>
+      ${st.note ? `<div class="account-note"${st.yours ? ' data-yours' : ''}>${esc(st.note)}</div>` : ''}
+      <dl class="account-facts">${facts.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? ` data-tone="${tone}"` : ''}>${esc(v)}</dd>`).join('')}</dl>
+      ${action}
       ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
       <div class="hint">${esc(t('{mode}: {count} run(s) at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
+      ${startLine(s)}
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
       ${readLine}
       ${windowResetHtml(a)}
+      ${switches.length ? `<details class="account-switches" data-keep-open="account-switches-${esc(a.id)}"><summary>${esc(t('Latest switches ({count})', { count: switches.length }))}</summary><ul>${switches.map(s => `<li><span class="hint">${esc(shortDate(s.at))}</span> ${esc(accountSwitchText(s, list))}</li>`).join('')}</ul></details>` : ''}
     </div>`;
   };
   return `<div class="panel accounts-panel">
       <div class="label">${esc(t('Your Claude accounts'))}</div>
-      <p class="hint">${esc(t('Each project works only on its own account: one account running out holds only its projects. Which account a project uses is set in the settings ("account"), never changed by Chiefmate.'))}</p>
+      <p class="hint">${esc(t('Each project works only on its own account: one account running out holds only its projects. The manager switches a project to another account when needed, with a reason, and tells you.'))}</p>
       <div class="accounts">${list.map(card).join('')}</div>
     </div>`;
 }
 
-const usageResets = w => (w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
+const usageResets = w => (w?.expired ? t('Renewed {when}, no new reading yet.', { when: shortDate(w.resets) }) : w?.resets ? t('Resets {when} ({relative}).', { when: shortDate(w.resets), relative: relative(w.resets) }) : '');
 
 /** A plan's window by its length: the 5-hour window, the week, or its days or hours. */
 function windowLabel(minutes) {
@@ -4270,6 +4298,11 @@ function sessionSentence(sp) {
   return own ? own[2] : t('Custom: {count} run(s) at a time, {pause}.', { count: s.parallel, pause: pause(s.pause) });
 }
 
+/** From what share no new step starts (src/spending.mjs, startShare), when below the pause: why a run waits at 72%. */
+const startLine = s => (s?.start != null && s.limit != null && s.start < s.limit
+  ? `<div class="hint">${esc(t('No new step starts from {start} of the window; a step going on goes on up to the pause at {pause}.', { start: percent(s.start), pause: percent(s.limit) }))}</div>`
+  : '');
+
 /** What will be left of the session when it renews, roughly (src/spending.mjs, forecast). */
 function sessionEstimate(f, week) {
   if (!f) return t('The estimate of what will be left comes once the session is measured (every run reports it).');
@@ -4307,6 +4340,7 @@ function drawSpending() {
         </select></label>
       </div>
       <p class="autopilot-now">${esc(sessionSentence(sp))}${s.boost ? ` <button type="button" class="button secondary small" data-session-boost="off">${esc(t('End now'))}</button>` : ''}</p>
+      ${startLine(s)}
       <p class="hint">${esc(sessionEstimate(sp.forecast, sp.week_holds))}</p>
       ${sp.offer ? `<p class="hint state-warn">${esc(t('Little time is left and much of the session would go unused.'))}</p>
       <div class="actions left"><button type="button" class="button small" data-session-boost="on">${esc(t('Spend all until {time}', { time: clockTime(sp.offer.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss>${esc(t('Not now'))}</button></div>` : ''}
@@ -4354,7 +4388,6 @@ $('#spending').addEventListener('change', event => {
 function autopilotWait(b) {
   switch (b?.reason) {
     case 'standby': return t('Waiting: Chiefmate is on standby.');
-    case 'lockdown': return t('Waiting: Chiefmate is in emergency lockdown.');
     case 'updating': return t('Waiting: Chiefmate is installing an update.');
     case 'quiet': return t('Waiting: quiet hours ({hours}).', { hours: b.quiet });
     case 'window': return t('Waiting: the 5-hour window is at {used}, and the autopilot stops at {limit}.', { used: percent(b.used), limit: percent(b.limit) });
@@ -4509,9 +4542,25 @@ const expanded = new Set();
 function projectState(p) {
   if (p.agent) return [p.running ? t('Crew at work, and running on this computer') : t('Crew at work'), 'info'];
   if (p.running) return [t('Running on this computer'), 'ok'];
-  if (p.session) return [t('Live session'), 'info'];
+  // a live session in the app has a process only while a turn goes on: its pulse says it is open
+  if (p.session || liveOf(p.id).length) return [t('Live session'), 'info'];
   if (p.queued) return [t('In the queue'), 'neutral'];
   return [t('Stopped'), 'neutral'];
+}
+
+/** A project's pulse (src/pulse.mjs): its live sessions, crew, queue, what waits for you and its hold; null offline. */
+const pulseOf = id => (online ? state.pulse?.projects.find(p => p.id === id) ?? null : null);
+/** A project's live sessions open, each with its agent or tool and whose turn it is. */
+const liveOf = id => pulseOf(id)?.live ?? [];
+/** A live session where the agent works: a turn going on, or the session opening. */
+const agentsTurn = s => s.turn === 'agent' || s.turn === 'opening';
+/** "Live session: Claude Code, agent's turn": who works in the session and whose turn it is. */
+function liveLine(s) {
+  const who = s.agent ? `${t(s.agent)} (${s.tool ?? '?'})` : s.tool ?? '?';
+  if (s.turn === 'agent') return t("Live session: {who}, agent's turn", { who });
+  if (s.turn === 'owner') return t('Live session: {who}, your turn', { who });
+  if (s.turn === 'opening') return t('Live session: {who}, opening', { who });
+  return t('Live session: {who}, in its own window', { who });
 }
 
 /** A project's processes: name (and whose), PID, memory and command line. */
@@ -4705,14 +4754,18 @@ function drawProjectStatus(id, info) {
   const runs = going().filter(a => a.project === id);
   const queued = online ? queueOrder().filter(r => r.project === id).length : 0;
   const c = state.computer?.projects.find(x => x.id === id);
+  const work = workSession(id);
+  // the live sessions open, but "Work now" (its own line): who works there and whose turn it is
+  const live = liveOf(id).filter(s => s.id !== work?.id);
   const status = runs.length ? `${liveDot()} ${stateHtml([t('Running: {task}', { task: runs[0].title }), 'info'])}`
+    : live.length ? `${live.some(agentsTurn) ? liveDot() : ''} ${stateHtml([liveLine(live.find(agentsTurn) ?? live[0]), 'accent'])}`
     : queued ? stateHtml([t('In the queue ({count})', { count: queued }), 'info'])
+    : work ? ''
     : stateHtml([t('Stopped'), 'neutral']);
   const branch = info?.branch ? (info.branch === 'HEAD' ? t('no branch (detached)') : info.branch) : null;
-  const work = workSession(id);
   const html = [
     ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${work.phase === 'working' ? liveDot() : ''} ${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
-    `<span class="project-status-run">${status}</span>`,
+    ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
     `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
     `<span>${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
   ].join('<span class="sep" aria-hidden="true">·</span>');
@@ -4875,9 +4928,11 @@ function drawProjectSummary(id, p, info) {
   const last = info?.history?.[0];
   const items = projectOpenItems(id, p);
   const card = (tab, label, body) => `<a class="summary-card" href="${projectHash(id, tab)}"><span class="label">${esc(label)}</span>${body}</a>`;
+  // no crew at work but a live session open: the session, with whose turn it is (its pulse), never "no one working"
+  const liveNow = liveOf(id)[0];
   const crewNow = runs.length
     ? `<span class="primary">${liveDot()} ${esc(runs[0].title)}</span><span class="hint">${esc(stepLine(runs[0]))}</span>`
-    : `<span class="primary">${esc(t('No one working on it'))}</span><span class="hint">${esc(queued ? t('{count} in the queue', { count: queued }) : t('Nothing in the queue'))}</span>`;
+    : `<span class="primary">${liveNow ? `${agentsTurn(liveNow) ? `${liveDot()} ` : ''}${esc(liveLine(liveNow))}` : esc(t('No one working on it'))}</span><span class="hint">${esc(queued ? t('{count} in the queue', { count: queued }) : t('Nothing in the queue'))}</span>`;
   const result = last
     ? `<span class="primary">${esc(last.title)}</span><span class="hint">${stateHtml(runLabel(last))} · <span class="num">${shortDate(last.created)}</span></span>`
     : `<span class="primary">${esc(info ? t('No runs yet') : t('Loading…'))}</span>`;
@@ -4985,7 +5040,7 @@ function drawProjectRuns(id) {
   const all = online ? queueOrder() : [];
   const waiting = queue.map((r, i) => `<div class="project-run queued-run"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}>
       <span class="num queue-place" title="${esc(t('Place in the queue'))}">${all.indexOf(r) + 1}</span>
-      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}</div>
+      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}${r.accountHold ? `<div class="queue-why">${esc(accountHoldWhy(r.accountHold))}</div>` : ''}${passLine(r, 'div')}</div>
       <div class="queue-actions">${queueControls(r, { prev: queue[i - 1], next: queue[i + 1], list: all, key: 'project' })}</div>
     </div>`);
   const html = `<div class="panel">
@@ -4993,7 +5048,7 @@ function drawProjectRuns(id) {
       <div class="label" style="margin-top:16px">${esc(t('Queue'))}</div>${waiting.join('') || `<div class="hint">${esc(t('Nothing in the queue for this project.'))}</div>`}
     </div>`;
   const signature = [online, runs.map(a => [a.id, a.title, a.step, a.agent, a.status, a.doing, a.speech?.now, member(a.agent ?? 'manager', a.project).status]),
-    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow])];
+    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold])];
   if (draw('#project-runs', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -5062,7 +5117,7 @@ function drawProjectSessions(id) {
       ${sessionTable(open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : ''}
     </div>`;
-  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started]), profiles]), html);
+  draw('#project-sessions', JSON.stringify([open.map(x => [x.id, x.status, x.phase, x.alive, Math.round(x.ram / 1048576), x.started, x.queued, waitKey(x), language()]), profiles]), html);
 }
 
 // ---------- A project's Context tab ----------
@@ -5301,7 +5356,7 @@ function contextFormHtml(d) {
       <label><span>${esc(t('Notes for the project'))} <code>projects.${esc(d.project.id)}.notes</code></span><textarea name="notes" rows="4">${esc(d.settings.notes)}</textarea></label>
       ${b.used ? `<p class="hint">${esc(t("The prompt builder is used for this project, so these notes don't go to the crew; each member's notes below do."))}</p>` : ''}
       <fieldset><legend>${esc(t('Main branch to GitHub'))}</legend>
-        <label class="option"><input type="checkbox" name="mainPush"${d.settings.mainPush ? ' checked' : ''}> ${esc(t('Through a card: the manager or a "Work now" session sends it once you allow it in Decisions'))} <code>projects.${esc(d.project.id)}.main_push</code></label>
+        <label class="option"><input type="checkbox" name="mainPush"${d.settings.mainPush ? ' checked' : ''}> ${esc(t('Through a card: the manager or a "Work now" session sends it once you allow it in Needs you'))} <code>projects.${esc(d.project.id)}.main_push</code></label>
         <p class="hint">${esc(t('For a project without pull requests. A plain push of the main branch becomes a card with what goes (commits, files, migrations); your click lets that push go once, within 30 minutes. Off, they never send it. A forced push or a deleted branch is always refused.'))}</p>
       </fieldset>
       <div class="label" style="margin-top:12px">${esc(t('Each member'))}</div>
@@ -5558,7 +5613,7 @@ async function workNow(id, tool, button, extra = {}) {
       if (!choice) return;
       r = await api('/api/work-now', { project: id, tool, choice, ...extra });
     }
-    const held = r.work?.held?.length ? ` ${t("The crew's task is paused and resumes when you end, or after 30 minutes with no activity.")}` : '';
+    const held = r.work?.pauseAfter?.length ? ` ${t("The crew's task pauses once the agent answers, and resumes when you end or after 30 minutes with no activity.")}` : '';
     const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.') : t('Session open: the agent reads the project and answers in a moment.');
     toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
@@ -5571,7 +5626,7 @@ async function workNow(id, tool, button, extra = {}) {
 /** The owner's choice when the crew is working on the project: "pause", "copy" or '' (cancel). */
 function workChoice(runs) {
   const dialog = $('#work-dialog');
-  $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end), or work in a separate copy of your clone while it goes on.');
+  $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end, or after 30 minutes with no activity), or work in a separate copy of your clone while it goes on.');
   $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, pageProject()))}</span>` : ''}</li>`).join('');
   dialog.returnValue = '';
   dialog.showModal();
@@ -5991,13 +6046,11 @@ const planItemsNow = () => state?.planning?.items ?? [];
 const CLOSED_ITEMS = ['done', 'discarded'];
 const openItem = i => !i.archived && !CLOSED_ITEMS.includes(i.status);
 const byRank = (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.id - b.id;
-const waitingItems = () => planItemsNow().filter(i => !i.archived && i.status === 'waiting_owner');
 // The manager's triaged proposals, in the owner's order: what the owner decides with "Do", "Later" or "Discard".
 const decisionItems = () => planItemsNow().filter(i => !i.archived && i.status === 'triaged').sort(byRank);
 const approvedItems = () => planItemsNow().filter(i => !i.archived && i.status === 'approved').sort(byRank);
 const recommendLabel = r => ({ now: t('Do now'), later: t('Later'), discard: t('Discard') })[r] ?? r ?? '';
 const firstLine = text => String(text ?? '').split('\n').find(l => l.trim())?.trim() ?? '';
-let discarding = null; // the decision being discarded: its reason is asked in place
 let dragging = null; // the decision being dragged: the panel is not redrawn meanwhile
 
 /** The projects in the settings, then any other name the items use (from the board the manager kept before). */
@@ -6076,19 +6129,13 @@ function visibleItems() {
 function drawPlanning(force = false) {
   if (!state?.planning) return;
   const items = planItemsNow();
-  const waiting = waitingItems();
   const deciding = decisionItems();
   const approved = approvedItems();
-  // The menu shows how many wait for you with the attention mark (drawNavAttention).
-  const needs = waiting.length + deciding.length;
-  $('#counter-planning').parentElement.title = needs ? t('{count} item(s) waiting for you', { count: needs }) : '';
+  // The board's items waiting for you, counted as Needs you counts them (the pulse: not level 1, "not now" or on hold).
+  const needs = (online ? state.pulse?.board : null) ?? needsItems().filter(n => n.item != null).length;
 
-  // First, what needs you: the decisions (in your order, which you can drag), then the other notices.
-  const decision = i => discarding === i.id
-    ? `<li class="plan-decision" data-item="${i.id}"><div class="plan-decision-text"><span class="primary">#${i.id} ${esc(i.title)}</span>
-        <label class="plan-reason"><span>${esc(t('Why discard it? (optional, one line)'))}</span><input type="text" maxlength="200" data-discard-reason></label></div>
-        <div class="plan-decide"><button type="button" class="button danger" data-plan-decide="discard" data-confirm>${esc(t('Discard'))}</button><button type="button" class="button secondary" data-plan-decide="cancel">${esc(t('Cancel'))}</button></div></li>`
-    : `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
+  // The proposals in your order, which you can drag; each is decided by its card in Needs you.
+  const decision = i => `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
         <span class="plan-grip" aria-hidden="true">⋮⋮</span>
         ${face(member(i.agent, i.project), 'still', 22)}
         <div class="plan-decision-text">
@@ -6097,13 +6144,18 @@ function drawPlanning(force = false) {
           <span class="hint">${projectLink(i.project)} · ${esc(t('for {agent}', { agent: agentName(i.agent, i.project) }))} · ${esc(priorityLabel(i.priority))}</span>
           <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('Manager: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
         </div>
-        <div class="plan-decide"><button type="button" class="button" data-plan-decide="approve">${esc(t('Do'))}</button><button type="button" class="button secondary" data-plan-decide="later">${esc(t('Later'))}</button><button type="button" class="button danger" data-plan-decide="discard">${esc(t('Discard'))}</button></div>
       </li>`;
-  const decisions = deciding.length
-    ? `<div class="panel plan-decisions"><div class="label">${esc(t('Decide ({count})', { count: deciding.length }))}</div>
-      <p class="hint">${esc(t('Proposals from the crew, triaged by the manager. "Do" makes a task for the agent shown; one at a time per project, in this order.'))}</p>
-      <ol>${deciding.map(decision).join('')}</ol></div>`
+  // What waits for you on the board is decided in Needs you: here one line that leads there and, with two proposals or
+  // more, their order (by dragging; one at a time per project, in this order).
+  const order = deciding.length > 1
+    ? `<details class="plan-order" data-keep-open="plan-order"><summary>${esc(t('Order of the proposals ({count})', { count: deciding.length }))}</summary>
+      <p class="hint">${esc(t('Drag to change the order: once approved, they run one at a time per project, in this order.'))}</p>
+      <ol>${deciding.map(decision).join('')}</ol></details>`
     : '';
+  const line = needs
+    ? `<p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
+    : '';
+  const decisions = line || order ? `<div class="panel plan-decisions">${line}${order}</div>` : '';
   const turn = approved.length
     ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">#${i.id}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';
@@ -6113,22 +6165,19 @@ function drawPlanning(force = false) {
   const undo = recent.length
     ? `<div class="plan-turn plan-undo hint">${esc(t('Decided just now:'))} ${recent.map(e => `<span><span class="num">#${esc(e.ref)}</span> ${esc(e.title)} (${esc(decisionWord(e.to))}) <button type="button" class="button secondary small" data-undo="${esc(e.id)}">${esc(t('Undo'))}</button></span>`).join(' ')}</div>`
     : '';
-  // The other notices of the board (pull requests, items waiting for your action) as attention notices; the
-  // proposals to decide are in the Decide block.
-  const notices = attnList(attnItems().filter(i => i.view === 'planning' && i.kind !== 'decision'), t('Waiting for you'));
-  const highlight = decisions + turn + undo + notices;
+  const highlight = decisions + turn + undo;
   if (!$('#planning-waiting').contains(document.activeElement) && !dragging) draw('#planning-waiting', highlight, highlight);
 
   // Quick filters: the proposals, what waits for you and what was discarded, each with its count.
   const count = status => items.filter(i => !i.archived && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) : i.status === status)).length;
-  const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['waiting', t('Needs you'), count('waiting')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
+  const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
     .map(([key, label, n]) => `<button type="button" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
   draw('#planning-quick', quick, quick);
 
   const projects = planProjects();
   const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')], ...projects], planFilter.project)}</select></label>
     <label><span>${esc(t('Priority'))}</span><select data-plan-filter="priority">${planOptions([['', t('All priorities')], ...state.planning.priorities.map(p => [p, priorityLabel(p)])], planFilter.priority)}</select></label>
-    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Needs you')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
+    <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
     <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Recently updated')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 
@@ -6169,31 +6218,6 @@ $('#planning-quick').addEventListener('click', event => {
   drawPlanning(true);
 });
 
-// The decisions: "Do", "Later" and "Discard" (which asks for a reason in place), and the order, by dragging.
-$('#planning-waiting').addEventListener('click', async event => {
-  const button = event.target.closest('[data-plan-decide]');
-  const row = button?.closest('[data-item]');
-  if (!row) return;
-  const id = Number(row.dataset.item);
-  const decision = button.dataset.planDecide;
-  if (decision === 'cancel' || (decision === 'discard' && !('confirm' in button.dataset))) {
-    discarding = decision === 'cancel' ? null : id;
-    delete signatures['#planning-waiting'];
-    drawPlanning(true);
-    $('#planning-waiting [data-discard-reason]')?.focus();
-    return;
-  }
-  const reason = row.querySelector('[data-discard-reason]')?.value ?? '';
-  for (const b of row.querySelectorAll('button')) b.disabled = true;
-  discarding = null;
-  const done = { approve: t('Approved: it becomes a task for its agent, in its turn.'), later: t('Left for later. It is under "Future".'), discard: t('Discarded. It is under "Discarded", where you can restore it.') }[decision];
-  if (document.activeElement) document.activeElement.blur();
-  // The band "Done: … Undo" for a decision that can be undone; an approved task starts once it is gone.
-  await changeItem({ action: decision, id, reason }, ({ item }) => (item?.logged ? showUndo(item.logged, decisionWord({ approve: 'approved', later: 'later', discard: 'discarded' }[decision]), `#${item.id} ${item.title}`) : toast(done)));
-});
-$('#planning-waiting').addEventListener('keydown', event => {
-  if (event.key === 'Enter' && event.target.matches('[data-discard-reason]')) event.target.closest('[data-item]').querySelector('[data-confirm]').click();
-});
 $('#planning-waiting').addEventListener('dragstart', event => {
   const row = event.target.closest('.plan-decision[draggable]');
   if (!row) return;
@@ -6617,9 +6641,7 @@ $('#speech-dialog').addEventListener('close', () => (speechRun = null));
 function drawOffline() {
   online = false;
   drawPresence();
-  drawLockdownButton();
   drawPower();
-  drawSos();
   drawAway();
   drawFocus();
   drawAlerts();
@@ -6653,8 +6675,6 @@ async function fetchState() {
   const r = await fetch('/api/state', { cache: 'no-store', headers: stateTag && state ? { 'if-none-match': stateTag } : {} });
   if (r.status === 304) return state;
   const data = await r.json().catch(() => ({}));
-  // Through the remote access, the lockdown refuses the state but says why (423).
-  if (r.status === 423 && data.lockdown) throw Object.assign(new Error(data.error), { lockdown: data.lockdown, language: data.language, status: r.status });
   if (!r.ok) throw Object.assign(new Error(data.error || t('Error {code}', { code: r.status })), { status: r.status });
   stateTag = r.headers.get('etag');
   return data;
@@ -6670,20 +6690,11 @@ const costMoney = (currency, value) => new Intl.NumberFormat(locale(), {
   style: 'currency', currency, currencyDisplay: 'code', minimumFractionDigits: 2, maximumFractionDigits: 2,
 }).format(value / 100);
 const costMoneyTotals = expenses => Object.entries(expenses).map(([code, value]) => costMoney(code, value)).join(' · ') || '—';
-const costEstimate = (usage, kind, source) => usage[kind]?.[source] != null
-  ? t('{value} pp', { value: costNumber(usage[kind][source]) }) : '—';
 const costDate = date => new Intl.DateTimeFormat(locale(), { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(date));
 
 function costWeek(row) {
   return esc(t('{runs} runs · {agents} h of agent work · {sessions} live sessions · {turns} h in app turns · {windows} h with terminal windows open', {
     runs: row.runs, agents: costNumber(row.agentHours), sessions: row.sessions, turns: costNumber(row.liveHours), windows: costNumber(row.windowHours),
-  }));
-}
-
-function costUsage(usage) {
-  return esc(t('5-hour / plan week · agents {agent5h} / {agentWeek} · live {live5h} / {liveWeek}', {
-    agent5h: costEstimate(usage, 'five_hour', 'agents'), agentWeek: costEstimate(usage, 'seven_day', 'agents'),
-    live5h: costEstimate(usage, 'five_hour', 'live'), liveWeek: costEstimate(usage, 'seven_day', 'live'),
   }));
 }
 
@@ -6703,7 +6714,6 @@ function costProject(row, max) {
     <h3>${esc(row.name)}</h3>
     ${costChart(row.weeks, max)}
     <p>${costWeek(current)}</p>
-    <p>${esc(t('Estimated usage in current windows'))} · ${costUsage(row.currentUsage)}</p>
     <p>${esc(t('Scheduled this week: {total}', { total: costMoneyTotals(current.expenses) }))}</p>
     <details data-cost-project="${esc(row.project)}">
       <summary>${esc(t('Weekly details and expenses'))}</summary>
@@ -6711,7 +6721,6 @@ function costProject(row, max) {
         ${row.weeks.map(w => `<li>
           <strong>${esc(costDate(w.from))}</strong>
           <span>${costWeek(w)}</span>
-          <span>${costUsage(w.usage)}</span>
           <span>${esc(t('Scheduled expenses: {total}', { total: costMoneyTotals(w.expenses) }))}</span>
         </li>`).join('')}
       </ul>
@@ -6725,6 +6734,158 @@ function costProject(row, max) {
   </article>`;
 }
 
+// Each project's own color, the same wherever the app shows it: the projects' order in the settings, on eight hues
+// checked for color blindness against the dark panels; the manager's conversation and short calls in gray.
+const PROJECT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+function projectColor(id) {
+  if (String(id).startsWith('@')) return 'var(--faint)';
+  const i = (state?.projects ?? []).findIndex(p => p.id === id);
+  return i < 0 ? 'var(--muted)' : PROJECT_COLORS[i % PROJECT_COLORS.length];
+}
+
+let planPeriod = 'week';
+let planCustom = null;
+let planLoading = false;
+let planSignature;
+const planOpen = new Set();
+const planPercent = v => `${costNumber(Math.round(v * 10) / 10)}%`;
+const planName = key => (key === '@manager' ? t("The manager's conversation") : key === '@other' ? t("Chiefmate's short calls") : projectName(key));
+
+/** The chart's period, in words: which window or dates it covers. */
+function planRange(a, period) {
+  const day = iso => new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(iso));
+  const until = new Date(Date.parse(a.to) - 1).toISOString();
+  if (period === 'window') return t('from {from} to now', { from: clockTime(a.from) });
+  return day(a.from) === day(until) ? day(a.from) : t('{from} to {to}', { from: day(a.from), to: day(until) });
+}
+
+/** One project's evolution in the period (by hour, day or week) and its split by who used it. */
+function planDetail(a, r) {
+  const max = Math.max(...r.series, 0.1);
+  const label = iso => (a.step === 'hour' ? clockTime(iso) : new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(iso)));
+  const by = { hour: t('By hour'), day: t('By day'), week: t('By week (from Monday)') }[a.step];
+  const cols = r.series.map((v, i) => `<span style="height:${Math.max(v ? 4 : 0, Math.round((v / max) * 100))}%;background:${projectColor(r.key)}" title="${esc(`${label(a.buckets[i])}: ${planPercent(v)}`)}"></span>`).join('');
+  const described = r.series.map((v, i) => `${label(a.buckets[i])}: ${planPercent(v)}`).join('; ');
+  const parts = [['crew', t("The crew's tasks")], ['live', t('Live sessions')], ['manager', t("The manager's conversation")], ['other', t('Short calls (titles, summaries)')]]
+    .filter(([k]) => r.parts[k] > 0).map(([k, name]) => `<li><span>${esc(name)}</span><span class="num">${esc(planPercent(r.parts[k]))}</span></li>`).join('');
+  return `<div class="plan-detail">
+    <div class="label">${esc(by)}</div>
+    <div class="plan-evolution" role="img" aria-label="${esc(described)}">${cols}</div>
+    <div class="plan-axis"><span>${esc(label(a.buckets[0]))}</span><span>${esc(label(a.buckets.at(-1)))}</span></div>
+    ${parts ? `<div class="label">${esc(t('Who used it'))}</div><ul class="plan-parts">${parts}</ul>` : ''}
+  </div>`;
+}
+
+/** One account's block: the total used and left, a bar per project (largest first) and the notes on the estimate. */
+function planAccount(a, data, many) {
+  const one = ['window', 'week', 'lastweek'].includes(data.period);
+  const unit = data.unit === 'five_hour' ? t('of the 5-hour window') : t("of a plan week");
+  const scale = Math.max(100, ...a.rows.map(r => r.points));
+  const total = one && a.left != null
+    ? t('{used} used · {left} left', { used: planPercent(a.used), left: planPercent(a.left) })
+    : t('{used} used in all', { used: planPercent(a.used) });
+  // the whole window at a glance: each project's part, what Chiefmate didn't record, and what is left
+  const stack = one && a.left != null ? `<div class="plan-stack" aria-hidden="true">${[
+    ...a.rows.map(r => `<span style="width:${r.points}%;background:${projectColor(r.key)}"></span>`),
+    a.unattributed ? `<span class="outside" style="width:${a.unattributed}%"></span>` : '',
+  ].join('')}</div>` : '';
+  const bars = a.rows.map(r => {
+    const open = planOpen.has(`${a.id}|${r.key}`);
+    return `<li>
+      <button type="button" class="plan-bar" data-plan-key="${esc(`${a.id}|${r.key}`)}" aria-expanded="${open}">
+        <span class="plan-name"><i style="background:${projectColor(r.key)}"></i>${esc(planName(r.key))}</span>
+        <span class="plan-track"><span style="width:${Math.max(r.points ? 0.6 : 0, (r.points / scale) * 100)}%;background:${projectColor(r.key)}"></span></span>
+        <span class="plan-value num">${esc(planPercent(r.points))}</span>
+      </button>
+      ${open ? planDetail(a, r) : ''}
+    </li>`;
+  }).join('');
+  const notes = [
+    t('Estimate: each reading of the plan is shared out among the calls Chiefmate recorded on this account, by their tokens.'),
+    a.unattributed >= 0.5 ? t('{value} of the reading has no call recorded by Chiefmate (Claude used in your terminal or on claude.ai, or before Chiefmate kept this record).', { value: planPercent(a.unattributed) }) : '',
+    a.unmeasured >= 1 ? t('{value} of the work in this period has no reading of the plan, so it is not in the figures.', { value: planPercent(a.unmeasured) }) : '',
+    !a.measured ? t('No reading of the plan for this period yet.') : '',
+    one ? '' : t('Over more than one window the figures add up: 100% is a whole plan week.'),
+  ].filter(Boolean).map(n => `<li>${esc(n)}</li>`).join('');
+  return `<div class="plan-account">
+    ${many ? `<h3>${esc(data.names?.[a.id] ?? a.id)}</h3>` : ''}
+    <p class="plan-total"><strong>${esc(total)}</strong> <span class="muted">${esc(unit)} · ${esc(planRange(a, data.period))}</span></p>
+    ${stack}
+    ${bars ? `<ul class="plan-bars">${bars}</ul>` : `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`}
+    <ul class="plan-notes hint">${notes}</ul>
+  </div>`;
+}
+
+let planData;
+function paintPlanUsage() {
+  if (!planData) return;
+  const list = planData.accounts.filter((a, _, all) => all.length === 1 || a.rows.length || a.measured);
+  $('#plan-usage-body').innerHTML = list.map(a => planAccount(a, planData, list.length > 1)).join('')
+    || `<p class="hint">${esc(t('No work recorded by Chiefmate in this period.'))}</p>`;
+}
+
+let planAgain = false;
+async function drawPlanUsage() {
+  // a period chosen while a load goes on is loaded right after it
+  if (planLoading) {
+    planAgain = true;
+    return;
+  }
+  planLoading = true;
+  planAgain = false;
+  const status = $('#plan-usage-status');
+  try {
+    const data = await api('/api/plan-usage', { period: planPeriod, ...(planPeriod === 'custom' ? planCustom : {}) });
+    status.textContent = '';
+    const signature = JSON.stringify(data.accounts) + data.period;
+    if (signature !== planSignature) {
+      planData = data;
+      planSignature = signature;
+      paintPlanUsage();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    planLoading = false;
+    if (planAgain) drawPlanUsage();
+  }
+}
+
+function choosePlanPeriod(period) {
+  planPeriod = period;
+  for (const b of document.querySelectorAll('[data-plan-period]')) {
+    b.classList.toggle('active', b.dataset.planPeriod === period);
+    b.setAttribute('aria-pressed', String(b.dataset.planPeriod === period));
+  }
+  const form = $('#plan-custom');
+  form.hidden = period !== 'custom';
+  if (period === 'custom' && !planCustom) {
+    const day = ms => new Date(ms - new Date(ms).getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+    form.elements.from.value ||= day(Date.now() - 13 * 86_400_000);
+    form.elements.to.value ||= day(Date.now());
+    return form.elements.from.focus();
+  }
+  drawPlanUsage();
+}
+
+$('#plan-usage').addEventListener('click', event => {
+  const period = event.target.closest('[data-plan-period]');
+  if (period) return choosePlanPeriod(period.dataset.planPeriod);
+  const bar = event.target.closest('[data-plan-key]');
+  if (!bar) return;
+  const key = bar.dataset.planKey;
+  if (!planOpen.delete(key)) planOpen.add(key);
+  paintPlanUsage();
+  $(`[data-plan-key="${CSS.escape(key)}"]`)?.focus();
+});
+
+$('#plan-custom').addEventListener('submit', event => {
+  event.preventDefault();
+  planCustom = Object.fromEntries(new FormData(event.target));
+  planSignature = null;
+  drawPlanUsage();
+});
+
 async function drawProjectCosts(force = false) {
   if (costsLoading) {
     costsReload ||= force;
@@ -6732,6 +6893,7 @@ async function drawProjectCosts(force = false) {
   }
   if (!force && Date.now() - costsReadAt < 60_000) return;
   costsLoading = true;
+  drawPlanUsage();
   const status = $('#costs-status');
   if (!costsSignature) status.textContent = t('Loading project costs…');
   try {
@@ -6750,7 +6912,7 @@ async function drawProjectCosts(force = false) {
       costsSignature = signature;
     }
     status.textContent = projects.length
-      ? t('Bars: agent and app turn hours per week, oldest to newest; the current week is filled. Usage is an estimate in percentage points, from recorded Claude tokens.')
+      ? t('Below, each project: agent and app turn hours per week, oldest to newest (the current week filled), and its expenses.')
       : t('No project costs yet.');
   } catch (error) {
     status.textContent = error.message;
@@ -6796,19 +6958,10 @@ async function refresh() {
   let next;
   try {
     next = await fetchState();
-  } catch (error) {
-    lockedAfar = error.lockdown ?? null;
-    if (lockedAfar && error.language && !started && error.language !== language()) {
-      await setLanguage(error.language);
-      translatePage();
-    }
-    // Through the remote access, an emergency lockdown answers 423: the phone gets the lockdown's own screen.
-    if (error.status === 423 && await drawLockdownScreen()) return;
+  } catch {
     drawOffline();
     return;
   }
-  lockedAfar = null;
-  $('#lockdown-screen')?.remove();
   const fresh = next !== state;
   if (!started) {
     await setLanguage(next.language);
@@ -6838,9 +6991,7 @@ async function refresh() {
   if (fresh && state.now) skew = new Date(state.now).getTime() - Date.now();
   $('#version').textContent = `Chiefmate ${state.version}`;
   drawPresence();
-  drawLockdownButton();
   drawPower();
-  drawSos();
   drawAway();
   drawFocus();
   drawMics();
@@ -6870,11 +7021,12 @@ async function refresh() {
   drawPlan();
   drawPlanning();
   drawRadar();
-  drawProjectJump();
+  drawProjectStrip();
   if (currentView() === 'project') {
     drawProjectPage();
     refreshProjectPage();
   }
+  deliveries.draw(state.deliveries);
   if (currentView() === 'builder') {
     placeBuilder(false);
     if (builder.project !== builderProjectOf() || !builder.data) openBuilder(builderProjectOf());
@@ -6889,16 +7041,19 @@ async function refresh() {
 
 async function sendMessage(text) {
   const typed = text.trim();
-  if (!typed) return;
+  // The images attached (a message may be only images); none while one is still going up.
+  const images = readyImages('manager');
+  if (!images || (!typed && !images.length)) return;
   // From a project's Manager tab, the message says which project it is about.
   const about = $('#project-manager').contains($('#message')) ? pageProject() : null;
   const message = about ? `${t('About the project {project}:', { project: projectName(about) })}
 ${typed}` : typed;
   stopDictation($('#message'));
   try {
-    const sent = await api('/api/manager', { message });
+    const sent = await api('/api/manager', { message, ...(images.length ? { images } : {}) });
     $('#message').value = '';
     fitField($('#message'));
+    clearImages('manager');
     // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
     // queue waits for the renewal (its head says when).
     if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
@@ -7010,18 +7165,22 @@ $('#live-text').addEventListener('keydown', event => {
 $('#live-feed').addEventListener('toggle', event => {
   if (event.target.matches?.('[data-live-first]')) liveChat.firstOpen = event.target.open;
 }, true);
-$('#live-interrupt').addEventListener('click', async () => {
-  $('#live-interrupt').disabled = true;
+// Interrupt: the field's button, or the one beside End on the phone.
+async function interruptLive(button) {
+  button.disabled = true;
   try {
     await api('/api/session/interrupt', { id: liveChat.id });
     await pollLive();
   } catch (error) {
     toast(error.message);
   } finally {
-    $('#live-interrupt').disabled = false;
+    button.disabled = false;
   }
-});
+}
+$('#live-interrupt').addEventListener('click', () => interruptLive($('#live-interrupt')));
 $('#live-body').addEventListener('click', async event => {
+  const stop = event.target.closest('[data-live-interrupt]');
+  if (stop && liveChat.id) return interruptLive(stop);
   // The band of asks: the group or an ask's details fold and unfold; the focus stays on the toggle drawn again.
   const fold = event.target.closest('[data-ask-fold]')?.dataset.askFold;
   if (fold) {
@@ -7122,7 +7281,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-login],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7141,9 +7300,8 @@ document.addEventListener('click', async event => {
       await workNow(pageProject(), target.dataset.workNow, target);
       return;
     } else if (target.dataset.callEngineering) {
-      // "Call engineering", the same in the SOS dialog and on the notice of the manager failing: "Work now" on
-      // Chiefmate's own project, with the state, the recent errors and the rescuer's last report (src/watch.mjs).
-      if (target.closest('#sos-dialog')) $('#sos-dialog').close();
+      // "Call engineering", on the notice of the manager failing: "Work now" on Chiefmate's own project, with the
+      // state and the recent errors.
       await workNow(target.dataset.callEngineering, 'claude', target, { incident: 'engineering' });
       return;
     } else if (target.dataset.workRelease) {
@@ -7339,7 +7497,7 @@ document.addEventListener('click', async event => {
       const r = await api('/api/needs-you/later', { run: target.dataset.callLater, id: target.dataset.request });
       // "Not now" can be taken back from the band: the call is back in the bar (src/needs.mjs, reopenRequest).
       if (r?.logged) showUndo(r.logged, decisionWord('later'), firstLine(r.what ?? ''));
-      else toast(t('Left for later: it stays in Operations, and the agent goes on with what it can.'));
+      else toast(t('Left for later: it stays in the In progress section, and the agent goes on with what it can.'));
     } else if (target.hasAttribute('data-calls-more')) {
       callsOpen = !callsOpen;
       drawAlerts(true);
@@ -7383,10 +7541,12 @@ document.addEventListener('click', async event => {
       toast(on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
     } else if (target.dataset.autopilotMode) {
       await setAutopilotMode(target.dataset.autopilotMode);
-    } else if (target.dataset.accountLogin) {
-      // the sign-in window of a Claude account (cli.mjs account-login), on this computer
-      await api('/api/accounts', { login: target.dataset.accountLogin });
-      toast(t('A window opened to sign in to this account: follow it in the browser. The app notices the sign-in in a few minutes.'));
+    } else if (target.dataset.accountAssist) {
+      // the assisted sign-in of a Claude account (src/signin.mjs), on this computer: a private browser window, the
+      // account checked once signed in; one on the terminal's folder signs in to a folder of its own ("move")
+      const id = target.dataset.accountAssist;
+      await api('/api/accounts', { assist: id, ...(target.dataset.move !== undefined ? { move: true } : {}) });
+      toast(t('A sign-in window opened on this computer: sign in with the account of {account} in the private window and click Authorize. Chiefmate checks it by itself.', { account: (state.accounts ?? []).find(a => a.id === id)?.name ?? id }));
     } else if (target.dataset.sessionMode) {
       // the session's shortcuts fill both settings (src/spending.mjs), of one account when the button names it
       await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
@@ -7432,7 +7592,9 @@ document.addEventListener('click', async event => {
 // Files and from a project's Files tab. A reference is { path } on the disk or { run, file } in a run's branch, with
 // "run" and "project" as the places to look for a relative path.
 
-const viewer = { info: null, gallery: [], index: -1, zoom: false, sheet: 0, token: 0 };
+// related: the files that came together (a delivery and its companions, ui/deliveries.js), shown above the file to open
+// next; table: the open table's mode ('chart' or 'table') and its chosen columns (ui/charts.js).
+const viewer = { info: null, gallery: [], index: -1, zoom: false, sheet: 0, token: 0, related: [], table: { mode: 'chart', value: null, group: null, data: null } };
 const fileUrl = (what, ref, extra = {}) =>
   `/api/files/${what}?${new URLSearchParams(Object.entries({ ...ref, ...extra }).filter(([k, v]) => ['path', 'run', 'file', 'project', 'sheet'].includes(k) && v !== undefined && v !== null && v !== ''))}`;
 const sameRef = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
@@ -7447,7 +7609,9 @@ function fileSize(n) {
   return `${(n / 1024 ** 2).toLocaleString(locale(), { maximumFractionDigits: 1 })} MB`;
 }
 
-async function openFile(ref, { gallery = null } = {}) {
+async function openFile(ref, { gallery = null, related = null } = {}) {
+  // Files that came together stay above the viewer while one of them is open; any other file leaves them.
+  viewer.related = related ?? (viewer.related.some(r => sameRef(r.ref, ref)) ? viewer.related : []);
   const token = ++viewer.token;
   let info;
   try {
@@ -7461,7 +7625,7 @@ async function openFile(ref, { gallery = null } = {}) {
   if (token !== viewer.token) return;
   const list = gallery ?? (info.gallery ?? []).map(g => ({ path: g.path, name: g.name }));
   const index = list.findIndex(g => sameRef(g, info.ref));
-  Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index });
+  Object.assign(viewer, { info, zoom: false, sheet: 0, gallery: index < 0 ? [] : list, index, table: { mode: 'chart', value: null, group: null, data: null } });
   if (!$('#viewer').open) $('#viewer').showModal();
   drawViewer(token);
 }
@@ -7523,6 +7687,15 @@ function drawViewer(token = viewer.token) {
     // With its own app (an HTML page shown as a page, not as its code), on this computer only.
     info.ref.path && offered('file-open') ? `<button type="button" class="button secondary small" data-viewer="computer">${esc(t('Open on the computer'))}</button>` : '',
   ].join('');
+  // A delivery's files: the one open marked, the others a click away.
+  const related = viewer.related.length > 1
+    ? `<span class="hint">${esc(t('Files of this delivery:'))}</span>${viewer.related.map((r, i) => {
+      const here = sameRef(r.ref, info.ref) || r.name === info.name;
+      return `<button type="button" class="tab${here ? ' active' : ''}"${here ? ' aria-current="true"' : ''} data-viewer-related="${i}">${esc(r.name)}</button>`;
+    }).join('')}`
+    : '';
+  $('#viewer-related').innerHTML = related;
+  $('#viewer-related').hidden = !related;
   const body = $('#viewer-body');
   body.dataset.kind = info.kind;
   body.scrollTop = 0;
@@ -7546,21 +7719,34 @@ function drawViewer(token = viewer.token) {
     api(fileUrl('text', info.ref)).then(data => {
       if (token !== viewer.token) return;
       const note = data.truncated ? `<p class="hint viewer-note">${esc(t('Only the beginning of this file is shown.'))}</p>` : '';
-      body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text)}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
+      body.innerHTML = note + (info.kind === 'markdown' ? `<div class="viewer-doc body">${md(data.text, { doc: info.ref })}</div>` : `<pre class="viewer-text">${esc(data.text)}</pre>`);
     }, failed);
   } else if (info.kind === 'table') {
     body.innerHTML = loading;
-    api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => token === viewer.token && (body.innerHTML = tableHtml(data)), failed);
+    api(fileUrl('table', info.ref, { sheet: viewer.sheet })).then(data => {
+      if (token !== viewer.token) return;
+      viewer.table.data = data;
+      drawTableView();
+    }, failed);
   } else {
     body.innerHTML = `<div class="empty">${esc(t('This kind of file is not shown here.'))}<br><span class="hint">${esc(info.ref.path ?? info.ref.file)}</span></div>`;
   }
 }
 
+/** The open table, as a chart or as a table (tableViewHtml in ui/charts.js: the chart only when the table offers one). */
+function drawTableView() {
+  const body = $('#viewer-body');
+  const { data, mode, value, group } = viewer.table;
+  body.innerHTML = tableViewHtml(data, { mode, value, group, width: body.clientWidth - 32 }, { t, esc, locale: locale(), table: tableHtml, sheets: sheetTabs });
+}
+
+const sheetTabs = data => (data.sheets.length > 1
+  ? `<div class="tabs viewer-sheets">${data.sheets.map((s, i) => `<button type="button" class="tab${i === data.sheet ? ' active' : ''}" data-viewer-sheet="${i}">${esc(s)}</button>`).join('')}</div>`
+  : '');
+
 /** A table's preview: the sheets as tabs, the first row as the fixed header, a note when only the first rows are shown. */
 function tableHtml(data) {
-  const tabs = data.sheets.length > 1
-    ? `<div class="tabs viewer-sheets">${data.sheets.map((s, i) => `<button type="button" class="tab${i === data.sheet ? ' active' : ''}" data-viewer-sheet="${i}">${esc(s)}</button>`).join('')}</div>`
-    : '';
+  const tabs = sheetTabs(data);
   if (!data.rows.length) return `${tabs}<div class="empty">${esc(t('This table is empty.'))}</div>`;
   const width = Math.max(1, ...data.rows.map(r => r.length));
   const [head, ...rows] = data.rows;
@@ -7667,11 +7853,16 @@ function drawProjectFiles(id) {
 }
 
 document.addEventListener('click', event => {
-  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-browse-root]');
+  if (deliveries.click(event)) return;
+  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root]');
   if (!el) return;
   event.preventDefault();
   const inViewer = !!el.closest('#viewer');
-  if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
+  if (el.dataset.viewerMode) {
+    viewer.table.mode = el.dataset.viewerMode;
+    drawTableView();
+  } else if (el.dataset.viewerRelated) openFile(viewer.related[Number(el.dataset.viewerRelated)].ref);
+  else if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
   else if (el.dataset.viewer === 'computer') openOnComputer(viewer.info.ref.path);
   else if (el.dataset.viewer === 'zoom') {
     // Without drawing again: the image is not read a second time.
@@ -7704,6 +7895,13 @@ document.addEventListener('keydown', event => {
   if (!$('#viewer').open) return;
   if (event.key === 'ArrowRight') stepGallery(1);
   if (event.key === 'ArrowLeft') stepGallery(-1);
+});
+// A table's chart: the column to plot and the one to group by.
+$('#viewer-body').addEventListener('change', event => {
+  const pick = event.target.closest('[data-chart-value], [data-chart-group]');
+  if (!pick) return;
+  viewer.table[pick.matches('[data-chart-value]') ? 'value' : 'group'] = Number(pick.value);
+  drawTableView();
 });
 $('#viewer-close').addEventListener('click', () => $('#viewer').close());
 $('#viewer').addEventListener('close', () => {
@@ -7955,6 +8153,66 @@ document.addEventListener('keydown', event => {
 });
 // Another page: the dictation stops there
 window.addEventListener('hashchange', () => dictations.forEach((d, field) => stopDictation(field)));
+
+// Images in the two conversations' fields: a button to attach (the phone offers its gallery and camera: no
+// "capture"), a paste of an image (a screen print), and a drop on the conversation; the chips sit under the field.
+for (const [which, zone] of [['manager', $('#manager-form').closest('.chat-column')], ['live', $('#live-body')]]) {
+  const a = attachments[which];
+  const field = $(a.field);
+  const input = Object.assign(document.createElement('input'), { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button secondary attach';
+  button.innerHTML = `${IMAGE_ICON}<span data-t="Image">${esc(t('Image'))}</span>`;
+  button.dataset.tLabel = 'Attach images';
+  button.dataset.tTitle = 'Attach images';
+  button.setAttribute('aria-label', t('Attach images'));
+  button.title = t('Attach images');
+  input.style.display = 'none'; // the app's own input styles would show it despite "hidden"
+  dictations.get(field).button.before(button);
+  field.form.append(input);
+  a.box = document.createElement('div');
+  a.box.className = 'compose-images';
+  a.box.hidden = true;
+  field.after(a.box);
+  button.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => {
+    addImages(which, [...input.files]);
+    input.value = '';
+  });
+  a.box.addEventListener('click', event => {
+    const key = event.target.closest('[data-image-remove]')?.dataset.imageRemove;
+    const chip = a.list.find(c => c.key === key);
+    if (!chip) return;
+    URL.revokeObjectURL(chip.url);
+    a.list = a.list.filter(c => c !== chip);
+    drawImageChips(which);
+  });
+  field.addEventListener('paste', event => {
+    const files = pastedImages(event.clipboardData);
+    if (!files.length) return;
+    event.preventDefault();
+    addImages(which, files);
+  });
+  // Files dragged from the computer; the queue's own dragging (queueDrag) is left to its handlers.
+  const withFiles = event => !queueDrag && [...(event.dataTransfer?.types ?? [])].includes('Files');
+  zone.addEventListener('dragover', event => {
+    if (!withFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+    zone.dataset.drop = t('Drop here to attach the image');
+    zone.classList.add('dropping-images');
+  });
+  zone.addEventListener('dragleave', event => {
+    if (!zone.contains(event.relatedTarget)) zone.classList.remove('dropping-images');
+  });
+  zone.addEventListener('drop', event => {
+    zone.classList.remove('dropping-images');
+    if (!withFiles(event)) return;
+    event.preventDefault();
+    addImages(which, [...event.dataTransfer.files]);
+  });
+}
 
 pairOwner();
 showView();

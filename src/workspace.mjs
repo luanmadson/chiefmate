@@ -1,10 +1,9 @@
 // Each project's working copy (workspaces/<project>): the crew works there, never in the folder you work in.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.mjs';
-import { refuseWhileLocked } from './lockdown.mjs';
 import { clip, ensureDir, slug, WORKSPACES } from './util.mjs';
 
 /**
@@ -241,16 +240,31 @@ export async function libraryFileCommit(dir, file, branch = 'main') {
 
 export const createBranch = (dir, branch) => git(dir, 'checkout', '-B', branch);
 
+/** The Git operation under way in a git folder (rebase, merge, cherry-pick or revert), or undefined. */
+const operationIn = gitDir => [
+  ['rebase', ['rebase-merge', 'rebase-apply']],
+  ['merge', ['MERGE_HEAD']],
+  ['cherry-pick', ['CHERRY_PICK_HEAD']],
+  ['revert', ['REVERT_HEAD']],
+].find(([, markers]) => markers.some(marker => existsSync(path.join(gitDir, marker))))?.[0];
+
+/**
+ * A Git operation left halfway in a working copy: { operation (null for conflicts with none, a stash pop say), files
+ * still in conflict }, or null when there is none.
+ */
+export async function gitHalfway(dir) {
+  const operation = operationIn(await git(dir, 'rev-parse', '--absolute-git-dir')) ?? null;
+  // The index's unmerged entries ("<mode> <object> <stage>\t<path>"): git's warnings, mixed in the output, never match.
+  const unmerged = await git(dir, 'ls-files', '--unmerged');
+  const files = [...new Set(unmerged.split(/\r?\n/).map(line => line.match(/^\d{6} [0-9a-f]+ [123]\t(.+)$/)?.[1]).filter(Boolean))];
+  return operation || files.length ? { operation, files } : null;
+}
+
 /** Returns a working copy to its run branch, recovering any Git operation left by an interrupted step. */
 export async function checkoutBranch(dir, branch, onRecovery = () => {}) {
   if (!existsSync(path.join(dir, '.git'))) throw new Error(t('No Git working copy found at "{path}".', { path: dir }));
   const gitDir = await git(dir, 'rev-parse', '--absolute-git-dir');
-  const operation = [
-    ['rebase', ['rebase-merge', 'rebase-apply']],
-    ['merge', ['MERGE_HEAD']],
-    ['cherry-pick', ['CHERRY_PICK_HEAD']],
-    ['revert', ['REVERT_HEAD']],
-  ].find(([, markers]) => markers.some(marker => existsSync(path.join(gitDir, marker))))?.[0];
+  const operation = operationIn(gitDir);
   if (operation) {
     try {
       const sequenceHead = path.join(gitDir, 'sequencer', 'head');
@@ -315,15 +329,182 @@ export async function keepOutOfGit(dir, lines = LOCAL_EXCLUDES) {
   return true;
 }
 
+// ---------- The crew's scratch folder (.tmp/): each run's own ----------
+
+/**
+ * The scratch folder is ignored by git (LOCAL_EXCLUDES), so neither the copy's cleaning nor a pause's stash takes it:
+ * Chiefmate itself keeps it one run's own. A marker in the copy's git dir (no tool scans it) names the run whose scratch
+ * is there; another run's is kept aside in scratchStore(project)/<run>/tmp, outside the copy, and goes back when that
+ * run takes the copy again. All of it is best effort: it never throws, and a move that fails (a file still open, say)
+ * only logs one line.
+ */
+export const SCRATCH = '.tmp';
+export const SCRATCH_DAYS = 7;
+const SCRATCH_MARKER = 'chiefmate-scratch';
+export const scratchStore = (project, root = WORKSPACES) => path.join(root, '.scratch', String(project).replace(/[^\w.-]/g, '_'));
+const keptDir = (store, id) => path.join(store, String(id).replace(/[^\w.-]/g, '_'));
+const REAL_FS = { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync };
+
+/** The run whose scratch is in the copy's .tmp/, or null (none recorded: a copy from before the marker). */
+export function scratchOwner(dir, fs = REAL_FS) {
+  try {
+    return fs.readFileSync(path.join(dir, '.git', SCRATCH_MARKER), 'utf8').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+const failed = (log, what, error) => log(t("Couldn't move the scratch folder .tmp/ ({what}): {error}. The run goes on.", { what, error: error?.message ?? error }));
+
+/**
+ * Moves the folder from into to (to's parent created): one rename on the same volume, else entry by entry, leaving in
+ * place what can't be moved (or already exists in to). Whether everything moved.
+ */
+function moveScratch(from, to, fs, log, what) {
+  try {
+    if (!fs.existsSync(from)) return true;
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    if (!fs.existsSync(to)) {
+      try {
+        fs.renameSync(from, to);
+        return true;
+      } catch {
+        // one entry held open stops the whole rename: the others still move
+      }
+    }
+    fs.mkdirSync(to, { recursive: true });
+    let all = true;
+    let first = null;
+    for (const name of fs.readdirSync(from)) {
+      try {
+        if (fs.existsSync(path.join(to, name))) throw new Error(t('{name} is already there', { name }));
+        fs.renameSync(path.join(from, name), path.join(to, name));
+      } catch (error) {
+        all = false;
+        first ??= error;
+      }
+    }
+    if (all) fs.rmSync(from, { recursive: true, force: true });
+    else failed(log, what, first);
+    return all;
+  } catch (error) {
+    failed(log, what, error);
+    return false;
+  }
+}
+
+/**
+ * Deletes the kept scratch of runs ended for good (runOf(id) says "done": nothing resumes or retries it) and any kept
+ * longer than SCRATCH_DAYS (a run unknown included); skip: the taking run's own. Never throws.
+ */
+export function pruneScratch({ store, skip = null, runOf = () => null, log = () => {}, fs = REAL_FS, at = Date.now() }) {
+  let names;
+  try {
+    names = fs.existsSync(store) ? fs.readdirSync(store) : [];
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (name === skip) continue;
+    const place = path.join(store, name);
+    try {
+      const run = name.startsWith('unknown-') ? null : runOf(name);
+      const old = at - fs.statSync(place).mtimeMs > SCRATCH_DAYS * 86_400_000;
+      if (run?.status === 'done' || old) fs.rmSync(place, { recursive: true, force: true, maxRetries: 2 });
+    } catch (error) {
+      log(t("Couldn't delete the old scratch folder kept aside ({name}): {error}. The run goes on.", { name, error: error.message }));
+    }
+  }
+}
+
+/**
+ * A run (id) takes the copy in dir: a .tmp/ of another run (or of no known run) is kept aside in the store, then this
+ * run's own kept scratch, if any, comes back, and the marker names it. A copy whose marker names this run already keeps
+ * its .tmp/ as it is; so does an unmarked copy when adopt says the run resumes a copy it kept (the marker's first
+ * install). Old kept scratch is pruned (pruneScratch). Returns { kept, restored }; never throws.
+ */
+export function takeScratch({ dir, store, id, adopt = false, runOf = () => null, log = () => {}, fs = REAL_FS, at = Date.now() }) {
+  const result = { kept: null, restored: false };
+  try {
+    const here = path.join(dir, SCRATCH);
+    const owner = scratchOwner(dir, fs) ?? (adopt ? id : null);
+    if (owner !== id && fs.existsSync(here)) {
+      const name = owner ?? `unknown-${new Date(at).toISOString().replace(/\D/g, '').slice(0, 14)}`;
+      const to = path.join(keptDir(store, name), 'tmp');
+      if (moveScratch(here, to, fs, log, owner ? t('keeping aside the one of run {id}', { id: owner }) : t('keeping aside the one left in the copy'))) result.kept = owner ?? 'unknown';
+      try {
+        fs.utimesSync(keptDir(store, name), new Date(at), new Date(at));
+      } catch {
+        // its age then counts from when it was first kept
+      }
+    }
+    fs.writeFileSync(path.join(dir, '.git', SCRATCH_MARKER), `${id}\n`);
+    pruneScratch({ store, skip: path.basename(keptDir(store, id)), runOf, log, fs, at });
+    result.restored = bringBack(dir, store, id, fs, log, t('bringing back the one of this run'));
+  } catch (error) {
+    failed(log, t('taking it for this run'), error);
+  }
+  return result;
+}
+
+/** The run's kept scratch back in dir's .tmp/ (entry by entry when one is there), its place in the store dropped. Whether it came back whole. */
+function bringBack(dir, store, id, fs, log, what) {
+  const mine = path.join(keptDir(store, id), 'tmp');
+  try {
+    if (!fs.existsSync(mine) || !moveScratch(mine, path.join(dir, SCRATCH), fs, log, what)) return false;
+  } catch (error) {
+    failed(log, what, error);
+    return false;
+  }
+  try {
+    fs.rmSync(keptDir(store, id), { recursive: true, force: true });
+  } catch {
+    // an empty folder left in the store: pruned with the run
+  }
+  return true;
+}
+
+/**
+ * Runs work (Chiefmate's checks) with the run's .tmp/ kept aside, so no check sees the crew's scratch; a .tmp/ the
+ * checks created is dropped, then the run's own comes back. Returns what work returns; only work's own errors throw.
+ */
+export async function withoutScratch({ dir, store, id, log = () => {}, fs = REAL_FS }, work) {
+  const here = path.join(dir, SCRATCH);
+  // "all": the whole .tmp/ went aside, so one there after the checks is theirs; "some": part of it stayed in place
+  let moved = null;
+  try {
+    if (fs.existsSync(here)) moved = moveScratch(here, path.join(keptDir(store, id), 'tmp'), fs, log, t('keeping it aside for the checks')) ? 'all' : 'some';
+  } catch {
+    moved = null;
+  }
+  try {
+    return await work();
+  } finally {
+    if (moved) {
+      try {
+        if (moved === 'all' && fs.existsSync(here)) fs.rmSync(here, { recursive: true, force: true, maxRetries: 2 });
+      } catch (error) {
+        log(t("Couldn't drop the .tmp/ folder the checks created: {error}. The run goes on.", { error: error.message }));
+      }
+      bringBack(dir, store, id, fs, log, t('bringing it back after the checks'));
+    }
+  }
+}
+
 /**
  * If the agent left changes without committing, Chiefmate commits them on its behalf, never Playwright's folder (not
- * even what the agent staged there). Whether it committed.
+ * even what the agent staged there). Whether it committed. Never in the middle of a Git operation or with files in
+ * conflict (gitHalfway): its commit would conclude the merge, conflict markers and all. concludeMerge (a step that
+ * finished): a merge with every conflict resolved is concluded, a merge commit with both parents.
  */
-export async function commitPending(dir, message) {
-  if (!(await git(dir, 'status', '--porcelain'))) return false;
+export async function commitPending(dir, message, { concludeMerge = false } = {}) {
+  const half = await gitHalfway(dir);
+  const concluding = concludeMerge && half?.operation === 'merge' && !half.files.length;
+  if (half && !concluding) return false;
+  if (!concluding && !(await git(dir, 'status', '--porcelain'))) return false;
   await git(dir, 'add', '-A', '--', '.', `:(exclude,glob)${NEVER_COMMITTED}`);
   await git(dir, 'reset', '-q', '--', `:(glob)${NEVER_COMMITTED}`);
-  if ((await run('git', ['diff', '--cached', '--quiet'], dir)).code === 0) return false;
+  if (!concluding && (await run('git', ['diff', '--cached', '--quiet'], dir)).code === 0) return false;
   await git(dir, 'commit', '-m', message);
   return true;
 }
@@ -388,10 +569,7 @@ export async function runChecks(dir, commands = []) {
 }
 
 /** Local delivery: copies the run's branch into your own clone of the project. Nothing goes to GitHub. */
-export const deliverToClone = (dir, branch, clone) => {
-  refuseWhileLocked(t('delivery to your clone'));
-  return git(dir, 'push', clone, `refs/heads/${branch}:refs/heads/${branch}`);
-};
+export const deliverToClone = (dir, branch, clone) => git(dir, 'push', clone, `refs/heads/${branch}:refs/heads/${branch}`);
 
 /** The owner's clone in which this run was delivered. */
 export function localDeliveryClone(run, config) {
@@ -539,7 +717,6 @@ export async function traces(dir, base) {
 
 /** Pushes the branch and opens the pull request. Returns its address. */
 export async function openPullRequest(dir, { base, branch, title, body, bodyFile }) {
-  refuseWhileLocked(t('push and pull request'));
   await git(dir, 'push', '--force-with-lease', '-u', 'origin', branch);
   writeFileSync(bodyFile, body);
   const r = await run('gh', ['pr', 'create', '--base', base, '--head', branch, '--title', title, '--body-file', bodyFile], dir);

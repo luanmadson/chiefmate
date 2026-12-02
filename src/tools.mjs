@@ -9,8 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
+import { recordSpend, spendEntry } from './consumption.mjs';
 import { t } from './i18n.mjs';
-import { clip, DATA, ensureDir, now, ROOT } from './util.mjs';
+import { clip, DATA, ensureDir, now } from './util.mjs';
 
 export const TOOLS = ['claude', 'codex', 'grok'];
 export const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' };
@@ -110,7 +111,27 @@ export function correctionLine(report) {
   return m ? clip(m[1].replace(/[*_`]+/g, '').trim(), 300) : null;
 }
 
-const NONE = /^(none|nothing|no|nenhum|nenhuma|nada|n[aã]o)\b/i;
+/** The line the final review wrote on what it only polished ("Retouches: ..."), or null: none before that line was asked. */
+export function retouchLine(report) {
+  const m = String(report ?? '').match(/^[\s>*_-]*Retouch(?:es)?\**:\**\s*(.+)$/im);
+  return m ? clip(m[1].replace(/[*_`]+/g, '').trim(), 300) : null;
+}
+
+// "none", "none (a word changed)", "no fixes", never "no source for the date".
+const NONE = /^(?:none|nothing|nenhum|nenhuma|nada|n[aã]o)\b|^no(?:\s*$|\s*[.;,:(]|\s+(?:[\w-]+\s+){0,2}?(?:fix|change|correction|issue|problem|error|bug|mistake)(?:es|s)?\b(?!\s+(?:handling|check|message|path|case)))/i;
+
+// What a fix was, read from the words of an older line (from before "Retouches:" was asked): a real error (a fact, a
+// source, content, code, a check that failed) or a retouch (style, a word, formatting, an optional addition).
+const ERROR_WORDS = /\b(?:wrong|incorrect|inaccura\w*|mistak\w*|bugs?|buggy|broke|broken|breaks?|fail\w*|crash\w*|regressions?|errors?|exceptions?|unsourced|sources?|outdated|stale|out of date|false|misleading|invalid|leak\w*|vulnerab\w*|security|injection|undefined|did ?n[o']t (?:work|pass|run|build|compile)|does ?n[o']t (?:work|pass|run|build|compile)|not working|missing|lack\w*|omit\w*|forg[oe]t\w*|did ?n[o']t (?:implement|include|add|cover)|faltav\w*|faltand\w*|esquec\w*|errad\w*|incorret\w*|falh\w*|quebr\w*|fontes?|desatualizad\w*|erros?|inv[aá]lid\w*)\b/i;
+const RETOUCH_WORDS = /\b(?:words?|wording|reword\w*|rephras\w*|phrasing|styles?|stylistic|format\w*|typos?|spelling|punctuation|capitaliz\w*|cosmetic|nits?|polish\w*|tid(?:y|ied)|clean ?up|clarif\w*|comments?|renam\w*|optional|minor|whitespace|indent\w*|readab\w*|tone|added an? (?:note|line|sentence|caveat|example|mention|link)|palavras?|reda[cç][aã]o|reescr\w*|estilo|formata\w*|ortogra\w*|pontua\w*|cosm[eé]tic\w*|opciona\w*|acr[eé]scimo|retoques?|coment[aá]rios?|renome\w*)\b/i;
+
+/** What a line of an older review says was fixed: 'none', 'error', 'retouch' or null when its words can't tell. */
+export function fixKindOf(text) {
+  const said = String(text ?? '').trim();
+  if (!said || NONE.test(said)) return 'none';
+  if (ERROR_WORDS.test(said)) return 'error';
+  return RETOUCH_WORDS.test(said) ? 'retouch' : null;
+}
 
 /**
  * What the "Corrections:" line says of each member it names ("writer: two claims without a source; curator: none"):
@@ -129,38 +150,75 @@ export function namedCorrections(said, members = {}) {
 }
 
 /**
+ * What the final review had to correct in each member's work: a function of the member id to { corrected (null: no
+ * review), note, split?, unclear? }. Only a real error counts (a wrong fact or source, wrong content, a code bug, a
+ * check that failed), never a retouch (style, a word, formatting, an optional addition). The review's "Corrections:"
+ * line decides, for each member it names; else a line about the whole work, or with no line its commits, count for
+ * every step, as the fixes a team lead's final review sent back do in a delegated review. split: the review told an
+ * error from a retouch itself (a "Retouches:" line, or each fix sent back with its kind); else the words of the line,
+ * the fixes or the commits are read (fixKindOf), and unclear when they can't tell: counted as corrected, as before.
+ * reviewCommits: the subjects of the commits the final review made; names: { member id: name }, to read the line.
+ */
+export function reviewVerdict(run, reviewCommits = [], names = {}) {
+  const review = run.review && ['done', 'failed'].includes(run.review.status) ? run.review : null;
+  // A run its team lead reviewed (delegated review, src/leads.mjs): corrected when the lead sent an error back, as a
+  // line about the whole work (its fixes name who fixes, not whose work was wrong).
+  const fixes = !review && run.review?.delegated ? (run.steps ?? []).filter(s => s.fix) : null;
+  if (fixes) {
+    const kinds = fixes.map(s => (['error', 'retouch'].includes(s.fixKind) ? s.fixKind : fixKindOf(s.part)));
+    const counted = fixes.filter((s, i) => kinds[i] === 'error' || kinds[i] === null);
+    const whole = {
+      corrected: counted.length > 0, note: clip(counted.map(s => s.part).join('; '), 200),
+      ...(fixes.length && fixes.every(s => s.fixKind) ? { split: true } : {}), ...(counted.length && !kinds.includes('error') ? { unclear: true } : {}),
+    };
+    return () => whole;
+  }
+  if (!review) return () => ({ corrected: null, note: '' });
+  const said = correctionLine(review.report);
+  const split = said !== null && retouchLine(review.report) !== null;
+  const judge = text => {
+    const kind = split ? (fixKindOf(text) === 'none' ? 'none' : 'error') : fixKindOf(text);
+    const found = kind === null ? { corrected: true, note: clip(text, 200), unclear: true } : { corrected: kind === 'error', note: kind === 'error' ? clip(text, 200) : '' };
+    return split ? { ...found, split } : found;
+  };
+  // Every member of the run may be named, the ones recorded before too: a line that names any member is read by member.
+  const crew = (run.steps ?? []).filter(s => s.agent !== 'manager' && s.agent !== 'lead');
+  const named = said && fixKindOf(said) !== 'none' ? namedCorrections(said, Object.fromEntries(crew.map(s => [s.agent, names[s.agent] ?? null]))) : new Map();
+  if (named.size) return agent => judge(named.get(agent) ?? '');
+  // No line: the review's commits, which may be a retouch as well as a fix.
+  const whole = judge(said ?? (reviewCommits.length ? reviewCommits.join('; ') : ''));
+  return () => whole;
+}
+
+/**
  * The records of a run that ended, one per crew step due (stepDue: never the manager's nor the team lead's; in a
  * failed run, only the step that failed): the tool, the kind of task, how long it took, whether the checks passed
- * (null: none ran) and whether the final review had to correct the step's work (null: no review), with one line on what. The review's "Corrections:"
- * line decides, for each member it names; else its commits or a line about the whole work count for every step, as
- * the fixes a team lead's final review sent back do in a delegated review.
+ * (null: none ran) and whether the final review had to correct the step's work (reviewVerdict), with one line on what.
  * reviewCommits: the subjects of the commits the final review made. who: the agent behind a member id (src/agents.mjs,
  * agentKey); names: { member id: name }, to read the line; only: which of the steps that ran (the ones not recorded
- * yet). Each record has v: 2 (every crew step of its run is recorded).
+ * yet). Each record has v: 2 (every crew step of its run is recorded), and the model and effort the step ran with
+ * (levels: "task" when chosen for the task, src/effort.mjs) and its tokens, to compare them (levelSummary).
  */
 export function stepRecords(run, reviewCommits = [], { who = () => null, names = {}, only = () => true } = {}) {
   const ran = (run.steps ?? []).filter(s => stepDue(run, s) && only(s));
   if (!ran.length) return [];
   const at = now();
   const checks = run.checks?.length ? run.checks.every(c => c.ok) : null;
-  const review = run.review && ['done', 'failed'].includes(run.review.status) ? run.review : null;
-  const said = review ? correctionLine(review.report) : null;
-  const saidNone = !said || NONE.test(said);
-  // Every member of the run may be named, the ones recorded before too: a line that names any member is read by member.
-  const crew = (run.steps ?? []).filter(s => s.agent !== 'manager' && s.agent !== 'lead');
-  const named = said && !saidNone ? namedCorrections(said, Object.fromEntries(crew.map(s => [s.agent, names[s.agent] ?? null]))) : new Map();
-  // A run its team lead reviewed (delegated review, src/leads.mjs): corrected when the lead sent the work back, as a
-  // line about the whole work (its fixes name who fixes, not whose work was wrong).
-  const fixes = !review && run.review?.delegated ? run.steps.filter(s => s.fix) : null;
-  const whole = fixes ? { corrected: fixes.length > 0, note: clip(fixes.map(s => s.part).join('; '), 200) }
-    : { corrected: review ? reviewCommits.length > 0 || !saidNone : null, note: !review ? '' : said && !saidNone ? said : reviewCommits.length ? clip(reviewCommits.join('; '), 200) : '' };
-  const verdict = s => (!review || !named.size ? whole : named.has(s.agent) ? { corrected: !!named.get(s.agent), note: named.get(s.agent) } : { corrected: false, note: '' });
+  const verdict = reviewVerdict(run, reviewCommits, names);
   return ran.map(s => ({
     v: 2, at, ended: s.ended ?? null, run: run.id, project: run.project, tool: s.tool ?? 'claude', agent: s.agent, who: who(s.agent) ?? null,
     kind: run.kind, mission: run.mission ?? null, task: clip(run.title, 100), chosen: (s.toolAsked ?? run.tool) ? 'task' : 'member', status: s.status,
-    durationMs: s.durationMs ?? null, checks, run_status: run.status, ...verdict(s),
+    durationMs: s.durationMs ?? null, checks, run_status: run.status, ...verdict(s.agent),
+    // A step from before the effort was kept says neither (hasLevels): it stays out of the comparison.
+    ...('effort' in s ? { model: s.model ?? null, effort: s.effort ?? null } : {}), levels: s.levels ?? 'member', tokens: stepTokens(s.tokens),
   }));
 }
+
+/** A step's tokens, all kinds summed as the plan's usage weighs them (src/costs.mjs); null when none were read. */
+export const stepTokens = tokens => {
+  const n = ['input', 'output', 'cacheRead', 'cacheWrite'].reduce((sum, k) => sum + (Number(tokens?.[k]) > 0 ? Number(tokens[k]) : 0), 0);
+  return n || null;
+};
 
 /**
  * Whether a step of a run that ended is recorded now: a crew step (never the manager's nor the team lead's) that
@@ -204,17 +262,63 @@ export function readQuality() {
   }
 }
 
+/**
+ * The register's records read again by reviewVerdict's rule: a record from before the review told an error from a
+ * retouch (no split) gets its verdict from its run when the run is still there, else from the words of its note
+ * (fixKindOf; unclear when they can't tell, still counted as corrected). runs: the runs known; namesOf: a project's
+ * { member id: name }, to read the line.
+ */
+export function rereadRecords(records, runs = [], namesOf = () => ({})) {
+  const byId = new Map(runs.map(r => [r.id, r]));
+  const verdicts = new Map();
+  return records.map(r => {
+    if (r.split || r.corrected == null) return r;
+    const { unclear, ...base } = r;
+    const run = byId.get(r.run);
+    if (run) {
+      if (!verdicts.has(run.id)) verdicts.set(run.id, reviewVerdict(run, run.review?.commits ?? [], namesOf(run.project)));
+      const v = verdicts.get(run.id)(r.agent);
+      if (v.corrected !== null) return { ...base, ...v };
+    }
+    if (r.corrected !== true) return base;
+    const kind = fixKindOf(r.note);
+    return kind === null ? { ...base, unclear: true } : { ...base, corrected: kind === 'error', note: kind === 'error' ? r.note : '' };
+  });
+}
+
 /** Whether a record's step was approved with no correction: done, no check failed, the run done and the review fixed nothing. */
 export const cleanRecord = r => r.status === 'done' && r.checks !== false && r.run_status === 'done' && r.corrected !== true;
 
-/** Records summed up: how many, approved with no correction, corrected by the review, failed, and a step's mean time. */
+/** Records summed up: how many, approved with no correction, corrected by the review (unclear: of them, read from an older line that can't tell), failed, a step's mean time and tokens. */
 export function sumRecords(list) {
-  const timed = list.filter(r => Number(r.durationMs) > 0);
+  const mean = (field, round = 1) => {
+    const known = list.filter(r => Number(r[field]) > 0);
+    return known.length ? Math.round(known.reduce((n, r) => n + Number(r[field]), 0) / known.length / round) * round : null;
+  };
   return {
     count: list.length, clean: list.filter(cleanRecord).length, corrected: list.filter(r => r.corrected === true).length,
+    unclear: list.filter(r => r.corrected === true && r.unclear).length,
     failed: list.filter(r => r.status === 'failed' || r.run_status === 'failed').length,
-    meanMs: timed.length ? Math.round(timed.reduce((n, r) => n + r.durationMs, 0) / timed.length) : null,
+    meanMs: mean('durationMs'), meanTokens: mean('tokens', 1000),
   };
+}
+
+/** Whether a record says what model and effort its step ran with (the ones made before that was recorded don't). */
+export const hasLevels = r => 'effort' in r && 'model' in r;
+
+/**
+ * The records summed up by model and effort, most steps first: { model, effort, count, clean, corrected, failed,
+ * meanMs, meanTokens, task (how many had them chosen for the task) }. Only records that say both (hasLevels).
+ */
+export function levelSummary(records) {
+  const groups = new Map();
+  for (const r of records.filter(hasLevels)) {
+    const key = `${r.model ?? ''}|${r.effort ?? ''}`;
+    groups.set(key, [...(groups.get(key) ?? []), r]);
+  }
+  return [...groups.values()]
+    .map(list => ({ model: list[0].model ?? null, effort: list[0].effort ?? null, ...sumRecords(list), task: list.filter(r => r.levels === 'task').length }))
+    .sort((a, b) => b.count - a.count || String(a.model).localeCompare(String(b.model)) || String(a.effort).localeCompare(String(b.effort)));
 }
 
 /**
@@ -446,27 +550,11 @@ export function signedIn(tool) {
 /** What the owner runs to sign a tool in, in a terminal. */
 export const LOGIN_COMMAND = { codex: 'codex login', grok: 'grok login' };
 
-// ---------- The guard, for each tool ----------
-
-const GUARD = path.join(ROOT, 'src', 'guard.mjs');
-const psQuote = s => `'${String(s).replace(/'/g, "''")}'`;
-const shQuote = s => `'${String(s).replace(/'/g, "'\\''")}'`;
+// ---------- What each tool refuses ----------
 
 /**
- * Codex runs Chiefmate's guard (src/guard.mjs) before each shell command, as Claude Code does: a PreToolUse hook
- * given on the command line (-c), with the same input and answer. Codex runs a hook's command through PowerShell on
- * Windows (sh elsewhere), so the words go in single quotes. Returns the value of "-c".
- */
-export function codexGuard(log) {
-  const words = [process.execPath, GUARD, '--log', log];
-  const command = process.platform === 'win32' ? `& ${words.map(psQuote).join(' ')}` : words.map(shQuote).join(' ');
-  return `hooks.PreToolUse=[{matcher="Bash",hooks=[{type="command",command=${JSON.stringify(command)},timeout=30}]}]`;
-}
-
-/**
- * Grok takes no hook from the command line, so its steps get deny rules instead (--deny), checked by Grok on every
- * part of a command (split at &&, ;, |), inside "bash -c" and on the whole line. They are wider than the guard on
- * purpose: they refuse every git push and change of remotes, any gh pr, gh repo, gh api, gh gist, gh release, gh workflow or gh secret, and any web request to
+ * Grok's steps get deny rules (--deny), checked by Grok on every part of a command (split at &&, ;, |), inside
+ * "bash -c" and on the whole line: they refuse every git push and change of remotes, any gh pr, gh repo, gh api, gh gist, gh release, gh workflow or gh secret, and any web request to
  * GitHub's API, and any tailscale serve or funnel (status too, tailscale.exe too), however written; a refusal comes back
  * to the agent as a failed action.
  */
@@ -494,14 +582,12 @@ export function toolEffort(tool, effort) {
  * Codex's arguments for a step: "codex exec" the first time, "codex exec resume <thread>" to go on, the events as JSON
  * lines and the prompt through standard input. Without the owner's own configuration (--ignore-user-config; the sign-in
  * stays), in its workspace-write sandbox (it writes only the working copy, keeps .git read-only and has no network),
- * never asking (no one is there to answer), with Chiefmate's guard as a hook (trusted for this run only, as Claude
- * Code's hooks are given in --settings).
+ * never asking (no one is there to answer).
  */
-export function codexStepArgs({ dir, model, effort, session, guardLog, readOnly = false }) {
+export function codexStepArgs({ dir, model, effort, session }) {
   const common = [
-    // readOnly: the emergency watch's analyst (src/sentinel.mjs), which only reads what it is given and answers.
-    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', `sandbox_mode="${readOnly ? 'read-only' : 'workspace-write'}"`, '-c', 'approval_policy="never"',
-    '-c', 'windows.sandbox="unelevated"', '-c', codexGuard(guardLog), '--dangerously-bypass-hook-trust',
+    '--json', '--skip-git-repo-check', '--ignore-user-config', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"',
+    '-c', 'windows.sandbox="unelevated"',
     ...(toolModel('codex', model) ? ['-m', toolModel('codex', model)] : []),
     ...(CODEX_EFFORTS.includes(effort) ? ['-c', `model_reasoning_effort="${effort}"`] : []),
   ];
@@ -576,8 +662,7 @@ export function codexEvents(event) {
     case 'todo_list':
       return started ? [{ kind: 'action', tool: 'TodoWrite', input: {} }] : [];
     case 'error':
-      // Codex's own notice that the guard's hook is trusted for this run only: not a failure of the agent.
-      return /bypass-hook-trust/.test(item.message ?? '') ? [] : [{ kind: 'action', failed: true, text: clip(item.message, 300) }];
+      return [{ kind: 'action', failed: true, text: clip(item.message, 300) }];
     default:
       return [];
   }
@@ -641,14 +726,14 @@ export function grokEvents(event) {
  * interrupt() waits for the actions under way, then stops the tool: the same session goes on with session.resume.
  */
 export function runTool(tool, options) {
-  const { dir, prompt, system, model, effort, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0, session = {}, guardLog, readOnly = false } = options;
+  const { dir, prompt, system, model, effort, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0, session = {} } = options;
   const first = session.resume || !system ? prompt : `## Your role (the agent's instructions)\n\n${system}\n\n---\n\n${prompt}`;
   let promptFile = null;
   if (tool === 'grok') {
     promptFile = `${log}.prompt.md`;
     writeFileSync(promptFile, first);
   }
-  const args = tool === 'codex' ? codexStepArgs({ dir, model, effort, session, guardLog, readOnly }) : grokStepArgs({ dir, model, effort, session, promptFile });
+  const args = tool === 'codex' ? codexStepArgs({ dir, model, effort, session }) : grokStepArgs({ dir, model, effort, session, promptFile });
   const childEnv = tool === 'codex' ? codexEnvironment(env) : environment({ ...GROK_NO_COMPAT, ...env });
   let program;
   try {
@@ -735,17 +820,9 @@ export function runTool(tool, options) {
         });
         break;
       case 'done':
-        // Grok's deny rules refused a command: noted as the guard notes its refusals.
-        if (e.denied && guardLog) {
-          try {
-            appendFileSync(guardLog, `${JSON.stringify({ tool_name: 'Bash', tool_use_id: e.id, tool_input: { command: inFlight.get(e.id)?.command ?? '' }, cwd: dir })}
-`);
-          } catch {
-            // the note is a record only: the refusal stands
-          }
-        }
         inFlight.delete(e.id);
-        if (e.failed && e.text) onEvent({ type: 'action', failed: true, text: e.denied ? t("Refused by Chiefmate's guard: {reason}", { reason: e.text }) : e.text });
+        // Grok's deny rules refused a command.
+        if (e.failed && e.text) onEvent({ type: 'action', failed: true, text: e.denied ? t("Refused by Chiefmate's rules: {reason}", { reason: e.text }) : e.text });
         if (interrupting && !inFlight.size) stop(child);
         break;
       case 'context':
@@ -807,6 +884,8 @@ export function runTool(tool, options) {
       else if (interrupted) result.error = null;
       else if (failure) result.error = t('Ended with an error ({kind}). {output}', { kind: name, output: clip(failure, 600) });
       else if (!ok) result.error = t('{tool} ended without finishing its turn (exit code {code}). {output}', { tool: name, code, output: clip(stderr.trim(), 600) });
+      // the consumption ledger, as runClaude does (no Claude account: another tool's own plan)
+      if (options.spend !== false) recordSpend(spendEntry({ spend: options.spend ?? {}, result, tool, model: model ?? null, effort: effort ?? null, resumed: !!session.resume }));
       resolve(result);
     });
   });
