@@ -8,7 +8,7 @@ import { loadConfig } from './config.mjs';
 import { t } from './i18n.mjs';
 import { queued } from './queue.mjs';
 import { liveRuns } from './runs.mjs';
-import { appSessionPids, readSession, sessionIdOf } from './sessions.mjs';
+import { appSessionPids, readSession, sessionIdOf, windowSessionOf } from './sessions.mjs';
 import { clip, WORKSPACES } from './util.mjs';
 
 export const SUPPORTED = process.platform === 'win32';
@@ -117,7 +117,7 @@ export function devIdOf(command) {
  * Groups the processes by project. Chiefmate itself, the crew at work and the live sessions are told apart and never
  * offered for stopping (a session ends from its own button).
  */
-function group(config, list) {
+export function group(config, list) {
   const byPid = new Map(list.map(p => [p.pid, p]));
   const children = new Map();
   for (const p of list) if (p.parent !== p.pid) children.set(p.parent, [...(children.get(p.parent) ?? []), p]);
@@ -134,9 +134,12 @@ function group(config, list) {
   // The live sessions in a window: each one's window process ("cli.mjs session-run <id>") and everything under it.
   const sessionOf = new Map();
   for (const p of list) {
-    const id = sessionIdOf(p.cmd);
+    const id = windowSessionOf(p);
     if (id) for (const pid of subtree(p.pid, children)) sessionOf.set(pid, id);
   }
+  // Windows Terminal's own process may carry a session's command line and serve other windows: it is no session's, nor
+  // the project's whose folder it names, and it is never offered for stopping.
+  const hosts = new Set(list.filter(p => sessionIdOf(p.cmd) && !windowSessionOf(p)).map(p => p.pid));
   // The sessions in the app: the tool of each turn going on (started by Chiefmate) and everything under it.
   for (const [root, id] of appSessionPids()) if (byPid.has(root)) for (const pid of subtree(root, children)) sessionOf.set(pid, id);
   // The projects' development environments started from the app: each one's window process and everything under it.
@@ -147,14 +150,14 @@ function group(config, list) {
   }
   const mine = subtree(process.pid, children);
   for (const pid of [...crew, ...sessionOf.keys(), ...devOf.keys()]) mine.delete(pid);
-  const guarded = new Set([...mine, ...crew, ...sessionOf.keys()]);
+  const guarded = new Set([...mine, ...crew, ...sessionOf.keys(), ...hosts]);
   for (let p = byPid.get(process.pid)?.parent; p && byPid.has(p) && !guarded.has(p); p = byPid.get(p).parent) guarded.add(p); // who started Chiefmate
   for (const p of list) if (isChiefmateServer(p)) guarded.add(p.pid);
 
   const folders = Object.entries(config.projects ?? {}).flatMap(([id, project]) => projectFolders(id, project).map(folder => ({ id, folder })));
   const owner = new Map();
   for (const p of list) {
-    if (mine.has(p.pid) || crew.has(p.pid)) continue;
+    if (mine.has(p.pid) || crew.has(p.pid) || hosts.has(p.pid)) continue;
     const text = flatten(`${p.exe}\n${p.cmd}`);
     let best = null;
     for (const f of folders) if (mentions(text, f.folder) && (!best || f.folder.length > best.folder.length)) best = f;
@@ -187,7 +190,7 @@ function group(config, list) {
   const sessionList = [...sessions.values()].map(s => {
     const items = s.pids.map(pid => describe(byPid.get(pid))).sort((a, b) => b.ram - a.ram);
     const roots = new Set(appSessionPids().filter(([, id]) => id === s.id).map(([pid]) => pid));
-    const window = s.pids.find(pid => sessionIdOf(byPid.get(pid)?.cmd) === s.id || roots.has(pid));
+    const window = s.pids.find(pid => windowSessionOf(byPid.get(pid)) === s.id || roots.has(pid));
     return { id: s.id, name: s.record?.name ?? s.id, project: s.record?.project ?? null, pid: window ?? null, ram: sum(items), processes: items };
   });
   // Each development environment: its window process and its memory, all it started included.

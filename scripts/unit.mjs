@@ -33,7 +33,7 @@ import {
 } from '../src/agents.mjs';
 import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
-import { startedAt } from '../src/machine.mjs';
+import { group, startedAt } from '../src/machine.mjs';
 import {
   buildIndex, codePath, countsOf, deliveryKey, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead, metaFile, oneLine, pickDeliveries, readableName, runCandidates,
   studyFolders, tableSummary, withStatus,
@@ -5412,6 +5412,25 @@ test("ending a session in a window stops its own processes, never Windows Termin
   assert.equal(windowSessionOf({ name: 'powershell.exe', cmd: `powershell.exe -NoLogo -Command "& 'C:\\node.exe' 'C:\\chiefmate\\src\\cli.mjs' session-run s-1"` }), 's-1');
   for (const name of ['WindowsTerminal.exe', 'wt.exe', 'OpenConsole.exe']) assert.equal(windowSessionOf({ name, cmd: `${name} -w new new-tab -d C:\\x ${words}` }), null, name);
   assert.equal(windowSessionOf({ name: 'node.exe', cmd: 'node C:/chiefmate/src/cli.mjs server' }), null);
+});
+
+test("this computer's reading: a session in a window is its runner and what that started, never Windows Terminal's process, which is no project's to stop either", () => {
+  const folder = path.join(temp, 'site-clone');
+  const runner = 'node C:/chiefmate/src/cli.mjs session-run s-1';
+  const list = [
+    { pid: 900001, parent: 1, name: 'WindowsTerminal.exe', exe: '', cmd: `WindowsTerminal.exe -w new new-tab -d ${folder} ${runner}`, ram: 1000 },
+    { pid: 900002, parent: 900001, name: 'node.exe', exe: '', cmd: runner, ram: 10 },
+    { pid: 900003, parent: 900002, name: 'claude.exe', exe: '', cmd: 'claude', ram: 5 },
+    { pid: 900004, parent: 900001, name: 'powershell.exe', exe: '', cmd: 'powershell.exe', ram: 100 },
+    { pid: 900005, parent: 1, name: 'node.exe', exe: '', cmd: `node ${folder}/server.js`, ram: 7 },
+  ];
+  const config = { projects: { site: { local_clone: folder } } };
+  const open = group(config, list);
+  assert.deepEqual(open.sessions.map(s => [s.id, s.pid, s.ram, s.processes.map(p => p.pid)]), [['s-1', 900002, 15, [900002, 900003]]]);
+  // The project's own server is all it may stop: neither Windows Terminal nor its other tab.
+  assert.deepEqual(open.byProject.get('site').map(p => p.pid), [900005]);
+  // Windows Terminal left behind, serving other windows: the session is no longer open.
+  assert.deepEqual(group(config, list.filter(p => ![900002, 900003].includes(p.pid))).sessions, []);
 });
 
 test('the free terminal opens only its own way: its profile is no session to open with "session", and it knows its project', () => {
