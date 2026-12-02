@@ -23,7 +23,7 @@ import { effortHistory, effortSource, runEffortChanges, setEffort } from './effo
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
 import { projectPulse } from './pulse.mjs';
-import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -33,7 +33,7 @@ import { computer, latestProcesses, processes, stoppable, stopProject } from './
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
-import { closeReplaced, mergeRun, previewClose, previewMerge } from './merge.mjs';
+import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
 import { quarantineList, releaseQuarantine } from './quarantine.mjs';
@@ -1312,9 +1312,15 @@ export function startServer() {
           return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits, by) });
         }
         case '/api/merge': {
-          // Merges a finished run's work with the owner's authorization (src/merge.mjs): "preview" only shows it.
-          if (body.preview) return reply(res, 200, await previewMerge(body.run));
+          // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization
+          // (src/merge.mjs): "preview" only shows it.
+          if (body.preview) return reply(res, 200, body.pr ? await previewPr(body.pr) : await previewMerge(body.run));
           const by = body.by === 'manager' ? 'manager' : 'owner';
+          if (body.pr) {
+            const done = await mergePr(body.pr, { by, head: body.head });
+            recordPrMerge(done, { by, via: remote ? 'remote' : 'cli' });
+            return reply(res, 200, done);
+          }
           const merged = await mergeRun(body.run, { by, savePending: body.savePending === true });
           // On record with the owner's decisions (src/decisions.mjs): the run's page or the manager's merge command.
           recordMerge(body.run, { by, via: remote ? 'remote' : by === 'manager' ? 'cli' : 'app' });

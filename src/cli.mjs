@@ -260,6 +260,11 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 --save-pending: a local merge into a clone with changes not committed
                                                 first saves its changed tracked files (never the untracked ones) in one
                                                 commit with a neutral message, only when nothing conflicts
+  node src/cli.mjs merge --pr <account>/<repository>#<n> [--yes --head <commit>]
+                                                the same for a pull request that is no run's (one a live session opened;
+                                                its address works too): shows it and the --head to use; with --yes, and
+                                                only as it was shown, Chiefmate merges it. Only the owner's own, in a
+                                                project's repository
   node src/cli.mjs calls                        for the manager: the owner's open calls (needs-you) of the runs, oldest
                                                 first, with the parked runs
   node src/cli.mjs calls done <run> <request> --owner-said "<the owner's words>"
@@ -1795,8 +1800,27 @@ async function main() {
     case 'merge': {
       // Never from a step of a run: only the owner authorizes a merge, from the app or through the manager.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never merges: only the owner authorizes a merge.');
+      if (has('--pr')) {
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never merges its pull request: the owner does, or the manager on their yes.');
+        const pr = option('--pr');
+        if (!pr || pr.startsWith('--')) throw new Error('Which pull request? node src/cli.mjs merge --pr <account>/<repository>#<n> [--yes --head <commit>]');
+        if (!has('--yes')) {
+          const m = await api('/api/merge', { pr, preview: true });
+          console.log(`${m.title}, project ${m.project}\nPull request: ${m.url}\nBranch ${m.branch} into ${m.base}: ${m.files} file(s), +${m.additions} -${m.deletions}`);
+          const { total, failed, pending } = m.checks;
+          console.log(!total ? 'It has no checks on GitHub.' : failed || pending ? `Checks on GitHub: ${failed} failed, ${pending} still going, of ${total}.` : 'The checks on GitHub passed.');
+          console.log('Nobody of the crew reviewed it: it is no run of Chiefmate.');
+          console.log(`Nothing was merged. Only with the owner's explicit yes for this pull request: node src/cli.mjs merge --pr ${m.url} --yes --head ${m.head.slice(0, 12)}`);
+          return;
+        }
+        const m = await api('/api/merge', { pr, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', head: option('--head') ?? '' });
+        console.log(`Merged: ${m.url} (${m.branch} into ${m.base}). Its branch stays on GitHub.`);
+        if (m.copies?.done?.length) console.log(`Updated after the merge: ${m.copies.done.join(', ')}.`);
+        if (m.copiesNote) console.log(`Not updated: ${m.copiesNote}`);
+        return;
+      }
       const id = rest[0];
-      if (!id || id.startsWith('--')) throw new Error('Which run? node src/cli.mjs merge <id> [--yes]');
+      if (!id || id.startsWith('--')) throw new Error('Which run? node src/cli.mjs merge <id> [--yes], or merge --pr <account>/<repository>#<n> [--yes --head <commit>]');
       if (!has('--yes')) {
         const m = await api('/api/merge', { run: id, preview: true });
         console.log(`${m.title} [${m.run}], project ${m.project}`);

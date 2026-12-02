@@ -3526,7 +3526,7 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/planning', { action: 'approve', id: 1, by: 'manager' }], ['/api/radar', { action: 'add', by: 'crew' }], ['/api/session', { profile: 'x' }],
     ['/api/radar', { action: 'set', id: 1, summary: 'x', by: 'crew' }], ['/api/radar', { action: 'set', id: 1, status: 'project', project: 'p', by: 'manager' }],
     ['/api/session/end', { id: 's' }], ['/api/session/say', { id: 's', text: 'x', by: 'manager' }], ['/api/steer', { by: 'manager' }],
-    ['/api/merge', { run: 'r', preview: true }], ['/api/merge', { run: 'r', by: 'manager' }], ['/api/close-pr', { run: 'r', by: 'manager' }],
+    ['/api/merge', { run: 'r', preview: true }], ['/api/merge', { run: 'r', by: 'manager' }], ['/api/merge', { pr: 'o/r#1', by: 'manager' }], ['/api/close-pr', { run: 'r', by: 'manager' }],
     ['/api/limits', {}], ['/api/stop-project', { project: 'p', pids: [1] }], ['/api/project/dev', {}],
     ['/api/prompts-sync', {}], ['/api/update-check', {}], ['/api/update-now', {}], ['/api/usage-reader', { read: true }], ['/api/watchdog', { text: 'x' }],
     ['/api/owner/window', {}], ['/api/owner/pair', { code: 'x' }],
@@ -4021,6 +4021,83 @@ test("a local merge saves the clone's changed tracked files first, only when not
   }
   await assert.rejects(savePendingFirst({ dir: repo, branch: 'work' }), e => e.conflict && /under way/.test(e.message));
   git('merge', '--abort');
+});
+
+test("a pull request that is no run's is merged only when it is the owner's own, as it was shown", async () => {
+  const { mergePr, prRef, previewPr } = await import('../src/merge.mjs');
+  const { saveRun } = await import('../src/store.mjs');
+  assert.deepEqual(prRef('Team/Site#7'), { repo: 'team/site', number: 7, url: 'https://github.com/Team/Site/pull/7' });
+  assert.equal(prRef('https://github.com/team/site/pull/7/files').number, 7);
+  for (const bad of ['', 'team/site', '#7', '--yes', 'https://example.com/team/site/pull/7', 'team/site#7 --admin', '-x/..', 'a/b/c#1']) assert.equal(prRef(bad), null, bad);
+
+  const config = { projects: {
+    site: { name: 'Site', repository: 'https://github.com/Team/Site.git' }, other: { repository: 'team/other', merge_by_owner: false },
+    book: { repository: 'team/book', deliver: 'local' },
+  } };
+  const head = 'abcdef0123456789abcdef0123456789abcdef01';
+  const open = {
+    title: 'A fix', state: 'OPEN', isDraft: false, author: { login: 'Team' }, baseRefName: 'main', headRefName: 'fix', headRefOid: head, isCrossRepository: false, mergeable: 'MERGEABLE',
+    statusCheckRollup: [{ status: 'COMPLETED', conclusion: 'SUCCESS' }, { status: 'IN_PROGRESS', conclusion: '' }, { state: 'FAILURE' }], changedFiles: 2, additions: 5, deletions: 1,
+  };
+  // A made-up GitHub: the merge changes its state unless told otherwise.
+  const fake = (pr = {}, { merge = { code: 0, output: '' }, then = 'MERGED', login = 'team' } = {}) => {
+    const calls = [];
+    const now = { ...open, ...pr };
+    const gh = async (...args) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'api') return { code: 0, output: `${login}\n` };
+      if (args[1] === 'view') return now.state === null ? { code: 1, output: 'no answer' } : { code: 0, output: `${JSON.stringify(now)}\nA new release of gh is available\n` };
+      now.state = then;
+      return merge;
+    };
+    return { calls, gh, settled: [], merged: () => calls.some(c => c.startsWith('pr merge')) };
+  };
+  const merge = (f, text = 'team/site#7', options = { by: 'manager', head: head.slice(0, 12) }) => mergePr(text, options, config, { gh: f.gh, settle: p => f.settled.push(p) });
+
+  const seen = await previewPr('team/site#7', config, fake());
+  assert.equal(seen.project, 'site');
+  assert.equal(seen.head, head);
+  assert.deepEqual(seen.checks, { total: 3, failed: 1, pending: 1 });
+
+  const good = fake();
+  const done = await merge(good);
+  assert.equal(done.merged.by, 'manager');
+  assert.ok(good.calls.includes(`pr merge https://github.com/team/site/pull/7 --merge --match-head-commit ${head}`), good.calls.join('\n'));
+  assert.deepEqual(good.settled, ['site']);
+  // gh lost the answer of a merge that went through.
+  assert.ok((await merge(fake({}, { merge: { code: 1, output: 'timeout' } }))).merged);
+
+  // Refused before anything is asked of GitHub to change.
+  const refused = [
+    ['of no project', fake(), 'team/nothing#1', /No project/], ['reviewed by someone else', fake(), 'team/other#1', /Someone else/],
+    ['of a local delivery', fake(), 'team/book#1', /delivers locally/], ["not the owner's", fake({ author: { login: 'stranger' } }), undefined, /not the owner's own/],
+    ['of a fork', fake({ isCrossRepository: true }), undefined, /not the owner's own/], ['a draft', fake({ isDraft: true }), undefined, /draft/],
+    ['merged already', fake({ state: 'MERGED' }), undefined, /already merged/], ['closed', fake({ state: 'CLOSED' }), undefined, /is closed/],
+    ['in conflict', fake({ mergeable: 'CONFLICTING' }), undefined, /conflicts with main/], ['with no gh account', fake({}, { login: '' }), undefined, /did not say/],
+    ['not shown by GitHub', fake({ state: null }), undefined, /did not show/],
+  ];
+  for (const [what, f, text, why] of refused) {
+    await assert.rejects(merge(f, text), why, what);
+    assert.ok(!f.merged(), `merged one ${what}`);
+  }
+  for (const [options, why] of [[{ by: 'manager' }, /Look at it first/], [{ head: 'abc' }, /Look at it first/], [{ head: 'fffffff' }, /changed since/]]) {
+    const f = fake();
+    await assert.rejects(merge(f, undefined, options), why);
+    assert.ok(!f.merged());
+  }
+  // GitHub refuses it, or only takes the request: not a merge.
+  for (const [f, why] of [[fake({}, { merge: { code: 1, output: 'Head branch was modified' }, then: 'OPEN' }), /Head branch was modified/], [fake({}, { then: 'OPEN' }), /has not merged/]]) {
+    await assert.rejects(merge(f), why);
+    assert.deepEqual(f.settled, []);
+  }
+
+  // A run's pull request goes through its run.
+  saveRun({ id: 'pr-of-a-run', project: 'site', status: 'done', pullRequest: 'https://github.com/team/site/pull/8', steps: [] });
+  try {
+    await assert.rejects(merge(fake(), 'Team/Site#8'), /merge pr-of-a-run/);
+  } finally {
+    rmSync(path.join(DATA, 'runs', 'pr-of-a-run.json'), { force: true });
+  }
 });
 
 // ---------- The team leads: the delegated review and the crew writing to its lead first (src/leads.mjs) ----------

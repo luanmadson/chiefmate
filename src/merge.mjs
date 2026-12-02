@@ -6,6 +6,8 @@
 // After a merge, the copies the owner reads are brought up to date (refreshCopies): the project's reference library,
 // and the owner's clone only by a fast forward, never touching their changes.
 // A pull request replaced by a newer run's is closed with "cli.mjs close-pr <run> --replaced-by <run>" (closeReplaced).
+// A pull request that is no run's (one a live session opened) is merged by its address, "cli.mjs merge --pr <address>"
+// (mergePr), with the same authorization: only the owner's own, of a project's repository, and only as it was shown.
 // A local merge into a clone with changes not committed is refused, unless the merge asks to save them first
 // ("savePending", "cli.mjs merge <run> --yes --save-pending"): only the tracked files changed, in one commit with a
 // neutral message, and only when neither they nor the branch conflict (savePendingFirst). Nothing leaves the computer.
@@ -20,6 +22,7 @@ import { t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
+import { repoOf } from './pushes.mjs';
 import { createRun, setRunFields } from './runs.mjs';
 import { listRuns, readRun, runDir, saveRun, settleRunOutside } from './store.mjs';
 import { projectClone } from './sessions.mjs';
@@ -263,9 +266,7 @@ export async function mergeRun(id, { by = 'owner', savePending = false } = {}, c
   run.merged = { at: now(), by: by === 'manager' ? 'manager' : 'owner', how: where.kind, ...(saved?.commit ? { saved } : {}) };
   saveRun(run);
   if (where.kind === 'pr') {
-    checkNow().catch(error => console.error('Update check:', error.message));
-    // The pull requests still waiting may no longer merge cleanly into the base branch that just moved.
-    checkSoon(run.project);
+    mergedOnGitHub(run.project);
   }
   const copies = await refreshCopies(run, where, config);
   // The manager knows what it merged itself: only a merge from the app is news to it.
@@ -359,6 +360,113 @@ export async function closeReplaced(id, replacedBy, { by = 'owner' } = {}, confi
   // The manager knows what it closed itself: only the owner's is news to it.
   if (who === 'owner') reportEvent('owner_decided', `The owner closed pull request ${p.url} of run ${p.run} "${p.title}" (project ${p.project}): replaced by ${p.newUrl} (run ${p.replacedBy}).`, { config });
   return { ...p, discarded: run.discarded };
+}
+
+// ---------- A pull request that is no run's: one a live session opened ----------
+
+/** A pull request named by its address or as "owner/name#n": { repo (lowercase), number, url }, or null. */
+export function prRef(text) {
+  const m = /^(?:https:\/\/github\.com\/)?([\w-]+\/[\w.-]+)(?:#|\/pull\/)(\d+)(?:[/?#].*)?$/i.exec(String(text ?? '').trim());
+  return m && { repo: m[1].toLowerCase(), number: Number(m[2]), url: `https://github.com/${m[1]}/pull/${m[2]}` };
+}
+
+/** The project whose pull requests the owner merges in this repository. Throws when there is none. */
+function prProject(repo, config) {
+  const found = Object.entries(config.projects ?? {}).filter(([, p]) => typeof p?.repository === 'string' && repoOf(p.repository) === repo);
+  if (!found.length) throw new Error(`No project of Chiefmate has the repository ${repo}: only a project's pull request is merged from here.`);
+  if (found.some(([, p]) => p.merge_by_owner === false)) throw new Error(`Someone else reviews and merges the work of ${repo} ("merge_by_owner": false).`);
+  const id = found.find(([, p]) => p.deliver !== 'local')?.[0];
+  if (!id) throw new Error(`The project ${found[0][0]} delivers locally: nothing of it is merged on GitHub from here.`);
+  return id;
+}
+
+const ghRun = (...args) => exec('gh', args, ROOT, { maxMinutes: 3 });
+
+async function viewPr(url, gh) {
+  const r = await gh('pr', 'view', url, '--json', 'title,state,isDraft,author,baseRefName,headRefName,headRefOid,isCrossRepository,mergeable,statusCheckRollup,changedFiles,additions,deletions');
+  // stdout and stderr come together: gh may add an upgrade notice after the answer.
+  if (r.code === 0) {
+    try {
+      return JSON.parse(r.output.slice(r.output.indexOf('{'), r.output.lastIndexOf('}') + 1));
+    } catch {
+      // not an answer: told below
+    }
+  }
+  throw new Error(`GitHub did not show ${url}: ${clip(r.output, 300)}`);
+}
+
+/** How a pull request's checks on GitHub stand: { total, failed, pending }. */
+function prChecks(rollup) {
+  const words = (rollup ?? []).map(c => String(c.conclusion || c.state || c.status || '').toUpperCase());
+  const ok = words.filter(w => ['SUCCESS', 'NEUTRAL', 'SKIPPED'].includes(w)).length;
+  const pending = words.filter(w => ['', 'PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS', 'WAITING', 'REQUESTED'].includes(w)).length;
+  return { total: words.length, failed: words.length - ok - pending, pending };
+}
+
+/**
+ * What a merge of a pull request that is no run's would do, without doing it; it throws when it can't be merged from
+ * here. Only the owner's own: opened by the account gh is signed in to, from a branch of the same repository (a public
+ * repository takes anyone's). A run's goes through its run, with its review.
+ */
+export async function previewPr(text, config = loadConfig(), { gh = ghRun } = {}) {
+  const ref = prRef(text);
+  if (!ref) throw new Error('Which pull request? Its address, or <account>/<repository>#<number>.');
+  const project = prProject(ref.repo, config);
+  const run = listRuns().find(r => {
+    const of = prRef(r.pullRequest);
+    return of?.repo === ref.repo && of.number === ref.number;
+  });
+  if (run) throw new Error(`This pull request is of run ${run.id}: use "merge ${run.id}", which shows its checks and its review.`);
+  const pr = await viewPr(ref.url, gh);
+  if (pr.state === 'MERGED') throw new Error(`${ref.url} was already merged.`);
+  if (pr.state !== 'OPEN') throw new Error(`${ref.url} is closed.`);
+  if (pr.isDraft) throw new Error(`${ref.url} is still a draft: whoever opened it marks it ready first.`);
+  const me = await gh('api', 'user', '--jq', '.login');
+  const login = me.code === 0 ? me.output.trim().split(/\s+/)[0] : '';
+  if (!login) throw new Error(`GitHub's command line (gh) did not say which account is signed in: ${clip(me.output, 200)}`);
+  const author = String(pr.author?.login ?? '');
+  if (pr.isCrossRepository || author.toLowerCase() !== login.toLowerCase()) {
+    throw new Error(`${ref.url} is not the owner's own (opened by ${author || '?'}${pr.isCrossRepository ? ', from another repository' : ''}): the owner merges it on GitHub.`);
+  }
+  if (pr.mergeable === 'CONFLICTING') {
+    throw new Error(`${ref.url} conflicts with ${pr.baseRefName}: ask the session that opened it to bring ${pr.baseRefName} in (or queue a task for it), then look at it again.`);
+  }
+  return {
+    kind: 'pr', url: ref.url, number: ref.number, project, title: pr.title, branch: pr.headRefName, base: pr.baseRefName, head: String(pr.headRefOid ?? ''),
+    files: pr.changedFiles ?? 0, additions: pr.additions ?? 0, deletions: pr.deletions ?? 0, checks: prChecks(pr.statusCheckRollup),
+  };
+}
+
+/** After a merge on GitHub: Chiefmate's own update, and the pull requests still waiting on the base branch that moved. */
+function mergedOnGitHub(project) {
+  checkNow().catch(error => console.error('Update check:', error.message));
+  checkSoon(project);
+}
+
+/**
+ * Merges a pull request that is no run's (previewPr), with the owner's authorization ("by", as in mergeRun). "head" is
+ * the commit it was at when it was shown: with anything sent to it since, nothing is merged, so a yes is only for what
+ * was seen.
+ */
+export async function mergePr(text, { by = 'owner', head = '' } = {}, config = loadConfig(), { gh = ghRun, settle = mergedOnGitHub } = {}) {
+  const p = await previewPr(text, config, { gh });
+  const shown = String(head ?? '').trim().toLowerCase();
+  if (!/^[0-9a-f]{7,64}$/.test(shown)) throw new Error('Look at it first (the same command without --yes): it gives the --head of what was shown, which the merge needs.');
+  if (!p.head.startsWith(shown)) throw new Error(`${p.url} changed since it was shown (it is at ${p.head.slice(0, 12)} now): nothing was merged. Look at it again and tell the owner.`);
+  // GitHub itself refuses when the branch moves in between (--match-head-commit).
+  const r = await gh('pr', 'merge', p.url, '--merge', '--match-head-commit', p.head);
+  // What counts is GitHub's state: gh may only queue the merge, or lose the answer of one that went through.
+  const state = await viewPr(p.url, gh).then(pr => pr.state, () => null);
+  if (state !== 'MERGED' && (r.code !== 0 || state)) {
+    throw new Error(r.code !== 0 ? t("GitHub didn't merge the pull request: {output}", { output: clip(r.output, 500) })
+      : `GitHub took the request but has not merged ${p.url} yet (it may wait for required checks). Look at it again in a while.`);
+  }
+  const who = by === 'manager' ? 'manager' : 'owner';
+  settle(p.project);
+  const copies = await refreshCopies({ project: p.project, base: p.base }, p, config);
+  // The manager knows what it merged itself.
+  if (who === 'owner') reportEvent('merged', `The owner merged pull request ${p.url} "${p.title}" (project ${p.project}, no run of Chiefmate's).${copies.skipped.length ? ` Not updated after it: ${copies.skipped.join(' ')}` : ''}`, { config });
+  return { ...p, merged: { at: now(), by: who, how: 'pr' }, copies, copiesNote: copies.skipped.join(' ') };
 }
 
 // ---------- A delivery that no longer merges: the fix of its conflict ----------
