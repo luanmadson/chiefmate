@@ -512,6 +512,7 @@ In progress lists the sessions open: in the app or in a window, their state, mem
 - Claude Code, installed and signed in.
 - For Codex sessions only: the Codex CLI (with `codex exec --json` and `codex exec resume`). Windows Terminal is used for the sessions opened in a window of their own, when it is installed.
 - git and the GitHub CLI (`gh`), signed in.
+- For the agents to read PDF files (bills, scanned documents): poppler, whose `pdftoppm` Claude Code uses to draw the pages. `winget install --id oschwartz10612.Poppler --exact`, then stop Chiefmate (the mark at the top of the app, **Stop Chiefmate**; closing the window leaves it running) and open it again from its shortcut. A restart by the self-update keeps the old `PATH`.
 
 ## Installation
 
@@ -528,7 +529,8 @@ The installer:
 - creates the **Chiefmate** shortcuts on the desktop and in the Start menu;
 - registers the `chiefmate:` address that the notifications use;
 - creates the watchdog's task, which checks Chiefmate every 10 minutes from outside it (see "The watchdog");
-- creates the **Chiefmate terminal** shortcut on the desktop ("Terminal do Chiefmate" in Portuguese), which opens your free Claude Code on Chiefmate itself, even with Chiefmate stopped or stuck (see "Your free terminal").
+- creates the **Chiefmate terminal** shortcut on the desktop ("Terminal do Chiefmate" in Portuguese), which opens your free Claude Code on Chiefmate itself, even with Chiefmate stopped or stuck (see "Your free terminal");
+- checks that poppler is installed, so that the agents can read PDF files, and gives the command to install it when it is missing (nothing is installed by itself).
 
 Run it again whenever you change a mission's schedule. To remove everything it created, run `scripts\uninstall.ps1`.
 

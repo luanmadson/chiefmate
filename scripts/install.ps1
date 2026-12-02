@@ -5,7 +5,8 @@
 #  4. registers the chiefmate: address, which the notifications use to open the app;
 #  5. checks Chiefmate from outside it every 10 minutes (the watchdog: node src\cli.mjs watch);
 #  6. removes the old "Chiefmate SOS" shortcut from the desktop, when an earlier version left one;
-#  7. creates the "Chiefmate terminal" shortcut on the desktop, which opens your free Claude Code on Chiefmate itself.
+#  7. creates the "Chiefmate terminal" shortcut on the desktop, which opens your free Claude Code on Chiefmate itself;
+#  8. checks that the agents can read PDF pages (poppler's pdftoppm) and says how to install it when missing.
 # Run it again after changing the missions' schedules.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -102,3 +103,14 @@ $terminal.Description = 'Chiefmate: your free Claude Code on Chiefmate itself, e
 $terminal.IconLocation = "$icon,0"
 $terminal.Save()
 Write-Host "Shortcut created on the desktop: $terminalName"
+
+# 8. PDF pages: Claude Code's reading tool draws them with pdftoppm, from poppler. Looked for in the saved PATH too, so
+#    an install this window doesn't see yet counts. It only tells you: nothing is installed.
+$saved = @('User', 'Machine') | ForEach-Object { [Environment]::GetEnvironmentVariable('Path', $_) -split ';' } | Where-Object { $_ }
+$inPath = Get-Command pdftoppm.exe -CommandType Application -ErrorAction SilentlyContinue
+$inSaved = $saved | Where-Object { Test-Path -LiteralPath ($_.Trim('"').TrimEnd('\') + '\pdftoppm.exe') -ErrorAction SilentlyContinue }
+if ($inPath -or $inSaved) {
+  Write-Host 'PDF reading: poppler found.'
+} else {
+  Write-Warning 'PDF reading: poppler (pdftoppm) is missing, so the agents cannot open PDF pages, such as scanned bills. To install it: winget install --id oschwartz10612.Poppler --exact. Then stop Chiefmate (the mark at the top of the app, Stop Chiefmate) and open it again from its shortcut.'
+}
