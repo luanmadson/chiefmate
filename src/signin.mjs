@@ -186,7 +186,8 @@ export function checkSignIn(stdout, { account, accounts = [], records = {}, expe
     other = accounts.find(b => b.id !== account.id && [records[b.id]?.signedIn === false ? null : records[b.id]?.seen?.fingerprint, records[b.id]?.pin?.fingerprint].includes(id.fingerprint)) ?? null;
     if (other) reasons.push(`the same identity as the account ${accountLabel(other)}'s`);
   }
-  if (expect.plan && ![id.plan, id.tier].some(v => v && String(v).toLowerCase().includes(expect.plan))) reasons.push(`plan ${id.plan ?? 'unknown'}, not ${expect.plan}`);
+  if (account.api && !id.api) reasons.push('a plan signed in, not the Claude Console');
+  if (!account.api && expect.plan && ![id.plan, id.tier].some(v => v && String(v).toLowerCase().includes(expect.plan))) reasons.push(`plan ${id.plan ?? 'unknown'}, not ${expect.plan}`);
   if (expect.emailHash) {
     let email = '';
     try {

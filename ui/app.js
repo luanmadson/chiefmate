@@ -2020,6 +2020,9 @@ function drawStatusbar() {
   // With more than one account, each one's 5-hour window and week, short (its name in full on a computer)
   const accounts = state.accounts ?? [];
   const perAccount = accounts.length > 1 ? accounts.map(a => {
+    if (a.credit) {
+      return `<span class="sb-account" title="${esc(t('{account}: API credit of the month.', { account: a.name }))}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('Credit'))} <span class="num">${percent(a.credit.share)}</span></span>`;
+    }
     const title = t('{account}: 5-hour window {window}, plan week {week}.', { account: a.name, window: percent(a.usage?.five_hour?.used), week: percent(a.usage?.seven_day?.used) });
     return `<span class="sb-account" title="${esc(title)}"><span class="sb-long">${esc(a.name)}</span><span class="sb-short">${esc(a.name.slice(0, 3))}</span> ${esc(t('5 h'))} <span class="num">${percent(a.usage?.five_hour?.used)}</span> · ${esc(t('Week'))} <span class="num">${percent(a.usage?.seven_day?.used)}</span></span>`;
   }) : null;
@@ -4154,6 +4157,15 @@ function accountSwitchText(s, list = []) {
  * its runs going on, its projects, its free resets and its sign-in.
  */
 function accountsPanel() {
+  // an API account's month (src/credit.mjs): the plan's monthly API credit, in place of the windows and the session
+  const creditCard = a => {
+    const c = a.credit;
+    const money = v => new Intl.NumberFormat(locale(), { style: 'currency', currency: 'USD' }).format(v ?? 0);
+    if (c.problem) return `<div class="hint" data-tone="error">${esc(c.problem)}</div>`;
+    return `${meter(t('API credit of the month'), c.share, percent(c.share), esc(t('{spent} of {credit}; renews {when}. Used up, its projects wait until then.', { spent: money(c.spent), credit: money(c.credit), when: shortDate(c.end) })))}
+      ${c.refused ? `<div class="hint">${esc(t('Anthropic refused it for lack of credit; tried again {when}.', { when: shortDate(c.refused) }))}</div>` : ''}
+      <div class="hint">${esc(t("Only its projects' steps use it: never the manager nor live sessions. Running now: {running}.", { running: a.running ?? 0 }))}</div>`;
+  };
   const list = state.accounts ?? [];
   const names = new Map((state.projects ?? []).map(p => [p.id, p.name || p.id]));
   const renews = w => (w?.expired ? t('renewed {when}, no new reading yet', { when: shortDate(w.resets) }) : w?.resets ? t('renews {when} ({relative})',{ when: shortDate(w.resets), relative: relative(w.resets) }) : t('not measured yet'));
@@ -4186,19 +4198,19 @@ function accountsPanel() {
       : st.action ? `<div class="hint account-elsewhere">${esc(t('To sign in, open the app on the computer where Chiefmate runs.'))}</div>` : '';
     const switches = (state.accountSwitches ?? []).filter(s => s.from === a.id || s.to === a.id).slice(0, 5);
     return `<div class="account-card" data-state="${esc(st.kind)}">
-      <div class="account-head"><strong>${esc(a.name)}</strong>${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="account-state">${stateHtml([st.label, st.kind])}</span></div>
+      <div class="account-head"><strong>${esc(a.name)}</strong>${a.credit ? `<span class="tag">${esc(t('API'))}</span>` : ''}${a.default ? `<span class="tag">${esc(t('default'))}</span>` : ''}<span class="account-state">${stateHtml([st.label, st.kind])}</span></div>
       ${st.note ? `<div class="account-note"${st.yours ? ' data-yours' : ''}>${esc(st.note)}</div>` : ''}
       <dl class="account-facts">${facts.map(([k, v, tone]) => `<dt>${esc(k)}</dt><dd${tone ? ` data-tone="${tone}"` : ''}>${esc(v)}</dd>`).join('')}</dl>
       ${action}
-      ${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
+      ${a.credit ? creditCard(a) : `${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
       <div class="hint">${esc(t('{mode}: {count} run(s) at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
-      ${startLine(s)}
+      ${startLine(s)}`}
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
       ${readLine}
-      ${windowResetHtml(a)}
+      ${a.credit ? '' : windowResetHtml(a)}
       ${switches.length ? `<details class="account-switches" data-keep-open="account-switches-${esc(a.id)}"><summary>${esc(t('Latest switches ({count})', { count: switches.length }))}</summary><ul>${switches.map(s => `<li><span class="hint">${esc(shortDate(s.at))}</span> ${esc(accountSwitchText(s, list))}</li>`).join('')}</ul></details>` : ''}
     </div>`;
   };

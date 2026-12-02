@@ -383,11 +383,13 @@ function launch(session) {
 /**
  * The Claude account a new session of a profile opens on: { account, spare } (none for Codex). Its account out (the
  * plan's usage ran out, or no one signed in): another one with usage left this time, told in one line ("spare"); one set
- * on purpose (a project's own, the profile's, the owner's choice) never: it throws, and the session doesn't open.
+ * on purpose (a project's own, the profile's, the owner's choice) never: it throws, and the session doesn't open. Nor
+ * does it on an API account.
  */
 export function accountToOpen(config, profile, chosen = null) {
   const account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
   if (!account) return { account: null, spare: null };
+  if (account.api) throw new Error(t('{account} is an API account: live sessions never run on it, only the steps of the projects put on it.', { account: account.name }));
   accountEnv(account);
   const own = ownAccount(config, profile, chosen);
   const pick = accountFor(account, { config, own });

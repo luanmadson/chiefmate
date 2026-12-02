@@ -682,10 +682,10 @@ export function readWhenDue(config) {
   if (due) readUsagePage(config, { account: due }).catch(() => {});
 }
 
-/** The accounts read: each Claude account, the one of Claude Code's own configuration first. */
+/** The accounts read: each Claude account of a plan, the one of Claude Code's own configuration first. */
 export function readerAccounts(config = loadConfig()) {
   const first = readerAccount(config);
-  return [first, ...listAccounts(config).filter(a => a.id !== first.id)];
+  return [first, ...listAccounts(config).filter(a => a.id !== first.id && !a.api)];
 }
 
 /** Each account's reading, for the app with several accounts: [{ account, name, signedIn, status, signIn, login }]. */

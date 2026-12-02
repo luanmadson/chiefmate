@@ -4183,6 +4183,169 @@ test("Claude accounts: the records from before accounts stay the legacy account'
   assert.deepEqual([listAccounts({})[0].legacy, accountData({ id: 'gone', missing: true, legacy: true })], [true, path.join(DATA, 'accounts', 'gone')]);
 });
 
+test("API account: the plan's monthly API credit is for a project's steps only, capped, and renews on its day", async () => {
+  const { accountEnv, findAccount, legacyAccount, listAccounts, managerAccount, openingAccount, ownAccount, projectAccount } = await import('../src/accounts.mjs');
+  const { addCredit, creditBudget, creditCycle, creditHold, creditNow, creditRefused, estimateCost, resultCost } = await import('../src/credit.mjs');
+  const { accountFor, switchAccount } = await import('../src/switch.mjs');
+  const { configuredParallel, sessionLine, sessionNow } = await import('../src/spending.mjs');
+  const { readerAccounts } = await import('../src/usagepage.mjs');
+  const { claudeArgs, loginProcess } = await import('../src/claude.mjs');
+  const { limitWaitCleared } = await import('../src/runs.mjs');
+  const dir = id => path.join(temp, `claude-${id}`);
+  const config = {
+    max_parallel: 4, default_account: 'api', manager_account: 'api',
+    accounts: [
+      { id: 'api', name: 'Credit', kind: 'api', config_dir: dir('api'), monthly_credit: 100, renews_on: 31, legacy: true },
+      { id: 'max', name: 'Max', config_dir: dir('max') },
+    ],
+    projects: { site: { account: 'api' }, lab: {} },
+  };
+  const api = findAccount(config, 'api');
+  assert.ok(api.api && !api.default && !api.legacy, 'an API account became the default or the legacy one');
+  assert.deepEqual([findAccount(config, null).id, legacyAccount(config).id, managerAccount(config).id], ['max', 'max', 'max']);
+  assert.equal(projectAccount(config, 'site').id, 'api');
+  assert.equal(openingAccount(config, { project: 'site' }).id, 'max', 'a live session would open on the API account');
+  assert.equal(ownAccount(config, { project: 'site' }), false);
+  assert.deepEqual(readerAccounts(config).map(a => a.id), ['max'], 'claude.ai would be read for an API account');
+  assert.deepEqual(listAccounts({ accounts: [{ id: 'api', kind: 'api' }] }).map(a => a.id), ['main', 'api'], 'with no plan account, the main one');
+  assert.throws(() => switchAccount('api', { manager: true }, { why: 'x', config, save: () => {} }), /API account/);
+  assert.throws(() => switchAccount('api', { sessions: true }, { why: 'x', config, save: () => {} }), /API account/);
+  const out = { five_hour: { used: 1, resets: '2099-01-01T00:00:00.000Z', status: 'rejected' } };
+  assert.equal(accountFor(findAccount(config, 'max'), { config, usageOf: a => (a.id === 'max' ? out : {}), store: { read: () => ({}) } }).spare, false, 'an API account stood in for one out of usage');
+  // signed in with the Console, in its own folder only; the computer's own key never goes along
+  assert.ok(loginProcess(api).args.includes('--console') && !loginProcess(findAccount(config, 'max')).args.includes('--console'));
+  const env = accountEnv(api);
+  assert.equal(env.CLAUDE_CONFIG_DIR, path.resolve(dir('api')));
+  assert.ok('ANTHROPIC_API_KEY' in env && env.ANTHROPIC_API_KEY === undefined && !('ANTHROPIC_API_KEY' in accountEnv(findAccount(config, 'max'))));
+  assert.throws(() => accountEnv(findAccount({ accounts: [{ id: 'api', kind: 'api' }] }, 'api')), /folder of its own/);
+  // its runs share the credit: one at a time unless its entry says more, whatever the general setting or a boost
+  assert.equal(configuredParallel(config, api), 1);
+  assert.equal(sessionNow(config, { boost: { until: '2099-01-01T00:00:00.000Z' } }, Date.now(), api).parallel, 1);
+  assert.ok(claudeArgs({ model: 'm', maxBudget: 12.5, tools: ['Read'] }).join(' ').includes('--max-budget-usd 12.5') && !claudeArgs({ model: 'm' }).includes('--max-budget-usd'));
+
+  // the cycle: the renewal's day, the last one in a shorter month
+  const at = new Date(2026, 1, 10, 12).getTime();
+  const cycle = creditCycle(31, at);
+  assert.deepEqual([new Date(cycle.start).getDate(), new Date(cycle.start).getMonth(), new Date(cycle.end).getDate(), new Date(cycle.end).getMonth()], [31, 0, 28, 1]);
+  const turn = creditCycle(5, new Date(2026, 0, 2).getTime());
+  assert.deepEqual([new Date(turn.start).getFullYear(), new Date(turn.start).getMonth(), new Date(turn.end).getMonth()], [2025, 11, 0]);
+  // what is spent: only this cycle's; spent, the work waits for the renewal and nothing lets it past
+  const record = {};
+  const store = { read: () => structuredClone(record), write: (_, r) => { for (const k of Object.keys(record)) delete record[k]; Object.assign(record, r); } };
+  const o = { at, store };
+  addCredit(api, { usd: 70, at: new Date(2026, 0, 30).getTime(), store });
+  addCredit(api, { usd: 40, ...o });
+  assert.deepEqual([creditNow(api, o).spent, creditNow(api, o).left, creditBudget(api, o), creditHold(api, o)], [40, 60, 60, null]);
+  addCredit(api, { usd: 59.5, ...o });
+  for (const retry of [false, true]) assert.equal(creditHold(api, { ...o, retry }).why, 'spent', 'a pass went past the credit');
+  assert.equal(creditHold(api, o).until, new Date(cycle.end).toISOString());
+  assert.equal(creditHold(api, { at: cycle.end + 1000, store }), null, 'the renewal gave nothing back');
+  assert.equal(creditBudget({ ...api, api: { ...api.api, parallel: 2 } }, { at: cycle.end + 1000, store }), 50);
+  // refused by the API: held for a day at most, and may be tried again
+  const later = { at: cycle.end + 1000, store };
+  addCredit(api, { refused: true, ...later });
+  assert.equal(creditHold(api, later).why, 'refused');
+  assert.equal(creditHold(api, { ...later, retry: true }), null);
+  assert.equal(creditHold(api, { at: later.at + 25 * 3600_000, store }), null);
+  addCredit(api, { usd: 1, ...later });
+  assert.equal(creditHold(api, later), null, 'a call that was charged left it refused');
+  assert.equal(creditHold(findAccount({ accounts: [{ id: 'api', kind: 'api', config_dir: dir('x') }] }, 'api'), o).why, 'settings', 'an API account with no cap would run');
+  assert.equal(creditHold(findAccount(config, 'max')), null);
+  for (const text of ['Ended with an error (success). Credit balance is too low', 'You have reached your specified API usage limits. You will regain access on 2026-03-01']) assert.ok(creditRefused(text), text);
+  for (const text of ['Overloaded', 'rate limit reached', 'The credit card form is too low on the page', null]) assert.ok(!creditRefused(text), String(text));
+  // a step stopped before saying its cost: estimated, an unknown model at the highest price
+  assert.equal(estimateCost('claude-opus-5-5', { input_tokens: 1e6, output_tokens: 1e5 }), 7.5);
+  assert.ok(estimateCost('new-model', { output_tokens: 1e6 }) >= 50 && estimateCost('claude-haiku-5-5', { output_tokens: 1 }, 30000) === 0.05);
+  // a wait for the credit ends once there is credit; another wait on the account is not touched
+  const wait = window => ({ limitWait: { account: 'api', ...(window ? { window } : {}) } });
+  assert.equal(limitWaitCleared(wait('credit'), {}, {}, api), true);
+  assert.equal(limitWaitCleared(wait(null), {}, {}, api), false);
+  // an older Claude Code only says the total: what it grew, unless the session was resumed; a zeroed error says nothing
+  assert.deepEqual([resultCost({ total_cost_usd: 5 }, { total: 2 }), resultCost({ total_cost_usd: 5 }, { resumed: true }), resultCost({ total_cost_usd: 0 }, { total: 2 }), resultCost({ total_cost_usd: 40, model_usage_since_last_result: {} }, { resumed: true })], [3, null, null, 0]);
+  // it has no 5-hour window: the manager's situation has no session line for it
+  assert.ok(!/Credit|\bapi\b/.test(sessionLine(config, { runs: [], items: [] })), 'a session line for an API account');
+});
+
+test('API account: a step gets the credit left as its budget, without the key of this computer, and its cost is kept, also when stopped', async () => {
+  const { runClaude } = await import('../src/claude.mjs');
+  const { findAccount } = await import('../src/accounts.mjs');
+  const { addCredit, creditNow, creditStore } = await import('../src/credit.mjs');
+  const account = findAccount({ accounts: [{ id: 'apirun', name: 'Credit', kind: 'api', config_dir: path.join(temp, 'apirun'), monthly_credit: 10, renews_on: 1 }] }, 'apirun');
+  const fake = path.join(temp, 'fake-api-claude.mjs');
+  writeFileSync(fake, [
+    "process.stdin.resume().on('end', () => {",
+    "  const say = o => console.log(JSON.stringify(o));",
+    "  const kind = process.env.FAKE_KIND;",
+    "  say({ type: 'assistant', message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 200000, output_tokens: 1 }, content: [{ type: 'text', text: 'Working' }] } });",
+    "  if (kind === 'cut') process.exit(1);",
+    "  const spent = (usd, total, since = true) => say({ type: 'result', subtype: 'success', num_turns: 1, result: 'ok', total_cost_usd: total, ...(since ? { model_usage_since_last_result: { 'claude-opus-5-5': { costUSD: usd } } } : {}) });",
+    "  if (kind === 'first') spent(3, 3);",
+    "  else if (kind === 'again') spent(1, 4);",
+    "  else if (kind === 'old') spent(0, 4, false);",
+    "  else if (kind === 'refused') say({ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low', total_cost_usd: 0 });",
+    "  else say({ type: 'result', subtype: 'success', num_turns: 1, total_cost_usd: 2.5, result: JSON.stringify([process.argv[process.argv.indexOf('--max-budget-usd') + 1], process.env.ANTHROPIC_API_KEY ?? null, process.env.CLAUDE_CONFIG_DIR]) });",
+    '});',
+  ].join('\n'));
+  const before = { claude: process.env.CHIEFMATE_CLAUDE, key: process.env.ANTHROPIC_API_KEY };
+  Object.assign(process.env, { CHIEFMATE_CLAUDE: fake, ANTHROPIC_API_KEY: 'made-up' });
+  const call = (kind, session) => runClaude({ dir: temp, prompt: 'x', model: 'claude-opus-5-5', account, session, spend: false, env: { FAKE_KIND: kind } }).promise;
+  // the spending in memory: nothing is left in the data folder for the next time
+  const { read, write } = creditStore;
+  let record = {};
+  Object.assign(creditStore, { read: () => structuredClone(record), write: (_, r) => (record = r) });
+  try {
+    const done = await call('fine');
+    assert.deepEqual(JSON.parse(done.text), ['10', null, path.resolve(path.join(temp, 'apirun'))]);
+    assert.equal(creditNow(account).spent, 2.5);
+    const cut = await call('cut');
+    assert.equal(cut.ok, false);
+    assert.ok(creditNow(account).spent >= 3.5, 'a step that ended without its cost was counted as free');
+    const refused = await call('refused');
+    assert.ok(refused.noCredit && creditNow(account).refused, 'a refusal for lack of credit went unseen');
+    addCredit(account, { usd: 9 });
+    const none = await call('fine');
+    assert.ok(!none.ok && none.noCredit && /used up|acabou/.test(none.error), 'a call started with the credit spent');
+    // a resumed session's total has the earlier calls: only what this process spent counts
+    record = {};
+    await call('first');
+    await call('again', { id: 's1', resume: true });
+    assert.equal(creditNow(account).spent, 4, 'a resumed step was counted twice');
+    // an older Claude Code, which only says the total: its answers are estimated (200,000 tokens of input: a dollar)
+    record = {};
+    await call('old', { id: 's1', resume: true });
+    assert.ok(creditNow(account).spent >= 1 && creditNow(account).spent < 1.1, "a resumed step's total was counted as its own");
+  } finally {
+    Object.assign(creditStore, { read, write });
+    for (const [name, value] of [['CHIEFMATE_CLAUDE', before.claude], ['ANTHROPIC_API_KEY', before.key]]) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+});
+
+test("API account: only the Console's sign-in runs on it, checked; a plan signed in there holds it, and is never confirmed", async () => {
+  const { confirmIdentity, identityHold, identityRead, noteIdentity } = await import('../src/identity.mjs');
+  const { checkSignIn } = await import('../src/signin.mjs');
+  const { findAccount } = await import('../src/accounts.mjs');
+  const config = { accounts: [{ id: 'max', name: 'Max', config_dir: path.join(temp, 'idm') }, { id: 'api', name: 'Credit', kind: 'api', config_dir: path.join(temp, 'ida'), monthly_credit: 100, renews_on: 7 }] };
+  const store = memoryStore();
+  const told = [];
+  const o = { config, store, tell: (a, e) => told.push([a.id, e.kind]) };
+  const api = findAccount(config, 'api');
+  const status = (method, org) => JSON.stringify({ loggedIn: true, authMethod: method, email: 'ana@example.com', orgId: org, orgName: 'Example', ...(method === 'claude.ai' ? { subscriptionType: 'max' } : {}) });
+  assert.equal(identityHold(api, store).state, 'signed_out', 'it would run before its sign-in was read');
+  noteIdentity('max', identityRead(status('claude.ai', 'org-plan')), o);
+  noteIdentity('api', identityRead(status('claude.ai', 'org-other')), o);
+  assert.equal(identityHold(api, store).state, 'changed');
+  assert.deepEqual(told, [['api', 'changed']]);
+  assert.throws(() => confirmIdentity('api', o), /plan/i);
+  assert.equal(checkSignIn(status('claude.ai', 'org-other'), { account: api }).status, 'wrong');
+  assert.equal(checkSignIn(status('api_key', 'org-console'), { account: api, expect: { plan: 'max' } }).status, 'right');
+  noteIdentity('api', identityRead(status('api_key', 'org-console')), o);
+  assert.equal(identityHold(api, store), null, "the Console's sign-in did not free it");
+  assert.equal(identityHold(findAccount(config, 'max'), store), null);
+});
+
 test('Claude accounts: a limit holds only its own account, and each account has its own session and runs at once', async () => {
   const { withinAccounts } = await import('../src/queue.mjs');
   const { listAccounts } = await import('../src/accounts.mjs');

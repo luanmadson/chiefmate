@@ -56,7 +56,8 @@ export function maskEmail(email) {
 /**
  * Who a read of "claude auth status --json" says is signed in: { ok: false } for one that failed or lacks the fields
  * (never a change); { ok: true, signedIn: false }; or { ok: true, signedIn: true, identity: { fingerprint, email
- * (masked), org (the organization's name), plan (subscriptionType), tier (planTier) } }. The e-mail itself, the ids and
+ * (masked), org (the organization's name), plan (subscriptionType), tier (planTier), api (true: the Claude Console's
+ * sign-in, charged to an API organization; absent for a plan's) } }. The e-mail itself, the ids and
  * everything else of the answer are dropped here.
  */
 export function identityRead(stdout) {
@@ -73,12 +74,12 @@ export function identityRead(stdout) {
   if (s.loggedIn !== true || !email || !org) return { ok: false };
   return {
     ok: true, signedIn: true,
-    identity: { fingerprint: fingerprint(org, email), email: maskEmail(email), org: clip(s.orgName, 80) || null, plan: clip(s.subscriptionType, 40) || null, tier: clip(s.planTier, 40) || null },
+    identity: { fingerprint: fingerprint(org, email), email: maskEmail(email), org: clip(s.orgName, 80) || null, plan: clip(s.subscriptionType, 40) || null, tier: clip(s.planTier, 40) || null, ...(s.authMethod === 'api_key' ? { api: true } : {}) },
   };
 }
 
 /** An identity as kept in an event or a pin: its fingerprint and what is shown. */
-const kept = id => (id ? { fingerprint: id.fingerprint, email: id.email ?? null, org: id.org ?? null, plan: id.plan ?? null, tier: id.tier ?? null } : null);
+const kept = id => (id ? { fingerprint: id.fingerprint, email: id.email ?? null, org: id.org ?? null, plan: id.plan ?? null, tier: id.tier ?? null, ...(id.api ? { api: true } : {}) } : null);
 
 /** An identity for the app and the owner's texts: the masked e-mail, the organization and the plan, with no fingerprint. */
 export const shownIdentity = id => (id ? { email: id.email ?? null, org: id.org ?? null, plan: id.plan ?? null, tier: id.tier ?? null } : null);
@@ -95,6 +96,7 @@ const shownText = id => (id ? [id.email, id.org, id.plan].filter(Boolean).join('
  * and the same identity as another account's, seen or pinned) or "signed_out". With two accounts on one identity and no
  * pin to tell, the one on Claude Code's own folder (shared with the owner's terminal) is the duplicate and the other is
  * pinned; when that doesn't tell either, both wait. pin: true when the identity seen is to be pinned (the first one).
+ * An API account's folder signed in to a plan instead of the Claude Console is "changed", whatever its pin.
  * An assisted sign-in going on in the account's own folder is "signing_in" (nothing judged nor pinned until it is
  * verified); an identity an assisted sign-in refused ("refused") is "changed", never pinned as the first one.
  * Returns Map(id → { state, other, pin }).
@@ -115,6 +117,11 @@ export function judge(accounts, records, at = now()) {
     const fp = seenOf(a.id);
     if (!fp) {
       verdicts.set(a.id, { state: 'unknown' });
+      continue;
+    }
+    // an API account's folder with a plan's sign-in would spend the plan
+    if (a.api && !r.seen.api) {
+      verdicts.set(a.id, { state: 'changed', other: null });
       continue;
     }
     const partners = accounts.filter(b => b.id !== a.id && (seenOf(b.id) === fp || records[b.id]?.pin?.fingerprint === fp));
@@ -215,6 +222,7 @@ export function confirmIdentity(id, { by = 'manager', config, at = now(), tell =
   const { result } = update(config, at, tell, store, records => {
     const r = records[account.id];
     if (r.signedIn === false || !r.seen) throw new Error(t('No one is signed in to the folder of {account}: there is nothing to confirm. Sign it in first.', { account: account.name }));
+    if (account.api && !r.seen.api) throw new Error(t('The folder of {account} is signed in to a plan, not to the Claude Console: sign it in again.', { account: account.name }));
     const event = r.event ?? null;
     r.confirmations = [...(r.confirmations ?? []), { at, by, event: event?.kind ?? null, before: kept(r.pin), now: kept(r.seen) }].slice(-KEEP);
     r.pin = { ...kept(r.seen), at, by };
@@ -237,6 +245,8 @@ export function identityHold(account, store = identityStore, at = now()) {
   // an assisted sign-in going on in its own folder: nothing starts there until it is verified (src/signin.mjs)
   if (signingInPlace(r, at)) return { account: account.id, state: 'signing_in', since: r.assist.since, before: shownIdentity(r.pin), now: null, other: null };
   const e = r.event;
+  // an API account runs only once its Console sign-in was read: what it spends is money
+  if (account.api && !e && !(r.signedIn && r.seen?.api)) return { account: account.id, state: 'signed_out', since: null, before: shownIdentity(r.pin), now: null, other: null };
   if (!e || !HOLDING.includes(e.kind)) return null;
   return { account: account.id, state: e.kind, since: e.since ?? null, before: shownIdentity(e.before), now: shownIdentity(e.now), other: e.other ?? null };
 }
@@ -392,7 +402,7 @@ export function identityNews(account, event, { config = {}, accounts = [] } = {}
   const other = event.other ? accounts.find(a => a.id === event.other) ?? { id: event.other, name: event.other } : null;
   const confirm = `node src/cli.mjs accounts confirm ${account.id}`;
   const signIn = account.configDir
-    ? `the assisted sign-in, "node src/cli.mjs account-login ${account.id} --assist --expect-plan <plan>" (add --dir <fresh folder> while something runs on it)`
+    ? `the assisted sign-in, "node src/cli.mjs account-login ${account.id} --assist${account.api ? '' : ' --expect-plan <plan>'}" (add --dir <fresh folder> while something runs on it)`
     : `the move to a folder of its own with the assisted sign-in, "node src/cli.mjs account-login ${account.id} --assist --move --expect-plan <plan>"`;
   const what = {
     changed: `another identity is signed in to its folder than the one pinned${other ? `, the same as the account ${accountLabel(other)}'s` : ''}`,

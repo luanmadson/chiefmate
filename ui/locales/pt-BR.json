@@ -2901,5 +2901,18 @@
   "First day": "Primeiro dia",
   "Last day": "Último dia",
   "no new step starts from {start}; the crew pauses at {pause}": "nenhuma etapa nova começa a partir de {start}; a equipe pausa em {pause}",
-  "No new step starts from {start} of the window; a step going on goes on up to the pause at {pause}.": "Nenhuma etapa nova começa a partir de {start} da janela; a etapa em andamento segue até a pausa em {pause}."
+  "No new step starts from {start} of the window; a step going on goes on up to the pause at {pause}.": "Nenhuma etapa nova começa a partir de {start} da janela; a etapa em andamento segue até a pausa em {pause}.",
+  "The API account {account} needs a folder of its own (\"config_dir\").": "A conta de API {account} precisa de uma pasta própria (\"config_dir\").",
+  "The API account {account} needs \"monthly_credit\" (in dollars) and \"renews_on\" (the day of the month it renews) in the settings.": "A conta de API {account} precisa de \"monthly_credit\" (em dólares) e de \"renews_on\" (o dia do mês em que renova) na configuração.",
+  "The month's API credit of {account} is used up ({spent} of {credit})": "O crédito de API do mês da conta {account} acabou ({spent} de {credit})",
+  "Anthropic refused the API account {account} for lack of credit": "A Anthropic recusou a conta de API {account} por falta de crédito",
+  "The folder of {account} is signed in to a plan, not to the Claude Console: sign it in again.": "A pasta da conta {account} está com o login de um plano, não do Console do Claude: entre de novo.",
+  "{account} is an API account: live sessions never run on it, only the steps of the projects put on it.": "{account} é uma conta de API: as sessões ao vivo nunca a usam, só as etapas dos projetos postos nela.",
+  "{account}: API credit of the month.": "{account}: crédito de API do mês.",
+  "Credit": "Crédito",
+  "API credit of the month": "Crédito de API do mês",
+  "{spent} of {credit}; renews {when}. Used up, its projects wait until then.": "{spent} de {credit}; renova em {when}. Quando acabar, os projetos dela esperam até lá.",
+  "Anthropic refused it for lack of credit; tried again {when}.": "A Anthropic recusou por falta de crédito; nova tentativa em {when}.",
+  "API": "API",
+  "Only its projects' steps use it: never the manager nor live sessions. Running now: {running}.": "Só as etapas dos projetos dela a usam: nunca o gerente nem as sessões ao vivo. Em andamento agora: {running}."
 }

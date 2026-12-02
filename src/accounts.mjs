@@ -16,6 +16,19 @@ import { DATA } from './util.mjs';
 export const MAIN = 'main';
 const ID = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 
+/**
+ * An API account's terms, from its entry ("kind": "api"): { credit (the plan's monthly API credit, in dollars, or null),
+ * day (of the month it renews, or null), parallel (its runs at once, 1 without "max_parallel": they share the credit) }.
+ */
+function apiTerms(entry) {
+  const credit = Number(entry.monthly_credit);
+  const day = Number(entry.renews_on);
+  return {
+    credit: Number.isFinite(credit) && credit > 0 ? credit : null, day: Number.isInteger(day) && day >= 1 && day <= 31 ? day : null,
+    parallel: Math.max(1, Math.floor(Number(entry.max_parallel)) || 1),
+  };
+}
+
 /** The settings, or none when they can't be read now (a file being edited): then only the main account. */
 function settings(config) {
   if (config) return config;
@@ -32,7 +45,10 @@ function settings(config) {
  * default one named by "default_account" (else the first); an entry without a valid id, or with an id seen before, is
  * left out. With no list, one account: MAIN, on Claude Code's own configuration. "legacy" marks the account whose
  * records predate accounts (legacyAccount): the entry with "legacy": true (the move to a folder of its own writes it),
- * else the first one on Claude Code's own configuration.
+ * else the first one on Claude Code's own configuration. An entry with "kind": "api" is an API account: "api" (apiTerms)
+ * marks it. It spends the plan's monthly API credit (src/credit.mjs), signed in with the Claude Console, and only takes
+ * the crew's steps of the projects put on it: it is never the default nor the legacy account, nor the manager's, nor a
+ * live session's (that credit doesn't cover interactive use).
  */
 export function listAccounts(config) {
   const c = settings(config);
@@ -40,14 +56,16 @@ export function listAccounts(config) {
   let marked = null;
   for (const a of Array.isArray(c.accounts) ? c.accounts : []) {
     const id = String(a?.id ?? '').trim().toLowerCase();
-    if (!ID.test(id) || accounts.some(x => x.id === id)) continue;
+    const api = String(a?.kind ?? '').trim().toLowerCase() === 'api';
+    if (!ID.test(id) || accounts.some(x => x.id === id) || (api && id === MAIN)) continue;
     const dir = typeof a.config_dir === 'string' && a.config_dir.trim() ? path.resolve(a.config_dir.trim()) : null;
-    accounts.push({ id, name: String(a.name ?? '').trim() || id, configDir: dir });
-    if (a.legacy === true) marked ??= accounts.at(-1);
+    accounts.push({ id, name: String(a.name ?? '').trim() || id, configDir: dir, ...(api ? { api: apiTerms(a) } : {}) });
+    if (a.legacy === true && !api) marked ??= accounts.at(-1);
   }
-  if (!accounts.length) accounts.push({ id: MAIN, name: t('Claude account'), configDir: null });
-  const chosen = accounts.find(a => a.id === String(c.default_account ?? '').trim().toLowerCase()) ?? accounts[0];
-  const legacy = marked ?? accounts.find(a => !a.configDir) ?? null;
+  if (!accounts.some(a => !a.api)) accounts.unshift({ id: MAIN, name: t('Claude account'), configDir: null });
+  const plans = accounts.filter(a => !a.api);
+  const chosen = plans.find(a => a.id === String(c.default_account ?? '').trim().toLowerCase()) ?? plans[0];
+  const legacy = marked ?? plans.find(a => !a.configDir) ?? null;
   return accounts.map(a => ({ ...a, default: a === chosen, legacy: a === legacy }));
 }
 
@@ -72,7 +90,7 @@ export function legacyAccount(config) {
 export function sharedAccounts(config) {
   const c = settings(config);
   const listed = new Set((Array.isArray(c.accounts) ? c.accounts : []).map(a => String(a?.id ?? '').trim().toLowerCase()));
-  return listAccounts(c).filter(a => !a.configDir && listed.has(a.id));
+  return listAccounts(c).filter(a => !a.api && !a.configDir && listed.has(a.id));
 }
 
 /** Whether the settings list more than one account (the app and the manager then name the account of each thing). */
@@ -105,7 +123,8 @@ export function sessionAccount(config, session) {
  * The account a live session opens on (the owner's own work: a session, "Work now", the agent in charge): the owner's
  * choice, else its profile's "account", else its project's "sessions_account", else the general "sessions_account",
  * else its project's account, else the default. So the crew may work on one account while the owner's sessions keep
- * to another.
+ * to another. A project on an API account (its steps' only) opens its sessions on the default one; an API account
+ * named for sessions comes back as it is, for the caller to refuse.
  */
 export function openingAccount(config, profile, chosen = null) {
   const c = settings(config);
@@ -113,7 +132,8 @@ export function openingAccount(config, profile, chosen = null) {
   if (profile?.account) return findAccount(c, profile.account);
   const own = (profile?.project ? c.projects?.[profile.project]?.sessions_account : null) ?? c.sessions_account;
   if (own) return findAccount(c, own);
-  return profile?.project ? projectAccount(c, profile.project) : findAccount(c, null);
+  const account = profile?.project ? projectAccount(c, profile.project) : null;
+  return account && !account.api ? account : findAccount(c, null);
 }
 
 /**
@@ -122,23 +142,32 @@ export function openingAccount(config, profile, chosen = null) {
  */
 export function ownAccount(config, profile, chosen = null) {
   const project = profile?.project ? settings(config).projects?.[profile.project] : null;
-  return !!(chosen || profile?.account || project?.sessions_account || project?.account);
+  return !!(chosen || profile?.account || project?.sessions_account || (project?.account && !findAccount(config, project.account).api));
 }
 
 /** A project's account: "projects.<id>.account", else the default one. */
 export const projectAccount = (config, projectId) => findAccount(settings(config), settings(config).projects?.[projectId]?.account);
 
-/** The manager's conversation's account (and Chiefmate's own short calls): "manager_account", else the default one. */
-export const managerAccount = config => findAccount(settings(config), settings(config).manager_account);
+/** The manager's conversation's account (and Chiefmate's own short calls): "manager_account" (never an API account), else the default one. */
+export function managerAccount(config) {
+  const account = findAccount(settings(config), settings(config).manager_account);
+  return account.api ? findAccount(settings(config), null) : account;
+}
 
 /**
  * The environment that points Claude Code at an account: its CLAUDE_CONFIG_DIR, or nothing for Claude Code's own
  * configuration. An account missing from the settings is refused: work never runs on another account in its place.
+ * An API account runs only with its folder's own sign-in: a key or address of this computer's environment, which Claude
+ * Code would use first, is left out (undefined), so no other organization is ever charged.
  */
 export function accountEnv(account) {
   if (!account) return {};
   if (account.missing) {
     throw new Error(t('The Claude account "{id}" is not in the settings ("accounts"). Fix the setting: Chiefmate never moves work to another account by itself.', { id: account.id }));
+  }
+  if (account.api) {
+    if (!account.configDir) throw new Error(t('The API account {account} needs a folder of its own ("config_dir").', { account: account.name }));
+    return { CLAUDE_CONFIG_DIR: account.configDir, ANTHROPIC_API_KEY: undefined, ANTHROPIC_AUTH_TOKEN: undefined, ANTHROPIC_BASE_URL: undefined };
   }
   return account.configDir ? { CLAUDE_CONFIG_DIR: account.configDir } : {};
 }

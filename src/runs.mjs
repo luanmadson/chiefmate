@@ -34,6 +34,7 @@ import {
 import { addSpeech, askedBy, speechRule } from './speech.mjs';
 import { effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
+import { creditHold } from './credit.mjs';
 import { listRuns, readRun, readUsage, runDir, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, ownerTurn, pendingTalk, talkSection } from './talk.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
@@ -774,10 +775,16 @@ export const stepLimits = (limits, fresh) => (fresh && limits.start_at_5h_window
  * pause now (src/spending.mjs: the safety margin when off, "all" during a boost), so a change in Usage counts at once;
  * a step starting afresh (not goesOn) is held from the session's start share, below the pause, so it has room to end
  * before the window does. If the settings can't be read now (a file being edited), the limits the run started with. A
- * pass not used yet (limitPass) lets the run through.
+ * pass not used yet (limitPass) lets the run through. On an API account, its monthly credit instead (src/credit.mjs): a
+ * pass only tries again after the API refused a call, never past the credit.
  */
 function checkLimits(run, config, step) {
   const pass = limitPass(run);
+  const on = stepAccount(run, config).account;
+  if (on.api) {
+    const hold = creditHold(on, { retry: !!pass && !pass.step });
+    return hold && { note: hold.note, waitUntil: hold.until, limitWait: { window: 'credit', account: on.id } };
+  }
   if (pass && !pass.step) return null;
   // Only the usage of the project's own account counts (src/accounts.mjs): another account running out holds nothing here.
   const { account, config: latest } = stepAccount(run, config);
@@ -804,6 +811,8 @@ export function limitWaitCleared(run, all, usage, account = null, legacy = null)
   const limits = stepLimits(all, !!run.limitWait?.fresh);
   const waitedOn = run.limitWait?.account ?? legacy;
   if (account && waitedOn && waitedOn !== account.id) return !blockingWindow(limits, usage);
+  // an API account's credit, raised in the settings or tried again (never another wait, such as too many calls at once)
+  if (run.limitWait?.window === 'credit') return !!account?.api && !creditHold(account);
   // Older runs only recorded the reason in the translated note.
   const percent = run.limitWait ? null : run.note?.match(/-?\d+%/)?.[0];
   const window = run.limitWait?.window ?? (percent && Object.keys(usageLimits).find(window =>
@@ -819,6 +828,10 @@ export function limitWaitCleared(run, all, usage, account = null, legacy = null)
 /** If the account the step ran on ran out in the middle of it, when it resets: the step goes on in its session then (src/resume.mjs). */
 function limitHit(result, account) {
   if (result.ok || result.canceled) return null;
+  if (account?.api && (result.noCredit || result.end === 'error_max_budget_usd')) {
+    const hold = creditHold(account);
+    return hold ? hold.until : new Date(Date.now() + 60_000).toISOString();
+  }
   const usage = readUsage(account);
   const rejected = usage.status === 'rejected' || /usage limit|rate limit|limit reached/i.test(result.error ?? '');
   if (!rejected) return null;
@@ -2036,7 +2049,10 @@ export async function execute(run) {
       if (reviewFrom && step.status === 'done') step.commits = await commitSubjects(dir, reviewFrom).catch(() => []);
       if (paused && !l.cancelRequest) return await pauseForUpdate();
       // the account it ran out on (src/accounts.mjs): only that account's reset, or the project moved to another account, ends the wait
-      if (waitUntil) return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? stepAccount(run, config).account.id });
+      if (waitUntil) {
+        const on = stepAccount(run, config).account;
+        return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? on.id, ...(step.account === on.id && creditHold(on) ? { window: 'credit' } : {}) });
+      }
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     const planning = run.steps.find(s => s.agent === LEAD && s.role === 'plan');
