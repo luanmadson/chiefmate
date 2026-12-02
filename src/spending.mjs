@@ -433,8 +433,8 @@ export function accountsStatus(config = loadConfig(), { runs = listRuns(), items
 
 /** The session's line for the manager's situation and "cli.mjs autopilot": its mode, a boost and the estimate. */
 export function sessionLine(config = loadConfig(), { account, usage, runs = listRuns(), items = null, data, at = Date.now() } = {}) {
-  // several accounts: one line each, named (each account's session is its own)
-  if (!account && manyAccounts(config)) return listAccounts(config).map(a => sessionLine(config, { account: a, runs, items, at })).join('\n');
+  // several accounts: one line each, named (each account's session is its own; an API account has no window)
+  if (!account && manyAccounts(config)) return listAccounts(config).filter(a => !a.api).map(a => sessionLine(config, { account: a, runs, items, at })).join('\n');
   account ??= defaultAccount(config);
   usage ??= readUsage(account);
   data ??= readSpending(spendingFile(account));

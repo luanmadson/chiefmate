@@ -6,7 +6,7 @@ import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
 import { loadConfig } from './config.mjs';
-import { addCredit, creditBudget, creditHold, creditRefused, estimateCost } from './credit.mjs';
+import { addCredit, creditBudget, creditHold, creditRefused, estimateCost, resultCost } from './credit.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
@@ -580,12 +580,13 @@ export function runClaude(options) {
   // The account it runs on (src/accounts.mjs): the one given, else the manager's (Chiefmate's own short calls).
   const account = options.account ?? managerAccount();
   let accountVars;
+  let hold = null;
   try {
     accountVars = accountEnv(account);
-    const hold = creditHold(account, { retry: true });
+    hold = creditHold(account, { retry: true });
     if (hold) throw new Error(hold.note);
   } catch (error) {
-    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [] }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
+    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [], ...(hold ? { noCredit: true } : {}) }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
   }
   let systemFile = null;
   if (system) {
@@ -605,7 +606,8 @@ export function runClaude(options) {
   let rejected = false; // the account's usage refused a call (rate_limit_event)
   let said = null; // the agent's own last words, not Claude Code's
   let mainModel = model;
-  let cost = 0; // what Claude Code says the process cost so far
+  let cost = 0; // what Claude Code says this process spent so far
+  let total = 0; // its last total, which in a resumed session has the earlier processes' calls too
   const answers = new Map(); // an API account's answers: their cost, estimated (for a process stopped before it says)
   let charged; // the account the usage readings went to (spentOn), for the consumption ledger
   const context = { used: 0, window: contextWindow(model), compactions: 0 };
@@ -743,9 +745,13 @@ export function runClaude(options) {
       final = event;
       // our own interrupt ends a turn as an error: not the agent's
       final.ourStop = stopAsked && !!event.is_error;
-      // the process's total so far, not the turn's; the answers it covers need no estimate
-      cost = Math.max(cost, Number(event.total_cost_usd) || 0);
-      answers.clear();
+      // only what this result adds; the answers it covers need no estimate
+      const added = resultCost(event, { total, resumed: !!options.session?.resume });
+      if (added !== null) {
+        cost += added;
+        answers.clear();
+      }
+      total = Math.max(total, Number(event.total_cost_usd) || 0);
       const usage = event.usage ?? {};
       sum.turns += event.num_turns ?? 0;
       sum.durationMs += event.duration_ms ?? 0;

@@ -4183,9 +4183,9 @@ test("Claude accounts: the records from before accounts stay the legacy account'
 
 test("API account: the plan's monthly API credit is for a project's steps only, capped, and renews on its day", async () => {
   const { accountEnv, findAccount, legacyAccount, listAccounts, managerAccount, openingAccount, ownAccount, projectAccount } = await import('../src/accounts.mjs');
-  const { addCredit, creditBudget, creditCycle, creditHold, creditNow, creditRefused, estimateCost } = await import('../src/credit.mjs');
+  const { addCredit, creditBudget, creditCycle, creditHold, creditNow, creditRefused, estimateCost, resultCost } = await import('../src/credit.mjs');
   const { accountFor, switchAccount } = await import('../src/switch.mjs');
-  const { configuredParallel, sessionNow } = await import('../src/spending.mjs');
+  const { configuredParallel, sessionLine, sessionNow } = await import('../src/spending.mjs');
   const { readerAccounts } = await import('../src/usagepage.mjs');
   const { claudeArgs, loginProcess } = await import('../src/claude.mjs');
   const { limitWaitCleared } = await import('../src/runs.mjs');
@@ -4258,27 +4258,39 @@ test("API account: the plan's monthly API credit is for a project's steps only, 
   const wait = window => ({ limitWait: { account: 'api', ...(window ? { window } : {}) } });
   assert.equal(limitWaitCleared(wait('credit'), {}, {}, api), true);
   assert.equal(limitWaitCleared(wait(null), {}, {}, api), false);
+  // an older Claude Code only says the total: what it grew, unless the session was resumed; a zeroed error says nothing
+  assert.deepEqual([resultCost({ total_cost_usd: 5 }, { total: 2 }), resultCost({ total_cost_usd: 5 }, { resumed: true }), resultCost({ total_cost_usd: 0 }, { total: 2 }), resultCost({ total_cost_usd: 40, model_usage_since_last_result: {} }, { resumed: true })], [3, null, null, 0]);
+  // it has no 5-hour window: the manager's situation has no session line for it
+  assert.ok(!/Credit|\bapi\b/.test(sessionLine(config, { runs: [], items: [] })), 'a session line for an API account');
 });
 
 test('API account: a step gets the credit left as its budget, without the key of this computer, and its cost is kept, also when stopped', async () => {
   const { runClaude } = await import('../src/claude.mjs');
   const { findAccount } = await import('../src/accounts.mjs');
-  const { addCredit, creditNow } = await import('../src/credit.mjs');
+  const { addCredit, creditNow, creditStore } = await import('../src/credit.mjs');
   const account = findAccount({ accounts: [{ id: 'apirun', name: 'Credit', kind: 'api', config_dir: path.join(temp, 'apirun'), monthly_credit: 10, renews_on: 1 }] }, 'apirun');
   const fake = path.join(temp, 'fake-api-claude.mjs');
   writeFileSync(fake, [
     "process.stdin.resume().on('end', () => {",
     "  const say = o => console.log(JSON.stringify(o));",
-    "  const kind = process.argv.includes('--resume') ? 'refused' : process.env.FAKE_KIND;",
+    "  const kind = process.env.FAKE_KIND;",
     "  say({ type: 'assistant', message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 200000, output_tokens: 1 }, content: [{ type: 'text', text: 'Working' }] } });",
     "  if (kind === 'cut') process.exit(1);",
-    "  if (kind === 'refused') say({ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low', total_cost_usd: 0 });",
+    "  const spent = (usd, total, since = true) => say({ type: 'result', subtype: 'success', num_turns: 1, result: 'ok', total_cost_usd: total, ...(since ? { model_usage_since_last_result: { 'claude-opus-5-5': { costUSD: usd } } } : {}) });",
+    "  if (kind === 'first') spent(3, 3);",
+    "  else if (kind === 'again') spent(1, 4);",
+    "  else if (kind === 'old') spent(0, 4, false);",
+    "  else if (kind === 'refused') say({ type: 'result', subtype: 'success', is_error: true, result: 'Credit balance is too low', total_cost_usd: 0 });",
     "  else say({ type: 'result', subtype: 'success', num_turns: 1, total_cost_usd: 2.5, result: JSON.stringify([process.argv[process.argv.indexOf('--max-budget-usd') + 1], process.env.ANTHROPIC_API_KEY ?? null, process.env.CLAUDE_CONFIG_DIR]) });",
     '});',
   ].join('\n'));
   const before = { claude: process.env.CHIEFMATE_CLAUDE, key: process.env.ANTHROPIC_API_KEY };
   Object.assign(process.env, { CHIEFMATE_CLAUDE: fake, ANTHROPIC_API_KEY: 'made-up' });
-  const call = kind => runClaude({ dir: temp, prompt: 'x', model: 'claude-opus-5-5', account, spend: false, env: { FAKE_KIND: kind } }).promise;
+  const call = (kind, session) => runClaude({ dir: temp, prompt: 'x', model: 'claude-opus-5-5', account, session, spend: false, env: { FAKE_KIND: kind } }).promise;
+  // the spending in memory: nothing is left in the data folder for the next time
+  const { read, write } = creditStore;
+  let record = {};
+  Object.assign(creditStore, { read: () => structuredClone(record), write: (_, r) => (record = r) });
   try {
     const done = await call('fine');
     assert.deepEqual(JSON.parse(done.text), ['10', null, path.resolve(path.join(temp, 'apirun'))]);
@@ -4290,8 +4302,18 @@ test('API account: a step gets the credit left as its budget, without the key of
     assert.ok(refused.noCredit && creditNow(account).refused, 'a refusal for lack of credit went unseen');
     addCredit(account, { usd: 9 });
     const none = await call('fine');
-    assert.ok(!none.ok && /used up|acabou/.test(none.error), 'a call started with the credit spent');
+    assert.ok(!none.ok && none.noCredit && /used up|acabou/.test(none.error), 'a call started with the credit spent');
+    // a resumed session's total has the earlier calls: only what this process spent counts
+    record = {};
+    await call('first');
+    await call('again', { id: 's1', resume: true });
+    assert.equal(creditNow(account).spent, 4, 'a resumed step was counted twice');
+    // an older Claude Code, which only says the total: its answers are estimated (200,000 tokens of input: a dollar)
+    record = {};
+    await call('old', { id: 's1', resume: true });
+    assert.ok(creditNow(account).spent >= 1 && creditNow(account).spent < 1.1, "a resumed step's total was counted as its own");
   } finally {
+    Object.assign(creditStore, { read, write });
     for (const [name, value] of [['CHIEFMATE_CLAUDE', before.claude], ['ANTHROPIC_API_KEY', before.key]]) {
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;

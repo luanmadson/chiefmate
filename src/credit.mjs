@@ -2,7 +2,7 @@
 // current cycle, kept in the account's own data (api-credit.json: dollars by day), and when its work waits. The cap is
 // Chiefmate's own: past the credit, an organization with purchased credits or auto-reload would go on being charged, so
 // no step starts with the credit spent, and each one gets what is left as its budget (--max-budget-usd). What a step
-// costs is what Claude Code reports; one stopped before reporting is estimated high (estimateCost).
+// costs is what Claude Code reports (resultCost); one stopped before reporting is estimated high (estimateCost).
 import path from 'node:path';
 import { accountData } from './accounts.mjs';
 import { formatDateTime, formatMoney, t } from './i18n.mjs';
@@ -101,6 +101,19 @@ export function addCredit(account, { usd = 0, refused = false, at = Date.now(), 
 // The API's words for no credit left, or a spend limit set in the Console, as Claude Code passes them on.
 const REFUSED = /credit balance is too low|reached your specified (?:workspace )?api usage limits/i;
 export const creditRefused = text => REFUSED.test(String(text ?? ''));
+
+/**
+ * What a result of Claude Code adds to its process's cost, in dollars: its "model_usage_since_last_result", which never
+ * has the calls of an earlier process. Without it (an older Claude Code, an error before the run), what its total grew
+ * ("total": the process's last one); never in a resumed session, whose total has the earlier processes' calls. null: it
+ * doesn't tell, and the answers keep their estimate.
+ */
+export function resultCost(event, { total = 0, resumed = false } = {}) {
+  const since = event.model_usage_since_last_result;
+  if (since && typeof since === 'object') return Object.values(since).reduce((sum, m) => sum + (Number(m?.costUSD) || 0), 0);
+  const grew = (Number(event.total_cost_usd) || 0) - total;
+  return !resumed && grew > 0 ? grew : null;
+}
 
 /** Dollars per million tokens by model family, never below the price list's current models: [input, output, cache read, cache write]. */
 const RATES = [[/haiku/i, [1, 5, 0.1, 2]], [/sonnet/i, [3, 15, 0.3, 6]], [/opus/i, [5, 25, 0.5, 10]], [/./, [10, 50, 1, 20]]];
