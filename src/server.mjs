@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
+import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openCleanups } from './cleanup.mjs';
@@ -195,6 +196,25 @@ async function uploadImage(req, res, url, remote) {
   }
 }
 
+/**
+ * A file the owner returns (src/returns.mjs), as the raw body of POST /api/returns/upload?name=, with the checks of an
+ * image's upload. It is only kept until the message goes (POST /api/returns). Answers { id, name, project }.
+ */
+async function uploadReturn(req, res, url, remote) {
+  if (!remote && ownerOnly(url.pathname) && !isOwner(req.headers)) {
+    return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true }, { connection: 'close' });
+  }
+  if (remote && fromAfar(url.pathname, {}).refused) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') }, { connection: 'close' });
+  const bytes = await readRaw(req, MAX_RETURN_BYTES);
+  if (!bytes) return reply(res, 413, { error: t('The file is too big: at most {size} MB.', { size: MAX_RETURN_BYTES / 1024 / 1024 }) }, { connection: 'close' });
+  try {
+    return reply(res, 200, stageReturn(url.searchParams.get('name'), bytes));
+  } catch (error) {
+    if (typeof error.code !== 'number') throw error;
+    return reply(res, error.code, { error: error.message });
+  }
+}
+
 /** An attached image for the app's thumbnails, refused when another site asks (as the file viewer's reads). */
 function serveImage(req, res, conversation, id) {
   const site = req.headers['sec-fetch-site'];
@@ -334,7 +354,9 @@ async function filesRoute(req, res, url) {
     if (route === 'list') return reply(res, 200, listFolder(params.path, viewerRoots(config)));
     if (['info', 'text', 'table'].includes(route)) return reply(res, 200, await viewFile(route, params, { config, readRun: runById }));
     if (route === 'raw') {
-      const { body, headers } = await viewFile('raw', params, { config, readRun: runById, dest: req.headers['sec-fetch-dest'] ?? '' });
+      const { body, headers, place } = await viewFile('raw', params, { config, readRun: runById, dest: req.headers['sec-fetch-dest'] ?? '' });
+      // A file the owner may return later: the version they got is remembered (src/returns.mjs).
+      noteDownload(place, body, { config }).catch(error => console.error(`Returns: ${error.message}`));
       res.writeHead(200, { ...headers, 'content-length': body.length });
       return res.end(body);
     }
@@ -564,6 +586,8 @@ function buildState() {
     owner: config.owner,
     language: config.language || 'en',
     ui: uiSettings(config),
+    // The files that may be returned by attaching them to a conversation (src/returns.mjs).
+    returns: returnsView(config),
     ai: { claude: { ...claudeInfo }, account: { status: usage.status ?? null, updated: usage.updated ?? null } },
     update: { ...updateInfo, mode: updateMode(config) },
     projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null })),
@@ -910,9 +934,11 @@ export function startServer() {
   checkClaude();
   // The images attached in the conversations go 30 days after they came: now, then once a day (src/attachments.mjs).
   pruneDue();
+  returnsTick();
   setInterval(() => {
     checkClaude();
     pruneDue();
+    returnsTick(); // a returned file not saved yet is tried again
   }, 10 * 60_000);
   // Claude Code's sign-in, and who is signed in to each account's folder (src/identity.mjs): at the start, every 10
   // minutes, and at once when an account's sign-in file changes (watchSignIns; not in the smoke test's server).
@@ -1015,6 +1041,7 @@ export function startServer() {
       }
       // An image is a raw body of up to 10 MB, past readBody's cap for JSON: read on its own, with the same checks.
       if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
+      if (url.pathname === '/api/returns/upload') return await uploadReturn(req, res, url, remote);
       let body = await readBody(req);
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.
       if (!remote && ownerOnly(url.pathname, body) && !isOwner(req.headers)) {
@@ -1161,6 +1188,14 @@ export function startServer() {
           // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's. A "Work now"
           // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
           return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
+        case '/api/returns':
+          // The files the owner returns (src/returns.mjs): sent with the message ("ids"), or one taken out before ("remove").
+          try {
+            return reply(res, 200, body.remove ? { removed: dropReturn(String(body.remove)) } : { results: await sendReturns(body.ids) });
+          } catch (error) {
+            if (typeof error.code !== 'number') throw error;
+            return reply(res, error.code, { error: error.message });
+          }
         case '/api/session/interrupt':
           return reply(res, 200, { interrupted: interruptSession(String(body.id ?? '')) });
         case '/api/session/resume':

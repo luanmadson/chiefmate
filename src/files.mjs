@@ -439,7 +439,7 @@ export async function viewFile(what, params, { config, readRun, dest = '' }) {
   if (found.real && statOf(found.real)?.isDirectory()) throw new Refused(t('This is a folder.'), 400);
   if (size > MAX_FILE) throw new Refused(t('This file is too large to open here ({size} MB; at most {max} MB).', { size: Math.round(size / 1024 ** 2), max: MAX_FILE / 1024 ** 2 }), 413);
   const bytes = found.real ? readFileSync(found.real) : await git(found.source.dir, ['cat-file', 'blob', `${found.source.branch}:${found.source.file}`], { buffer: true });
-  if (what === 'raw') return { body: bytes, headers: rawHeaders(name, { dest, head: bytes.subarray(0, 8) }) };
+  if (what === 'raw') return { body: bytes, headers: rawHeaders(name, { dest, head: bytes.subarray(0, 8) }), place: found.real ?? found.source.file };
   if (what === 'text') {
     if (!looksText(bytes.subarray(0, 8192))) throw new Refused(t('This file is not text.'), 415);
     const text = decodeText(bytes.subarray(0, MAX_TEXT + 4));

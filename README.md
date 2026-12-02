@@ -590,6 +590,7 @@ The libraries are read from a copy that Chiefmate refreshes from GitHub before u
 - with `local_clone` set, the first copy borrows the objects your clone already has (`git clone --reference-if-able`), so only what it lacks is downloaded. The copy then depends on that clone: don't delete or move it;
 - `no_trace` (on by default with local delivery; `false` turns it off) keeps Chiefmate out of what others see: the branch gets a neutral name from the run's title, `wip/<title>` (another prefix with `"deliver_branch": "work/"`, and `-2`, `-3`... when your clone already has that name, never overwritten), the commits Chiefmate makes carry the run's title, and the crew is told never to name Chiefmate or an AI in commits, file names (temporary ones too), code or documentation. Before the final review and again before the handover, the run's commits, file names and added lines are searched for traces (only the run's own: commits already on a branch of the repository, such as the main branch's merged in during the run, and the lines they brought are left alone): the review must remove them, and while any is left the branch is not handed over;
 - `"deliver_branch": "current"` hands the work straight onto the branch checked out in your clone, by a fast forward, without switching branches: only when the clone is still on the branch the run started from and has no changes to tracked files. The run is then already merged; otherwise the work stays on its neutral branch for you to merge;
+- `returns` lists the files you may return by attaching them to a conversation (see "Returning a file you edited elsewhere"); it needs a clone with a GitHub `origin`;
 - `"main_push": "card"` lets the manager send your clone's main branch to GitHub once you allow that push on its card, so you don't push it by hand (see "Waiting for your decision").
 
 **A local project gets its repository.** A project can start with no repository on GitHub: its `repository` is then your clone's folder itself, with `"deliver": "local"` (see above). To give it one, ask the manager ("create a private repository for this project"): it creates the repository at once, always private, the folder gets it as `origin` and its branch is sent. Then, in the project's settings, set `repository` to `<account>/<name>` (and `local_clone` to the folder, if it is not set yet); drop `"deliver": "local"` if the crew's work should now come as pull requests. You can also do it all yourself, without the manager: `gh repo create <name> --private`, then `git remote add origin <address>` and `git push -u origin <branch>` in the folder.
@@ -816,6 +817,21 @@ In the conversation with the manager and in the live sessions (**Work now**, the
 - **Limits:** PNG, JPEG, WebP and GIF (checked by the file itself, not its name), at most 10 MB each and 4 per message. The app reduces a photo whose long side is over 2000 px before it goes; a screen print stays PNG.
 - **How the agent sees it:** the image is kept on this computer, in `data/attachments/` (never in git, never copied elsewhere: not in the news, notices or backups), and the message tells the agent its path. Claude Code opens it with its Read tool, which shows images; a live session may read only its own conversation's images. Codex gets the image with the message (`codex exec -i`).
 - **Thumbnails** stay in the conversation; a click opens the image whole. A message taken out of the queue deletes its images at once, and every image is deleted 30 days after it came, sent or not ("Image deleted after 30 days" in its place). Claude Code keeps what Read showed in its own session transcript, under the account's folder, as it keeps the rest of the conversation.
+
+### Returning a file you edited elsewhere
+
+Some files you get from the app, edit on another machine (a book in Word, say) and want back in their place. List them in the project's settings, with the path inside your clone of the project:
+
+```json
+"returns": { "files": ["Book/Main.docx"], "branch": "main" }
+```
+
+Then attach the edited file to a message (the button becomes **Attach**) in the conversation with the manager or in a live session, and send. The file's name must be its own, or a copy's ("Main (1).docx" and "Main - Copy.docx" count too), at most 50 MB and 4 per message.
+
+- **The path must be on that branch.** A path whose only difference is upper or lower case is found anyway, and the branch's own spelling is kept. With no such file (or two that differ only in case), nothing is saved and no file is created: the line asks you to check these settings before attaching it again.
+- **It goes by itself:** Chiefmate saves it on that branch of GitHub, as a commit with your clone's identity, never forced. Your clone then moves forward; changes of its own that are not committed stay as they are. Attached alone, it asks nothing of the manager: a line in the conversation says what came of it. With text, the agent is told too.
+- **It never overwrites a newer version.** When the file changed on GitHub after the version you last downloaded from the app (or last returned) when you attached it, or has changes on this computer not sent yet, yours is saved beside it, such as "Main (returned 2026-12-02-1841).docx", and the line says so. With no version known (you never downloaded nor returned it through the app), it goes in the file's place, and the line says the date of the one it replaced. The older versions always stay in the history.
+- **When it can't be sent** (no internet, say), it is kept in `data/returns/` and tried again every 10 minutes, in the order it came; you are told once, with the reason in plain words. When your clone can't move forward (the file is open in Word, or it has commits not sent), the line says why, and the folder gets the file at its next sync with GitHub.
 
 ### News from the manager
 
