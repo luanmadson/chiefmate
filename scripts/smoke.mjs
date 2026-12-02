@@ -2201,7 +2201,7 @@ try {
     await settle();
     const told = readPending().find(m => m.from === 'chiefmate');
     const event = told?.events.find(e => e.kind === 'merge_failed');
-    expect(failed?.conflict && failed.message.includes('Chiefmate queued the fix of the conflict') && event?.text.includes('a conflict with main') && event.text.includes('#7') && event.text.includes('cm/conflict')
+    expect(failed?.conflict && failed.message.includes('Chiefmate queued the fix of the conflict') && event?.text.includes('a conflict with main. Files in conflict: a.txt.') && !/Auto-merging|CONFLICT/.test(event.text + failed.message) && event.text.includes('#7') && event.text.includes('cm/conflict')
       && event.text.includes('Chiefmate queued its fix at once') && composeMessage('Owner', [told]).includes('For the merge_failed events'), `a failed merge of the owner's did not reach the manager at once: ${failed?.message} ${JSON.stringify(told)}`);
     if (told) removePending(told.id);
     // The failure stays on the run; its fix was queued once, by Chiefmate, with the owner's Approve; its card has the
@@ -2213,7 +2213,7 @@ try {
     const fixes = () => allRuns().filter(r => r.fixOf === 'smoke-merge-fail');
     const [fix] = fixes();
     expect(kept.mergeFailed?.by === 'owner' && kept.mergeFailed.conflict && fixes().length === 1 && fix.status === 'queued' && fix.ownerApproved?.run === 'smoke-merge-fail'
-      && fix.plan === 7 && fix.origin === 'conflict' && fix.instruction.includes('git merge FETCH_HEAD') && fix.instruction.includes('cm/conflict') && fix.review,
+      && fix.plan === 7 && fix.origin === 'conflict' && fix.instruction.includes('git merge FETCH_HEAD') && fix.instruction.includes('cm/conflict') && fix.instruction.includes('conflicts of meaning') && !fix.instruction.includes('a.txt') && fix.review,
     `a failed Approve was not kept, or its fix was not queued once with the owner's Approve: ${JSON.stringify(kept.mergeFailed)} ${JSON.stringify(fixes())}`);
     const cardOf = id => decisionCards({ config: mergeConfig, attention: [{ id: `pr:${id}`, kind: 'pr', level: 'important', run: id }], items: [], questions: [], pushes: [], repos: [] })[0];
     const held = cardOf('smoke-merge-fail');
