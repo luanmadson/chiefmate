@@ -2,7 +2,7 @@
 // in data/attachments/<conversation>/ (manager/, or session/<id>/) under a random id, read by the agent from there and
 // by the app for its thumbnails, never copied anywhere else, and deleted 30 days after they came.
 import { randomBytes } from 'node:crypto';
-import { existsSync, readdirSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { denyRules } from './access.mjs';
 import { t } from './i18n.mjs';
@@ -88,6 +88,16 @@ export function deleteImages(conversation, ids, data = DATA) {
   for (const id of ids ?? []) {
     const file = imageFile(conversation, id, data);
     if (file) rmSync(file, { force: true });
+  }
+}
+
+/** Moves a message's images to another conversation (a "Work now" one started again with the message). */
+export function moveImages(from, to, ids, data = DATA) {
+  for (const id of ids ?? []) {
+    const [file, target] = [imageFile(from, id, data), imageFile(to, id, data)];
+    if (!file || !target || !existsSync(file)) continue;
+    ensureDir(path.dirname(target));
+    renameSync(file, target);
   }
 }
 

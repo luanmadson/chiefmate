@@ -5,7 +5,8 @@
 // cause; the percentages on claude.ai's usage page (what is left against what is used); the usage resets' countdowns;
 // the session's spending modes, the queue's fair turn and the session's spare; the manager's answer cut off by the plan's
 // usage limit; the team leads' delegated review and the crew writing to its lead first; what a step that comes back to
-// its work knows of it (its work, its log, its conversation, carried to another account).
+// its work knows of it (its work, its log, its conversation, carried to another account); a "Work now" session gone
+// quiet, or quiet for a day.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -98,6 +99,7 @@ import { DATA } from '../src/util.mjs';
 import {
   forAgent, isOwner, openAppWindow, OWNER_HEADER, ownerHeaders, ownerKey, ownerKeyFile, pairingCode, protectedFolders, redeemCode, secretsFolder,
 } from '../src/owner.mjs';
+import { FRESH_HOURS, holdsCrew, staleWork, workLine } from '../src/worknow.mjs';
 
 const windows = process.platform === 'win32';
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-unit-'));
@@ -5478,6 +5480,35 @@ test("the crew waits for the free terminal of its project until it closes or the
   assert.ok(terminalLine(terminalConfig, { ...session, released: true }).includes('Sam let the crew go on'));
   // Its commands of Chiefmate come as its own: the owner's free terminal, never the owner.
   assert.equal(senderLabel({ kind: 'session', id: 's1', name: 'Free terminal: Site', terminal: true, tool: 'Claude Code' }), 'the owner\'s free terminal "Free terminal: Site" [s1], Claude Code');
+});
+
+test('"Work now": gone quiet, the crew goes on until the owner writes again; quiet for a day, it starts again clean', () => {
+  const at = Date.parse('2026-11-29T12:00:00.000Z');
+  const ago = hours => new Date(at - hours * 3_600_000).toISOString();
+  const open = { id: 'w1', project: 'site', mode: 'app', status: 'open', memberName: 'Ana', started: ago(30), lastTurn: { at: ago(FRESH_HOURS + 1), ok: true }, work: { copy: false, held: [] } };
+  // A day since its last activity (its last turn, or when it opened or was resumed), with nothing going on.
+  assert.equal(staleWork(open, at), true);
+  assert.equal(staleWork({ ...open, lastTurn: { at: ago(2), ok: true } }, at), false);
+  assert.equal(staleWork({ ...open, resumed: ago(1) }, at), false);
+  // The "quiet" mark counts, whatever a system notice's turn did since.
+  assert.equal(staleWork({ ...open, lastTurn: { at: ago(2), ok: true }, work: { copy: false, quiet: ago(FRESH_HOURS + 1) } }, at), true);
+  assert.equal(staleWork({ ...open, work: { copy: false, quiet: ago(1) } }, at), false);
+  for (const busy of [{ working: ago(25) }, { paused: ago(25) }, { midTurn: ago(25) }, { queue: [{ id: 'm1' }] }, { status: 'login' }, { mode: 'window' }, { work: null }]) assert.equal(staleWork({ ...open, ...busy }, at), false);
+  assert.equal(staleWork(null, at), false);
+  // The crew pauses again when the owner comes back, as when it opened: not in a separate copy, with "work_now_mode"
+  // "copy", nor once the owner let the crew go on.
+  assert.equal(holdsCrew({ copy: false }, {}), true);
+  assert.equal(holdsCrew({ copy: false }, { work_now_mode: 'ask' }), true);
+  for (const [work, config] of [[{ copy: true }, {}], [{ copy: false, released: ago(1) }, {}], [{ copy: false }, { work_now_mode: 'copy' }], [null, {}]]) assert.equal(holdsCrew(work, config), false);
+  // The manager reads the quiet sessions apart: their project's crew and queue go on.
+  const config = { owner: 'Sam', projects: { site: { name: 'Site' }, shop: { name: 'Shop' } } };
+  const quiet = { ...open, id: 'w2', project: 'shop', memberName: 'Fixer', work: { copy: false, held: [], quiet: ago(1) } };
+  const [working, resting, more] = workLine([{ ...open, work: { copy: false, held: ['r1'] } }, quiet], config).split('\n');
+  assert.ok(working.startsWith('Sam working now') && working.includes('Site with Ana') && working.includes("the crew's run r1 paused") && !working.includes('Shop'), working);
+  assert.ok(resting.includes('open but quiet') && resting.includes('Shop with Fixer') && resting.includes('quiet since') && resting.includes('go on as usual until Sam writes again'), resting);
+  assert.equal(more, undefined);
+  assert.ok(!workLine([quiet], config).includes('working now'));
+  assert.equal(workLine([{ ...quiet, status: 'ended' }], config), '');
 });
 
 test("a folder goes to the Recycle Bin only when it is no personal folder, nor Chiefmate's, a system's, a protected one or a project's", () => {

@@ -14,7 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
-import { attachmentAccess, deleteImages, imageFiles, takeImages, withImages } from './attachments.mjs';
+import { attachmentAccess, deleteImages, imageFiles, moveImages, takeImages, withImages } from './attachments.mjs';
 import { browserServers } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
@@ -34,7 +34,7 @@ import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, findWorkProfile, pauseCrew, IDLE_MINUTES, isCommit, milestone, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -381,12 +381,33 @@ function launch(session) {
 }
 
 /**
+ * The Claude account a new session of a profile opens on: { account, spare } (none for Codex). Its account out (the
+ * plan's usage ran out, or no one signed in): another one with usage left this time, told in one line ("spare"); one set
+ * on purpose (a project's own, the profile's, the owner's choice) never: it throws, and the session doesn't open. Nor
+ * does it on an API account.
+ */
+export function accountToOpen(config, profile, chosen = null) {
+  const account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
+  if (!account) return { account: null, spare: null };
+  if (account.api) throw new Error(t('{account} is an API account: live sessions never run on it, only the steps of the projects put on it.', { account: account.name }));
+  accountEnv(account);
+  const own = ownAccount(config, profile, chosen);
+  const pick = accountFor(account, { config, own });
+  if (pick.out && own) {
+    throw new Error(t('The Claude account {account} {why}: the session did not open. {name} keeps to its own account and never moves to another one by itself.', { account: accountLabel(account), why: outReason(pick.out), name: profile.project ? config.projects?.[profile.project]?.name ?? profile.project : profile.name }));
+  }
+  if (!pick.spare) return { account, spare: null };
+  return { account: pick.account, spare: t('The account {from} {why}: this session opens on {to} and stays on it.', { from: accountLabel(account), why: outReason(pick.out), to: accountLabel(pick.account) }) };
+}
+
+/**
  * Opens a session from a profile: writes its first message and record, and starts it, in the app (the default) or,
  * with "window", in a window of its own. A profile has one session open in the app at a time: opening it again gives
  * that one ("existing"). When Codex is not signed in, asks the owner to sign in (as a step's "needs-you" does) and
- * starts the session once that is done.
+ * starts the session once that is done. message: the owner's, sent with the first message, in the app (a "Work now"
+ * conversation started again clean, src/worknow.mjs; "from": the one before, where its images were uploaded).
  */
-export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, config = loadConfig() } = {}) {
+export async function openSession(profileId, { origin = 'app', prompt: written = null, window = false, work = null, terminal = null, account: chosen = null, message = null, config = loadConfig() } = {}) {
   const found = findProfile(config, profileId);
   // "Work now" opens only from the owner's click on the project's page (openWork in src/worknow.mjs), in the app; the
   // owner's free terminal only through openTerminal (src/terminal.mjs), in a window.
@@ -401,29 +422,16 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // Resolved here and kept in the record: the window (Windows Terminal) doesn't get Chiefmate's environment.
   const command = toolCommand(profile.tool);
   // The Claude account it runs on, kept for its whole life (its conversation is in that account's configuration).
-  let account = profile.tool === 'claude' ? openingAccount(config, profile, chosen) : null;
-  let spare = null;
-  if (account) {
-    if (account.api) throw new Error(t('{account} is an API account: live sessions never run on it, only the steps of the projects put on it.', { account: account.name }));
-    accountEnv(account);
-    // Its account out (the plan's usage ran out, or no one signed in): another one with usage left this time, told in
-    // one line; one set on purpose (a project's own, the profile's, the owner's choice) never: the session doesn't open.
-    const own = ownAccount(config, profile, chosen);
-    const pick = accountFor(account, { config, own });
-    if (pick.out && own) {
-      throw new Error(t('The Claude account {account} {why}: the session did not open. {name} keeps to its own account and never moves to another one by itself.', { account: accountLabel(account), why: outReason(pick.out), name: profile.project ? config.projects?.[profile.project]?.name ?? profile.project : profile.name }));
-    }
-    if (pick.spare) {
-      spare = t('The account {from} {why}: this session opens on {to} and stays on it.', { from: accountLabel(account), why: outReason(pick.out), to: accountLabel(pick.account) });
-      account = pick.account;
-    }
-  }
+  const { account, spare } = accountToOpen(config, profile, chosen);
   ensureDir(SESSIONS);
   const base = `${stamp()}-${slug(profile.id)}`;
   let id = base;
   for (let n = 2; existsSync(recordFile(id)); n++) id = `${base}-${n}`;
   // The agent in charge has no command line: it reaches the manager with its requests (src/charge.mjs).
   writeFileSync(promptFile(id), `${profile.charge ? prompt.text : withManager(prompt.text, config, id)}\n`);
+  // The owner's message ("from": the conversation it was written to), with its images.
+  const { from, ...said } = message ?? {};
+  if (message) moveImages(`session/${from}`, `session/${id}`, said.images);
   const session = {
     id, profile: profile.id, name: profile.name, tool: profile.tool, project: profile.project, library_folder: profile.library_folder,
     cwd: folder.dir, readOnlyCopy: folder.copy, model: profile.model ?? (profile.tool === 'claude' ? config.default_model ?? null : null), command, blocks: prompt.written ? ['(written in the prompt builder)'] : prompt.blocks, missing: prompt.missing,
@@ -434,7 +442,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
     // The owner's free terminal: the crew's runs it holds, whether the owner let the crew go on, and its summary later.
     ...(profile.terminal ? { terminal: { chiefmate: !!terminal.chiefmate, held: [], titles: {} } } : {}),
     // The tool's own session: Claude Code's is chosen here (--session-id), Codex gives its thread id on the first turn.
-    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: [], allowed: [] } : {}),
+    ...(mode === 'app' ? { toolSession: profile.tool === 'claude' ? randomUUID() : null, turns: 0, queue: message ? [said] : [], allowed: [] } : {}),
     // In a window, Claude Code's own id too: after a restart of the computer, the window opens again in that conversation.
     ...(mode === 'window' && profile.tool === 'claude' ? { toolSession: randomUUID() } : {}),
   };
@@ -531,8 +539,12 @@ export function reopenWindows(boot, { dryRun = false } = {}) {
   return lost.map(s => s.id);
 }
 
-/** Ends a session: stops its turn going on (in the app) or its window's process, and everything they started. */
-export async function endSession(id) {
+/**
+ * Ends a session: stops its turn going on (in the app) or its window's process, and everything they started. fresh: a
+ * "Work now" conversation quiet for a day, ended as the owner comes back to it (src/worknow.mjs): it returns once its
+ * summary is kept, for the new conversation to start from it.
+ */
+export async function endSession(id, { fresh = false } = {}) {
   const session = readSession(id);
   if (!session) throw new Error(t('Session not found.'));
   if (session.mode === 'app') {
@@ -542,10 +554,16 @@ export async function endSession(id) {
       turn.cancel();
     }
     for (const r of session.requests ?? []) if (r.status === 'open') Object.assign(r, { status: 'canceled', done: now() });
-    if (OPEN.includes(session.status)) note(id, t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
+    if (OPEN.includes(session.status)) {
+      note(id, fresh ? t('This conversation had been quiet for over {hours} hours: it ended with its summary, and a new one started clean from it.', { hours: FRESH_HOURS })
+        : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
+    }
     const ended = saveSession({ ...session, status: 'ended', ended: now(), endedBy: 'owner', queue: [], working: null, paused: null });
     // "Work now": the summary for the next conversation, the manager told and the crew's paused runs back in the queue.
-    if (session.work && OPEN.includes(session.status)) closeWork(id).catch(error => console.error('Work now:', error.message));
+    if (session.work && OPEN.includes(session.status)) {
+      const closing = closeWork(id, { fresh }).catch(error => console.error('Work now:', error.message));
+      if (fresh) await closing;
+    }
     return ended;
   }
   if (OPEN.includes(session.status) && process.platform === 'win32') {
@@ -660,7 +678,8 @@ function appSession(id) {
  * waits in the session's queue and reaches the turn going on at its next safe point (reachTurn), with the others, in
  * order; with Codex, when the turn ends. A message to a session that ended resumes it, in the same conversation of the
  * tool. by: "manager" when the manager writes it at the owner's request ("session say <id> ... --owner-asked"): the
- * agent and the app see who wrote it.
+ * agent and the app see who wrote it. A "Work now" session gone quiet is back at work: the crew going on in its project
+ * pauses again (wakeWork in src/worknow.mjs).
  * Returns { id, text, at, queued, position, midTurn }.
  */
 export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
@@ -671,7 +690,10 @@ export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
   if (!message && !attached.length) throw new Error(t('Write a message.'));
   if (session.status === 'ended') session = resumeSession(id);
   const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(by === 'manager' ? { by } : {}) };
-  return enqueue(session, item);
+  const quiet = session.work?.quiet ?? null;
+  const sent = enqueue(quiet ? { ...session, work: { ...session.work, quiet: null } } : session, item);
+  if (quiet) wakeWork(id, quiet).catch(error => console.error('Work now:', error.message));
+  return sent;
 }
 
 function enqueue(session, item) {
@@ -1347,7 +1369,8 @@ export function startSessions() {
 
 /**
  * The "Work now" sessions quiet for IDLE_MINUTES (no turn going on, nothing new since the last summary): their summary
- * is written for the next conversation and the manager told; they stay open. Returns the ids.
+ * is written for the next conversation, the crew's runs they paused go on and the manager is told; they stay open
+ * (closeWork in src/worknow.mjs). Returns the ids.
  */
 export function checkIdleWork(at = Date.now(), close = closeWork) {
   const idle = listSessions().filter(s => {
@@ -1403,7 +1426,9 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
     const app = s.mode === 'app';
     return {
       id: s.id, profile: s.profile, name: s.name, tool: s.tool, project: s.project, folder: s.library_folder, cwd: s.cwd, model: s.model, charge: !!s.charge,
-      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run) } : {}),
+      // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile; stale: quiet
+      // for a day, the owner's next message starts a new conversation (src/worknow.mjs).
+      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,

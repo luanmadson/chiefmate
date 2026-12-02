@@ -3316,11 +3316,14 @@ function drawLive() {
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
-  const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>` : '';
+  const paused = x.work && !ended && x.held?.length ? `<div class="live-phase">${esc(t('Paused while you work: {tasks}. It resumes by itself when you end, or after 30 minutes with no activity.', { tasks: (x.heldTitles ?? x.held).map(v => `"${v}"`).join(', ') }))} <button type="button" class="button secondary small" data-work-release="${esc(x.id)}" title="${esc(t("The crew's task goes on now in its own working copy; you keep working in your clone."))}">${esc(t('Let it go on'))}</button></div>`
+    // Quiet for a day: the next message starts a new conversation. Gone quiet: the crew went back to work in the project.
+    : x.work && !ended && x.stale ? `<div class="live-phase">${esc(t('Quiet for over a day: your next message ends this conversation with its summary and starts a new one, with the project as it is now.'))}</div>`
+      : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is free to work on this project meanwhile. When you write again, its task here pauses at a safe point, once the agent answers.', { time: shortDate(x.quiet) }))}</div>` : '';
   const head = `<div class="live-title"><span class="primary">${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
     <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
-  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.queued, waitKey(x), online, system, language()]), head);
+  draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language()]), head);
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
@@ -3400,6 +3403,13 @@ async function sendLive() {
     $('#live-text').value = '';
     fitField($('#live-text'));
     clearImages('live');
+    // A "Work now" conversation quiet for a day started again clean with this message: the new one is shown.
+    if (m.session) {
+      toast(t('This conversation had been quiet for over a day: it ended with its summary, and your message opens a new one, with the project as it is now.'));
+      await refresh();
+      location.hash = sessionHash(m.session);
+      return;
+    }
     if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
     else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
@@ -5615,8 +5625,9 @@ async function workNow(id, tool, button, extra = {}) {
       if (!choice) return;
       r = await api('/api/work-now', { project: id, tool, choice, ...extra });
     }
-    const held = r.work?.held?.length ? ` ${t("The crew's task is paused and resumes when you end.")}` : '';
-    toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${t('Session open: the agent reads the project and answers in a moment.')}${held}`);
+    const held = r.work?.pauseAfter?.length ? ` ${t("The crew's task pauses once the agent answers, and resumes when you end or after 30 minutes with no activity.")}` : '';
+    const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.') : t('Session open: the agent reads the project and answers in a moment.');
+    toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
     location.hash = sessionHash(r);
   } finally {
@@ -5627,7 +5638,7 @@ async function workNow(id, tool, button, extra = {}) {
 /** The owner's choice when the crew is working on the project: "pause", "copy" or '' (cancel). */
 function workChoice(runs) {
   const dialog = $('#work-dialog');
-  $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end), or work in a separate copy of your clone while it goes on.');
+  $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end, or after 30 minutes with no activity), or work in a separate copy of your clone while it goes on.');
   $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, pageProject()))}</span>` : ''}</li>`).join('');
   dialog.returnValue = '';
   dialog.showModal();

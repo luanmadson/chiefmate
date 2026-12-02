@@ -5858,7 +5858,8 @@ try {
 // only through the owner's button (never as a profile, in a window or with a prompt), the first message with the
 // project's context (the documentation's index, notes, memory, the earlier session's summary, the rules), the choice
 // when the crew is on the project (a made-up run going on), the summary kept for the next session, the idle check,
-// the manager's line and news. Nothing opens or starts.
+// the manager's line and news. Nothing opens or starts, but a conversation quiet for a day, started again with a
+// stand-in for Claude Code.
 try {
   process.env.CHIEFMATE_SMOKE = '1';
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
@@ -5960,6 +5961,97 @@ try {
   } finally {
     live.delete('smoke-work-busy');
     saveRun({ ...readRun('smoke-paused-run'), status: 'canceled', ended: quiet });
+  }
+  // Gone quiet (IDLE_MINUTES): the crew's run the session paused goes back to the queue at once, and the session stays
+  // open, marked "quiet" since its last activity, shown in the app and set apart in the manager's line. The owner's
+  // message takes the mark off, and the crew's run going on in the project (a made-up one) pauses again once the agent
+  // answers, kept in its "held". A session in "login" stands in for one open, so no turn starts.
+  const { endSession, sayToSession, sessionHistory, sessionsState } = await import(src('sessions.mjs'));
+  live.set('smoke-work-again', { run: 'smoke-work-again', project: 'delta', title: 'Busy again', agent: 'generalist', since: quiet, actions: [] });
+  try {
+    saveRun({ id: 'smoke-quiet-run', kind: 'task', project: 'delta', title: 'A quiet task', status: 'paused', created: quiet, steps: [] });
+    writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...record, id: 'smoke-work-quiet', work: { copy: false, held: ['smoke-quiet-run'], titles: { 'smoke-quiet-run': 'A quiet task' } } }));
+    await work.closeWork('smoke-work-quiet', { ended: false });
+    const rested = readSession('smoke-work-quiet');
+    expect(readRun('smoke-quiet-run')?.status === 'queued' && rested.status === 'open' && !rested.work.held.length && rested.work.quiet === quiet,
+      `a "Work now" session gone quiet kept the crew's run paused, or did not stay open marked quiet: ${JSON.stringify(rested.work)}`);
+    const holds = work.holdsCrew(rested.work);
+    const shown = sessionsState(made, { sessions: [], supported: false }).open.find(s => s.id === 'smoke-work-quiet');
+    expect(shown?.quiet === (holds ? rested.work.quiet : null) && work.workLine([rested], made).includes('open but quiet'), `the app or the manager's line does not show the session gone quiet: ${JSON.stringify(shown)}`);
+    writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...rested, status: 'login' }));
+    sayToSession('smoke-work-quiet', 'Back to the menu.');
+    for (let i = 0; i < 100 && holds && !readSession('smoke-work-quiet')?.work?.pauseAfter?.length; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    const back = readSession('smoke-work-quiet');
+    expect(!back.work.quiet && back.queue?.[0]?.text === 'Back to the menu.' && (!holds || (back.work.pauseAfter.includes('smoke-work-again') && !live.get('smoke-work-again').pauseRequest)),
+      `the owner's message to a quiet "Work now" session does not pause the crew's run again once the agent answers: ${JSON.stringify(back.work)}`);
+    await work.pauseCrew('smoke-work-quiet', { ok: true });
+    expect(!holds || (readSession('smoke-work-quiet').work.held.includes('smoke-work-again') && live.get('smoke-work-again').pauseRequest === 'owner'), "the crew's run did not pause again once the agent answered");
+  } finally {
+    live.delete('smoke-work-again');
+    saveRun({ ...readRun('smoke-quiet-run'), status: 'canceled', ended: quiet });
+    writeFileSync(path.join(sessions, 'smoke-work-quiet.json'), JSON.stringify({ ...readSession('smoke-work-quiet'), status: 'ended', ended: new Date().toISOString() }));
+  }
+  // Quiet for a day (FRESH_HOURS), the conversation starts again clean when the owner comes back: "Work now" again (a
+  // dry run here: nothing ends or opens) plans a new one from the project as it is now, saying so, and with the owner's
+  // message its first turn answers it. The old one ends with a note, its summary kept before the new one opens.
+  for (const id of ['smoke-work', 'smoke-work-goes']) writeFileSync(path.join(sessions, `${id}.json`), JSON.stringify({ ...readSession(id), status: 'ended', ended: new Date().toISOString() }));
+  const old = new Date(Date.now() - (work.FRESH_HOURS + 1) * 3_600_000).toISOString();
+  const staleRecord = { ...record, id: 'smoke-work-stale', created: old, started: old, lastTurn: { at: old, ok: true } };
+  writeFileSync(path.join(sessions, 'smoke-work-stale.json'), JSON.stringify(staleRecord));
+  expect(work.staleWork(staleRecord) && !work.staleWork(record) && sessionsState(made, { sessions: [], supported: false }).open.find(s => s.id === 'smoke-work-stale')?.stale === true,
+    'a "Work now" conversation quiet for a day is not seen, or shown, as one');
+  const again = await work.openWork('delta', { dryRun: true, config: made });
+  expect(again.dryRun && again.fresh === 'smoke-work-stale' && again.prompt.includes('## A conversation started again') && /## Now\nRead the documentation's index/.test(again.prompt) && readSession('smoke-work-stale').status === 'open',
+    `"Work now" on a conversation quiet for a day does not plan a new one from the project as it is now: ${JSON.stringify(again).slice(0, 300)}`);
+  const answering = await work.openWork('delta', { dryRun: true, message: { id: 'm1', text: 'Fix the footer.', at: new Date().toISOString() }, config: made });
+  expect(answering.prompt.includes('answer the message from Owner that comes right after this one'), `a conversation started again with the owner's message does not answer it first: ${answering.prompt.slice(-300)}`);
+  await endSession('smoke-work-stale', { fresh: true });
+  const restarted = readSession('smoke-work-stale');
+  const noted = sessionHistory('smoke-work-stale').items.map(e => e.text).join('\n');
+  expect(restarted.status === 'ended' && !!restarted.work.summarized && /a new one started clean|uma nova começou limpa/.test(noted),
+    `the conversation quiet for a day did not end with its note and summary before the new one: ${JSON.stringify(restarted.work)} ${noted}`);
+  // For real, with a stand-in for Claude Code. What would keep the new one from opening is told with the old one kept
+  // as it is. Then the owner's message, with an image, and a second one sent meanwhile: both go to the same new one.
+  const { imageFile, saveImage } = await import(src('attachments.mjs'));
+  const { listSessions, turnOf } = await import(src('sessions.mjs'));
+  const asked = path.join(temp, 'asked.jsonl');
+  const fake = path.join(temp, 'fake-claude.mjs');
+  writeFileSync(fake, [
+    "import { appendFileSync } from 'node:fs';",
+    READ_PROMPT + "() => {",
+    `  appendFileSync(${JSON.stringify(asked)}, JSON.stringify({ prompt, session: process.env.CHIEFMATE_SESSION }) + '\\n');`,
+    "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+    "  say({ type: 'system', subtype: 'init', session_id: 'x', model: 'm' });",
+    "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'On it.' }] } });",
+    "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'done', session_id: 'x', num_turns: 1 }), 300);",
+    "});",
+  ].join('\n'));
+  const noClaude = process.env.CHIEFMATE_CLAUDE;
+  process.env.CHIEFMATE_CLAUDE = fake;
+  try {
+    const keep = { ...staleRecord, id: 'smoke-work-day', toolSession: '22222222-2222-4222-8222-222222222222' };
+    writeFileSync(path.join(sessions, 'smoke-work-day.json'), JSON.stringify(keep));
+    const image = saveImage('session/smoke-work-day', Buffer.from('89504e470d0a1a0a00', 'hex'));
+    const off = { ...made, projects: { delta: { ...made.projects.delta, account: 'no-such-account' } } };
+    const unopened = await work.sayToWork('smoke-work-day', 'Fix the footer.', { config: off }).then(() => null, error => error.message);
+    expect(/no-such-account/.test(unopened ?? '') && readSession('smoke-work-day').status === 'open' && work.staleWork(readSession('smoke-work-day')),
+      `a new conversation that could not open ended the old one all the same: ${unopened} ${readSession('smoke-work-day').status}`);
+    const first = work.sayToWork('smoke-work-day', 'Fix the footer.', { images: [image.id], config: made });
+    const second = work.sayToWork('smoke-work-day', 'And the header.', { config: made });
+    const [one, two] = await Promise.all([first, second]);
+    const id = one.session.id;
+    for (let i = 0; i < 100 && (turnOf(id) || (readSession(id)?.queue ?? []).length); i++) await new Promise(resolve => setTimeout(resolve, 100));
+    const turns = readFileSync(asked, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(c => c.session === id).map(c => c.prompt);
+    expect(one.session.fresh === 'smoke-work-day' && two.session.id === id && readSession('smoke-work-day').status === 'ended'
+      && listSessions().filter(s => s.project === 'delta' && s.work && s.status === 'open').map(s => s.id).join() === id,
+    `the owner's messages to a conversation quiet for a day did not go to one new conversation: ${JSON.stringify([one.session.id, two.session.id, readSession('smoke-work-day').status])}`);
+    expect(turns[0]?.includes('## A conversation started again') && turns[0].includes('Fix the footer.') && turns.filter(p => p.includes('And the header.')).length === 1,
+      `the new conversation did not get both messages, the first one in its first turn: ${JSON.stringify(turns.map(p => p.slice(-200)))}`);
+    expect(existsSync(imageFile(`session/${id}`, image.id)) && !existsSync(imageFile('session/smoke-work-day', image.id)) && turns[0]?.includes(imageFile(`session/${id}`, image.id)),
+      "the message's image did not go with it to the new conversation");
+    await endSession(id);
+  } finally {
+    process.env.CHIEFMATE_CLAUDE = noClaude;
   }
   rmSync(temp, { recursive: true, force: true, maxRetries: 5 });
 } catch (error) {
