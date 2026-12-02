@@ -61,6 +61,7 @@ export function switchAccount(to, target = {}, { why, by = 'manager', config = l
   if (!reason) throw new Error('Say why: --why "<reason>" (the owner reads it).');
   const { what, project, from } = switchTarget(config, target);
   const account = findAccount(config, to);
+  if (account.api && what !== 'project') throw new Error(`${accountLabel(account)} is an API account: only a project's steps run on it, never your conversation nor live sessions (the plan's monthly API credit does not cover interactive use).`);
   if (!String(to ?? '').trim()) throw new Error('Which account? node src/cli.mjs account-use <account> ... (the ids: node src/cli.mjs accounts)');
   const refused = refusal(account, { signIns, store: identities });
   if (refused) throw new Error(refused);
@@ -112,7 +113,7 @@ export function accountOut(account, { usage, store = identityStore, at = Date.no
 export function accountFor(account, { config = loadConfig(), own = false, usageOf = readUsage, store = identityStore, at = Date.now() } = {}) {
   const out = accountOut(account, { usage: account?.missing ? {} : usageOf(account), store, at });
   if (!out || own) return { account, out, spare: false, from: null };
-  const spare = listAccounts(config).find(a => a.id !== account.id && !refusal(a, { store }) && !outOfUsage(usageOf(a), at));
+  const spare = listAccounts(config).find(a => !a.api && a.id !== account.id && !refusal(a, { store }) && !outOfUsage(usageOf(a), at));
   return spare ? { account: spare, out, spare: true, from: account } : { account, out, spare: false, from: null };
 }
 

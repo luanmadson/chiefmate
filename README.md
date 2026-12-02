@@ -568,7 +568,7 @@ Run it again whenever you change a mission's schedule. To remove everything it c
 | `manager_digest_minutes` | How long the manager's routine news waits to go as one digest, in minutes (`30` by default, 5 to 240; `0` or `"off"`: at once, as the rest). See "News from the manager" |
 | `manager_renew_tokens` | The size at which the manager's conversation is renewed with its summary, in tokens (`250000` by default; or 75% of a smaller window; `"off"`: only at 75%). See "The conversation's context" |
 | `manager_updates` | The manager's news in the conversation (see "News from the manager"): `true` (the default, every event), `false` (none) or a list of the events that wake it, such as `["run_failed", "pr_ready", "needs_you"]` |
-| `accounts` | The Claude accounts Chiefmate works with (see "Two or more Claude accounts"): `[{ "id": "work", "name": "Work seat" }, { "id": "personal", "name": "Personal plan", "config_dir": "<folder>" }]`. Each has its own Claude Code configuration folder (`CLAUDE_CONFIG_DIR`; none for the one Claude Code already uses) and may have its own `max_parallel`, `pause_at_5h_window` and `pause_at_plan_week`. Without it, one account: Claude Code's own configuration |
+| `accounts` | The Claude accounts Chiefmate works with (see "Two or more Claude accounts"): `[{ "id": "work", "name": "Work seat" }, { "id": "personal", "name": "Personal plan", "config_dir": "<folder>" }]`. Each has its own Claude Code configuration folder (`CLAUDE_CONFIG_DIR`; none for the one Claude Code already uses) and may have its own `max_parallel`, `pause_at_5h_window` and `pause_at_plan_week`. An entry with `"kind": "api"` is an API account (see "An API account: the plan's monthly API credit"): `monthly_credit` (dollars) and `renews_on` (day of the month) are required. Without `accounts`, one account: Claude Code's own configuration |
 | `default_account` | The account of a project without `account` (the first in `accounts` when not set) |
 | `manager_account` | The account of the manager's conversation and of Chiefmate's own short calls (the default one when not set) |
 | `sessions_account` | The account of the live sessions, **Work now** and the agent in charge (a project's own `sessions_account` first; without either, the project's account) |
@@ -716,6 +716,29 @@ Chiefmate can work with several Claude accounts at once, such as a work seat and
 ```
 
 Give each account a folder of its own (`config_dir`). An account without one works on Claude Code's own folder (`~/.claude`), the same one Claude in your terminal uses, so a sign-in there (`claude auth login`, or `/login` in the terminal) replaces it with whichever account signs in. It keeps working, flagged: an important notice in the app (**The account … shares its folder with your terminal**) and a line in the manager's situation, until it is moved to a folder of its own. Pointing `config_dir` at `~/.claude` itself would make Claude Code look for its settings in another place. Without `accounts`, Chiefmate works with Claude Code's own configuration, as before, and flags nothing.
+
+#### An API account: the plan's monthly API credit
+
+Max, Ultra and Team plans include [monthly API credits](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) (Max US$ 100, Ultra US$ 200). They cover `claude -p` run with a key of the Claude Console organization linked to the plan, leave the plan's windows alone and expire at the end of each billing cycle. An **API account** lets the steps of the projects you choose use them.
+
+1. Claim the credit on claude.ai (**Settings → Billing → API credits → Link organization**). The link can't be changed by you later. Leave auto-reload off and buy no credits in that organization, or calls could go on being charged to you there.
+2. Add the account, with a folder of its own:
+
+```json
+"accounts": [
+  { "id": "personal", "name": "Personal plan", "config_dir": "C:\\Users\\you\\.claude-personal" },
+  { "id": "credit", "name": "API credit", "kind": "api", "config_dir": "C:\\Users\\you\\.claude-credit", "monthly_credit": 100, "renews_on": 7 }
+]
+```
+
+3. Sign in with **Sign in** on its card in Usage, choosing the linked organization. It is Claude Code's own Console sign-in (`claude auth login --console`): the key stays in that folder, and Chiefmate never sees it. Check in the Console that the key belongs to the linked organization.
+4. Put a project on it: `"projects": { "site": { "account": "credit" } }`, or the manager's `account-use credit --project site --why "..."`.
+
+- **What runs on it**: only the steps of its projects, reviews included, one run at a time (`max_parallel` in its entry changes that). Never the manager's conversation, live sessions nor the free terminal (interactive use isn't covered): a project on it opens its sessions on the default account. It is never the default account, and never stands in for another one out of usage.
+- **The cap is Chiefmate's own.** It adds up what Claude Code reports for each step (a step stopped before reporting is estimated high), and gives each call what is left as its budget (`--max-budget-usd`). With less than US$ 1 left no step starts; a step that reaches the budget stops and goes on in its session after the renewal. **Resume past the limit** never goes past it. It is an estimate of the Console's figure, and knows nothing of what else uses that organization's keys; a call may pass its budget slightly.
+- **Used up, its projects wait** until the day in `renews_on`. Work never moves to another account by itself: the manager may move the project. Raising `monthly_credit` frees the waiting runs. If the API refuses a call for lack of credit first, the account is tried again a day later, or at the renewal if sooner.
+- **Who is signed in is checked**: with a plan's sign-in in its folder, or none read yet, its runs wait. `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` of this computer are left out of its steps, so no other organization is charged.
+- **Where you see it**: its card in Usage and the status bar (the share of the credit used), `node src/cli.mjs accounts` and the manager's situation. The record is `data/accounts/<id>/api-credit.json`.
 
 ### Project costs
 

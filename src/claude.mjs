@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
 import { loadConfig } from './config.mjs';
+import { addCredit, creditBudget, creditHold, creditRefused, estimateCost } from './credit.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
@@ -239,11 +240,12 @@ export async function signInBeforeStep(account) {
 
 /**
  * How to sign an account in: Claude Code's own sign-in for a Claude subscription ("auth login --claudeai", which opens
- * the browser), with the account's CLAUDE_CONFIG_DIR. Chiefmate never sees the password nor the credentials.
+ * the browser), or, for an API account, for the Claude Console ("--console": the key it makes stays in that folder), with
+ * the account's CLAUDE_CONFIG_DIR. Chiefmate never sees the password nor the credentials.
  */
 export function loginProcess(account, { email = null, env = {} } = {}) {
   const [file, first] = command();
-  return { file, args: [...first, 'auth', 'login', '--claudeai', ...(email ? ['--email', email] : [])], env: environment({ ...accountEnv(account), ...env }) };
+  return { file, args: [...first, 'auth', 'login', account.api ? '--console' : '--claudeai', ...(email ? ['--email', email] : [])], env: environment({ ...accountEnv(account), ...env }) };
 }
 
 /**
@@ -322,7 +324,7 @@ export function noteLoginWarnings(config, { at = Date.now(), infos = logins, sto
 const whenEnds = w => (w.step === 'expired' ? `expired ${formatDateTime(w.expires)}` : `may end from ${formatDateTime(loginFrom(w.expires))} on, by ${formatDateTime(w.expires)} at the latest`);
 
 /** The manager's assisted sign-in of an account (src/signin.mjs); one on Claude Code's own folder is moved off it too. */
-export const assistCommand = (account, plan = null) => `node src/cli.mjs account-login ${account.id} --assist --expect-plan ${plan || '<plan>'}${account.configDir ? '' : ' --move'}`;
+export const assistCommand = (account, plan = null) => `node src/cli.mjs account-login ${account.id} --assist${account.api ? '' : ` --expect-plan ${plan || '<plan>'}`}${account.configDir ? '' : ' --move'}`;
 
 /** Whether an account is in the settings' "accounts" (not the one an installation without that list runs on). */
 const listed = (config, account) => {
@@ -489,7 +491,7 @@ function stop(child) {
 }
 
 /** The command line of a step (see runClaude below). */
-export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs = [], mcpServers = {}, attribution = true, systemFile, session, noTools = false, hooks = null, streaming = false }) {
+export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs = [], mcpServers = {}, attribution = true, systemFile, session, noTools = false, hooks = null, streaming = false, maxBudget = null }) {
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose', '--model', model, '--permission-mode', 'dontAsk',
     '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers }),
@@ -497,6 +499,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
   // the turns go in as JSON lines, with standard input kept open for the next one (see runClaude's nextTurn)
   if (streaming) args.push('--input-format', 'stream-json');
   if (effort) args.push('--effort', String(effort));
+  // an API account's: what is left of its monthly credit (src/credit.mjs)
+  if (maxBudget) args.push('--max-budget-usd', String(maxBudget));
   const settings = { claudeMdExcludes: userClaudeExcludes() };
   if (!attribution) Object.assign(settings, { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
   if (hooks) settings.hooks = hooks;
@@ -515,7 +519,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
 }
 
 /**
- * Runs one step. Returns { promise, cancel }. The time limit is the only cap: there is no spending cap.
+ * Runs one step. Returns { promise, cancel }. The time limit is the only cap: there is no spending cap, but on an API
+ * account, where each call may spend at most what is left of its monthly credit (src/credit.mjs) and is refused with none.
  * options: dir, prompt, system (the agent's instructions), model, effort, tools, disallowed, addDirs (more folders
  * the agent may read), mcpServers (the external tools from Chiefmate's settings, by name), hooks (Claude Code hooks of
  * Chiefmate's own), env (more environment variables), attribution (false: commits and pull requests don't credit Claude), maxMinutes, isHeld() (true while
@@ -577,6 +582,8 @@ export function runClaude(options) {
   let accountVars;
   try {
     accountVars = accountEnv(account);
+    const hold = creditHold(account, { retry: true });
+    if (hold) throw new Error(hold.note);
   } catch (error) {
     return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [] }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
   }
@@ -586,7 +593,7 @@ export function runClaude(options) {
     writeFileSync(systemFile, system);
   }
   const streaming = typeof options.nextTurn === 'function';
-  const args = claudeArgs({ ...options, systemFile, streaming });
+  const args = claudeArgs({ ...options, systemFile, streaming, maxBudget: account.api ? creditBudget(account) : null });
 
   const [file, before] = command();
   const child = spawn(file, [...before, ...args], { cwd: dir, env: environment({ ...env, ...accountVars }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
@@ -598,6 +605,8 @@ export function runClaude(options) {
   let rejected = false; // the account's usage refused a call (rate_limit_event)
   let said = null; // the agent's own last words, not Claude Code's
   let mainModel = model;
+  let cost = 0; // what Claude Code says the process cost so far
+  const answers = new Map(); // an API account's answers: their cost, estimated (for a process stopped before it says)
   let charged; // the account the usage readings went to (spentOn), for the consumption ledger
   const context = { used: 0, window: contextWindow(model), compactions: 0 };
 
@@ -678,6 +687,12 @@ export function runClaude(options) {
       onEvent({ type: 'compact', trigger: event.compact_metadata?.trigger ?? 'auto', before: event.compact_metadata?.pre_tokens ?? null });
     } else if (event.type === 'assistant') {
       begun = true;
+      if (account.api && event.message?.id) {
+        const a = answers.get(event.message.id) ?? { written: 0 };
+        a.written += JSON.stringify(event.message.content ?? '').length;
+        a.usd = estimateCost(event.message.model, event.message.usage, a.written);
+        answers.set(event.message.id, a);
+      }
       // Claude Code's own message about the refused call (its "error", or a message no model wrote), not the agent's.
       const fromClaudeCode = event.error === 'rate_limit' || event.message?.model === '<synthetic>';
       for (const block of event.message?.content ?? []) {
@@ -728,6 +743,9 @@ export function runClaude(options) {
       final = event;
       // our own interrupt ends a turn as an error: not the agent's
       final.ourStop = stopAsked && !!event.is_error;
+      // the process's total so far, not the turn's; the answers it covers need no estimate
+      cost = Math.max(cost, Number(event.total_cost_usd) || 0);
+      answers.clear();
       const usage = event.usage ?? {};
       sum.turns += event.num_turns ?? 0;
       sum.durationMs += event.duration_ms ?? 0;
@@ -808,6 +826,11 @@ export function runClaude(options) {
       else if (interrupted) result.error = null;
       else if (!final) result.error = t('Claude Code ended without a result (exit code {code}). {output}', { code, output: clip(stderr, 600) });
       else if (final.is_error) result.error = t('Ended with an error ({kind}). {output}', { kind: final.subtype ?? '?', output: clip(final.result ?? '', 600) });
+      if (account.api) {
+        const refused = !result.ok && creditRefused(`${result.error ?? ''} ${final?.is_error ? ended : ''}`);
+        if (refused) result.noCredit = true;
+        addCredit(account, { usd: cost + [...answers.values()].reduce((sum, a) => sum + a.usd, 0), refused });
+      }
       // every call goes to the consumption ledger (src/consumption.mjs), tagged by its caller ("spend"; none: a short call)
       if (options.spend !== false) {
         recordSpend(spendEntry({
