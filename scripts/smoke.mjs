@@ -1050,7 +1050,7 @@ try {
     const { CONFIG_FILE, loadConfig, saveConfig } = await load('config');
     const { execute, live } = await load('runs');
     const { recordUsage, readRun, saveRun } = await load('store');
-    const { doNow, nudgeQueue, passMark, queueManagerLines, resume, startQueue } = await load('queue');
+    const { doNow, nudgeQueue, passMark, queued, queueManagerLines, resume, startQueue } = await load('queue');
     // This process runs the copy's queue when nudged (only the process that starts the queue runs it), with no timer.
     startQueue({ timer: false });
     const resetsAt = Math.floor(Date.now() / 1000) + 3600;
@@ -1132,6 +1132,22 @@ try {
     saveRun({ ...makeRun('stale-retry'), ...ended });
     retryRun('stale-retry');
     expect(forgot(readRun('stale-retry')), 'a run with a step redone kept how its canceled attempt ended');
+    // One that ended comes back as new, behind the runs queued meanwhile, whatever place it had; one paused keeps it.
+    const place = { created: '2026-01-01T09:00:00.000Z', rank: 0, movedBy: 'owner', movedAt: '2026-01-01T09:30:00.000Z', resumeFirst: true };
+    const since = { ...makeRun('since'), created: '2026-01-02T09:00:00.000Z' };
+    for (const [status, back] of [['failed', resume], ['canceled', resume], ['failed', retryRun], ['canceled', retryRun]]) {
+      saveRun({ ...makeRun('stale'), ...ended, ...place, status });
+      back('stale');
+      const run = readRun('stale');
+      expect(run.status === 'queued' && !['rank', 'movedBy', 'movedAt', 'resumeFirst'].some(key => key in run), `a ${status} run back in the queue kept its old place: ${JSON.stringify(run)}`);
+      expect(queued([run, since]).map(r => r.id).join() === 'since,stale', `a ${status} run back in the queue went before one queued meanwhile`);
+    }
+    for (const back of [resume, retryRun]) {
+      saveRun({ ...makeRun('stale'), ...place, status: 'paused' });
+      back('stale');
+      const run = readRun('stale');
+      expect(run.status === 'queued' && Object.keys(place).every(key => run[key] === place[key]) && !run.requeued, 'a paused run back in the queue lost its place');
+    }
     // Its summary is written once per end, and one still being written as the run goes back to work is dropped.
     const step = { agent: 'generalist', status: 'done', outcome: ended.outcome };
     saveRun({ ...makeRun('stale-late'), ...ended, outcome: null, steps: [step] });
