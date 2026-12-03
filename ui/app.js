@@ -4725,7 +4725,7 @@ function liveLine(s) {
 function processTable(p) {
   const flag = x => (x.crew ? t('crew') : x.session ? t('session') : x.dev ? t('development environment') : x.guarded ? t('kept') : '');
   const rows = p.processes.map(x =>
-    `<tr><td>${esc(x.name)}${flag(x) ? ` <span class="hint">· ${esc(flag(x))}</span>` : ''}</td><td class="num">${x.pid}</td><td class="num">${bytes(x.ram)}</td><td class="command">${esc(x.command)}</td></tr>`);
+    `<tr><td>${esc(x.name)}${flag(x) ? ` <span class="hint">· ${esc(flag(x))}</span>` : ''}</td><td class="num" data-th="PID">${x.pid}</td><td class="num" data-th="${esc(t('Memory'))}">${bytes(x.ram)}</td><td class="command">${esc(x.command)}</td></tr>`);
   return `<table class="table inner"><thead><tr><th>${esc(t('Process'))}</th><th>PID</th><th>${esc(t('Memory'))}</th><th>${esc(t('Command line'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
@@ -8113,7 +8113,8 @@ document.addEventListener('keydown', event => {
 // messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
 // keyboard is open when the visible area is well shorter than the screen. Should it not be recognized (the app opened
 // with it already there, for one), the visible area alone decides what gives way to the field (html.short, --box-h: the
-// strip of projects, then the calls, the queue and the messages; ui/style.css).
+// strip of projects, then the calls, the queue and the messages; ui/style.css), and a field being written in that short
+// area is typing mode too: in a live session and an agent's panel as in the manager's conversation, Send stays in sight.
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');
 const screenSize = { width: 0, height: 0 }; // the tallest visible area seen at this width: the screen without the keyboard
@@ -8135,7 +8136,8 @@ let typingFrom = null; // the screen and its scroll before typing in a conversat
 let givenBack = null;
 function fitTyping() {
   const field = document.activeElement;
-  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && keyboardOpen();
+  const already = phoneQuery.matches && root.classList.contains('short'); // the keyboard there as the app opened
+  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && (keyboardOpen() || already);
   const places = Object.entries(TYPING_PLACES).map(([name, where]) => [name, typing && !!field.closest(where)]);
   if (root.classList.contains('typing') === typing && places.every(([name, on]) => root.classList.contains(name) === on)) return;
   const view = $('.view.active');
@@ -8201,6 +8203,12 @@ new ResizeObserver(([entry]) => {
 }).observe($('#manager-form'));
 document.addEventListener('focusin', fitTyping);
 document.addEventListener('focusout', () => setTimeout(fitTyping, 0));
+// A keyboard already there on a taller phone (the area is not short): nothing is folded, and the browser brings only the
+// field into view; its buttons come with it. Once a keyboard would have opened, so the place before the typing stays.
+document.addEventListener('focusin', ({ target }) => {
+  const box = phoneQuery.matches && typingField(target) && target.closest('.compose');
+  if (box) setTimeout(() => document.activeElement === target && !root.classList.contains('typing') && box.scrollIntoView({ block: 'nearest' }), 400);
+});
 
 // A conversation whose box changes height (the keyboard, the field growing) keeps the same last line in view.
 const feedBottoms = new WeakMap();

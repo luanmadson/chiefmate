@@ -1526,11 +1526,12 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .attn-text { flex: 1 1 100%; }
   .attn-band .attn, .attn-more { padding-left: 14px; padding-right: 14px; }
   .attn-actions { flex-wrap: wrap; }
-  /* Tabs scroll sideways instead of widening the page */
-  .tabs { overflow-x: auto; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line); }
-  .tab { flex: none; margin-bottom: 0; padding: 8px 12px; white-space: nowrap; }
-  /* A table wider than the screen scrolls inside its own box */
-  .table { display: block; overflow-x: auto; }
+  /* Tabs wrap into more lines; a project's ten stay in one line, the strip scrolling inside itself */
+  .tabs { flex-wrap: wrap; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line); }
+  .tab { min-width: 0; margin-bottom: 0; padding: 8px 12px; }
+  .plan-quick .tab { padding: 8px 9px; letter-spacing: 0.02em; } /* its four in one line at 360 px */
+  #project-tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
+  #project-tabs .tab { flex: none; white-space: nowrap; }
   .facts, .project-facts { grid-template-columns: 110px minmax(0, 1fr); }
   .live { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px 12px; }
   .live-clock strong { font-size: 17px; }
@@ -1546,8 +1547,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .history-when { grid-column: 1 / -1; }
   .decision-history > summary { padding: 13px 12px; }
   .decision-history > .hint { padding: 8px 12px; }
-  .statusbar { overflow-x: auto; padding: 0 12px; }
-  .statusbar .group { flex: none; overflow: visible; }
+  .statusbar { padding: 0 12px; }
   /* The board: each item is a card; the number, then its title and summary on the whole width, then its project,
      priority and status (one per line, not squeezed), its links, and the buttons below */
   .plan-table { display: block; overflow: visible; }
@@ -1769,7 +1769,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .reply textarea { min-height: 44px; max-height: calc(5lh + 16px); resize: none; } /* growing with the text (fitField) */
   .decisions-later > summary { padding: 13px 12px; }
   /* The field the whole width, its buttons side by side under it (the image and the microphone first, so they stay in
-     place as Interrupt comes and goes); the suggestions, before the first message, in one row below, scrolling sideways */
+     place as Interrupt comes and goes); the suggestions, before the first message, below */
   .compose { display: grid; grid-template-columns: minmax(0, 1fr); padding: 6px 8px; }
   .compose textarea { min-height: 44px; height: 44px; max-height: calc(5lh + 18px); resize: none; } /* one line, growing with the text (fitField) */
   .compose-footer { display: contents; }
@@ -1783,9 +1783,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .image-remove { min-width: 44px; min-height: 44px; }
   .compose .button.attach { gap: 6px; font-size: 13px; }
   @media (max-width: 400px) { #live-form .button.attach svg { display: none; } } /* with Interrupt, one row still holds its four buttons */
-  .suggestions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  html.short .suggestions { display: none; }
   .compose-footer > :first-child:empty { display: none; }
-  .suggestion { flex: none; }
+  .suggestion { min-width: 0; }
   /* A live session: its conversation fills the screen once its header scrolls away */
   .live-session .chat-column, .chat-column.in-project { height: calc(var(--view-h, 70dvh) - 8px); min-height: 200px; }
   .live-session:last-child .chat-column, .chat-column.in-project { margin-bottom: -12px; border-bottom: 0; } /* down to the bar, with no empty band */
@@ -1817,7 +1817,12 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .do-now-band .button { flex: 1 1 100%; }
   .table:not(.inner) > tbody > tr > td.num { font-size: 12px; color: var(--muted); }
   .table .run-line { max-width: 100%; white-space: normal; }
-  .table.inner { display: block; overflow-x: auto; }
+  .table.inner, .table.inner > tbody, .table.inner > tbody > tr > td { display: block; }
+  .table.inner > thead { display: none; }
+  .table.inner > tbody > tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .table.inner > tbody > tr > td { min-width: 0; padding: 0; border: 0; }
+  .table.inner > tbody > tr > td:first-child, .table.inner > tbody > tr > td.command { flex: 1 1 100%; }
+  .table > tbody > tr > td[data-th]::before { content: attr(data-th) " "; color: var(--muted); }
   /* A touch keeps :hover on the row tapped: the whole card lights up, not patches of its cells */
   .table:not(.inner) > tbody > tr.clickable:hover > td { background: transparent; }
   .table:not(.inner) > tbody > tr.clickable:hover { background: var(--hover); }
@@ -1975,7 +1980,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .agent-panel-head .button, .agent-form-foot .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
   .agent-panel-head .button::after, .agent-form-foot .button::after { content: ""; position: absolute; inset: -5px 0; }
 
-  /* Fields in the app's own look (Safari draws a gray bubble otherwise); tabs scroll without a bar */
+  /* Fields in the app's own look (Safari draws a gray bubble otherwise); a project's tabs scroll without a bar */
   select, select.inline-select, select.effort-select { appearance: none; -webkit-appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a0'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; text-overflow: ellipsis; }
   select.inline-select { min-width: 0; font-size: 14px; }
   .tabs { scrollbar-width: none; }
@@ -2247,4 +2252,23 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .plan-name { grid-area: name; }
   .plan-track { grid-area: track; }
   .plan-value { grid-area: value; }
+}
+
+/* Phones: nothing scrolls sideways (scripts/phone-width.test.mjs). A path, a link, a branch or a word with no break goes on
+   to the next line; a short label (a button, a state, a count) keeps its words whole while there is room. What is wider
+   by nature (a wide table, a project's tabs, the strip of projects) scrolls inside its own box, never moving the page */
+@media (max-width: 600px) {
+  body { overflow-wrap: anywhere; }
+  .button, .state, .label, .tag, .tab, .num, .model, .effort-mark, .tool-mark, .rank-mark, .tone-badge, .decision-approval, .counter, .nav > a, .nav-more, time, dt, th { overflow-wrap: break-word; }
+  .doc-table, .viewer-table { overscroll-behavior-x: contain; }
+  /* Buttons whose label is the agent's or the owner's text (an option, a ready choice), and lines made of facts */
+  :is(.request-options, .decision-buttons, .builder-combos) .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .hint.num { white-space: normal; }
+  .hold-label { min-width: 0; }
+  .project-status-run .state { overflow-wrap: anywhere; }
+  /* The viewer: a file's whole name, and its delivery's files one under the other where they don't fit side by side */
+  .viewer-title { align-items: stretch; }
+  .viewer-title strong { white-space: normal; }
+  .viewer-related { flex-wrap: wrap; max-height: 30%; overflow-x: visible; overflow-y: auto; }
+  .viewer-related .tab { flex: 0 1 auto; white-space: normal; text-align: left; }
 }
