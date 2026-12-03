@@ -123,6 +123,7 @@ test("the smoke test's temporary folders: old ones swept, a busy one left withou
   utimesSync(path.join(dir, 'chiefmate-smoke-data-aFile1'), old, old);
   assert.deepEqual(sweepSmokeFolders(dir, now), []);
   assert.deepEqual(readdirSync(dir).sort(), ['another', 'chiefmate-smoke-data-aFile1', 'chiefmate-smoke-data-going1', 'chiefmate-smoke-data-mine', 'chiefmate-smoke-datax-aB3dE6']);
+  assert.deepEqual(sweepSmokeFolders(path.join(dir, 'missing'), now), []);
   const tried = [];
   assert.deepEqual(removeFolders(['busy', 'free'], folder => { tried.push(folder); if (folder === 'busy') throw new Error('EBUSY'); }), ['busy']);
   assert.deepEqual(tried, ['busy', 'free']);

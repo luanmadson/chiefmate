@@ -21,7 +21,13 @@ export function removeFolders(folders, remove = rmSync) {
 
 /** Removes the records and viewer folders that smoke tests cut off midway left in `dir`: over a day old, so never those of a test going on. */
 export function sweepSmokeFolders(dir, now = Date.now()) {
-  const old = readdirSync(dir).filter(name => SMOKE_FOLDER.test(name)).map(name => path.join(dir, name)).filter(folder => {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return []; // can't list: the test goes on
+  }
+  const old = names.filter(name => SMOKE_FOLDER.test(name)).map(name => path.join(dir, name)).filter(folder => {
     try {
       const info = lstatSync(folder);
       return info.isDirectory() && now - info.mtimeMs > SMOKE_OLD;
