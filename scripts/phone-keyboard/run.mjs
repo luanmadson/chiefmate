@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
+import { seedWide, seedWideRuns, stretch, wideState } from './seed-wide.mjs';
 import { clonesOf, config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
 import { FLOWS } from './flows.mjs';
 
@@ -73,6 +74,7 @@ async function startServer(scene) {
   // the deliveries scene: its clones and finished runs, there before the index is first built
   const delivered = scene === 'deliveries' ? seedDeliveries(DATA, CLONES) : null;
   if (scene === 'images') seedImages(DATA); // made-up prints in the conversations
+  if (scene === 'wide') seedWide(DATA, CLONES);
   // the accounts scene: a stand-in Claude Code that only says who is signed in to each made-up folder
   const stand = scene === 'accounts' ? seedAccounts(DATA, HOMES) : null;
   const env = {
@@ -94,7 +96,7 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces')));
+  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : scene === 'wide' ? seedWideRuns(DATA) : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces')));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
@@ -304,6 +306,7 @@ async function capture(page, file) {
 // here); each project's pulse made again from the state so changed, when the app's version has one (src/pulse.mjs).
 let pulseOf = null;
 async function patchState(state) {
+  if (server?.scene === 'wide' && server.runs) wideState(state, server.runs, id => JSON.parse(readFileSync(path.join(DATA, 'runs', `${id}.json`), 'utf8')));
   if (!['accounts', 'projects'].includes(server?.scene) || !server.runs?.going) return;
   const id = server.runs.going;
   if (!(state.running ?? []).some(r => r.id === id)) {
@@ -335,7 +338,7 @@ process.on('SIGINT', () => stop().then(() => process.exit(130)));
 try {
   const proxyPort = await freePort();
   const base = `http://phone.test:${proxyPort}`;
-  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA, patchState });
+  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA, patchState, patchAll: () => (server?.scene === 'wide' ? stretch : null) });
   browser = await launch({ profile: PROFILE, args: [`--host-resolver-rules=MAP phone.test 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${base}`] });
   painter = await newPage(browser.cdp);
   for (const screen of screens) {
