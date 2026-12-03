@@ -12,6 +12,7 @@ export const usageWindows = account => path.join(accountData(account), 'usage-wi
 const STATE_FILE = path.join(DATA, 'state.json');
 const CONVERSATION_FILE = path.join(DATA, 'manager', 'conversation.json');
 const PENDING_FILE = path.join(DATA, 'manager', 'pending.json');
+const WINDOWS_FILE = path.join(DATA, 'context-windows.json');
 const NOTIFICATIONS_FILE = path.join(DATA, 'notifications.json');
 
 // ---------- Runs (missions and tasks) ----------
@@ -144,6 +145,19 @@ export function noteWindowReset(account = defaultAccount(), used = 0) {
     ...usage, updated: now(), status: 'allowed',
     five_hour: { used: Number.isFinite(used) ? used : 0, resets: null, status: 'allowed', source: 'window_reset' },
   });
+}
+
+/** The context window of each model, in tokens, as Claude Code last reported it (src/claude.mjs). */
+export const readContextWindows = () => Object.fromEntries(Object.entries(readJson(WINDOWS_FILE, null) ?? {}).filter(([, size]) => Number.isFinite(size) && size > 0));
+
+/** Keeps a model's window for after a restart; a failure to write it never stops the call that reported it. */
+export function saveContextWindow(model, size) {
+  try {
+    const saved = readContextWindows();
+    if (saved[model] !== size) writeJson(WINDOWS_FILE, { ...saved, [model]: size });
+  } catch (error) {
+    console.error('Recording a context window:', error.message);
+  }
 }
 
 // ---------- State (schedule, reminders already sent, the manager's session) ----------

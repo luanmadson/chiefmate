@@ -4814,6 +4814,38 @@ test("API account: the plan's monthly API credit is for a project's steps only, 
   assert.ok(!/Credit|\bapi\b/.test(sessionLine(config, { runs: [], items: [] })), 'a session line for an API account');
 });
 
+test("a model's context window, as Claude Code reports it, survives a restart", () => {
+  const data = path.join(temp, 'windows-data');
+  const file = path.join(data, 'context-windows.json');
+  const fake = path.join(temp, 'fake-window-claude.mjs');
+  writeFileSync(fake, [
+    "process.stdin.resume().on('end', () => {",
+    "  const say = o => console.log(JSON.stringify(o));",
+    "  say({ type: 'system', subtype: 'init', model: 'claude-opus-5-5', session_id: 's' });",
+    "  say({ type: 'assistant', message: { id: 'm1', model: 'claude-opus-5-5', usage: { input_tokens: 294000, output_tokens: 1 }, content: [{ type: 'text', text: 'Ok' }] } });",
+    "  if (process.env.FAKE_KIND === 'ends') say({ type: 'result', subtype: 'success', num_turns: 1, result: 'ok', total_cost_usd: 0, modelUsage: { 'claude-opus-5-5': { contextWindow: 1000000 } } });",
+    '});',
+  ].join('\n'));
+  // each call in a process of its own, as after a restart: the windows the context was measured against
+  const run = kind => {
+    const code = `import { runClaude, contextWindow } from ${JSON.stringify(pathToFileURL(path.join(ROOT, 'src', 'claude.mjs')).href)};
+      const seen = [];
+      await runClaude({ dir: ${JSON.stringify(temp)}, prompt: 'x', model: 'claude-opus-5-5', spend: false, onEvent: e => e.type === 'context' && seen.push(e.window) }).promise;
+      console.log(JSON.stringify([...seen, contextWindow('claude-opus-5-5'), contextWindow('other'), contextWindow('other[1m]')]));
+      process.exit();`;
+    const env = { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake, FAKE_KIND: kind };
+    return JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8', windowsHide: true }).trim().split('\n').at(-1));
+  };
+  assert.deepEqual(run('ends'), [200_000, 1_000_000, 200_000, 1_000_000]);
+  assert.deepEqual(readJson(file, null), { 'claude-opus-5-5': 1_000_000 });
+  assert.deepEqual(run('cut'), [1_000_000, 1_000_000, 200_000, 1_000_000], 'the window was forgotten after a restart');
+  // a broken file, or a value that is no size, falls back to the starting value
+  for (const broken of ['{', 'null', '{"claude-opus-5-5":"big"}', '{"claude-opus-5-5":0}']) {
+    writeFileSync(file, broken);
+    assert.equal(run('cut')[0], 200_000, broken);
+  }
+});
+
 test('API account: a step gets the credit left as its budget, without the key of this computer, and its cost is kept, also when stopped', async () => {
   const { runClaude } = await import('../src/claude.mjs');
   const { findAccount } = await import('../src/accounts.mjs');
