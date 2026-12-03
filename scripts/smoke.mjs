@@ -867,6 +867,12 @@ try {
       const fromStep = refusal(['plan', 'propose', 'Sample', 'Smoke keyless proposal', '--summary', 'From a step.', '--agent', 'generalist', '--priority', 'low'], as.step);
       const keylessId = idOf(fromStep.out);
       expect(keylessId > 0, `a step could not propose an item without the owner's key: ${fromStep.error}`);
+      // A step's "plan add" is a proposal too, with its author, whatever the status given.
+      for (const [title, ...more] of [['Smoke keyless added'], ['Smoke keyless added to do', '--status', 'todo'], ['Smoke keyless added approved', '--status', 'approved']]) {
+        const r = refusal(['plan', 'add', 'Sample', title, '--description', 'From a step.', ...more], as.step);
+        const item = (await import('../src/planning.mjs')).planItems().find(i => i.id === idOf(r.out));
+        expect(item?.status === 'proposed' && item.title === title && item.description === 'From a step.' && item.proposed_by === 'generalist' && item.proposed_run === 'smoke-feed', `a step's "plan add ${more.join(' ')}" skipped the triage: ${JSON.stringify(item) ?? r.error}`);
+      }
       for (const args of [['plan', 'triage', `${keylessId}`, '--recommend', 'now', '--priority', 'high', '--note', 'Keyless.'], ['plan', 'order', `${keylessId}`],
         ['plan', 'set', `${keylessId}`, '--status', 'triaged'], ['plan', 'discard', `${keylessId}`, '--reason', 'Smoke.'], ['plan', 'restore', `${keylessId}`],
         ['plan', 'add', 'Sample', 'Smoke manager item', '--status', 'proposed'], ['calls'], ['quarantine']]) {
