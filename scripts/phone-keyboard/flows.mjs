@@ -52,6 +52,9 @@ const overPanel = (page, selector) => page.eval(`(() => {
   };
 })()`);
 
+// The call bar whole: on a phone it starts minimized into one line (an older app has no such line).
+const openBar = page => page.eval("document.querySelector('.call-line')?.click()");
+
 export const FLOWS = {
   // The call bar: "Answer here" on a request to act, three lines typed, then a reading of Chiefmate.
   'call-answer': {
@@ -59,6 +62,7 @@ export const FLOWS = {
     async run(ctx) {
       const { open, tap, type, measure, capture, sleep, page, model, afterReading } = ctx;
       await open('#operations');
+      await openBar(page);
       const before = await placeOf(page);
       await tap('.call-bar [data-call-answer]');
       const opened = await measure({ field: replyField, send: replySend });
@@ -88,6 +92,7 @@ export const FLOWS = {
     async run(ctx) {
       const { open, tap, type, measure, capture, sleep, afterReading, page } = ctx;
       await open('#operations');
+      await openBar(page);
       const before = await placeOf(page);
       await tap('.call-bar [data-call-answer]');
       const opened = await measure({ field: replyField, send: replySend });
@@ -108,6 +113,7 @@ export const FLOWS = {
     async run(ctx) {
       const { open, tap, type, measure, capture, sleep, page } = ctx;
       await open('#operations');
+      await openBar(page);
       await tap('.call-bar [data-call-open]');
       await sleep(800);
       const before = await placeOf(page, '#agent-form textarea');
@@ -138,6 +144,71 @@ export const FLOWS = {
       return { typed, closed: await closeKeyboard(ctx, { field: '#message', before, shot: 'manager-closed' }) };
     },
   },
+  // The room left for the conversation: the manager at work with three messages in its queue (the state read by the
+  // page changed, no Claude Code runs here) and two calls, then a live session at work with its queue, each block folded
+  // and unfolded; the heights say what each takes. "narrow": the same at 360 px.
+  compact: {
+    scene: 'action',
+    async run({ open, tap, capture, sleep, page, visible, afterReading }) {
+      const fake = () => page.eval(`(() => {
+        const real = window.fetch;
+        const at = new Date(Date.now() - 60000).toISOString();
+        const line = (id, text) => ({ id, at, text });
+        const queue = [line('q1', 'Confira também o frete para Porto Alegre.'), line('q2', 'E veja o prazo da coleção nova.'), line('q3', 'Depois me mande o resumo do dia.')];
+        window.fetch = async (url, ...rest) => {
+          const r = await real(url, ...rest);
+          const path = String(url?.url ?? url);
+          const state = path.includes('/api/state'), session = path.includes('/api/session/') && !path.includes('/api/session/say');
+          if (!r.ok || !(state || session)) return r;
+          const d = await r.json();
+          const turn = { since: at, last: { text: 'Comparando os fretes' } };
+          if (state) {
+            Object.assign(d.manager, { responding: true, since: at, midAnswer: true, pending: queue, lastAction: { at, text: 'Lendo a fila da equipe' } });
+            for (const x of d.sessions?.open ?? []) Object.assign(x, { phase: 'working', turn });
+          } else {
+            d.queue = queue;
+            if (d.session) Object.assign(d.session, { phase: 'working', turn });
+          }
+          return new Response(JSON.stringify(d), { status: r.status, headers: { 'content-type': 'application/json' } });
+        };
+      })()`);
+      const heights = () => page.eval(`Object.fromEntries(['.call-bar', '.view.active .chat', '.view.active .chat-queue', '.view.active .compose', '.view.active .suggestions'].map(s => [s, Math.round(document.querySelector(s)?.getBoundingClientRect().height ?? 0)]).concat([['wide', document.documentElement.scrollWidth]]))`);
+      const shown = {};
+      const shot = async name => { await sleep(400); shown[name] = await heights(); await capture(`compact-${name}`); };
+      const narrow = async name => {
+        await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 1, mobile: true });
+        await shot(name);
+        await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height, deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
+        await sleep(300);
+      };
+      await open('#manager');
+      await shot('manager-idle');
+      await fake();
+      await afterReading();
+      await shot('manager');
+      await narrow('manager-narrow');
+      if (await visible('[data-calls-fold]')) {
+        await tap('[data-calls-fold]');
+        await shot('call-open');
+        await tap('.call-bar [data-call-answer]');
+        await shot('call-answering');
+        await tap('[data-calls-fold]');
+        shown.foldedAgain = await page.eval("[!!document.querySelector('.call-line'), document.activeElement?.className]");
+      }
+      await open('#session/pesquisa-embalagens');
+      await fake();
+      await sleep(2600);
+      await afterReading();
+      await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })");
+      await shot('session');
+      await narrow('session-narrow');
+      if (await visible('#live-queue [data-fold]')) {
+        await tap('#live-queue [data-fold]');
+        await shot('session-queue-open');
+      }
+      return shown;
+    },
+  },
   // A live session in the app: a tap on its field and a line typed.
   'live-session': {
     scene: 'none',
@@ -161,6 +232,7 @@ export const FLOWS = {
     scene: 'action',
     async run({ open, tap, type, measure, capture, sleep, page }) {
       await open('#operations');
+      await openBar(page);
       await tap('.call-bar [data-call-answer]');
       await type(['Só Sul e Sudeste.', 'Resto: R$ 19,90.']);
       const typed = await measure({ field: replyField, send: replySend });
@@ -179,6 +251,7 @@ export const FLOWS = {
     desktop: true, // the toast over the panel on the computer too
     async run({ open, tap, type, measure, capture, sleep, page }) {
       await open('#operations');
+      await openBar(page);
       await tap('.call-bar [data-call-open]');
       await sleep(800);
       await tap('#agent-form textarea');
@@ -198,6 +271,7 @@ export const FLOWS = {
     desktop: true,
     async run({ open, tap, capture, sleep, page }) {
       await open('#operations');
+      await openBar(page);
       await tap('.call-bar [data-call-open]');
       await sleep(800);
       await tap('#agent-talk [data-needs-done]');
@@ -213,6 +287,7 @@ export const FLOWS = {
     desktop: true,
     async run({ open, tap, type, measure, capture, sleep, page, model, visible }) {
       await open('#operations');
+      await openBar(page);
       const text = await page.eval("document.querySelector('.call-bar .call-what')?.textContent ?? ''");
       await capture('call-long');
       const more = await visible('.call-bar [data-call-more]');

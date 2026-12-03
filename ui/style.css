@@ -178,7 +178,17 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 /* Phones: the mark and "Calling you" on a line of their own, the face beside who and what, the buttons in one row of
    44 px under them; what it needs in three lines at most until "Answer here" opens */
 @media (max-width: 600px) {
-  .call-bar { max-height: 60dvh; overflow-y: auto; }
+  .call-bar { position: relative; max-height: 60dvh; overflow-y: auto; }
+  /* Minimized: one line with the mark, who calls and what it needs; open, the arrow at its top right minimizes it */
+  .call-line { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 max(12px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); background: var(--urgent-bg); border: 0; border-left: 3px solid var(--urgent); color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .call-line .attn-mark { flex: none; }
+  .call-line-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .call-line-text strong { margin-right: 4px; color: var(--strong); font-weight: 600; }
+  .call-line-toggle { flex: none; color: var(--accent); font-size: 13px; }
+  .call-line-toggle::after { content: " ▾"; }
+  .call-fold { appearance: none; position: absolute; top: 0; right: max(0px, env(safe-area-inset-right)); z-index: 2; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; background: none; border: 0; color: var(--text); cursor: pointer; }
+  .call-line:focus-visible, .call-fold:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .call-fold + .call .call-head { padding-right: 34px; }
   .call { grid-template-columns: 30px minmax(0, 1fr); gap: 6px 10px; padding: 8px max(12px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left)); border-left-width: 3px; }
   .call-level { grid-column: 1 / -1; padding-top: 0; }
   .call:not(:has(.call-answer)) .call-what:not(.whole) { -webkit-line-clamp: 3; }
@@ -1629,7 +1639,6 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   html.typing-chat #view-manager .chat-column, html.typing-chat .live-session .chat-column, html.typing-chat .chat-column.in-project { height: var(--view-h, 60dvh); min-height: 0; border-top-width: 0; border-bottom-width: 0; }
   html.typing-chat .chat-queue { max-height: 22%; }
   html.typing-chat .compose { padding: 6px 8px; }
-  html.typing-chat .compose textarea { min-height: 44px; height: 44px; } /* one line, growing with the text (fitField) */
 
   .view { padding: 8px 12px 12px; }
   .view-header h1 { font-size: 18px; }
@@ -1663,17 +1672,20 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .reply { max-width: none; }
   .reply textarea { min-height: 44px; max-height: calc(5lh + 16px); resize: none; } /* growing with the text (fitField) */
   .decisions-later > summary { padding: 13px 12px; }
-  /* The field with its buttons to the right, as in a messaging app; the suggestions in one row below, scrolling sideways */
-  .compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 8px; }
-  .compose textarea { grid-area: 1 / 1; min-height: 64px; height: 100%; max-height: calc(5lh + 18px); resize: none; }
+  /* The field the whole width, its buttons side by side under it (the image and the microphone first, so they stay in
+     place as Interrupt comes and goes); the suggestions, before the first message, in one row below, scrolling sideways */
+  .compose { display: grid; grid-template-columns: minmax(0, 1fr); padding: 8px; }
+  .compose textarea { min-height: 44px; height: 44px; max-height: calc(5lh + 18px); resize: none; } /* one line, growing with the text (fitField) */
   .compose-footer { display: contents; }
-  .compose .compose-buttons { grid-area: 1 / 2; flex-direction: column; justify-content: flex-end; margin-left: 0; }
-  .compose .compose-buttons .button { min-width: 76px; }
-  .compose-footer > :first-child { grid-area: 3 / 1 / 4 / 3; min-width: 0; margin-top: 8px; }
-  /* The images about to go right under the field, above the suggestions; a finger's room to take one out */
-  .compose-images { grid-area: 2 / 1 / 3 / 3; }
+  .compose .compose-buttons { flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
+  .compose .compose-buttons .button { padding-left: 10px; padding-right: 10px; }
+  .compose .compose-buttons :is(.attach, .mic) { order: -1; min-width: 56px; }
+  .compose .compose-buttons > [type="submit"] { flex: 1 1 auto; }
+  .compose-footer > :first-child { order: 1; min-width: 0; margin-top: 8px; }
+  .suggestions.started { display: none; }
+  /* The images about to go right under the field; a finger's room to take one out */
   .image-remove { min-width: 44px; min-height: 44px; }
-  .compose .button.attach { flex-direction: column; gap: 2px; padding-left: 9px; padding-right: 9px; font-size: 11.5px; line-height: 1.2; }
+  .compose .button.attach { flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.2; }
   .suggestions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .compose-footer > :first-child:empty { display: none; }
   .suggestion { flex: none; }
@@ -1839,8 +1851,8 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 }
 /* Phones: the Conversation's header and its queue fold with one tap, each choice kept on the device (setFold in
    ui/app.js: html.fold-top, html.fold-queue). The folded header is one thin line with the manager's state and the marks
-   of what needs you, the call bar still above it; the queue, one line "N in the queue". The
-   field never folds. */
+   of what needs you, the call bar still above it (minimized apart: .call-line); the queue, a live session's too, one
+   line "N in the queue". The field never folds. */
 .chat-top, .fold-button { display: none; }
 @media (max-width: 600px) {
   #view-manager .view-header-actions .fold-button, .focus-bar .fold-button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 44px; padding: 0; }
@@ -1866,18 +1878,18 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .chat-top:hover .chat-top-toggle, .chat-top:focus-visible .chat-top-toggle { color: var(--accent); }
 
   /* The queue's head is its fold: closed, a brass rule, "N in the queue", why they wait and "See all" */
-  #chat-queue .chat-queue-head {
+  .chat-queue .chat-queue-head {
     appearance: none; position: sticky; top: 0; z-index: 1; align-items: center; width: 100%; min-height: 34px; padding: 0 12px;
     background: var(--raised); border: 0; border-left: 2px solid rgba(201, 164, 93, 0.5); border-radius: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer;
   }
-  #chat-queue .chat-queue-head .label { flex: none; color: var(--accent); }
-  #chat-queue .chat-queue-head .hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-  #chat-queue .chat-queue-head .attn-toggle { margin-left: 0; }
-  #chat-queue .chat-queue-head[aria-expanded="true"] { border-bottom: 1px solid var(--line); }
-  #chat-queue .chat-queue-head[aria-expanded="true"] .attn-toggle::after { content: " ▴"; }
-  #chat-queue .chat-queue-head[aria-expanded="false"] .when-open, #chat-queue .chat-queue-head[aria-expanded="true"] .when-closed { display: none; }
-  #chat-queue .chat-queue-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
-  html.fold-queue #chat-queue .queued-msg { display: none; }
+  .chat-queue .chat-queue-head .label { flex: none; color: var(--accent); }
+  .chat-queue .chat-queue-head .hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .chat-queue .chat-queue-head .attn-toggle { margin-left: 0; }
+  .chat-queue .chat-queue-head[aria-expanded="true"] { border-bottom: 1px solid var(--line); }
+  .chat-queue .chat-queue-head[aria-expanded="true"] .attn-toggle::after { content: " ▴"; }
+  .chat-queue .chat-queue-head[aria-expanded="false"] .when-open, .chat-queue .chat-queue-head[aria-expanded="true"] .when-closed { display: none; }
+  .chat-queue .chat-queue-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  html.fold-queue .chat-queue .queued-msg { display: none; }
 }
 /* Dictation's microphone by each message field (ui/voice.js): red and pulsing, with "Listening…", while it listens */
 .button.mic { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-left: 9px; padding-right: 9px; }
@@ -1887,7 +1899,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .button.mic[aria-pressed="true"] { color: var(--urgent); border-color: var(--urgent); background: var(--urgent-bg); animation: attn-pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .button.mic[aria-pressed="true"] { animation: none; } }
 @media (max-width: 600px) {
-  /* In the column of buttons beside the field: "Listening…" under the microphone, within the column's width */
+  /* In the row of buttons under the field: "Listening…" under the microphone, within its width */
   .compose .button.mic { flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.2; }
 }
 /* An agent's message to the manager (a live session or a step): a plain rule on the left, never styled as yours. */

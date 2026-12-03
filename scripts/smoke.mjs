@@ -167,9 +167,9 @@ try {
     expect(/html\.chat-focus \.app-header, html\.chat-focus \.nav, html\.chat-focus \.alerts, html\.chat-focus \.statusbar/.test(styles)
       && /prefers-reduced-motion: reduce\) \{ \.nav a\[data-level="urgent"\][^}]*animation: none/.test(styles), 'the focus mode leaves a bar or band on screen, or an urgent tab pulses with reduced motion');
     // Phones: the Conversation's header folds into one thin line that keeps the marks of what needs the owner, and the
-    // messages in the queue into one line "N in the queue", each choice kept on the device; the field to write never folds.
+    // messages in the queue (a live session's too) into one line "N in the queue", each choice kept on the device; the field to write never folds.
     expect(html.includes('id="chat-top"') && /class="[^"]*fold-button[^"]*" data-fold="top"/.test(html)
-      && /html\.fold-top:has\(#view-manager\.active\) \.app-header/.test(phone) && /html\.fold-queue #chat-queue \.queued-msg \{ display: none; \}/.test(phone)
+      && /html\.fold-top:has\(#view-manager\.active\) \.app-header/.test(phone) && /html\.fold-queue \.chat-queue \.queued-msg \{ display: none; \}/.test(phone)
       && !/html\.fold-[a-z]+[^{,]*(\.compose|#manager-form|#message)/.test(styles)
       && /FOLDS_KEY = 'chiefmate\.folds'/.test(appJs) && /data-fold="queue"/.test(appJs) && /attnMark\(bandItems\('manager'\)/.test(appJs) && /focusSections\(\)\.map\(x => x\.mark\)/.test(appJs),
       "the phone's Conversation lacks its folds (the header's thin line with the marks, the queue's line, kept on the device), or the field folds");

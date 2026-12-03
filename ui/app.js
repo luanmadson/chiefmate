@@ -6,7 +6,7 @@ import { resetLabel, spare } from './countdown.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
 import {
-  announce, blinkTitle, callKey, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
+  announce, blinkTitle, callKey, callLine, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
@@ -846,9 +846,10 @@ $('#focus-bar').addEventListener('click', event => {
 // Phones: the Conversation's fixed blocks fold with one tap, each choice kept on this device (html.fold-<name>, at the
 // end of ui/style.css). "top": the header (the title bar, the notices and the section's header; in focus mode, its
 // line) becomes one thin line with the manager's state and the marks of what needs you. "queue": the messages waiting
-// for the manager become one line, "N in the queue", until opened. The field to write never folds.
+// for the manager, or for a live session's agent, become one line, "N in the queue", until opened. "calls": the call
+// bar, on every page, becomes one line until opened (callLine in ui/calls.js). The field to write never folds.
 const FOLDS_KEY = 'chiefmate.folds';
-const FOLD_DEFAULTS = { top: false, queue: true };
+const FOLD_DEFAULTS = { top: false, queue: true, calls: true };
 const folds = { ...FOLD_DEFAULTS };
 try {
   const saved = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? '{}');
@@ -991,6 +992,7 @@ phoneQuery.addEventListener('change', () => {
   if (state) {
     drawAlerts();
     drawChatQueue(); // its head folds only on a phone
+    drawLive(); // its queue's too
   }
 });
 
@@ -1834,6 +1836,9 @@ function callHtml(c, count) {
     </div>`;
 }
 
+/** Phones: the call bar in one line, unless opened: by the fold, by a call to answer or by "See all". */
+const callsFolded = () => phoneQuery.matches && folds.calls && !callAnswer && !callsOpen;
+
 /** The call bar, or '' with no call: the first call in full, then how many more (who and where), opening into all. */
 function callsBar() {
   const calls = callsNow();
@@ -1842,8 +1847,10 @@ function callsBar() {
   const who = c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ');
   const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 22) });
   const label = count > 1 ? t('Calling you ({count})', { count }) : t('Calling you');
+  if (callsFolded()) return `<section class="call-bar folded" role="alert" aria-label="${esc(label)}">${callLine(shown[0], count, { t, esc, who: callerName })}</section>`;
+  const fold = phoneQuery.matches ? `<button type="button" class="call-fold" data-calls-fold="1" aria-expanded="true" aria-label="${esc(t('Minimize the calls'))}" title="${esc(t('Minimize the calls'))}">${FOLD_UP}</button>` : '';
   return `<section class="call-bar" role="alert" aria-label="${esc(label)}">
-      ${shown.map((c, i) => callHtml(c, i === 0 && !callsOpen ? count : 1)).join('')}
+      ${fold}${shown.map((c, i) => callHtml(c, i === 0 && !callsOpen ? count : 1)).join('')}
       ${stack}
     </section>`;
 }
@@ -1904,6 +1911,18 @@ function swReady() {
     .then(() => Promise.race([navigator.serviceWorker.ready, new Promise(resolve => setTimeout(() => resolve(null), 3000))]))
     .catch(() => null);
 }
+
+// The line opens the bar and the arrow in it minimizes it, the focus on the control that takes it back. A press doesn't
+// take the focus: the keyboard of an answer being written would close, and the arrow move away from under the finger.
+document.addEventListener('mousedown', event => event.target.closest('[data-calls-fold]') && event.preventDefault());
+document.addEventListener('click', event => {
+  const on = event.target.closest('[data-calls-fold]')?.dataset.callsFold;
+  if (!on) return;
+  [callsOpen, callAnswer] = [false, null];
+  setFold('calls', on === '1');
+  drawAlerts(true);
+  document.querySelector('#alerts [data-calls-fold]')?.focus({ preventScroll: true });
+});
 
 let attnOpen = false; // the band shows every notice, not only the most urgent
 /**
@@ -2593,6 +2612,7 @@ function drawChat() {
   if (drawn) delete signatures['#manager-last'];
   // What the manager is doing now, redrawn alone, like the last action of the crew at work.
   if (g.responding) draw('#manager-last', JSON.stringify([g.lastAction?.at, g.lastAction?.text]), managerLastAction(g));
+  $('#suggestions').classList.toggle('started', !!g.messages.length || !!g.responding); // on a phone, only before the first message
   $('#send').disabled = !online;
   // While it answers, what you send reaches it at its next safe point (midAnswer): it doesn't queue for the end.
   $('#send').textContent = g.cut || (g.responding ? !g.midAnswer : g.pending?.length) ? t('Add to the queue') : t('Send');
@@ -2620,6 +2640,17 @@ const interruptSendsNow = () => !!state?.manager?.responding && !state.update?.i
 
 // The messages waiting for the manager. While you edit one, the list is not redrawn under you. True when it was drawn.
 let editingPending = null;
+/**
+ * The head of a conversation's queue: what it is and when it goes. On a phone it is the fold's line, "N in the queue",
+ * opening into the messages (html.fold-queue).
+ */
+function queueHead(count, when) {
+  const hint = `<span class="hint">${esc(when)}</span>`;
+  return phoneQuery.matches
+    ? `<button type="button" class="chat-queue-head" data-fold="queue" aria-expanded="${!folds.queue}"><span class="label">${esc(t('{count} in the queue', { count }))}</span>${hint}<span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></button>`
+    : `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span>${hint}</div>`;
+}
+
 function drawChatQueue() {
   const g = state.manager;
   const list = g.pending ?? [];
@@ -2644,12 +2675,7 @@ function drawChatQueue() {
     : g.midAnswer && yours ? (yours === list.length ? t('They reach the manager at its next safe point, in this answer.') : t('Yours reach the manager at its next safe point; the rest go when it finishes this answer.'))
       : interruptSendsNow() ? t('They go together, in order, when the manager finishes this answer, or at once if you click Interrupt.')
         : t('They go together, in order, when the manager finishes this answer.');
-  // On a phone the head is the fold's line: "N in the queue", opening into the messages (html.fold-queue).
-  const phone = phoneQuery.matches;
-  const hint = `<span class="hint">${esc(waiting || when)}</span>`;
-  const head = phone
-    ? `<button type="button" class="chat-queue-head" data-fold="queue" aria-expanded="${!folds.queue}"><span class="label">${esc(t('{count} in the queue', { count: list.length }))}</span>${hint}<span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></button>`
-    : `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span>${hint}</div>`;
+  const head = queueHead(list.length, waiting || when);
   const items = list.map(m => (m.from === 'chiefmate'
     // Chiefmate's news for the manager: not a message of yours, so it can't be edited (only removed). Its rule and each
     // event's icon in their kind's color (ui/tones.js), as the notice will be.
@@ -2670,7 +2696,7 @@ function drawChatQueue() {
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
       <div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
-  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
+  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phoneQuery.matches]), list.length ? head + items.join('') : '');
 }
 
 function drawSuggestions() {
@@ -3451,11 +3477,11 @@ function drawLive() {
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
   const reachesNow = x.tool !== 'codex' && x.phase === 'working';
-  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
+  const queued = `${queueHead(queue.length, reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
       <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
-  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
+  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language(), phoneQuery.matches]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;

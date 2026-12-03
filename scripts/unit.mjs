@@ -77,7 +77,7 @@ import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import {
-  announce, blinkTitle, callKey, callLink, callOfLink, callsLayout, callsOf, callStack, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
+  announce, blinkTitle, callKey, callLink, callLine, callOfLink, callsLayout, callsOf, callStack, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
@@ -2452,6 +2452,16 @@ test('under the call bar: nothing with one call; with two, who else is calling, 
   const unfolded = stack(calls, true);
   assert.match(unfolded, /aria-expanded="true"><span class="call-toggle">Show less<\/span>/);
   assert.doesNotMatch(unfolded, /<i>|call-others/);
+});
+
+test('phones: the calls minimized in one line, with the mark, how many, who and what, opening the bar', () => {
+  const ui = { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]), esc: s => s.replace(/</g, '&lt;').replace(/>/g, '&gt;'), who: c => c.agent };
+  const one = callLine({ agent: '<Sam>', what: 'Confirm the\n\n<b>price</b>' }, 1, ui);
+  assert.match(one, /data-calls-fold="0" aria-expanded="false"><span class="attn-mark" data-level="urgent" aria-hidden="true"><\/span>/);
+  assert.match(one, /Calling you: <\/span>/);
+  assert.match(one, /<strong>&lt;Sam&gt;:<\/strong> Confirm the &lt;b&gt;price&lt;\/b&gt;</);
+  const two = callLine({ agent: 'Max' }, 2, ui);
+  assert.match(two, />2<\/span><span class="visually-hidden">Calling you \(2\): /);
 });
 
 test("a call's notification opens the app on that call, its answer ready; an answer being written is never drawn over", async () => {
