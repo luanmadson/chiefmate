@@ -38,6 +38,15 @@ export function callStack(calls, { shown, more, count }, { open, t, esc, who, ch
 }
 
 /**
+ * Phones: the whole bar minimized into one line that opens it: the red mark (with how many calls), who calls and what it
+ * needs, cut to the line. "c" is the call shown first; "who" names it.
+ */
+export function callLine(c, count, { t, esc, who }) {
+  const label = count > 1 ? t('Calling you ({count})', { count }) : t('Calling you');
+  return `<button type="button" class="call-line" data-calls-fold="0" aria-expanded="false"><span class="attn-mark" data-level="urgent" aria-hidden="true">${count > 1 ? count : ''}</span><span class="visually-hidden">${esc(label)}: </span><span class="call-line-text"><strong>${esc(who(c))}:</strong> ${esc(String(c.what ?? '').replace(/\s+/g, ' ').trim())}</span><span class="call-line-toggle">${esc(t('See'))}</span></button>`;
+}
+
+/**
  * The address a call's notification opens: the app on that call, its answer ready in the bar ("all": every call, for
  * the notification that counts the rest). callOfLink reads it back: the key, "all" or null.
  */

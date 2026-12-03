@@ -7,7 +7,7 @@ import { energyControls } from './energy.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
 import {
-  announce, blinkTitle, callKey, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
+  announce, blinkTitle, callKey, callLine, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
@@ -847,9 +847,10 @@ $('#focus-bar').addEventListener('click', event => {
 // Phones: the Conversation's fixed blocks fold with one tap, each choice kept on this device (html.fold-<name>, at the
 // end of ui/style.css). "top": the header (the title bar, the notices and the section's header; in focus mode, its
 // line) becomes one thin line with the manager's state and the marks of what needs you. "queue": the messages waiting
-// for the manager become one line, "N in the queue", until opened. The field to write never folds.
+// for the manager, or for a live session's agent, become one line, "N in the queue", until opened. "calls": the call
+// bar, on every page, becomes one line until opened (callLine in ui/calls.js). The field to write never folds.
 const FOLDS_KEY = 'chiefmate.folds';
-const FOLD_DEFAULTS = { top: false, queue: true };
+const FOLD_DEFAULTS = { top: false, queue: true, calls: true };
 const folds = { ...FOLD_DEFAULTS };
 try {
   const saved = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? '{}');
@@ -992,6 +993,7 @@ phoneQuery.addEventListener('change', () => {
   if (state) {
     drawAlerts();
     drawChatQueue(); // its head folds only on a phone
+    drawLive(); // its queue's too
   }
 });
 
@@ -1842,6 +1844,9 @@ function callHtml(c, count) {
     </div>`;
 }
 
+/** Phones: the call bar in one line, unless opened: by the fold, by a call to answer or by "See all". */
+const callsFolded = () => phoneQuery.matches && folds.calls && !callAnswer && !callsOpen;
+
 /** The call bar, or '' with no call: the first call in full, then how many more (who and where), opening into all. */
 function callsBar() {
   const calls = callsNow();
@@ -1850,8 +1855,10 @@ function callsBar() {
   const who = c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ');
   const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 22) });
   const label = count > 1 ? t('Calling you ({count})', { count }) : t('Calling you');
+  if (callsFolded()) return `<section class="call-bar folded" role="alert" aria-label="${esc(label)}">${callLine(shown[0], count, { t, esc, who: callerName })}</section>`;
+  const fold = phoneQuery.matches ? `<button type="button" class="call-fold" data-calls-fold="1" aria-expanded="true" aria-label="${esc(t('Minimize the calls'))}" title="${esc(t('Minimize the calls'))}">${FOLD_UP}</button>` : '';
   return `<section class="call-bar" role="alert" aria-label="${esc(label)}">
-      ${shown.map((c, i) => callHtml(c, i === 0 && !callsOpen ? count : 1)).join('')}
+      ${fold}${shown.map((c, i) => callHtml(c, i === 0 && !callsOpen ? count : 1)).join('')}
       ${stack}
     </section>`;
 }
@@ -1912,6 +1919,18 @@ function swReady() {
     .then(() => Promise.race([navigator.serviceWorker.ready, new Promise(resolve => setTimeout(() => resolve(null), 3000))]))
     .catch(() => null);
 }
+
+// The line opens the bar and the arrow in it minimizes it, the focus on the control that takes it back. A press doesn't
+// take the focus: the keyboard of an answer being written would close, and the arrow move away from under the finger.
+document.addEventListener('mousedown', event => event.target.closest('[data-calls-fold]') && event.preventDefault());
+document.addEventListener('click', event => {
+  const on = event.target.closest('[data-calls-fold]')?.dataset.callsFold;
+  if (!on) return;
+  [callsOpen, callAnswer] = [false, null];
+  setFold('calls', on === '1');
+  drawAlerts(true);
+  document.querySelector('#alerts [data-calls-fold]')?.focus({ preventScroll: true });
+});
 
 let attnOpen = false; // the band shows every notice, not only the most urgent
 /**
@@ -2601,6 +2620,7 @@ function drawChat() {
   if (drawn) delete signatures['#manager-last'];
   // What the manager is doing now, redrawn alone, like the last action of the crew at work.
   if (g.responding) draw('#manager-last', JSON.stringify([g.lastAction?.at, g.lastAction?.text]), managerLastAction(g));
+  $('#suggestions').classList.toggle('started', !!g.messages.length || !!g.responding); // on a phone, only before the first message
   $('#send').disabled = !online;
   // While it answers, what you send reaches it at its next safe point (midAnswer): it doesn't queue for the end.
   $('#send').textContent = g.cut || (g.responding ? !g.midAnswer : g.pending?.length) ? t('Add to the queue') : t('Send');
@@ -2628,6 +2648,17 @@ const interruptSendsNow = () => !!state?.manager?.responding && !state.update?.i
 
 // The messages waiting for the manager. While you edit one, the list is not redrawn under you. True when it was drawn.
 let editingPending = null;
+/**
+ * The head of a conversation's queue: what it is and when it goes. On a phone it is the fold's line, "N in the queue",
+ * opening into the messages (html.fold-queue).
+ */
+function queueHead(count, when) {
+  const hint = `<span class="hint">${esc(when)}</span>`;
+  return phoneQuery.matches
+    ? `<button type="button" class="chat-queue-head" data-fold="queue" aria-expanded="${!folds.queue}"><span class="label">${esc(t('{count} in the queue', { count }))}</span>${hint}<span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></button>`
+    : `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span>${hint}</div>`;
+}
+
 function drawChatQueue() {
   const g = state.manager;
   const list = g.pending ?? [];
@@ -2652,12 +2683,7 @@ function drawChatQueue() {
     : g.midAnswer && yours ? (yours === list.length ? t('They reach the manager at its next safe point, in this answer.') : t('Yours reach the manager at its next safe point; the rest go when it finishes this answer.'))
       : interruptSendsNow() ? t('They go together, in order, when the manager finishes this answer, or at once if you click Interrupt.')
         : t('They go together, in order, when the manager finishes this answer.');
-  // On a phone the head is the fold's line: "N in the queue", opening into the messages (html.fold-queue).
-  const phone = phoneQuery.matches;
-  const hint = `<span class="hint">${esc(waiting || when)}</span>`;
-  const head = phone
-    ? `<button type="button" class="chat-queue-head" data-fold="queue" aria-expanded="${!folds.queue}"><span class="label">${esc(t('{count} in the queue', { count: list.length }))}</span>${hint}<span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></button>`
-    : `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span>${hint}</div>`;
+  const head = queueHead(list.length, waiting || when);
   const items = list.map(m => (m.from === 'chiefmate'
     // Chiefmate's news for the manager: not a message of yours, so it can't be edited (only removed). Its rule and each
     // event's icon in their kind's color (ui/tones.js), as the notice will be.
@@ -2678,7 +2704,7 @@ function drawChatQueue() {
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
       <div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
-  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phone]), list.length ? head + items.join('') : '');
+  return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phoneQuery.matches]), list.length ? head + items.join('') : '');
 }
 
 function drawSuggestions() {
@@ -3261,8 +3287,8 @@ function sessionTable(open) {
   const rows = open.map(x => `<tr>
       <td><span class="primary">${sessionChip(x, 22, true)}${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
       <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
-      <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
-      <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
+      <td class="num" data-th="${esc(t('Open for'))}">${x.status === 'login' ? '—' : ticking(x.started)}</td>
+      <td class="num${x.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${x.ram ? bytes(x.ram) : '—'}</td>
       <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}${x.terminal && x.project && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
     </tr>`);
   return rows.length
@@ -3459,11 +3485,11 @@ function drawLive() {
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
   const reachesNow = x.tool !== 'codex' && x.phase === 'working';
-  const queued = `<div class="chat-queue-head"><span class="label">${esc(t('In the queue'))}</span><span class="hint">${esc(reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}</span></div>${queue.map(m => `<div class="queued-msg">
+  const queued = `${queueHead(queue.length, reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}${queue.map(m => `<div class="queued-msg">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
       <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
-  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language()]), queue.length ? queued : '');
+  draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language(), phoneQuery.matches]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
@@ -4370,7 +4396,7 @@ function drawUsage() {
   const measured = u.updated
     ? t('Measured {when}, from what Claude Code reports on every run.', { when: shortDate(u.updated) })
     : t('Measured on the next agent run, from what Claude Code reports.');
-  const steps = (tools.steps ?? []).map(s => `<tr><td>${esc(s.name)}</td><td class="num">${s.today}</td><td class="num">${s.week}</td></tr>`);
+  const steps = (tools.steps ?? []).map(s => `<tr><td>${esc(s.name)}</td><td class="num" data-th="${esc(t('Today'))}">${s.today}</td><td class="num" data-th="${esc(t('Last 7 days'))}">${s.week}</td></tr>`);
   const many = (state.accounts ?? []).length > 1;
   const html = `${many ? accountsPanel() : ''}<div class="usage-grid">
     ${many ? '' : `<div class="panel">
@@ -4744,7 +4770,7 @@ function drawComputer() {
     return `<tr class="${has ? 'clickable' : ''}${open ? ' selected' : ''}"${has ? ` data-expand="${esc(p.id)}"` : ''}>
       <td><span class="primary">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
       <td>${stateHtml(projectState(p))}</td>
-      <td class="num">${p.ram ? bytes(p.ram) : '—'}</td>
+      <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
     </tr>${open ? processRows(p) : ''}`;
   });
@@ -4846,7 +4872,11 @@ function drawProjectPage() {
     ['overview', t('At a glance')], ['live', t('Live'), live.length], ['manager', t('Manager')], ...(state.charge?.[id] ? [['charge', state.charge[id].lead ? t('Team lead') : t('In charge'), chargeOpen(id).length]] : []), ['crew', t('Crew')], ['tasks', t('Tasks and history'), working], ['planning', t('Planning'), projectOpenItems(id, p).length],
     ['files', t('Files')], ['context', t('Context')], ...(builderOn ? [['builder', t('Builder')]] : []),
   ].map(([key, label, n]) => `<a href="${projectHash(id, key)}" class="tab${key === tab ? ' active' : ''}"${key === tab ? ' aria-current="page"' : ''}>${esc(label)}${count(n)}</a>`).join('');
-  draw('#project-tabs', tabs, tabs);
+  if (draw('#project-tabs', tabs, tabs)) {
+    const strip = $('#project-tabs');
+    const open = strip.querySelector('.active');
+    if (open) strip.scrollLeft = open.offsetLeft - strip.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
+  }
   for (const [key, part] of Object.entries(TAB_PARTS)) $(part).hidden = key !== tab;
   if (tab !== 'manager') placeChat();
   $('#view-project').dataset.filesProject = id; // the paths on its page are looked for in its folders
@@ -5434,8 +5464,8 @@ function contextMemberHtml(m) {
 function contextSummaryHtml(d) {
   const rows = d.members.map(m => `<tr class="clickable${m.id === projectContext.member ? ' selected' : ''}" data-context-member="${esc(m.id)}">
       <td><span class="primary">${esc(t(m.name))}</span><span class="secondary">${esc(memberRoleLabel(m))}</span></td>
-      <td class="num">${tokenCount(m.tokens.system)}</td><td class="num">${tokenCount(m.tokens.repository)}</td><td class="num">${tokenCount(m.tokens.prompt)}</td>
-      <td class="num"><strong>${tokenCount(m.tokens.total)}</strong></td>
+      <td class="num" data-th="${esc(t('System prompt'))}">${tokenCount(m.tokens.system)}</td><td class="num" data-th="${esc(t('Repository'))}">${tokenCount(m.tokens.repository)}</td><td class="num" data-th="${esc(t('First message'))}">${tokenCount(m.tokens.prompt)}</td>
+      <td class="num" data-th="${esc(t('Total'))}"><strong>${tokenCount(m.tokens.total)}</strong></td>
       <td>${m.diff ? (m.diff.changes.length ? stateHtml([t('{count} change(s)', { count: m.diff.changes.length }), 'warn']) : stateHtml([t('as in the last run'), 'ok'])) : `<span class="hint">${esc(t('no run yet'))}</span>`}</td>
     </tr>`);
   return `<table class="table"><thead><tr><th>${esc(t('Who works on the project'))}</th><th>${esc(t('System prompt'))}</th><th>${esc(t('Repository'))}</th><th>${esc(t('First message'))}</th><th>${esc(t('Total'))}</th><th>${esc(t('Since the last run'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
@@ -6240,7 +6270,7 @@ function planRow(i) {
     <td>${projectLink(i.project)}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
     <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
-    <td>${planLinks(i)}</td>
+    <td${i.run || i.pr ? '' : ' class="nothing"'}>${planLinks(i)}</td>
     <td class="row-actions"><div class="plan-actions">${i.archived || i.status === 'discarded'
       ? `<button type="button" class="button secondary small" data-plan-restore="${i.id}">${esc(t('Restore'))}</button>`
       : `<button type="button" class="button secondary small" data-plan-edit="${i.id}">${esc(t('Edit'))}</button><button type="button" class="button secondary small" data-plan-archive="${i.id}">${esc(t('Archive'))}</button>`}</div></td>
@@ -8081,7 +8111,9 @@ document.addEventListener('keydown', event => {
 // height of their screen (--view-h). With the keyboard open over a field, the app is in typing mode: the bottom bar and
 // the notices step aside (html.typing); in a conversation, so do the headers and the decisions, leaving its last
 // messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
-// keyboard is open when the visible area is well shorter than the screen.
+// keyboard is open when the visible area is well shorter than the screen. Should it not be recognized (the app opened
+// with it already there, for one), the visible area alone decides what gives way to the field (html.short, --box-h: the
+// strip of projects, then the calls, the queue and the messages; ui/style.css).
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');
 const screenSize = { width: 0, height: 0 }; // the tallest visible area seen at this width: the screen without the keyboard
@@ -8103,7 +8135,7 @@ let typingFrom = null; // the screen and its scroll before typing in a conversat
 let givenBack = null;
 function fitTyping() {
   const field = document.activeElement;
-  const typing = touchScreen() && typingField(field) && keyboardOpen();
+  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && keyboardOpen();
   const places = Object.entries(TYPING_PLACES).map(([name, where]) => [name, typing && !!field.closest(where)]);
   if (root.classList.contains('typing') === typing && places.every(([name, on]) => root.classList.contains(name) === on)) return;
   const view = $('.view.active');
@@ -8125,15 +8157,21 @@ function fitTyping() {
 if (window.visualViewport) {
   let fitted = 0; // the visible area's height at the last fit
   const fit = () => {
-    if (visualViewport.scale > 1.01) return; // zoomed in by the owner: leave the layout as it is
-    const height = Math.round(visualViewport.height);
+    // Zoomed in with no keyboard, the height times the zoom stays the screen's: the owner reads, nothing moves. Zoomed in
+    // while typing, the app fits what shows, so the field and Send stay above the keyboard.
+    const { scale, offsetTop } = visualViewport;
+    const page = Math.max(innerHeight, root.clientHeight);
+    const whole = Math.abs(visualViewport.height * scale - page) < 2 ? page : visualViewport.height * scale;
+    const writing = typingField(document.activeElement) && keyboardOpen();
+    const height = Math.round(writing ? visualViewport.height : whole);
     const shrank = height < fitted;
     fitted = height;
     root.style.setProperty('--app-h', `${height}px`);
     // Safari pans the visible area over the page instead of shrinking it: the app, fixed on phones, follows its top.
-    root.style.setProperty('--vv-top', `${Math.round(Math.max(0, visualViewport.offsetTop))}px`);
+    root.style.setProperty('--vv-top', `${Math.round(Math.max(0, Math.min(offsetTop, page - height)))}px`);
+    root.classList.toggle('short', whole < 520);
     // A page left scrolled once the keyboard is gone goes back to the top; never while typing, against Safari's own pan.
-    if (scrollY && !keyboardOpen()) scrollTo(0, 0);
+    if (scrollY && scale <= 1.01 && !keyboardOpen()) scrollTo(0, 0);
     fitTyping();
     // The keyboard gone: the conversation takes its height now, and the screen its scroll before the typing (givenBack).
     if (givenBack && !keyboardOpen()) {
@@ -8143,13 +8181,24 @@ if (window.visualViewport) {
       if (Date.now() < until && view === $('.view.active')) view.scrollTop = top;
     }
     // The field being typed in stays in sight once the app fits above the keyboard (in its screen's own scrolling).
-    if (shrank && typingField(document.activeElement)) requestAnimationFrame(() => document.activeElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
+    // In a conversation, with its buttons.
+    if (shrank && typingField(document.activeElement)) {
+      requestAnimationFrame(() => {
+        const field = document.activeElement;
+        (field?.closest?.('.compose') ?? field)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      });
+    }
   };
   visualViewport.addEventListener('resize', fit);
   visualViewport.addEventListener('scroll', fit);
   fit();
 }
 new ResizeObserver(([entry]) => root.style.setProperty('--view-h', `${Math.round(entry.contentRect.height)}px`)).observe($('.content'));
+// The room the conversation's field and its buttons take: the screen never gets less (ui/style.css).
+new ResizeObserver(([entry]) => {
+  const height = Math.ceil(entry.borderBoxSize[0].blockSize);
+  if (height) root.style.setProperty('--box-h', `${height}px`);
+}).observe($('#manager-form'));
 document.addEventListener('focusin', fitTyping);
 document.addEventListener('focusout', () => setTimeout(fitTyping, 0));
 

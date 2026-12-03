@@ -245,19 +245,40 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 /* Phones: the mark and "Calling you" on a line of their own, the face beside who and what, the buttons in one row of
    44 px under them; what it needs in three lines at most until "Answer here" opens */
 @media (max-width: 600px) {
-  .call-bar { max-height: 60dvh; overflow-y: auto; }
-  .call { grid-template-columns: 30px minmax(0, 1fr); gap: 6px 10px; padding: 8px max(12px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left)); border-left-width: 3px; }
-  .call-level { grid-column: 1 / -1; padding-top: 0; }
+  .call-bar { position: relative; max-height: calc(var(--app-h, 100dvh) * 0.6); overflow-y: auto; }
+  /* Minimized: one line with the mark, who calls and what it needs; open, the arrow at its top right minimizes it */
+  .call-line { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 max(12px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); background: var(--urgent-bg); border: 0; border-left: 3px solid var(--urgent); color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+  .call-line .attn-mark { flex: none; }
+  .call-line-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .call-line-text strong { margin-right: 4px; color: var(--strong); font-weight: 600; }
+  .call-line-toggle { flex: none; color: var(--accent); font-size: 13px; }
+  .call-line-toggle::after { content: " ▾"; }
+  .call-fold { appearance: none; position: absolute; top: 0; right: max(0px, env(safe-area-inset-right)); z-index: 2; display: flex; align-items: center; justify-content: center; width: 44px; height: 30px; padding: 0; background: none; border: 0; color: var(--text); cursor: pointer; }
+  .call-stack::after { content: ""; position: absolute; inset: -3px 0 0; }
+  .call-fold::after { content: ""; position: absolute; inset: 0 0 -14px; } /* on its mark's line, a finger's room under it */
+  .call-line:focus-visible, .call-fold:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .call-fold + .call .call-head { padding-right: 34px; }
+  .call { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 10px; padding: 0 max(12px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); border-left-width: 3px; }
+  .call-level { grid-column: 1 / -1; height: 30px; padding-top: 0; }
+  .call-face { padding-top: 3px; }
+  .call-body { display: contents; }
+  .call-head { grid-column: 2 / -1; align-content: start; row-gap: 0; line-height: 1.3; }
+  .call-where { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .call-what { grid-column: 1 / -1; margin-top: 3px; font-size: 14px; line-height: 1.36; }
+  .call-meta { grid-column: 1 / 3; order: 1; margin-top: 3px; line-height: 18px; overflow-wrap: anywhere; }
+  .call-more { order: 2; align-self: end; line-height: 18px; }
+  .call-answer { grid-column: 1 / -1; order: 3; }
+  .call-actions { order: 4; }
   .call:not(:has(.call-answer)) .call-what:not(.whole) { -webkit-line-clamp: 3; }
   .call-what.whole, .call:has(.call-answer) .call-what { max-height: none; overflow: visible; } /* the bar scrolls instead */
-  .call-more { min-height: 44px; font-size: 13.5px; }
+  .call-more { position: relative; padding: 0; font-size: 13.5px; }
+  .call-more::after { content: ""; position: absolute; inset: -22px -12px -4px; } /* beside the wait, a finger's room over the text */
   /* The field to answer and Send stay in view at the bottom of the bar while its text scrolls */
   .call-answer .reply { position: sticky; bottom: 0; z-index: 1; padding: 6px 0 2px; background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); }
   .call-where, .call-meta { font-size: 13px; }
-  .call-actions { grid-column: 1 / -1; max-width: none; justify-content: stretch; gap: 6px; }
-  .call-actions .button { flex: 1 1 auto; min-height: 44px; padding: 0 8px; }
-  .call-answer .request-options .button { min-height: 44px; }
-  .call-stack { min-height: 44px; padding: 6px max(12px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); border-left-width: 3px; font-size: 13px; }
+  .call-actions { grid-column: 1 / -1; max-width: none; justify-content: stretch; gap: 8px 6px; padding-top: 6px; }
+  .call-actions .button { flex: 1 1 auto; padding: 0 8px; }
+  .call-stack { position: relative; min-height: 41px; padding: 4px max(12px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); border-left-width: 3px; font-size: 13px; }
   /* The Calls panel: each setting's name above its value */
   .calls-panel .facts { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .calls-panel .facts dd { margin-bottom: 10px; }
@@ -1199,18 +1220,22 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .pstrip-all[aria-current="page"] { color: var(--strong); background: var(--raised); }
 .pstrip-all .short { display: none; }
 @media (max-width: 600px) {
-  /* a strip that scrolls sideways, each tab 48 px high, 8 px apart, so a tap near one never opens its neighbour */
-  .pstrip { padding: 4px 0 4px max(8px, env(safe-area-inset-left)); gap: 8px; }
-  .pstrip-tabs { gap: 8px; scrollbar-width: none; }
+  /* a strip that scrolls sideways, each tab drawn 36 px high with 44 px to tap, 8 px apart, so a tap near one never opens
+     its neighbour; the count first, where a tab cut by the screen's edge still shows it whole */
+  .pstrip { padding: 0 0 0 max(8px, env(safe-area-inset-left)); gap: 8px; }
+  .pstrip-tabs { gap: 8px; padding: 4px 0; scrollbar-width: none; }
+  .ptab::after, .pstrip-all::after { content: ""; position: absolute; inset: -5px 0; }
+  .ptab-count { order: -1; }
+  .ptab[data-mark="needs"]:has(.ptab-count) .ptab-mark { display: none; } /* the count says the same */
   .pstrip-tabs::-webkit-scrollbar { display: none; }
-  .ptab { min-height: 48px; min-width: 88px; padding: 4px 10px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
+  .ptab { min-height: 36px; min-width: 88px; padding: 1px 10px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
   .ptab[data-state="needs_owner"] { border-top-color: var(--accent); }
   .ptab[data-state="needs_owner"][data-urgent] { border-top-color: var(--urgent); }
   .ptab[aria-current="page"] { border-bottom-color: var(--strong); }
   .ptab-name { max-width: 16ch; }
   .ptab-state { max-width: 18ch; }
   .pstrip-sep { display: none; }
-  .pstrip-all { min-height: 48px; padding: 0 12px; margin-right: max(8px, env(safe-area-inset-right)); border: 1px solid var(--line); }
+  .pstrip-all { position: relative; align-self: center; min-height: 36px; padding: 0 12px; margin-right: max(8px, env(safe-area-inset-right)); border: 1px solid var(--line); }
   .pstrip-all .long { display: none; }
   .pstrip-all .short { display: inline; }
   /* while typing, the keyboard needs the room */
@@ -1485,6 +1510,10 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   input, select, textarea { font-size: 16px; }
   .titlebar { gap: 10px; padding: 0 12px; }
   .brand span, .clock { display: none; }
+  .focus .label { display: none; } /* the line itself says it */
+  .focus-none { white-space: normal; line-height: 1.25; }
+  .focus-project { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .focus-detail { display: none; } /* a phone has no room for it: In progress has it whole */
   .focus { margin: 0; padding-left: 10px; }
   .titlebar-right { gap: 10px; }
   .nav a { padding: 10px 14px; }
@@ -1606,8 +1635,15 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .app {
     position: fixed; top: var(--vv-top, 0px); left: 0; right: 0;
     height: var(--app-h, 100dvh);
-    grid-template: "title" auto "alerts" auto "content" minmax(0, 1fr) "status" auto "nav" auto / minmax(0, 1fr);
+    /* The screen keeps the room of a conversation's field and its buttons, whatever the height left: the calls and the
+       notices above it shrink first, scrolling in place; where the height is short, so does the strip of projects */
+    grid-template: "title" auto "alerts" minmax(0, auto) "content" minmax(var(--content-min, 150px), 1fr) "status" auto "nav" auto / minmax(0, 1fr);
   }
+  .app:has(#view-manager.active) { --content-min: calc(var(--box-h, 100px) + 54px); }
+  html:is(.typing-chat, .typing-call) .app { --content-min: 0px; }
+  .alerts { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .alerts > * { flex: 0 1 auto; min-height: 44px; }
+  html.short .pstrip, html.short .statusbar:not(.offline) { display: none; }
   .titlebar { height: auto; min-height: calc(48px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
   .titlebar-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
   .away, .energy { min-width: 44px; justify-content: center; }
@@ -1628,7 +1664,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* The bottom bar: Conversation, Needs you, In progress, Projects, Deliveries and More, each 56 px high, the marks on a line of their own */
   .nav { flex-wrap: wrap; overflow: visible; border-bottom: 0; border-top: 1px solid var(--line-strong); padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
   .nav > a, .nav-more {
-    flex: 1 1 0; min-width: 0; height: 56px; padding: 7px 2px 0; display: grid; grid-template: 22px 18px / 1fr auto auto 1fr; align-content: start; align-items: center; overflow: hidden; justify-items: center; gap: 2px 4px;
+    flex: 1 1 auto; min-width: 44px; height: 56px; padding: 7px 2px 0; display: grid; grid-template: 22px 18px / 1fr auto auto 1fr; align-content: start; align-items: center; overflow: hidden; justify-items: center; gap: 2px 4px;
     border: 0; border-top: 2px solid transparent; background: transparent; color: var(--muted); font: inherit; font-size: 11.5px; white-space: nowrap; cursor: pointer;
   }
   .nav > a > span:first-child, .nav-more > span:first-child { grid-column: 1 / -1; max-width: 100%; overflow: hidden; text-overflow: ellipsis; line-height: 22px; }
@@ -1646,7 +1682,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* The notices: closed, one row of two lines of text with no "where and when" (below); open, it scrolls.
      On the manager's page, the notices with a decision card are left to the cards (drawAlerts in ui/app.js). */
-  .attn-band { position: relative; max-height: 40dvh; overflow-y: auto; }
+  .attn-band { position: relative; max-height: calc(var(--app-h, 100dvh) * 0.4); overflow-y: auto; }
   .attn-band > .attn:first-child { padding-top: 7px; padding-bottom: 7px; }
   /* Collapsed, a notice takes two lines; a permission asked keeps its facts, so it is never allowed unread */
   .attn-band:not(:has([data-attn-more][aria-expanded="true"])) .attn-text:not(:has(.perm)) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -1657,7 +1693,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* The toasts above the bottom bar (with the keyboard open, at the top of the visible area, off the field; with an agent's
      panel on the screen, over the title bar, off the panel's field, Send and Close); an agent's panel from the title bar
      down to the visible bottom (above the keyboard) */
-  .toast, .undo-bar { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .toast, .undo-bar { bottom: calc(92px + env(safe-area-inset-bottom)); } /* over the nav (56 px) and the usage line (28 px) */
   html.typing .toast, html.typing .undo-bar { top: calc(var(--vv-top, 0px) + 8px + env(safe-area-inset-top)); bottom: auto; }
   .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { top: calc(var(--vv-top, 0px) + env(safe-area-inset-top)); bottom: auto; }
   .agent-panel { top: calc(var(--vv-top, 0px) + 48px + env(safe-area-inset-top)); bottom: auto; height: calc(var(--app-h, 100dvh) - 48px - env(safe-area-inset-top)); width: 100vw; }
@@ -1697,21 +1733,20 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   html.typing-chat .view.active { padding-top: 0; padding-bottom: 0; overflow: hidden; } /* the same width: the messages don't reflow */
   html.typing-chat #view-manager .chat-column, html.typing-chat .live-session .chat-column, html.typing-chat .chat-column.in-project { height: var(--view-h, 60dvh); min-height: 0; border-top-width: 0; border-bottom-width: 0; }
   html.typing-chat .chat-queue { max-height: 22%; }
-  html.typing-chat .compose { padding: 6px 8px; }
-  html.typing-chat .compose textarea { min-height: 44px; height: 44px; } /* one line, growing with the text (fitField) */
 
   .view { padding: 8px 12px 12px; }
   .view-header h1 { font-size: 18px; }
   pre, code { overflow-wrap: anywhere; }
 
   /* The conversation takes the screen, the message field fixed at its bottom */
-  #view-manager .view-header { height: 44px; margin-bottom: 6px; padding-bottom: 0; align-items: center; flex-wrap: nowrap; border-bottom: 0; }
+  #view-manager { padding-top: 0; padding-bottom: 0; }
+  #view-manager .view-header { height: 43px; margin-bottom: 0; padding-bottom: 0; align-items: center; flex-wrap: nowrap; border-bottom: 0; }
   #view-manager .view-header p { display: none; }
   #view-manager .view-header-actions { flex-wrap: nowrap; gap: 6px; }
   #view-manager .view-header-actions .button { padding: 0 10px; }
   .view-header-actions .long { display: none; }
   .view-header-actions .short { display: inline; }
-  #view-manager .chat-column { min-height: 200px; }
+  #view-manager .view-header, .compose { flex: none; }
   .chat { max-height: none; overscroll-behavior: contain; overflow-wrap: anywhere; }
   .msg { padding: 10px 12px; }
   .msg-head { margin-bottom: 4px; }
@@ -1725,29 +1760,37 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decision-facts dt::after { content: ": "; }
   .decision-facts dd { display: inline; }
   .decision-progress { flex: 1 1 100%; min-height: 44px; padding: 8px 12px; line-height: 1.35; }
-  .decision-buttons { gap: 6px; }
-  .decision-buttons .button { min-height: 44px; padding: 0 12px; }
+  .decision-buttons { gap: 8px 6px; }
+  .decision-buttons .button { position: relative; flex: 1 1 auto; min-height: 36px; padding: 0 8px; } /* drawn 36 px, 44 to tap */
+  .decision-buttons .button::after { content: ""; position: absolute; inset: -5px 0; }
   .decision-buttons .long { display: none; }
   .decision-buttons .short { display: inline; }
   .reply { max-width: none; }
   .reply textarea { min-height: 44px; max-height: calc(5lh + 16px); resize: none; } /* growing with the text (fitField) */
   .decisions-later > summary { padding: 13px 12px; }
-  /* The field with its buttons to the right, as in a messaging app; the suggestions in one row below, scrolling sideways */
-  .compose { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 8px; }
-  .compose textarea { grid-area: 1 / 1; min-height: 64px; height: 100%; max-height: calc(5lh + 18px); resize: none; }
+  /* The field the whole width, its buttons side by side under it (the image and the microphone first, so they stay in
+     place as Interrupt comes and goes); the suggestions, before the first message, in one row below, scrolling sideways */
+  .compose { display: grid; grid-template-columns: minmax(0, 1fr); padding: 6px 8px; }
+  .compose textarea { min-height: 44px; height: 44px; max-height: calc(5lh + 18px); resize: none; } /* one line, growing with the text (fitField) */
   .compose-footer { display: contents; }
-  .compose .compose-buttons { grid-area: 1 / 2; flex-direction: column; justify-content: flex-end; margin-left: 0; }
-  .compose .compose-buttons .button { min-width: 76px; }
-  .compose-footer > :first-child { grid-area: 3 / 1 / 4 / 3; min-width: 0; margin-top: 8px; }
-  /* The images about to go right under the field, above the suggestions; a finger's room to take one out */
-  .compose-images { grid-area: 2 / 1 / 3 / 3; }
+  .compose .compose-buttons { flex-wrap: wrap; gap: 8px 6px; margin: 6px 0 0; }
+  .compose .compose-buttons .button { padding-left: 10px; padding-right: 10px; }
+  .compose .compose-buttons :is(.attach, .mic) { order: -1; min-width: 44px; }
+  .compose .compose-buttons > [type="submit"] { flex: 1 1 auto; }
+  .compose-footer > :first-child { order: 1; min-width: 0; margin-top: 8px; }
+  .suggestions.started { display: none; }
+  /* The images about to go right under the field; a finger's room to take one out */
   .image-remove { min-width: 44px; min-height: 44px; }
-  .compose .button.attach { flex-direction: column; gap: 2px; padding-left: 9px; padding-right: 9px; font-size: 11.5px; line-height: 1.2; }
+  .compose .button.attach { gap: 6px; font-size: 13px; }
+  @media (max-width: 400px) { #live-form .button.attach svg { display: none; } } /* with Interrupt, one row still holds its four buttons */
   .suggestions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .compose-footer > :first-child:empty { display: none; }
   .suggestion { flex: none; }
   /* A live session: its conversation fills the screen once its header scrolls away */
-  .live-session .chat-column, .chat-column.in-project { height: calc(var(--view-h, 70dvh) - 20px); min-height: 200px; }
+  .live-session .chat-column, .chat-column.in-project { height: calc(var(--view-h, 70dvh) - 8px); min-height: 200px; }
+  .live-session:last-child .chat-column, .chat-column.in-project { margin-bottom: -12px; border-bottom: 0; } /* down to the bar, with no empty band */
+  .chat-queue { max-height: min(32vh, 40%); } /* the messages keep their share over an open queue */
+  #live-hint { display: none; } /* the line at the top already says what the agent does */
 
   /* Tables become cards: the main cell on top, the others below it, the buttons to the right */
   .table:not(.inner) { display: block; overflow: visible; }
@@ -1758,12 +1801,14 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .table:not(.inner) > tbody > tr > td:has(.primary), .table:not(.inner) > tbody > tr > td[colspan] { flex: 1 1 calc(100% - 60px); }
   .table:not(.inner) > tbody > tr > td.row-actions { margin-left: auto; }
   .table:not(.inner) > tbody > tr.selected { background: var(--raised); box-shadow: inset 2px 0 0 var(--accent); }
+  .table:not(.inner) > tbody > tr.selected > td:first-child { box-shadow: none; } /* the card's bar is enough */
   .table:not(.inner) > tbody > tr.next { background: var(--raised); box-shadow: inset 2px 0 0 var(--accent); }
   /* The queue: a held run's card has the amber edge (the card's, not its number's); when it starts on the left and
      its controls on the right of the same line */
   .table.queue tr.next td:first-child, .table.queue tr[data-held] td:first-child { box-shadow: none; }
   .table.queue > tbody > tr[data-held] { box-shadow: inset 2px 0 0 var(--warn); }
   .table.queue td.queue-place { align-self: flex-start; }
+  .table.queue td:nth-child(2) .primary { display: block; }
   .table.queue td.queue-start { flex: 1 1 120px; min-width: 0; }
   .table.queue td.queue-actions { flex: none; width: auto; }
   .table.queue .queue-buttons { flex-wrap: nowrap; }
@@ -1776,6 +1821,11 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* A touch keeps :hover on the row tapped: the whole card lights up, not patches of its cells */
   .table:not(.inner) > tbody > tr.clickable:hover > td { background: transparent; }
   .table:not(.inner) > tbody > tr.clickable:hover { background: var(--hover); }
+
+  /* The buttons of the fixed blocks are drawn 36 px high, with 44 px to tap (4 px over and under them, where nothing else
+     is tapped: their rows stand 8 px apart) */
+  :is(.call-actions, .compose-buttons, #view-manager .view-header-actions, .queued-actions, .call-answer .request-options, .attn-actions, .attn-more) .button:not(summary) { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  :is(.call-actions, .compose-buttons, #view-manager .view-header-actions, .queued-actions, .call-answer .request-options, .attn-actions, .attn-more) .button:not(summary)::after { content: ""; position: absolute; inset: -5px 0; }
 
   /* Type: 15 px for reading, as in a phone's own apps; hints, states and buttons a step below */
   body { font-size: 15px; }
@@ -1815,6 +1865,14 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .attn-band:not(:has([data-attn-more][aria-expanded="true"])) > .attn-more { position: static; flex: none; padding: 0 12px 0 0; }
   .attn-band { background: var(--attn-bg); border-left: 3px solid var(--attn); }
   .attn-band .attn { border-left: 0; }
+  /* With buttons, the text takes the first line and the buttons the one under it: side by side, the text had no width left */
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) > .attn { display: contents; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .attn-text { flex: 1 1 calc(100% - 60px); }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .attn-actions { flex: 1 1 auto; flex-wrap: nowrap; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .attn-actions > * { flex: 1 1 auto; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) > .attn-more { padding: 0; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .button { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 
   /* The running work: the face smaller, the title on up to two lines */
   .live { grid-template-columns: 40px minmax(0, 1fr) auto; padding: 12px; }
@@ -1823,7 +1881,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .live-clock .label { display: none; }
 
   /* The manager's conversation from edge to edge, as in a messaging app */
-  #view-manager .chat-column, .live-session .chat-column, .chat-column.in-project { margin: 0 -12px; border-left: 0; border-right: 0; }
+  #view-manager .chat-column, .live-session .chat-column, .chat-column.in-project { margin-left: -12px; margin-right: -12px; border-left: 0; border-right: 0; }
   /* Long values (addresses, usage lines) wrap instead of widening the page */
   .facts dd, .project-facts dd { overflow-wrap: anywhere; }
   .meter-top .num { white-space: normal; text-align: right; }
@@ -1857,8 +1915,65 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .project-head-top { flex-wrap: nowrap; }
   .project-head-top > :first-child { min-width: 0; }
   .project-head-top p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .project-main-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .action-big { padding: 8px 12px; min-height: 44px; justify-content: center; }
+  .project-head { margin-bottom: 8px; padding-bottom: 12px; }
+  .project-status .sep { display: none; } /* a dot left alone at a line's end */
+  .project-main-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .action-big { padding: 7px 10px; min-height: 44px; gap: 1px; }
+  .action-big .action-title { line-height: 1.25; }
+  .action-big .action-hint { white-space: normal; line-height: 1.3; }
+  .action-big.primary:only-child, .action-big:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  /* In a tab, its content starts sooner: the actions' hints stay in At a glance */
+  #view-project:has(#project-tabs .tab.active:not(:first-child)) .action-hint { display: none; }
+  .tabs { margin-bottom: 12px; }
+
+  /* Tables as cards: a number keeps its column's name; a cell with nothing to say steps aside */
+  .table:not(.inner) > tbody > tr > td[data-th]::before { content: attr(data-th) " "; color: var(--muted); font: 12.5px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  .table:not(.inner) > tbody > tr > td.nothing { display: none; }
+  /* The board: filters and an item's two fields side by side; its number on its title's line */
+  .plan-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  .table.plan-table > tbody > tr.plan-row { grid-template-columns: 34px repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
+  .table.plan-table > tbody > tr.plan-row > td { grid-column: 2 / -1; }
+  .table.plan-table > tbody > tr.plan-row > td:first-child { align-self: start; padding-top: 3px; }
+  .table.plan-table > tbody > tr.plan-row > td:has(> select) { grid-column: auto; }
+  .table.plan-table > tbody > tr.plan-row > td:has(> select):not(td:has(> select) + td) { grid-column: 2; }
+  .table.plan-table > tbody > tr.plan-row > td.nothing { display: none; }
+  .table.plan-table > tbody > tr.plan-row .plan-actions { justify-content: flex-end; }
+  .plan-row .plan-actions .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  .plan-row .plan-actions .button::after { content: ""; position: absolute; inset: -5px 0; }
+  #plan-form .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  #plan-form .fields label:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+  /* Projects: the list comes before how it works */
+  #computer { display: flex; flex-direction: column; }
+  #computer > .usage-grid { display: contents; }
+  #computer > .usage-grid > .panel:last-child { order: 1; margin-top: 20px; }
+  #computer > .table { margin-top: 12px !important; }
+  #computer .meter-top { align-items: baseline; }
+  /* The org chart: a person's state under their name, so what they do keeps the width */
+  .team-member { align-items: start; }
+  .team-member > :first-child { grid-row: span 2; }
+  .team-member > :nth-child(3) { grid-column: 2; justify-self: start; }
+  .org-top { align-items: flex-start; flex-wrap: wrap; }
+  .org-top .hint { flex: 1 1 100%; margin-left: 0; text-align: left; }
+  /* What an agent receives: each part's name on a line of its own, its source under it */
+  .context-part > summary { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0 10px 16px; }
+  .context-source { grid-column: 1 / -1; grid-row: 2; max-width: 100%; justify-self: start; white-space: normal; overflow-wrap: anywhere; }
+  #project-context .state, #project-context .hint { white-space: normal; overflow-wrap: anywhere; }
+  /* Who works on a project, and what it does now, on two lines before they are cut */
+  .steer-card .steer-who, .view .live-last .text { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .steer-card .steer-needs { position: relative; min-height: 0; }
+  .steer-card .steer-needs::after { content: ""; position: absolute; inset: -13px -8px; }
+  .live-card { flex: 1 1 100%; }
+  .live-list > .button, .live-list > form, .live-list > button { flex: 1 1 40%; }
+  /* The fields' lines that open something: a finger's height */
+  details > summary:not(.menu > summary, .context-part > summary, .agent-row > summary, .msg > summary, .attn-fold > summary, .chat-queue-head) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; box-sizing: border-box; }
+  .form .option, label:has(> input[type="checkbox"]) { min-height: 44px; }
+  .form .option input[type="checkbox"] { flex: none; width: 20px; height: 20px; }
+  /* An agent's panel: its portrait beside its name, the field one line that grows, the live feed the rest */
+  .agent-head { align-items: flex-start; gap: 10px; }
+  .agent-head .face { width: 48px; height: 48px; }
+  .agent-form textarea { min-height: 44px; height: 44px; }
+  .agent-panel-head .button, .agent-form-foot .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  .agent-panel-head .button::after, .agent-form-foot .button::after { content: ""; position: absolute; inset: -5px 0; }
 
   /* Fields in the app's own look (Safari draws a gray bubble otherwise); tabs scroll without a bar */
   select, select.inline-select, select.effort-select { appearance: none; -webkit-appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a0'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; text-overflow: ellipsis; }
@@ -1908,8 +2023,8 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 }
 /* Phones: the Conversation's header and its queue fold with one tap, each choice kept on the device (setFold in
    ui/app.js: html.fold-top, html.fold-queue). The folded header is one thin line with the manager's state and the marks
-   of what needs you, the call bar still above it; the queue, one line "N in the queue". The
-   field never folds. */
+   of what needs you, the call bar still above it (minimized apart: .call-line); the queue, a live session's too, one
+   line "N in the queue". The field never folds. */
 .chat-top, .fold-button { display: none; }
 @media (max-width: 600px) {
   #view-manager .view-header-actions .fold-button, .focus-bar .fold-button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 44px; padding: 0; }
@@ -1935,18 +2050,18 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .chat-top:hover .chat-top-toggle, .chat-top:focus-visible .chat-top-toggle { color: var(--accent); }
 
   /* The queue's head is its fold: closed, a brass rule, "N in the queue", why they wait and "See all" */
-  #chat-queue .chat-queue-head {
+  .chat-queue .chat-queue-head {
     appearance: none; position: sticky; top: 0; z-index: 1; align-items: center; width: 100%; min-height: 34px; padding: 0 12px;
     background: var(--raised); border: 0; border-left: 2px solid rgba(201, 164, 93, 0.5); border-radius: 0; color: var(--text); font: inherit; text-align: left; cursor: pointer;
   }
-  #chat-queue .chat-queue-head .label { flex: none; color: var(--accent); }
-  #chat-queue .chat-queue-head .hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-  #chat-queue .chat-queue-head .attn-toggle { margin-left: 0; }
-  #chat-queue .chat-queue-head[aria-expanded="true"] { border-bottom: 1px solid var(--line); }
-  #chat-queue .chat-queue-head[aria-expanded="true"] .attn-toggle::after { content: " ▴"; }
-  #chat-queue .chat-queue-head[aria-expanded="false"] .when-open, #chat-queue .chat-queue-head[aria-expanded="true"] .when-closed { display: none; }
-  #chat-queue .chat-queue-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
-  html.fold-queue #chat-queue .queued-msg { display: none; }
+  .chat-queue .chat-queue-head .label { flex: none; color: var(--accent); }
+  .chat-queue .chat-queue-head .hint { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+  .chat-queue .chat-queue-head .attn-toggle { margin-left: 0; }
+  .chat-queue .chat-queue-head[aria-expanded="true"] { border-bottom: 1px solid var(--line); }
+  .chat-queue .chat-queue-head[aria-expanded="true"] .attn-toggle::after { content: " ▴"; }
+  .chat-queue .chat-queue-head[aria-expanded="false"] .when-open, .chat-queue .chat-queue-head[aria-expanded="true"] .when-closed { display: none; }
+  .chat-queue .chat-queue-head:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  html.fold-queue .chat-queue .queued-msg { display: none; }
 }
 /* Dictation's microphone by each message field (ui/voice.js): red and pulsing, with "Listening…", while it listens */
 .button.mic { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-left: 9px; padding-right: 9px; }
@@ -1956,7 +2071,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .button.mic[aria-pressed="true"] { color: var(--urgent); border-color: var(--urgent); background: var(--urgent-bg); animation: attn-pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .button.mic[aria-pressed="true"] { animation: none; } }
 @media (max-width: 600px) {
-  /* In the column of buttons beside the field: "Listening…" under the microphone, within the column's width */
+  /* In the row of buttons under the field: "Listening…" under the microphone, within its width */
   .compose .button.mic { flex-direction: column; gap: 2px; font-size: 11.5px; line-height: 1.2; }
 }
 /* An agent's message to the manager (a live session or a step): a plain rule on the left, never styled as yours. */
@@ -2089,7 +2204,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .focus:has(.steer-chip) .steer-chip { pointer-events: auto; }
   /* the bottom bar's long names in a short form (data-short, ui/i18n.js); the whole name stays the one read aloud */
   .nav > a > span[data-short] { font-size: 0; }
-  .nav > a > span[data-short]::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 11.5px; }
+  .nav > a > span[data-short]::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 11.5px; line-height: 22px; vertical-align: middle; }
 }
 .steer-needs { justify-self: start; font-size: 12.5px; font-weight: 600; }
 @media (pointer: coarse) { .steer-needs { display: inline-flex; align-items: center; min-height: 44px; } }
