@@ -2659,38 +2659,63 @@ try {
   const mine = planning.proposeItem({ project: 'Other', title: 'Proposed in a step', summary: 'One line.', by: 'designer', run: 'smoke-proposer' });
   expect(mine.proposed_by === 'designer' && mine.proposed_run === 'smoke-proposer', 'a proposal did not keep its author and run');
   expect(planning.planningLine('Owner').includes(`proposals waiting for your triage (plan triage, or plan discard): #${mine.id} Other: Proposed in a step (by designer`), `the manager's summary lacks the proposals: ${planning.planningLine('Owner')}`);
+  // Who approved an item is in its task's instruction, not in the branch named after the run's title (with no trace).
+  const { runBranch } = await import(pathToFileURL(path.join(root, 'src', 'workspace.mjs')).href);
+  for (const [decided_by, said, owners] of [['owner', 'approved by the owner', true], ['manager', 'approved by the manager'], ['autopilot', 'approved by the autopilot'], [null, 'approved, not on record by whom'], ['constructor', 'approved, not on record by whom']]) {
+    const text = planning.taskInstruction({ id: 1942, title: 'Ask for the refund', description: 'Twice on the bill.', decided_by });
+    expect(text.startsWith(`Item #1942, ${said}: Ask for the refund`) && !!owners === !/don't write anywhere that the owner/i.test(text)
+      && text.includes('Twice on the bill.'), `an item approved by ${decided_by} says otherwise: ${text}`);
+  }
+  // Approved by setting its status: whoever set it, not who decided on it before.
+  const byHand = planning.proposeItem({ project: 'Other', title: 'Approved by hand', by: 'manager', agent: 'designer' });
+  await planning.decideItem(byHand.id, 'discard', { by: 'manager' });
+  const set = async by => ({ ...(await planning.changePlan({ action: 'set', id: byHand.id, status: 'approved', by })) }.decided_by);
+  const asOwner = await set();
+  await planning.changePlan({ action: 'set', id: byHand.id, status: 'todo' });
+  expect(asOwner === 'owner' && (await set('manager')) === 'manager', 'an item approved by setting its status does not say who set it');
   // One approved task per project at a time: only with a project in this installation's settings (read only).
   const config = loadConfig();
   const projectId = Object.keys(config.projects ?? {})[0];
   const agent = projectId && Object.keys(projectCrew(config, projectId)).find(id => id !== 'manager' && id !== 'lead');
   if (agent) {
-    const [a, b] = ['First approved', 'Second approved'].map(title => planning.proposeItem({ project: projectId, title: `Smoke ${title}`, agent, by: 'manager' }));
+    const neutral = (item, run) => {
+      const { title } = readRun(run);
+      const branch = runBranch({ deliver: 'local' }, 'id1', title);
+      expect(title === item.title && !/approved|autopilot|manager/.test(branch), `the run of an approved item is not named after the item: ${title} ${branch}`);
+    };
+    const [a, b] = ['First item', 'Second item'].map(title => planning.proposeItem({ project: projectId, title: `Smoke ${title}`, agent, by: 'manager' }));
     planning.triageItem(a.id, { recommend: 'now' });
     planning.triageItem(b.id, { recommend: 'later', order: 1 }); // b first in the owner's order...
     planning.reorderItems([a.id, b.id]); // ...then dragged after a
     await planning.decideItem(b.id, 'approve');
     const first = planning.planItem(b.id);
     expect(first.status === 'queued' && first.run && readRun(first.run)?.plan === b.id && readRun(first.run)?.review, `an approved item did not become a task with the manager's review: ${JSON.stringify(first)}`);
+    expect(readRun(first.run)?.instruction.startsWith(`Item #${b.id}, approved by the owner: `), `the owner's approval is not in the task: ${readRun(first.run)?.instruction}`);
+    neutral(b, first.run);
     await planning.decideItem(a.id, 'approve');
     expect(planning.planItem(a.id).status === 'approved' && !planning.planItem(a.id).run, 'a second approved task of the same project did not wait its turn');
     saveRun({ ...readRun(first.run), status: 'done' });
     await planning.startApproved();
     expect(planning.planItem(b.id).status === 'done' && planning.planItem(a.id).status === 'queued', 'the next approved item did not start when the first one ended');
     // A run that only waits for another's work (--after) doesn't hold the project's turn; one that doesn't wait does.
-    const [c, d] = ['Third approved', 'Fourth approved'].map(title => planning.proposeItem({ project: projectId, title: `Smoke ${title}`, agent, by: 'manager' }));
-    await planning.decideItem(c.id, 'approve');
+    const [c, d] = ['Third item', 'Fourth item'].map(title => planning.proposeItem({ project: projectId, title: `Smoke ${title}`, agent, by: 'manager' }));
+    await planning.changePlan({ action: 'approve', id: c.id, by: 'manager', via: 'cli' });
     expect(planning.planItem(c.id).status === 'approved' && !planning.planItem(c.id).run, 'an approved item started while the run before it did not wait');
     saveRun({ id: 'smoke-plan-awaited', kind: 'task', project: 'Other', title: 'Awaited', status: 'done', created: '2026-01-01T00:00:00.000Z', pullRequest: 'https://example.com/pull/1' });
     const held = planning.planItem(a.id).run;
     saveRun({ ...readRun(held), after: ['smoke-plan-awaited'] });
     await planning.startApproved();
     expect(planning.planItem(c.id).status === 'queued' && planning.planItem(c.id).run, 'the second approved item did not start while the run of the first one waited');
+    expect(readRun(planning.planItem(c.id).run)?.instruction.startsWith(`Item #${c.id}, approved by the manager: `), "the manager's approval is not in the task");
+    neutral(c, planning.planItem(c.id).run);
     // The autopilot's approval starts the item in such a project too.
     saveRun({ ...readRun(planning.planItem(c.id).run), status: 'done' });
     planning.triageItem(d.id, { recommend: 'now' });
     const autopilot = await import(pathToFileURL(path.join(root, 'src', 'autopilot.mjs')).href);
     await autopilot.autopilotApprove(d.id, { config: { ...config, autopilot: { enabled: true } }, usage: {} });
     expect(planning.planItem(d.id).status === 'queued' && planning.planItem(d.id).run, 'the autopilot approved an item that did not start beside a run that waits');
+    expect(readRun(planning.planItem(d.id).run)?.instruction.startsWith(`Item #${d.id}, approved by the autopilot: `), "the autopilot's approval is not in the task");
+    neutral(d, planning.planItem(d.id).run);
     for (const id of [held, planning.planItem(d.id).run]) saveRun({ ...readRun(id), status: 'canceled' });
   }
 } catch (error) {
