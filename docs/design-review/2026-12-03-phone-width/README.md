@@ -1,6 +1,6 @@
 # Design review: the whole app on a phone, with nothing scrolling sideways
 
-Long words, paths, links and file names pushed parts of the page off the screen, and several screens took many swipes to read. Every section, project tab, panel, dialog, run page and the viewer were looked at, at 360×780, then at 390×844 and 412×915. Made-up data, with long names on purpose, captured with [the phone check](../../../scripts/phone-keyboard/README.md): its `look` screens. The computer's screen is the same as before.
+Long words, paths, links and file names pushed parts of the page off the screen, and several screens took many swipes to read. Every section, project tab, panel, dialog, run page and the viewer were looked at, at 360×780; the main ones also at 390×844, and a few at 412×915. Made-up data, with long names on purpose, captured with [the phone check](../../../scripts/phone-keyboard/README.md): its `look` screens. The computer's screen is the same as before.
 
 ## What changed, screen by screen
 
