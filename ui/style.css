@@ -1529,7 +1529,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* Tabs wrap into more lines; a project's ten stay in one line, the strip scrolling inside itself */
   .tabs { flex-wrap: wrap; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line); }
   .tab { min-width: 0; margin-bottom: 0; padding: 8px 12px; }
-  .plan-quick .tab { padding: 8px 9px; letter-spacing: 0.02em; } /* its four in one line at 360 px */
+  .plan-quick .tab { padding: 8px 6px; letter-spacing: 0; } /* its four in one line at 360 px, with their counts */
   #project-tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
   #project-tabs .tab { flex: none; white-space: nowrap; }
   .facts, .project-facts { grid-template-columns: 110px minmax(0, 1fr); }
@@ -1988,8 +1988,11 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* The bottom bar: the info marks stay off it (each section lists them); the marks that matter stand out */
   .nav .attn-mark[data-level="info"] { display: none; }
-  .nav.open { box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.45); }
-  .nav.open > a.nav-extra { color: var(--text); }
+  /* More opens over the page, which doesn't move: the sections rise above the bar, each row solid */
+  .nav.open { position: relative; z-index: 20; height: calc(57px + env(safe-area-inset-bottom)); align-content: flex-end; }
+  .nav.open > a.nav-extra { color: var(--text); background: var(--panel); }
+  .nav.open > a.nav-extra[data-level="urgent"] { animation: none; background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); }
+  .nav.open > :nth-child(1 of a.nav-extra) { border-top: 1px solid var(--line-strong); box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.45); }
 }
 
 /* Focus mode (html.chat-focus, setFocusMode in ui/app.js): the conversation alone on the whole window. No title bar,
@@ -2022,8 +2025,14 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   html.chat-focus #view-manager .chat-column { margin: 0; border-left: 0; border-right: 0; padding-bottom: env(safe-area-inset-bottom); }
   .focus-bar .long { display: none; }
   .focus-bar .short { display: inline; }
-  /* Every mark stays in view: the names give way, cut short, before a section would scroll out of the line */
-  .focus-chip { flex: 0 1 auto; min-width: 0; min-height: 36px; gap: 6px; padding: 0 7px; font-size: 13.5px; }
+  /* Every mark stays in view with its name whole: the sections take a line of their own, under the state and the buttons */
+  html.chat-focus .focus-bar { flex-wrap: wrap; row-gap: 4px; }
+  .focus-bar-state { flex: 1; }
+  .focus-chips { order: 1; flex: 1 1 100%; flex-wrap: wrap; gap: 8px 6px; overflow-x: visible; }
+  .focus-chips:has(> .hint) { order: 0; flex: 1 1 0; }
+  .focus-bar:has(.focus-chips > .hint) .focus-bar-state { flex: none; }
+  .focus-chip { position: relative; flex: 0 1 auto; min-width: 0; min-height: 36px; gap: 5px; padding: 0 7px; font-size: 13.5px; }
+  .focus-chip::after { content: ""; position: absolute; inset: -5px -3px; }
   .focus-chip > span:not(.attn-mark) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 /* Phones: the Conversation's header and its queue fold with one tap, each choice kept on the device (setFold in
@@ -2252,6 +2261,134 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .plan-name { grid-area: name; }
   .plan-track { grid-area: track; }
   .plan-value { grid-area: value; }
+}
+
+/* Phones: a block in one line, opened with a tap (ui/folds.js): a project's crew in the Crew section, a project's header
+   inside its tabs. What needs the owner keeps its color and its count while folded. On the computer there are no lines */
+.fold-line, .team-open, #project-line { display: none; }
+@media (max-width: 600px) {
+  .fold-line {
+    appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 12px; text-align: left;
+    background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: 0; color: var(--text); font: inherit; cursor: pointer;
+  }
+  .fold-line:hover { background: var(--hover); }
+  .fold-line:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .fold-line[data-level="important"] { border-left-color: var(--important); background: linear-gradient(var(--important-bg), var(--important-bg)), var(--panel); }
+  .fold-line[data-level="urgent"] { border-left-color: var(--urgent); background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); }
+  .fold-line-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
+  .fold-line-name { color: var(--strong); font-size: 15px; font-weight: 600; }
+  .fold-line-under { color: var(--muted); font-size: 13px; }
+  .fold-line-under strong { color: var(--important); font-weight: 600; }
+  .fold-line[data-level="urgent"] .fold-line-under strong { color: var(--urgent); }
+  .fold-line-under .working { color: var(--ok); }
+  .fold-line-count { flex: none; min-width: 20px; padding: 0 5px; font: 700 12px/20px var(--mono); text-align: center; color: var(--on-accent); background: var(--accent); }
+  .fold-line-count[data-urgent] { background: var(--urgent); }
+  .fold-line .ptab-mark[data-mark="yours"] { color: var(--accent); }
+  .fold-line .ptab-mark[data-mark="working"] { color: var(--ok); }
+  .fold-line .ptab-mark[data-mark="queued"] { color: var(--info); }
+  .fold-line .ptab-mark[data-mark="paused"] { color: var(--warn); }
+  .fold-line-toggle { flex: none; color: var(--accent); font-size: 13px; }
+  .fold-line-toggle::after { content: " ▾"; }
+  .fold-line[aria-expanded="true"] .fold-line-toggle::after { content: " ▴"; }
+  .fold-line[aria-expanded="false"] .when-open, .fold-line[aria-expanded="true"] .when-closed { display: none; }
+  /* Crew: each project's crew; open, its line stays at the top while its chart scrolls */
+  .teams { gap: 8px; }
+  .teams > .team { min-width: 0; padding: 0; border: 0; background: none; }
+  .teams .fold-line[aria-expanded="true"] { position: sticky; top: -8px; z-index: 2; }
+  .teams .fold-line[aria-expanded="false"] ~ * { display: none; }
+  .teams .fold-line ~ * { margin: 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-top: 0; }
+  .teams .team-top { border-bottom: 0; padding-bottom: 0; }
+  .teams .team-top h3 { display: none; }
+  .team-open { display: inline-flex; align-items: center; min-height: 44px; }
+  .teams .team-top { align-items: center; }
+  /* A project's page, inside a tab: its header is the line; opened, the header without the name, said by the line */
+  #view-project.in-tab #project-line { display: block; margin-bottom: 8px; }
+  #view-project.in-tab .project-head { padding: 10px 12px 12px; margin-top: -8px; border: 1px solid var(--line); border-top: 0; }
+  #view-project.in-tab .project-head h1 { display: none; }
+  html.fold-project #view-project.in-tab .project-head { display: none; }
+  #view-project.in-tab #project-needs .attn-list { margin-bottom: 8px; }
+  #view-project.in-tab #project-needs .attn-counts { order: 0; flex-basis: auto; }
+}
+
+/* Phones, seen screen by screen (docs/design-review/2026-12-03-phone-width): what was cut, squeezed or far down */
+.md-cards, .log-back, .clamp-more, #steer-line, #project-live-list > .fold-line { display: none; }
+@media (max-width: 600px) {
+  :root { --faint: #858e9b; } /* small texts read at 5:1 and more */
+  .focus-project { flex: 0 1 auto; }
+  /* A call's agent and task in two lines until "See more" */
+  .call:not(:has(.call-what.whole)) .call-head { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .call:not(:has(.call-what.whole)) .call-where { margin-left: 6px; }
+  .call-bar:not(.folded) + .attn-band { max-height: calc(var(--app-h, 100dvh) * 0.3); }
+  /* A message's table: one card per row */
+  pre:has(+ .md-cards) { display: none; }
+  .md-cards { display: grid; gap: 8px; margin: 4px 0 10px; }
+  .md-card { display: grid; gap: 3px; padding: 8px 12px; background: var(--raised); border-left: 2px solid var(--line-strong); }
+  .md-card > div:first-child { color: var(--strong); font-weight: 600; }
+  .md-th { margin-right: 4px; color: var(--muted); font-size: 13px; font-weight: 400; }
+  /* A long text in four lines, "See more" under it when cut */
+  .clamp:not(.whole) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  .clamp.agent-title:not(.whole) { -webkit-line-clamp: 2; }
+  .clamp-more:not([hidden]) { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0; background: none; border: 0; color: var(--accent); font: inherit; font-size: 13.5px; cursor: pointer; }
+  .clamp-more:focus-visible { outline: 1px solid var(--accent); }
+  .agent-head .clamp-more { min-height: 36px; }
+  .agent-head .agent-doing { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  /* Rows that open a page with everything: three lines of each text */
+  #log-list .secondary:not(.button), #project-history .secondary:not(.button) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  #project-planning td.num:first-child { align-self: start; padding-top: 3px; }
+  /* The Log: a run's page takes the list's place */
+  #view-log:not(.run-open) #log-detail, #view-log.run-open #log-list { display: none; }
+  #view-log.run-open .log-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 4px; }
+  .log-back::before { content: "‹"; margin-right: 8px; }
+  #view-log.run-open .view-header { display: none; }
+  /* A strip that scrolls sideways fades where there is more */
+  [data-more="right"] { -webkit-mask-image: linear-gradient(to left, transparent, #000 32px); mask-image: linear-gradient(to left, transparent, #000 32px); }
+  [data-more="left"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px); mask-image: linear-gradient(to right, transparent, #000 32px); }
+  [data-more="left right"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px calc(100% - 32px), transparent); }
+  .ptab-name { max-width: 19ch; }
+  .viewer-table th, .viewer-table td { white-space: pre-wrap; max-width: 46vw; min-width: 112px; overflow-wrap: anywhere; vertical-align: top; }
+  .viewer-table .num { min-width: 0; }
+  /* In progress: a project's name whole; its cards in one line until opened */
+  .steer-card-head { display: grid; gap: 2px; }
+  .steer-name { white-space: normal; overflow-wrap: anywhere; }
+  .steer-card-head .state { text-align: left; }
+  #steer-line { display: block; margin-bottom: 10px; }
+  html.fold-steer #steer-cards { display: none; }
+  .steer-pick-item { min-height: 44px; }
+  .steer-pick-item input { flex: none; width: 20px; height: 20px; }
+  .needs-calls { padding: 0 12px; }
+  #decisions .needs-calls { margin: 10px 0; }
+  /* A project's page: the line of what waits in one line; its sessions in one line while one is on the screen */
+  #view-project.in-tab #project-needs .attn-head > .label { display: none; }
+  #view-project.in-tab #project-needs .attn-head { min-height: 44px; box-sizing: border-box; }
+  #project-live-list > .fold-line { display: flex; margin-bottom: 8px; }
+  html.fold-lives #project-live-list > .fold-line ~ * { display: none; }
+  .project-run { grid-template-columns: 30px minmax(0, 1fr); }
+  .project-run .name { white-space: normal; }
+  .project-run > .button { grid-column: 2; justify-self: start; }
+  .project-run > .queue-actions { grid-column: 1 / -1; justify-self: end; }
+  #project-history .plan-actions { flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  #project-history .plan-actions > a:not(.button) { min-width: 0; padding: 10px 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  .context-top { display: grid; gap: 10px; justify-items: start; }
+  /* Projects: the arrow beside a long name, the memory's two parts whole */
+  #computer .primary.opens { display: flex; gap: 6px; }
+  #computer .primary.opens > a { min-width: 0; padding: 11px 0; margin: -11px 0; }
+  #computer .meter-top { flex-wrap: wrap; }
+  #computer .meter-top .num { text-align: left; }
+  /* Crew: what runs an agent under its name, not beside it */
+  .crew-card .crew-top { flex-direction: column; align-items: flex-start; gap: 6px; }
+  /* Radar: the chart's letters at a size that reads; the three answers in one row */
+  .radar-chart svg { overflow: visible; clip-path: inset(0 0 -10px -10px); }
+  .radar-chart .tick, .radar-chart .axis, .radar-best-label { font-size: 18px; letter-spacing: 0; }
+  .radar-chart .axis:not([transform]) { transform: translateY(6px); }
+  .radar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .radar-actions .button { flex: 1 1 auto; padding: 9px 10px; }
+  /* Dialogs: the answers wrap, and each shows its whole text */
+  dialog.confirm .actions { flex-wrap: wrap; }
+  dialog.confirm .actions .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  #work-dialog .actions, #do-now-dialog .actions, #steer-dialog .actions { flex-direction: column; align-items: stretch; }
+  .menu-item { min-height: 44px; }
+  #project-actions .action-big { justify-content: center; }
+  .file-crumbs .link-button { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 }
 
 /* Phones: nothing scrolls sideways (scripts/phone-width.test.mjs). A path, a link, a branch or a word with no break goes on

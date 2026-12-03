@@ -61,6 +61,9 @@ const look = allowed => {
     // off the screen, unless an allowed block's scroll (checked by itself) or a clipped one holds it
     const holder = (() => { for (let p = x.parentElement; p; p = p.parentElement) if (getComputedStyle(p).overflowX !== 'visible' && p !== document.body && p !== inside) return p; return null; })();
     const limit = holder && (may(holder) || getComputedStyle(holder).overflowX !== 'visible') ? Infinity : inside.clientWidth;
+    // off the left edge of the screen or of its box: nothing scrolls there, so it can't be read at all
+    const edge = holder ? holder.getBoundingClientRect().left : 0;
+    if ((own || x.matches('button')) && r.left < edge - 1 && r.right > edge && !may(x) && s.clipPath === 'none' && r.width > 2 && s.position !== 'absolute') add(`runs ${Math.round(edge - r.left)} px off the left`, x);
     if (r.right > limit + 1) add(`runs ${Math.round(r.right - inside.clientWidth)} px off the screen`, x);
   }
   // the same block, once; a block inside another that scrolls for the same reason stays listed
@@ -93,6 +96,9 @@ const openDialog = id => `(() => {
 })()`;
 const click = selector => `(() => { const x = document.querySelector(${JSON.stringify(selector)}); x?.click(); return !!x; })()`;
 
+// The same, without the calls and the notices above the screen (what a capture of the screen itself needs).
+const OPEN_VIEW = OPEN_ALL.replace('#alerts, ', '');
+
 /**
  * The screens, in order: name, where (hash), what must be on it (has), what to do there first (act), what is opened by
  * hand instead of all at once (whole: false). phone: this phone's choices (folds, focus), with a fresh load.
@@ -116,14 +122,21 @@ export const SCREENS = [
   { name: 'planning', hash: '#planning', has: '#view-planning .plan-row' },
   { name: 'radar', hash: '#radar', has: '#view-radar .radar-card' },
   { name: 'missions', hash: '#missions', has: '#missions .mission' },
+  { name: 'crew, folded', hash: '#crew', phone: {}, has: '#teams .fold-line' },
+  { name: 'crew, a project open', hash: '#crew', phone: { folds: { 'crew:loja': false } }, has: '#teams .fold-line[aria-expanded="true"] ~ .team-top' },
   { name: 'crew', hash: '#crew', has: '#view-crew .crew-card' },
   { name: 'usage', hash: '#usage', has: '#view-usage .account-card' },
   { name: 'log', hash: '#log', has: '#log-list tr' },
+  { name: 'a run opened from the log', hash: '#log', phone: {}, act: "document.querySelector('#log-list [data-select]').click()", has: '#view-log.run-open .log-back' },
   { name: 'builder', hash: '#builder', has: '#view-builder .builder-grid' },
   { name: "a run going on's page", hash: '#log/2026-12-03-0905-designer', has: '#log-detail .report' },
   { name: "a finished run's page", hash: '#log/2026-12-02-1010-generalist', has: '#log-detail .report-full' },
   { name: "a failed run's page", hash: '#log/2026-12-02-0900-writer', has: '#log-detail .report' },
   { name: 'project, at a glance', hash: '#project/loja', has: '#project-summary > *' },
+  { name: "a project's tab, its header folded", hash: '#project/loja/files', phone: {}, has: '#project-line .fold-line' },
+  { name: "a project's tab, its header open", hash: '#project/loja/files', phone: { folds: { project: false } }, has: '#project-actions .action-big' },
+  { name: 'project, live, its sessions open', hash: '#project/loja/live/loja-frete', phone: { folds: { lives: false } }, has: '.live-list .live-card' },
+  { name: 'in progress, its projects open', hash: '#operations', phone: { folds: { steer: false } }, has: '#steer-cards .steer-card' },
   { name: 'project, live', hash: '#project/loja/live/loja-frete', has: '#live-feed .live-action' },
   { name: 'project, manager', hash: '#project/loja/manager', has: '#chat .msg' },
   { name: 'project, in charge', hash: '#project/loja/charge', has: '#project-charge-top .charge-request' },
@@ -153,6 +166,71 @@ export const SCREENS = [
   ...['confirm', 'steer-dialog', 'work-dialog', 'strong-confirm', 'voice-notice', 'context-dialog', 'archive-dialog', 'path-dialog'].map(id => ({ name: `dialog ${id}`, hash: '#operations', dialog: id, has: `#${id}[open]` })),
 ];
 
+/** What a screen still needs once its address is open: its file, its dialog, its action. Whether it was reached. */
+async function arrive({ page, sleep }, s) {
+  const there = async selector => {
+    for (let i = 0; i < 24; i++) {
+      if (await page.eval(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(x => x.getClientRects().length)`).catch(() => false)) return true;
+      await sleep(250);
+    }
+    return false;
+  };
+  if (s.files) {
+    if (!(await there('#project-files .file-row'))) throw new Error('no files');
+    await page.eval(click(`#project-files [data-folder$="${s.files[0]}"]`));
+    const file = `#project-files [data-file-path*="${s.files[0]}"][data-file-path$="${s.files[1]}"]`; // in the folder, not the one above
+    await there(file);
+    await page.eval(click(file));
+  }
+  if (s.table && (await there('#viewer[open] [data-viewer-mode="table"]'))) await page.eval(click('#viewer [data-viewer-mode="table"]'));
+  if (s.dialog) await page.eval(openDialog(s.dialog));
+  if (s.act) await page.eval(`(() => { const LONG = ${JSON.stringify(LONG)}; ${s.act} })()`);
+  return there(s.has);
+}
+
+/**
+ * A capture of every screen, whole (the phone made as tall as the screen needs), to look at them one by one: as it opens
+ * and with its blocks open (the calls and the notices above stay folded). PHONE_SCREENS: only some.
+ */
+export const lookAll = {
+  scene: 'wide',
+  desktop: true, // the computer too, to compare it with another version of the app
+  async run(ctx, { openAs, faults }) {
+    const { page, sleep, capture, afterReading } = ctx;
+    const only = new RegExp(process.env.PHONE_SCREENS ?? '.');
+    const { width: wide, height } = page.phone;
+    const tall = async h => {
+      page.phone = { ...page.phone, height: h };
+      await page.send('Emulation.setDeviceMetricsOverride', { width: wide, height: h, deviceScaleFactor: 1, mobile: !page.phone.desktop, screenWidth: wide, screenHeight: h });
+      await sleep(400);
+    };
+    const whole = async name => {
+      const more = await page.eval("(() => { const v = document.querySelector('dialog[open]') ?? document.querySelector('.view.active'); return v && !v.closest('.viewer') ? v.scrollHeight - v.clientHeight : 0; })()");
+      if (more > 4 && !page.keyboard) await tall(Math.min(height + more, 3400));
+      await capture(`look-${name}`);
+      const small = (await faults(ctx)).small;
+      if (page.phone.height !== height) await tall(height);
+      return small;
+    };
+    const small = {};
+    for (const s of SCREENS.filter(x => only.test(x.name))) {
+      const name = s.name.replace(/\W+/g, '-');
+      try {
+        await openAs(ctx, s.hash, s.phone ?? {});
+        await afterReading();
+        if (!(await arrive(ctx, s))) console.error(`not reached: ${s.name}`);
+        await sleep(400);
+        small[s.name] = await whole(name);
+        await page.eval(OPEN_VIEW);
+        small[s.name] = [...new Set([...small[s.name], ...(await whole(`${name}-open`))])];
+      } catch (error) {
+        console.error(`${s.name}: ${error.message}`);
+      }
+    }
+    return { small };
+  },
+};
+
 export const width = {
   scene: 'wide',
   async run(ctx, { openAs }) {
@@ -161,13 +239,6 @@ export const width = {
     const shots = process.env.PHONE_SHOTS; // a capture of each, to look at them
     const screens = {};
     const walked = { views: new Set(), dialogs: new Set(), tabs: new Set() };
-    const there = async selector => {
-      for (let i = 0; i < 24; i++) {
-        if (await page.eval(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(x => x.getClientRects().length)`).catch(() => false)) return true;
-        await sleep(250);
-      }
-      return false;
-    };
     let fresh = false;
     for (const s of SCREENS) {
       if (!only.test(s.name)) continue;
@@ -182,17 +253,7 @@ export const width = {
           await page.eval(`(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); document.querySelector('#toast').classList.remove('visible'); const p = document.querySelector('#agent-panel'); if (!p.hidden) document.querySelector('#agent-close').click(); document.activeElement?.blur(); location.hash = ${JSON.stringify(s.hash)}; })()`);
           await sleep(500);
         }
-        if (s.files) {
-          if (!(await there('#project-files .file-row'))) throw new Error('no files');
-          await page.eval(click(`#project-files [data-folder$="${s.files[0]}"]`));
-          const file = `#project-files [data-file-path*="${s.files[0]}"][data-file-path$="${s.files[1]}"]`; // in the folder, not the one above
-          await there(file);
-          await page.eval(click(file));
-        }
-        if (s.table && (await there('#viewer[open] [data-viewer-mode="table"]'))) await page.eval(click('#viewer [data-viewer-mode="table"]'));
-        if (s.dialog) await page.eval(openDialog(s.dialog));
-        if (s.act) await page.eval(`(() => { const LONG = ${JSON.stringify(LONG)}; ${s.act} })()`);
-        out.reached = await there(s.has);
+        out.reached = await arrive(ctx, s);
         await sleep(350);
         await note('as it opens');
         if (shots) await capture(`width-${s.name.replace(/\W+/g, '-')}`);

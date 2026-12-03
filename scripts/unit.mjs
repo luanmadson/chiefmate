@@ -83,6 +83,8 @@ import {
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
 import { docImage, mdTable } from '../ui/docs.js';
+import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
+import { clamped, markMore, moreOf } from '../ui/strips.js';
 import { face } from '../ui/faces.js';
 import { KINDS } from '../ui/looks.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
@@ -403,6 +405,9 @@ test('app: a document in the viewer gets tables, headings by level and its image
   const chat = md(text);
   assert.match(chat, /<h4>Title<\/h4><h4>Part<\/h4><pre>\| A \| B \|/);
   assert.doesNotMatch(chat, /<img|<table/);
+  // On a phone, the table's rows as cards right after it: each value after its column's name.
+  assert.match(chat, /<\/pre><div class="md-cards"><div class="md-card"><div><span class="md-th">A<\/span> x<\/div><div><span class="md-th">B<\/span> 1<\/div><\/div><\/div>/);
+  assert.doesNotMatch(md('| not a table |' + String.fromCharCode(10) + '| at all |'), /md-cards/);
   const doc = md(text, { doc: { run: 'r1', file: 'docs/study.md' } });
   assert.match(doc, /<h2>Title<\/h2><h3>Part<\/h3><div class="doc-table"><table><thead><tr><th>A<\/th><th class="align-right">B<\/th>/);
   assert.match(doc, /<img class="doc-image" loading="lazy" src="\/api\/files\/raw\?run=r1&amp;file=docs%2Fimg%2Fc.png" alt="Chart">/);
@@ -2463,6 +2468,60 @@ test('phones: the calls minimized in one line, with the mark, how many, who and 
   assert.match(one, /<strong>&lt;Sam&gt;:<\/strong> Confirm the &lt;b&gt;price&lt;\/b&gt;</);
   const two = callLine({ agent: 'Max' }, 2, ui);
   assert.match(two, />2<\/span><span class="visually-hidden">Calling you \(2\): /);
+});
+
+test('a phone folds a project crew and header into one line that says who waits for the owner', () => {
+  const ui = { t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), esc: s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
+  // The choices kept: only folds the app knows, only yes or no; the rest starts as the app says.
+  assert.deepEqual(readFolds({ top: true, 'crew:shop': false, other: true, queue: 'no', 'crew:<b>': true }), { ...FOLD_DEFAULTS, top: true, 'crew:shop': false });
+  for (const spoiled of [null, undefined, 'x', 3, []]) assert.deepEqual(readFolds(spoiled), FOLD_DEFAULTS);
+  assert.equal(isFolded(readFolds(null), 'crew:shop'), true, 'a crew starts folded');
+  assert.equal(isFolded({ 'crew:shop': false }, 'crew:shop'), false);
+  assert.equal(isFolded(readFolds(null), 'project'), true);
+  assert.equal(isFolded(readFolds(null), 'top'), false);
+
+  const crew = (pulse, more = {}) => crewLine({ project: 'shop', name: 'Sam <Shop>', agents: 3, pulse, nameOf: id => ({ dev: 'Ana', qa: 'Rui' })[id] ?? id, ...more }, ui);
+  const quiet = crew({ needs: { count: 0, urgent: 0 }, crew: [], live: [] });
+  assert.match(quiet, /^<button type="button" class="fold-line" data-fold="crew:shop" aria-expanded="false">/);
+  assert.match(quiet, /Sam &lt;Shop></);
+  assert.match(quiet, /No one at work · 3 agents/);
+  assert.doesNotMatch(quiet, /data-level|fold-line-count/);
+  assert.match(crew(null, { agents: 1 }), /No one at work · 1 agent</, 'no pulse (the connection lost): still a line');
+  const busy = crew({ needs: { count: 0 }, crew: [{ agent: 'dev' }, { agent: 'dev' }, { agent: 'qa' }], live: [{}] });
+  assert.match(busy, /At work: Ana, Rui<\/span> · 1 live session\(s\) · 3 agents/, 'each agent once');
+  const waits = crew({ needs: { count: 2, urgent: 0 }, crew: [{ agent: 'dev' }], live: [] });
+  assert.match(waits, /data-level="important"/);
+  assert.match(waits, /fold-line-count" aria-hidden="true">2<.*<strong>Needs you: 2<\/strong> · <span class="working">At work: Ana/s, 'what needs the owner comes first');
+  assert.match(crew({ needs: { count: 1, urgent: 1 }, crew: [], live: [] }), /data-level="urgent">[^]*data-urgent/);
+  assert.match(crew({ needs: { count: 0 }, crew: [], live: [] }, { proposals: 1 }), /data-level="important">[^]*1 proposal\(s\) of the manager waiting for you/);
+
+  const head = projectLine({ name: 'Shop', word: 'Needs <you>', level: 'urgent', needs: 2, urgent: true, mark: '<i>mark</i>' }, ui);
+  assert.match(head, /data-fold="project" aria-expanded="false" data-level="urgent">\s*<span class="fold-line-count" data-urgent aria-hidden="true">2<[^]*<strong>Needs &lt;you><\/strong>/);
+  assert.match(projectLine({ name: 'Shop', word: 'Idle', mark: '<i>mark</i>' }, ui), /aria-expanded="false">\s*<i>mark<\/i>[^]*fold-line-under">Idle</);
+
+  // In progress: the Focus block's projects. A project's live sessions: another session that waits stands out.
+  assert.match(projectsLine({ projects: 4, working: 2, paused: 1 }, ui), /data-fold="steer"[^]*Projects \(4\)[^]*2 at work<\/span> · 1 paused</);
+  assert.match(projectsLine({ projects: 1 }, ui), /No one at work</);
+  assert.match(sessionsLine({ open: 1, earlier: 2 }, ui), /data-fold="lives" aria-expanded="false">[^]*1 live session\(s\) · Earlier: 2</);
+  const other = sessionsLine({ open: 2, others: [{ name: 'Codex', word: 'Asks <you>', waits: true }] }, ui);
+  assert.match(other, /data-level="important">[^]*<strong>Codex: Asks &lt;you><\/strong></);
+  assert.doesNotMatch(other, /live session\(s\)/);
+});
+
+test('a long text on a phone shows "See more" only when it is cut', () => {
+  const ui = { t: text => text, esc: s => String(s).replace(/"/g, '&quot;') };
+  assert.match(clamped('plan:"1', 'a <b>text</b>', false, ui, 'secondary'), /^<span class="clamp secondary">a <b>text<\/b><\/span><button type="button" class="clamp-more" data-clamp="plan:&quot;1" aria-expanded="false" hidden>See more<\/button>$/);
+  assert.match(clamped('x', 'text', true, ui), /class="clamp whole">text<\/span>.*aria-expanded="true">See less</);
+  const text = (whole, scrollHeight) => ({ hidden: true, previousElementSibling: { classList: { contains: () => whole }, scrollHeight, clientHeight: 80 } });
+  const [short, cut, opened] = [text(false, 80), text(false, 200), text(true, 80)];
+  const strip = { dataset: {}, scrollLeft: 0, clientWidth: 300, scrollWidth: 500 };
+  markMore({ querySelectorAll: s => (s === '[data-clamp]' ? [short, cut, opened] : [strip]) });
+  assert.deepEqual([short.hidden, cut.hidden, opened.hidden, strip.dataset.more], [true, false, false, 'right']);
+});
+
+test('a box that scrolls sideways says on which side there is more', () => {
+  const box = (scrollLeft, scrollWidth = 500) => moreOf({ scrollLeft, clientWidth: 300, scrollWidth });
+  assert.deepEqual([box(0), box(100), box(200), box(0, 300), box(0, 303)], ['right', 'left right', 'left', '', '']);
 });
 
 test("a call's notification opens the app on that call, its answer ready; an answer being written is never drawn over", async () => {

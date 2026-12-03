@@ -1,7 +1,7 @@
 // The screens walked on each phone, as the owner would. Each flow says which made-up data it needs ("scene": the
 // request to act first in the call bar, the question first, or no call) and returns what it measured.
 // ctx: { page, model, server, open(hash), tap(selector), type(lines), measure({ field, send }), capture(name), sleep(ms) }
-import { sideways, width } from './width.mjs';
+import { lookAll, sideways, width } from './width.mjs';
 
 const REFRESH = 3200; // the app reads Chiefmate every 2.5 s while in view: a bit more than one reading
 
@@ -181,6 +181,8 @@ const faults = async ({ page, measure }) => page.eval(`(() => {
 export const FLOWS = {
   // Every screen with long paths, links, words, tables and code: what scrolls sideways (width.mjs, scripts/phone-width.test.mjs).
   width: { ...width, run: ctx => width.run(ctx, { openAs }) },
+  // Every screen of the width check, captured whole: to look at them one by one.
+  look: { ...lookAll, run: ctx => lookAll.run(ctx, { openAs, faults }) },
   // Every section of the app from the top, whole (the screen made as tall as it needs): what an audit of the phone looks at.
   audit: {
     scene: 'projects',
