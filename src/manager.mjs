@@ -27,7 +27,7 @@ import { gapsLine } from './gaps.mjs';
 import { requestsLine } from './charge.mjs';
 import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
-import { planningLine } from './planning.mjs';
+import { planItems, planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
@@ -271,7 +271,7 @@ export function situation(libraries = []) {
   const working = workLine(sessions, config);
   if (working) lines.push(working);
   lines.push(planningLine(config.owner || 'the owner'));
-  const stale = staleLine(runs, config.owner || 'the owner', config);
+  const stale = staleLine(runs, config.owner || 'the owner', config, planItems());
   if (stale) lines.push(stale);
   lines.push(radarLine(config.owner || 'the owner'));
   const questions = questionsLine();
