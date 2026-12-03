@@ -562,10 +562,7 @@ const APPROVERS = {
 };
 const UNKNOWN_APPROVER = { line: 'approved, not on record by whom', note: "Who approved it is not on record: don't write anywhere that the owner approved this." };
 
-/**
- * The instruction of an approved item's task, which says who approved it. The first line becomes the run's title and,
- * with no trace, its branch's name, cut short (runBranch, src/workspace.mjs): who approved comes early in it.
- */
+/** The instruction of an approved item's task, which says who approved it. */
 export function taskInstruction(item) {
   const approver = Object.hasOwn(APPROVERS, item.decided_by ?? '') ? APPROVERS[item.decided_by] : UNKNOWN_APPROVER;
   return [
@@ -608,7 +605,7 @@ async function startNext() {
   for (const item of next.values()) {
     try {
       if (!config.projects?.[item.project]) throw new Error(`${item.project} is not a project in the settings`);
-      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null, area: item.area ?? null }));
+      started.push(createRun({ kind: 'task', projectId: item.project, agent: item.agent, instruction: taskInstruction(item), title: item.title, review: true, origin: 'plan', plan: item.id, level: item.level ?? null, tool: item.tool ?? null, model: item.model ?? null, effort: item.effort ?? null, area: item.area ?? null }));
     } catch (error) {
       // Back to "to do", with the reason, so it doesn't hold the project's turn.
       console.error(`Planning: item #${item.id} could not start:`, error.message);
