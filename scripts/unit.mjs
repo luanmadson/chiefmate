@@ -85,6 +85,7 @@ import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, par
 import { docImage, mdTable } from '../ui/docs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
 import { clamped, markMore, moreOf } from '../ui/strips.js';
+import { tabGroups } from '../ui/tabs.js';
 import { face } from '../ui/faces.js';
 import { KINDS } from '../ui/looks.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
@@ -6819,6 +6820,8 @@ test('a pause stops the programs a step left running in the background, and the 
 
 // ---------- Each project's pulse (src/pulse.mjs): the project tabs and Operations' cards ----------
 
+const PULSE_NOW = Date.UTC(2026, 11, 1, 11); // soon after the latest activity below
+
 /** A made-up app state with one project in each state a tab shows. */
 function pulseState(change = {}) {
   const at = m => new Date(Date.UTC(2026, 11, 1, 10, m)).toISOString();
@@ -6853,25 +6856,26 @@ function pulseState(change = {}) {
 
 test("each project's pulse: one word per project, by precedence, with its live sessions, crew, queue and hold", async () => {
   const { projectPulse } = await import('../src/pulse.mjs');
-  const pulse = projectPulse(pulseState());
+  const pulse = projectPulse(pulseState(), PULSE_NOW);
   const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
+  // docs has only a proposal of Planning: a discreet count, no "Needs you"
   assert.deepEqual(Object.fromEntries(pulse.projects.map(p => [p.id, p.state])), {
-    site: 'agent_working', shop: 'agent_working', mobile: 'owner_live', docs: 'needs_owner', notes: 'queued', lab: 'idle', blog: 'paused',
+    site: 'agent_working', shop: 'agent_working', mobile: 'owner_live', docs: 'idle', notes: 'queued', lab: 'idle', blog: 'paused',
   });
-  assert.deepEqual(by.site.live, [{ id: 's1', name: 'Menu', tool: 'Claude Code', agent: null, charge: false, mode: 'app', phase: 'working', turn: 'agent', since: '2026-12-01T10:50:00.000Z' }]);
+  assert.deepEqual(by.site.live, [{ id: 's1', name: 'Menu', tool: 'Claude Code', agent: null, charge: false, mode: 'app', phase: 'working', turn: 'agent', since: '2026-12-01T10:50:00.000Z', cooled: false }]);
   assert.equal(by.mobile.live[0].turn, 'owner');
   assert.equal(by.mobile.live[0].agent, 'Sam', 'the agent in charge of the project talks in its session');
   assert.equal(by.mobile.live[0].tool, 'Codex');
   assert.deepEqual(by.shop.crew, [{ run: 'r1', title: 'Photos', agent: 'designer', step: 1, steps: 2 }]);
   assert.equal(by.notes.queued, 1);
   assert.equal(by.blog.hold, 'paused');
-  // the latest activity first; a project with none at the end
-  assert.deepEqual(pulse.projects.map(p => p.id), ['site', 'shop', 'mobile', 'docs', 'notes', 'lab', 'blog']);
+  // the latest activity first; a project with none at the end (a discreet need, docs' proposal, is no activity)
+  assert.deepEqual(pulse.projects.map(p => p.id), ['site', 'shop', 'mobile', 'notes', 'lab', 'docs', 'blog']);
   assert.equal(by.lab.lastActivity, '2026-12-01T10:02:00.000Z', 'an ended session of the project counts');
   assert.equal(by.blog.lastActivity, null);
 });
 
-test("each project's pulse: what waits for the owner adds up to the Decisions counter, the calls, the board and the sessions' requests", async () => {
+test("each project's pulse: what waits for the owner adds up to the Decisions counter, the calls and the sessions' requests", async () => {
   const { countedCard, projectPulse } = await import('../src/pulse.mjs');
   const state = pulseState({
     needs: [
@@ -6881,22 +6885,26 @@ test("each project's pulse: what waits for the owner adds up to the Decisions co
     ],
     planning: { items: [{ id: 1, project: 'docs', status: 'triaged', recommend: 'now' }, { id: 4, project: 'lab', status: 'waiting_owner', title: 'Check the panel', updated: '2026-12-01T09:00:00.000Z' }] },
   });
-  const pulse = projectPulse(state);
+  const pulse = projectPulse(state, PULSE_NOW);
   const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
-  // the docs' card to decide counts; level 1, "not now" and on hold don't (as in the Decisions counter)
-  assert.deepEqual(by.docs.needs, { count: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, item: 1 }] });
+  // the docs' card to decide counts, discreetly; level 1, "not now" and on hold don't (as in the Decisions counter)
+  assert.deepEqual(by.docs.needs, { count: 0, quiet: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, level: 'important', lights: false, item: 1 }] });
   assert.deepEqual(by.shop.needs.kinds, { call: 1 });
   assert.equal(by.shop.needs.urgent, true);
   assert.equal(by.shop.state, 'needs_owner', 'a call outranks the crew at work');
   assert.deepEqual(by.mobile.needs.kinds, { permission: 1 });
   assert.equal(by.mobile.state, 'needs_owner');
-  assert.deepEqual(by.lab.needs.kinds, { board: 1 });
+  // a board item waiting for the owner with no card is Planning's, in no count of Needs you
+  assert.deepEqual([by.lab.needs.count, by.lab.needs.quiet, by.lab.board, by.lab.state], [0, 0, 1, 'idle']);
   assert.deepEqual(pulse.other.kinds, { question: 1 }, 'a question with no project');
   const decisionsCounter = state.decisions.filter(countedCard).length;
   const calls = state.needs.filter(n => n.run && !n.deferred).length;
-  assert.equal(pulse.total, decisionsCounter + calls + 1 + 1, "Decisions + calls + the board item with no card + the session's request");
-  assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count, pulse.other.count));
-  assert.equal(pulse.board, 2, 'the board item with no card and the docs proposal (not the calls, the question or the request)');
+  assert.equal(pulse.total, decisionsCounter + calls + 1, "Decisions + calls + the session's request");
+  // the menu's mark of Needs you (needsItems in ui/app.js): the tabs' counts, lit and discreet, plus what has no project
+  assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count + p.needs.quiet, pulse.other.count + pulse.other.quiet));
+  assert.equal(pulse.total, [...pulse.projects.map(p => p.needs), pulse.other].flatMap(n => n.items).length);
+  assert.equal(pulse.board, 1, 'the docs proposal (not the calls, the question or the request)');
+  assert.equal(pulse.boardWaiting, 1, 'the board item with no card');
 });
 
 test("each project's pulse: Planning's count of board items waiting in Needs you follows Needs you's rule", async () => {
@@ -6918,14 +6926,137 @@ test("each project's pulse: Planning's count of board items waiting in Needs you
       { id: 10, project: 'site', status: 'triaged' }, { id: 11, project: 'site', status: 'waiting_owner' },
       { id: 12, project: 'site', status: 'triaged' }, { id: 13, project: 'site', status: 'triaged' },
       { id: 14, project: 'site', status: 'waiting_owner' },
-      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: a board need, counted
+      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: Planning's, apart
       { id: 16, project: 'site', status: 'triaged' }, // no card at all: nothing to decide in Needs you
     ] },
-  });
+  }, Date.parse(at));
   const needs = pulse.projects[0].needs;
-  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null], ['plan:15', 15]]);
-  assert.equal(pulse.board, 3);
-  assert.equal(pulse.total, 5);
+  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null]]);
+  assert.equal(pulse.board, 2);
+  assert.equal(pulse.boardWaiting, 1);
+  assert.equal(pulse.projects[0].board, 1);
+  assert.equal(pulse.total, 4);
+});
+
+/** The pulse of one project, "site", with only what is given. */
+async function sitePulse(change = {}, now = PULSE_NOW) {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const pulse = projectPulse({ projects: [{ id: 'site', name: 'Site' }], ...change }, now);
+  return { pulse, site: pulse.projects[0] };
+}
+const back = ms => new Date(PULSE_NOW - ms).toISOString();
+const HOURS = 3600_000;
+const siteCard = change => ({ decisions: [{ id: 'c1', kind: 'merge', project: 'site', item: null, title: 'Menu', at: back(0), level: 'important', approval: 2, seen: false, ...change }] });
+const siteSession = change => ({ sessions: { open: [{ id: 's1', name: 'Menu', tool: 'claude', project: 'site', mode: 'app', status: 'open', phase: 'waiting', started: back(40 * HOURS), ...change }], recent: [] } });
+
+test('focus: a card lights and holds its project for 3 days, an urgent one always, a proposal never', async () => {
+  const look = async change => {
+    const { site, pulse } = await sitePulse(siteCard(change));
+    assert.equal(pulse.total, 1, 'lit or not, it is counted in Needs you');
+    assert.equal(site.needs.count + site.needs.quiet, 1);
+    return [site.group, site.state, site.needs.count];
+  };
+  const lit = ['focus', 'needs_owner', 1];
+  const discreet = ['rest', 'idle', 0];
+  const days = 24 * HOURS;
+  for (const kind of ['merge', 'question', 'push', 'cleanup']) {
+    assert.deepEqual(await look({ kind }), lit, kind);
+    assert.deepEqual(await look({ kind, at: back(3 * days) }), lit, `${kind}: at the limit`);
+    assert.deepEqual(await look({ kind, at: back(3 * days + 1) }), discreet, `${kind}: just past the limit`);
+    assert.deepEqual(await look({ kind, at: back(30 * days), level: 'urgent' }), lit, `${kind}: old, but urgent`);
+  }
+  assert.deepEqual(await look({ kind: 'decision' }), discreet, 'a proposal, even a new one');
+  assert.deepEqual(await look({ kind: 'decision', level: 'urgent' }), lit, 'anything urgent lights');
+  assert.deepEqual(await look({ level: 'info' }), discreet, "someone else's review only informs");
+  for (const at of [null, undefined, 'not a date']) assert.deepEqual(await look({ at }), lit, `no date (${at}): it never cools nor breaks`);
+  assert.deepEqual(await look({ at: back(-HOURS) }), lit, 'a clock ahead');
+  // a call and a session's request are always urgent, however old or with no date
+  for (const need of [{ id: 'q', run: 'r1' }, { id: 'q', session: 's9' }]) {
+    for (const at of [back(90 * days), null]) {
+      const { site } = await sitePulse({ needs: [{ ...need, project: 'site', title: 'A call', at }] });
+      assert.deepEqual([site.group, site.state, site.needs.urgent], ['focus', 'needs_owner', true]);
+    }
+  }
+});
+
+test('focus: a discreet need is no activity', async () => {
+  assert.equal((await sitePulse(siteCard({ kind: 'decision' }))).site.lastActivity, null);
+  assert.equal((await sitePulse(siteCard({ at: back(80 * HOURS) }))).site.lastActivity, null);
+  assert.equal((await sitePulse(siteCard({}))).site.lastActivity, back(0));
+});
+
+test('focus: a board item waiting for the owner neither holds the tab nor lights it; with a card, the card decides', async () => {
+  const planning = { items: [{ id: 4, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: back(0) }] };
+  const alone = await sitePulse({ planning });
+  assert.deepEqual([alone.site.group, alone.site.state, alone.site.needs.count, alone.site.needs.quiet, alone.site.board, alone.site.lastActivity], ['rest', 'idle', 0, 0, 1, null]);
+  assert.deepEqual([alone.pulse.total, alone.pulse.board, alone.pulse.boardWaiting], [0, 0, 1]);
+  const live = await sitePulse({ planning, ...siteSession({ lastTurn: { at: back(HOURS) } }) });
+  assert.deepEqual([live.site.group, live.site.state, live.site.board], ['focus', 'owner_live', 1], 'the live session holds the tab, not the item');
+  const delivery = await sitePulse({ planning, ...siteCard({ item: 4 }) });
+  assert.deepEqual([delivery.site.group, delivery.site.needs.count, delivery.site.board, delivery.pulse.board], ['focus', 1, 0, 1]);
+  const old = await sitePulse({ planning, ...siteCard({ item: 4, at: back(73 * HOURS) }) });
+  assert.deepEqual([old.site.group, old.site.needs.quiet, old.site.board], ['rest', 1, 0]);
+  // an item of a project out of the settings is still counted by Planning
+  assert.equal((await sitePulse({ planning: { items: [{ id: 5, project: 'gone', status: 'waiting_owner' }] } })).pulse.boardWaiting, 1);
+});
+
+test('focus: a live session cools, stays open and comes back with its next turn', async () => {
+  const look = async (change, more = {}) => {
+    const { site } = await sitePulse({ ...siteSession(change), ...more });
+    assert.equal(site.live.length, 1, 'open all the same');
+    return [site.group, site.state, site.live[0].cooled];
+  };
+  const warm = ['focus', 'owner_live', false];
+  const cooled = ['rest', 'cooled', true];
+  assert.deepEqual(await look({ lastTurn: { at: back(12 * HOURS) } }), warm, "the owner's turn, at the limit");
+  assert.deepEqual(await look({ lastTurn: { at: back(12 * HOURS + 1) } }), cooled, "the owner's turn, just past it");
+  assert.deepEqual(await look({ lastTurn: { at: back(50 * HOURS) }, started: back(HOURS) }), warm, 'opened again a while ago');
+  assert.deepEqual(await look({ started: null }), warm, 'no date: it never cools');
+  // a turn going on or the session opening: never, whatever its age
+  assert.deepEqual(await look({ phase: 'working' }), ['focus', 'agent_working', false]);
+  assert.deepEqual(await look({ status: 'starting' }), ['focus', 'agent_working', false]);
+  assert.deepEqual(await look({ lastTurn: { at: back(30 * HOURS) }, phase: 'working', turn: { since: back(0) } }), ['focus', 'agent_working', false], 'its next turn brings it back');
+  // in its own window: 24 hours from its start
+  const own = { mode: 'window', phase: undefined, alive: true };
+  assert.deepEqual(await look({ ...own, started: back(24 * HOURS) }), warm);
+  assert.deepEqual(await look({ ...own, started: back(24 * HOURS + 1) }), cooled);
+  assert.deepEqual(await look({ ...own, alive: false, started: back(HOURS) }), ['focus', 'agent_working', false], 'opening');
+  assert.deepEqual(await look({ ...own, alive: false, started: back(25 * HOURS) }), cooled, 'a window that never opened');
+  // a cooled session with the crew at work, a need, a queue or a pause
+  const running = [{ id: 'r1', project: 'site', title: 'Photos', agent: 'designer', steps: [{}] }];
+  assert.deepEqual(await look({}, { running }), ['focus', 'agent_working', true]);
+  assert.deepEqual(await look({}, siteCard({})), ['focus', 'needs_owner', true]);
+  assert.deepEqual(await look({}, { queue: [{ id: 'r2', project: 'site' }] }), ['queued', 'queued', true]);
+  assert.deepEqual(await look({}, { steer: { projects: [{ id: 'site', hold: 'paused' }] } }), ['rest', 'paused', true]);
+});
+
+test('focus: the crew at work holds the tab; a queue is the second group unless held; paused and idle have no tab', async () => {
+  const look = async change => {
+    const { site } = await sitePulse(change);
+    return [site.group, site.state];
+  };
+  const running = [{ id: 'r1', project: 'site', title: 'Photos', agent: null, steps: [{}] }];
+  const queue = [{ id: 'r2', project: 'site', created: back(0) }];
+  const held = [{ ...queue[0], hold: { by: 'owner' } }];
+  const steer = hold => ({ projects: [{ id: 'site', hold }] });
+  assert.deepEqual(await look({ running }), ['focus', 'agent_working']);
+  assert.deepEqual(await look({ running, steer: steer('paused') }), ['focus', 'agent_working'], 'it finishes what it is doing');
+  assert.deepEqual(await look({ queue }), ['queued', 'queued']);
+  for (const hold of ['paused', 'focus', 'all']) assert.deepEqual(await look({ queue, steer: steer(hold) }), ['rest', 'paused'], hold);
+  assert.deepEqual(await look({ queue: held }), ['rest', 'paused'], 'its only queued run is held');
+  assert.deepEqual(await look({ queue: [...held, ...queue] }), ['queued', 'queued'], 'one of two is held');
+  assert.deepEqual(await look({ steer: steer('paused') }), ['rest', 'paused']);
+  assert.deepEqual(await look({ history: [{ id: 'r0', project: 'site', status: 'done', ended: back(0) }] }), ['rest', 'idle'], 'a finished project leaves by itself');
+});
+
+test('focus: the strip shows the urgent first, then the latest activity; the project on screen always has a tab', () => {
+  const p = (id, group, urgent = false) => ({ id, group, needs: { urgent } });
+  const list = [p('a', 'focus'), p('b', 'rest'), p('c', 'queued'), p('d', 'focus', true), p('e', 'rest'), p('f', 'focus')]; // the latest activity first
+  const ids = g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map(x => x.id).join(' ')]));
+  assert.deepEqual(ids(tabGroups(list)), { focus: 'd a f', queued: 'c', current: '', more: 'b e' });
+  assert.deepEqual(ids(tabGroups(list, 'e')), { focus: 'd a f', queued: 'c', current: 'e', more: 'b' });
+  for (const on of ['a', 'c', 'other']) assert.deepEqual(ids(tabGroups(list, on)), ids(tabGroups(list)), 'it has a tab already, or is no project');
+  assert.deepEqual(ids(tabGroups([], null)), { focus: '', queued: '', current: '', more: '' });
 });
 
 test("each project's pulse: whose turn it is in a live session", async () => {
