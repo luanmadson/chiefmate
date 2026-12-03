@@ -20,7 +20,7 @@ const POSES = {
 const unit = (k, v) => (typeof v === 'number' && !/^(es|ls)/.test(k) ? `${v}px` : v);
 
 export const RIG_CSS = `
-.rf{--rf-tile:#12161c;--rf-ink:#f1f3f6;--rf-in:color-mix(in srgb,var(--c) 13%,#0b0e13);--c-l:color-mix(in srgb,var(--c) 62%,#fff);--c-d:color-mix(in srgb,var(--c) 52%,#07090c);--c-x:color-mix(in srgb,var(--c) 22%,#05070a);--c-t:color-mix(in srgb,var(--c) 42%,#0b0e13);--c-i:color-mix(in srgb,var(--c) 26%,#fff);--c-e:color-mix(in srgb,var(--c) 78%,#fff);--rf-sign:var(--c-l);
+.rf{--rf-tile:#12161c;--rf-ink:#f1f3f6;--rf-in:color-mix(in srgb,var(--c) 13%,#0b0e13);--c-l:color-mix(in srgb,var(--c) 62%,#fff);--c-d:color-mix(in srgb,var(--c) 52%,#07090c);--c-x:color-mix(in srgb,var(--c) 22%,#05070a);--c-t:color-mix(in srgb,var(--c) 42%,#0b0e13);--c-i:color-mix(in srgb,var(--c) 26%,#fff);--c-e:color-mix(in srgb,var(--c) 78%,#fff);--st:color-mix(in srgb,var(--c) 6%,#434e60);--st-l:color-mix(in srgb,var(--c) 8%,#8592a4);--st-j:color-mix(in srgb,var(--c) 7%,#748194);--st-m:color-mix(in srgb,var(--c) 16%,#667386);--st-h:color-mix(in srgb,var(--c) 10%,#b4c0cf);--st-d:color-mix(in srgb,var(--c) 8%,#29313c);--st-b:color-mix(in srgb,var(--c) 18%,#252d38);--rf-sign:var(--c-l);
 --hx:0px;--hy:0px;--hr:0deg;--lx:0px;--lr:0deg;--ls:1;--fx:0px;--fy:0px;--ex:0px;--ey:0px;--esl:1;--esr:1;--ul:0px;--ur:0px;--ral:0deg;--rar:0deg;--dl:0px;--dr:0px;--bl:0px;--br:0px;--bal:0deg;--bar:0deg;display:block;flex:none;overflow:hidden}
 .rf-tile{fill:var(--rf-tile)}
 .rf-frame{fill:none;stroke:#2e3541;stroke-width:1.5;transition:stroke .3s,opacity .3s}

@@ -55,7 +55,7 @@ function jaw(h, y, i = 0) {
 function paint(skin, small) {
   if (skin === 'line') return { fill: 'var(--rf-in)', dark: 'var(--rf-in)', light: 'var(--rf-in)', line: 'var(--c)', sw: small ? 3.4 : 2.7, ink: 'var(--rf-ink)', lid: 'var(--rf-in)' };
   if (skin === 'shell') return { fill: 'var(--c)', dark: 'var(--c-d)', light: 'var(--c-l)', line: 'var(--c-x)', sw: small ? 1.6 : 1.1, ink: 'var(--c-i)', lid: '#080b0f' };
-  return { fill: '#667386', dark: '#3a4452', light: '#93a0b2', line: '#0a0d11', sw: small ? 1.6 : 1.2, ink: 'var(--c-i)', lid: '#465163' };
+  return { fill: 'var(--st-m)', dark: 'var(--st-d)', light: 'var(--st-h)', line: '#090c10', sw: small ? 1.5 : 0.9, ink: 'var(--c-i)', lid: 'var(--st)' };
 }
 const P = (d, fill, stroke = 'none', sw = 0, more = '') => `<path d="${d}" fill="${fill}"${sw ? ` stroke="${stroke}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round"` : ''}${more}/>`;
 const C = (x, y, r, fill, stroke = 'none', sw = 0, more = '') => `<circle cx="${x}" cy="${y}" r="${r}" fill="${fill}"${sw ? ` stroke="${stroke}" stroke-width="${sw}"` : ''}${more}/>`;
@@ -75,7 +75,7 @@ const KIT = {
     front: P('M28.2 36C30 26 38 21.4 48 21.4S66 26 67.8 36C62 29.6 55 27.6 48 27.6S34 29.6 28.2 36Z', tint(skin, p), p.line, p.sw) + P('M48 21.4V27.6M37.6 24.6L39.6 29', 'none', p.line, 1.2) + G('acc-loupe', P('M70.6 37L64 41', 'none', skin === 'line' ? 'var(--c)' : '#d8dee6', 2.6) + C(57.4, 44, 9, 'rgba(255,255,255,.07)', skin === 'line' ? 'var(--c)' : '#e6ebf2', 2.4) + P('M52.4 40.4A7 7 0 0 1 56.6 37.6', 'none', '#fff', 1.3, ' opacity=".8"')) + C(70.6, 37, 2.6, skin === 'line' ? 'var(--c)' : '#e6ebf2') }),
   // Bow tie, moustache plate and a desk bell that rings
   butler: (p, skin) => ({ back: G('acc-bell', P('M40.6 16.6A7.4 7.4 0 0 1 55.4 16.6Z', tint(skin, p), p.line, p.sw) + P('M39 17.8H57', 'none', skin === 'line' ? 'var(--c)' : '#e6ebf2', 2) + C(48, 7.4, 2, skin === 'line' ? 'var(--c)' : '#e6ebf2')),
-    face: G('acc-stache', P('M48 52.2C44.4 50 38.4 52 35 58C40.4 58.6 45.4 57.8 48 55.4C50.6 57.8 55.6 58.6 61 58C57.6 52 51.6 50 48 52.2Z', skin === 'line' ? 'var(--c)' : skin === 'machine' ? '#c9d2de' : '#e8eef6', p.line, skin === 'line' ? 0.1 : 0.8)),
+    face: G('acc-stache', P('M48 52.2C44.4 50 38.4 52 35 58C40.4 58.6 45.4 57.8 48 55.4C50.6 57.8 55.6 58.6 61 58C57.6 52 51.6 50 48 52.2Z', skin === 'line' ? 'var(--c)' : skin === 'machine' ? 'color-mix(in srgb,var(--c) 22%,#e6ebf2)' : '#e8eef6', p.line, skin === 'line' ? 0.1 : 0.7) + (skin === 'machine' && p.sw < 1 ? P('M48 55.4V52.6M44 56.6L41.4 53.6M52 56.6L54.6 53.6', 'none', 'var(--st-d)', 0.7) : '')),
     body: G('acc-bow', P('M48 82L37 75.4V88.6ZM48 82L59 75.4V88.6Z', skin === 'line' ? p.fill : skin === 'machine' ? 'var(--c)' : '#10141a', skin === 'line' ? 'var(--c)' : 'var(--c-l)', skin === 'line' ? p.sw : 1.2) + C(48, 82, 2.8, skin === 'line' ? 'var(--c)' : 'var(--c-l)')) }),
   // Square glasses that slide, a swept crest, a jaw plate, and the pen behind the ear, which comes out to write
   pen: (p, skin, h) => ({ back: G('acc-fins', [[34, 17.4], [44.8, 14.6], [55.6, 17.4]].map(([x, y]) => P(`M${x} 30V${y}H${x + 6.4}V30Z`, skin === 'line' ? p.fill : skin === 'machine' ? 'var(--c-d)' : p.dark, p.line, p.sw)).join('')),
@@ -97,12 +97,12 @@ function eye(skin, side, b, p, small, kind) {
   let ball;
   if (skin === 'line') ball = `<ellipse rx="5.6" ry="6.2" fill="var(--rf-ink)"/>` + G('gz', G('gl', C(0, 0.2, small ? 3.2 : 3.6, small ? '#07090c' : 'var(--c-d)') + (small ? '' : C(0, 0.2, 2.9, 'none', 'var(--c)', 1) + C(0, 0.2, 1.9, '#07090c') + C(-1.3, -1.3, 1.1, '#fff'))));
   else if (skin === 'shell') ball = G('gz', G('gl', (small ? '' : `<rect x="${-rx - 1.7}" y="${-ry - 1.7}" width="${2 * rx + 3.4}" height="${2 * ry + 3.4}" rx="${rr + 1.7}" fill="var(--c-e)" opacity=".2"/>`) + `<rect x="${-rx}" y="${-ry}" width="${2 * rx}" height="${2 * ry}" rx="${rr}" fill="var(--c-e)"/>` + G('core', `<rect x="${-rx * 0.5}" y="${-ry * 0.56}" width="${rx}" height="${ry * 1.12}" rx="${Math.min(rr, rx * 0.5)}" fill="${small ? '#fff' : '#fff'}" opacity="${small ? 0.9 : 0.92}"/>`)));
-  else ball = C(0, 0, 7.4, '#05070a') + G('gz', G('gl', G('iris', C(0, 0, small ? 5.4 : 4.6, small ? 'var(--c-e)' : 'var(--c)') + (small ? '' : C(0, 0, 3.7, 'none', 'var(--c-l)', 1)) + C(0, 0, small ? 2.2 : 2.3, '#05070a')) + C(-1.7, -1.9, small ? 1.4 : 1.2, '#fff')));
+  else ball = C(0, 0, 7.4, '#05070a') + G('gz', G('gl', G('iris', C(0, 0, small ? 5.4 : 5, small ? 'var(--c-e)' : 'var(--c-d)') + (small ? '' : C(0, 0, 4.3, 'none', 'var(--c)', 1.3) + `<circle r="3.1" fill="none" stroke="var(--c-e)" stroke-width="1.5" stroke-dasharray=".9 .72"/>`) + C(0, 0, 2.2, '#05070a')) + C(-1.7, -1.9, small ? 1.4 : 1.2, '#fff')));
   const edge = skin === 'line' ? 'var(--c)' : skin === 'machine' ? '#10151b' : 'none';
   const lash = b === 'soft' && edge !== 'none' ? `M${-7.4 * s} ${n(0.2 - ry)}Q0 ${n(-2 - ry)} ${6.6 * s} ${n(0.6 - ry)}L${8.8 * s} ${n(-1.8 - ry)}` : `M-8 ${n(-ry)}Q0 ${n(-1.6 - ry)} 8 ${n(-ry)}`;
   const up = `<path d="M-14 -26H14V${n(0.2 - ry)}Q0 ${n(-1.4 - ry)} -14 ${n(0.2 - ry)}Z" fill="${p.lid}"/>` + (edge === 'none' ? (b !== 'soft' ? `<path d="M${n(-rx - 1)} ${n(-ry)}H${n(rx + 1)}" stroke="var(--c-d)" stroke-width="1.5"/>` : `<path d="M${-rx * s} ${n(-ry + 1)}Q0 ${n(-ry - 1.6)} ${rx * s} ${n(-ry + 0.8)}L${8.4 * s} ${n(-ry - 1.4)}" fill="none" stroke="var(--c-e)" stroke-width="1.6" stroke-linecap="round"/>`) : `<path d="${lash}" fill="none" stroke="${edge}" stroke-width="${skin === 'line' ? (b === 'soft' ? 2.4 : 2) : 1.2}" stroke-linecap="round"/>`);
   const low = `<ellipse cy="${n(ry + 12.6)}" rx="${n(lr)}" ry="10" fill="${p.lid}"/>` + (edge === 'none' ? '' : `<ellipse cy="${n(ry + 12.6)}" rx="${n(lr)}" ry="10" fill="none" stroke="${edge}" stroke-width="1.2"/>`);
-  const ring = skin === 'machine' ? C(0, 0, 8, 'none', '#1a212a', 2.2) + (small ? '' : C(0, 0, 9.2, 'none', '#8b98aa', 0.8)) : '';
+  const ring = skin === 'machine' ? C(0, 0, 8, 'none', '#12171e', small ? 2 : 1.6) + (small ? '' : C(0, 0, 8.9, 'none', 'var(--st-h)', 0.6, ' opacity=".8"') + P('M-5.2 -4.6A7 7 0 0 1 -1.6 -6.8', 'none', '#fff', 0.8, ' opacity=".5"')) : '';
   return `<g transform="translate(${48 + (kind === 'long' ? 9.2 : 9.8) * s} 44)">` + G(`eye eye-${side}`, `<svg x="${-wx}" y="${-wy}" width="${2 * wx}" height="${2 * wy}" viewBox="${-wx} ${-wy} ${2 * wx} ${2 * wy}" overflow="hidden">${G('flick', ball)}${G('lo', low)}${G('up', G('upb', up))}</svg>${ring}`) + '</g>';
 }
 function brow(skin, side, b, p, small) {
@@ -120,7 +120,7 @@ function mouth(skin, state, y, small) {
   const d = MOUTH[state] ?? MOUTH.idle;
   const w = small ? 2.6 : 1.9;
   const ink = skin === 'line' ? 'var(--rf-ink)' : 'var(--c-i)';
-  return `<g transform="translate(48 ${y})">` + G('mouth', G('ml', (skin === 'machine' ? `<path class="md" d="${d}" fill="none" stroke="#0a0d11" stroke-width="${w + 2}" stroke-linejoin="round"/>` : skin === 'shell' && !small ? `<path class="md" d="${d}" fill="none" stroke="var(--c-i)" stroke-width="${w + 3}" stroke-linejoin="round" opacity=".16"/>` : '') +
+  return `<g transform="translate(48 ${y})">` + G('mouth', G('ml', (skin === 'machine' ? `<path class="md" d="${d}" fill="none" stroke="#0a0d11" stroke-width="${n(w + (small ? 1.6 : 1.1))}" stroke-linejoin="round"/>` : skin === 'shell' && !small ? `<path class="md" d="${d}" fill="none" stroke="var(--c-i)" stroke-width="${w + 3}" stroke-linejoin="round" opacity=".16"/>` : '') +
     `<path class="md mi" d="${d}" stroke="${ink}" stroke-width="${w}" stroke-linejoin="round"/>`)) + '</g>';
 }
 /** The state's sign, in the corner: each one moves its own way. */
@@ -139,9 +139,9 @@ function signs(small) {
     G('sg sg-offline', `<path d="M-3.6 -3.6A5.4 5.4 0 1 0 3.6 -3.6M0 -7V-1" ${S} stroke-width="2"/>`)) + '</g>';
 }
 function hand(skin, p) {
-  const f = skin === 'machine' ? '#93a0b2' : skin === 'shell' ? 'var(--c-l)' : 'var(--rf-in)';
+  const f = skin === 'machine' ? 'var(--st-l)' : skin === 'shell' ? 'var(--c-l)' : 'var(--rf-in)';
   const s = skin === 'line' ? 'var(--c)' : '#0a0d11';
-  const w = skin === 'line' ? 2.2 : 1.4;
+  const w = skin === 'line' ? 2.2 : skin === 'machine' ? 1 : 1.4;
   const finger = (x, y, h) => `<rect x="${x}" y="${y}" width="4" height="${h}" rx="1.9" fill="${f}" stroke="${s}" stroke-width="${w}"/>`;
   return G('hand', G('wave', P('M72.6 76H81.4L80.4 100H73.6Z', skin === 'line' ? f : p.dark, s, w) + finger(70.4, 55.6, 12) + finger(75, 53.4, 14) + finger(79.6, 55.6, 12) + P('M70 63.4H84V71.6Q84 76.4 79.4 76.4H74.6Q70 76.4 70 71.6Z', f, s, w) + P('M70 69.4L65.6 65.4', 'none', s, 4.6) + P('M70 69.4L65.6 65.4', 'none', f === 'var(--rf-in)' ? 'var(--c)' : f, 2.6)));
 }
@@ -172,17 +172,22 @@ export function portrait(skin, agent, state = 'idle', size = 48, label = '') {
     head = P(outline(h), p.fill, p.line, p.sw) + P(outline(h, 0, true), 'var(--c-d)', 'none', 0, ' opacity=".62"') + (small ? '' : P(`M${n(48 - h.w + 2)} 41C${n(48 - h.w + 3)} 31 ${n(48 - h.wTop + 4)} ${h.top + 2} 46 ${h.top + 2}`, 'none', 'var(--c-l)', 1.8, ' opacity=".85"')) +
       P(outline({ ...h, top: h.top + 7.4, chin: h.chin - 3.4, w: h.w - 3.4, wTop: h.wTop + 1, wJaw: h.wJaw - 2 }), '#080b0f', 'var(--c-x)', 1.4) + (small ? '' : P('M33 37C35 33.6 39 32 43 31.4L34.6 47C33 44 32.6 40 33 37Z', '#fff', 'none', 0, ' opacity=".06"'));
   } else {
-    body = P(BODY[b].shoulders, '#2c3440', p.line, p.sw) + P(BODY[b].shade, 'rgba(4,6,9,.3)') + P('M36 77L48 90L60 77', 'none', 'var(--c)', 2) + (small ? '' : P('M48 90V97M24 88V97M72 88V97', 'none', '#0a0d11', 1.2) + C(30, 85, 1.2, '#8b98aa') + C(66, 85, 1.2, '#8b98aa'));
-    neck = P(`M${nx + 2} 60H${nx + nw - 2}V78H${nx + 2}Z`, '#1a212a', p.line, p.sw) + G('piston', P(`M${nx} 62V78M${nx + nw} 62V78`, 'none', '#93a0b2', 3)) + (small ? '' : P(`M${nx + 3} 69H${nx + nw - 3}M${nx + 3} 72H${nx + nw - 3}`, 'none', '#4b5768', 1.4));
-    head = P(outline(h), '#465163', p.line, p.sw) + P(outline(h, 0.6, true), '#05070a', 'none', 0, ' opacity=".13"') + P(`M${48 - h.w + 0.6} 38C${48 - h.w + 2} 26 ${48 - h.wTop} ${h.top + 0.6} 48 ${h.top + 0.6}S${48 + h.w - 2} 26 ${48 + h.w - 0.6} 38C${48 + h.w - 8} 31.4 56 30 48 30S${48 - h.w + 8} 31.4 ${48 - h.w + 0.6} 38Z`, '#8794a6', p.line, small ? 0 : 0.8) +
-      (small ? '' : P('M48 23V29.6', 'none', 'var(--c)', 3.2) + C(34, 29.4, 0.9, '#2a323d') + C(62, 29.4, 0.9, '#2a323d')) + G('jawp', P(jaw(h, 53.6, 0.3), '#7a8799', p.line, small ? 0.8 : 1.1) + (small ? '' : C(33.4, 57, 0.9, '#2a323d') + C(62.6, 57, 0.9, '#2a323d')));
+    const w = h.w, crest = bot.kit && bot.kit !== 'butler'; // headgear covers the top of the skull
+    const collar = bot.kit === 'butler' ? '' : P('M37.4 77.6L48 89L58.6 77.6', 'none', 'var(--c)', small ? 2.4 : 1.8);
+    body = P(BODY[b].shoulders, 'var(--st-b)', p.line, p.sw) + P(BODY[b].shade, 'rgba(4,6,9,.3)') + collar + (small ? '' : P(b === 'soft' ? 'M21 92C22.4 86.4 29 81.6 39.6 79.6' : b === 'strong' ? 'M10 92C11.4 84.6 20 79.6 33 77.4' : 'M15.4 92C16.6 85.6 24 80.6 36 78.2', 'none', 'var(--st-h)', 0.9, ' opacity=".55"') +
+      P(b === 'soft' ? 'M28 97V91.4Q28 89.6 30 89.4M68 97V91.4Q68 89.6 66 89.4' : 'M23 97V90.4Q23 88.6 25 88.4M73 97V90.4Q73 88.6 71 88.4', 'none', 'var(--st-d)', 0.9) + P('M48 90.4V97', 'none', 'var(--st-d)', 0.9) + `<rect class="led" x="53.4" y="90.6" width="6.6" height="1.8" fill="var(--rf-sign)"/>`);
+    neck = G('piston', P(`M${nx + 0.6} 60V77M${nx + nw - 0.6} 60V77`, 'none', p.line, 3.6) + P(`M${nx + 0.6} 60V77M${nx + nw - 0.6} 60V77`, 'none', 'var(--st-h)', 2.2)) + P(`M${nx + 2.6} 60H${nx + nw - 2.6}V78H${nx + 2.6}Z`, '#141a22', p.line, small ? 1 : 0.7) + (small ? '' : P(`M${nx + 3.6} 69.4H${nx + nw - 3.6}M${nx + 3.6} 71.8H${nx + nw - 3.6}M${nx + 3.6} 74.2H${nx + nw - 3.6}`, 'none', 'var(--st-d)', 1)) + P(`M${nx - 1.4} 76.4H${nx + nw + 1.4}`, 'none', p.line, 3.4) + P(`M${nx - 1.2} 76.4H${nx + nw + 1.2}`, 'none', 'var(--st-d)', 1.8);
+    const skull = `M${n(48 - w + 0.5)} 39C${n(48 - w + 1.6)} 27 ${n(48 - h.wTop)} ${h.top + 0.5} 48 ${h.top + 0.5}S${n(48 + w - 1.6)} 27 ${n(48 + w - 0.5)} 39C${n(48 + w - 7)} 32.6 57 31 48 31S${n(48 - w + 7)} 32.6 ${n(48 - w + 0.5)} 39Z`;
+    const dim = `M${n(48 + w * 0.46)} ${h.top + 3}C${n(48 + w * 0.9)} ${h.top + 6} ${48 + w - 0.5} ${n(h.top + (h.mid - h.top) * 0.6)} ${48 + w - 0.5} ${h.mid}C${48 + w - 0.5} ${n(h.mid + (h.chin - h.mid) * 0.42)} ${48 + h.wJaw - 0.5} ${h.chin - 0.5} ${48 + h.wChin - 0.5} ${h.chin - 0.5}C${n(48 + w * 0.6)} ${h.chin - 8} ${n(48 + w * 0.86)} ${h.mid + 4} ${n(48 + w * 0.46)} ${h.top + 3}Z`;
+    head = P(outline(h), 'var(--st)', p.line, p.sw) + (crest ? '' : P(skull, 'var(--st-l)', p.line, small ? 0 : 0.7) + (small ? '' : P(`M${n(48 - w + 4.4)} 33C${n(48 - w + 6)} 27 ${n(48 - h.wTop + 5)} ${h.top + 3} 45 ${h.top + 2.6}`, 'none', 'var(--st-h)', 1.1)) + P(`M48 ${h.top + 1.2}V30.4`, 'none', 'var(--c)', small ? 3 : 2)) +
+      G('jawp', P(jaw(h, 53.8, 0.3), 'var(--st-j)', p.line, small ? 0.8 : 0.8) + (small ? '' : P(`M${n(48 - w + 5)} 56.4Q48 59.2 ${n(48 + w - 5)} 56.4`, 'none', 'var(--st-h)', 0.7, ' opacity=".5"') + C(n(48 - w * 0.66), 60.6, 0.8, 'var(--st-d)') + C(n(48 + w * 0.66), 60.6, 0.8, 'var(--st-d)'))) + P(dim, '#05070a', 'none', 0, ' opacity=".2"') + (small ? '' : P('M48 47.4V52.4M45.8 50V52.4M50.2 50V52.4', 'none', 'var(--st-d)', 0.8));
   }
-  const ear = s => { const x = 48 + s * (h.w + 1.4); return skin === 'line' ? P(`M${x - 2} 40H${x + 2}V50H${x - 2}Z`, p.fill, 'var(--c)', 1.8) : P(`M${x - 2.6} 38.6H${x + 2.6}V51H${x - 2.6}Z`, skin === 'machine' ? '#3a4452' : 'var(--c-d)', p.line, 1) + `<rect class="led" x="${x - 1}" y="41.4" width="2" height="6.8" fill="var(--rf-sign)"/>`; };
+  const ear = s => { const x = 48 + s * (h.w + 1.4); return skin === 'line' ? P(`M${x - 2} 40H${x + 2}V50H${x - 2}Z`, p.fill, 'var(--c)', 1.8) : P(`M${x - 2.6} 38.6H${x + 2.6}V51H${x - 2.6}Z`, skin === 'machine' ? 'var(--st-d)' : 'var(--c-d)', p.line, skin === 'machine' ? 0.8 : 1) + `<rect class="led" x="${x - 1}" y="41.4" width="2" height="6.8" fill="var(--rf-sign)"/>`; };
   const ears = bot.kit === 'comms' || bot.kit === 'phones' ? '' : ear(-1) + ear(1);
   const a11y = label ? `role="img" aria-label="${esc(label)}"` : 'aria-hidden="true"';
   return `<svg class="rf rf-${skin}${small ? ' rf-small' : ''}" data-s="${st}" viewBox="${small ? '15 6 66 66' : '0 0 96 96'}" width="${size}" height="${size}" style="--c:${color};--d:${-(hash(agent?.id ?? color) % 60) / 10}s" ${a11y}>` +
     `<rect class="rf-tile" x="${small ? 15 : 0}" y="${small ? 6 : 0}" width="${small ? 66 : 96}" height="${small ? 66 : 96}"/>` +
-    G('lean', G('breath', body + (kit.body ?? '') + G('neck', neck) + G('head', G('hl', (kit.back ?? '') + ears + G('hm', head + (kit.jaw ?? '') +
+    G('lean', G('breath', (skin === 'machine' ? G('neck', neck) + body + (kit.body ?? '') : body + (kit.body ?? '') + G('neck', neck)) + G('head', G('hl', (kit.back ?? '') + ears + G('hm', head + (kit.jaw ?? '') +
       G('feat', eye(skin, 'l', b, p, small, bot.head) + eye(skin, 'r', b, p, small, bot.head) + (kit.face ?? '') + brow(skin, 'l', b, p, small) + brow(skin, 'r', b, p, small) + mouth(skin, st, mouthY, small)) + G('scan', P('M33 0H63', 'none', 'var(--rf-sign)', 2)) + (kit.front ?? '')) + (kit.front2 ?? ''))) + hand(skin, p))) +
     signs(small) +
     `<rect class="rf-frame" x="${small ? 16 : 0.75}" y="${small ? 7 : 0.75}" width="${small ? 64 : 94.5}" height="${small ? 64 : 94.5}"/></svg>`;

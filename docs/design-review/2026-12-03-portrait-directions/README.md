@@ -4,7 +4,7 @@ A study, with nothing of the app changed: ways to draw the crew, for the owner t
 
 Made-up agents with invented names and looks. Looked at in headless Edge. No image generator, no download, no dependency.
 
-**Result: the third round is waiting for the owner's choice, and the app keeps its portraits.**
+**Result: the owner chose the precision machine, of the third round, to go into the app, with room to refine its lines and colors later. The app itself is not changed by this study.**
 
 ## Third round: the original, alive
 
@@ -15,8 +15,10 @@ All states of four agents at 88 px, and of two others at 34, 30 and 20 px: [roun
 | Variation | What it is | What it conveys | Weak point |
 |---|---|---|---|
 | Living line | The original in line, with eyes that look, lids, brows and a mouth that changes shape | The known identity, now attentive; the white eyes say where the agent looks even at 20 px | The least bot and the closest to the original |
-| Shell and light (recommended) | Enamel in the agent's color, a glass face, lit eyes | A machine to rely on, with presence; color and silhouette tell the agents apart from afar | The eye has no dark pupil: the gaze is read by where the light is |
-| Precision machine | Steel plates, lens eyes, a jaw and a neck that move | Engineering; the richest up close | The steel brings the agents closer to each other, and the details ask for 46 px or more |
+| Shell and light (recommended at the time) | Enamel in the agent's color, a glass face, lit eyes | A machine to rely on, with presence; color and silhouette tell the agents apart from afar | The eye has no dark pupil: the gaze is read by where the light is |
+| **Precision machine (chosen)** | Steel plates, lens eyes, a jaw and a neck that move | Engineering; the richest up close | The steel brings the agents closer to each other, and the details ask for 46 px or more |
+
+After the choice, the machine's rough lines were refined: thinner outlines, lenses that do not touch, an iris with ticks, the neck behind the collar, a lighter mouth, light on the steel, and steel with a little of the agent's color, so that the agents are less alike. The sheets show it refined.
 
 How each state looks and moves:
 
