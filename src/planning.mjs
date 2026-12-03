@@ -281,8 +281,11 @@ function checkAgent(project, agent) {
   return id;
 }
 
-/** Checks and applies the fields given: project, title, description, priority, status, agent, tool, model, effort, run, pr. */
-function applyFields(item, fields) {
+/**
+ * Checks and applies the fields given: project, title, description, priority, status, agent, tool, model, effort, run,
+ * pr. by: who gives them, on record as who decided when they approve the item (null: not known).
+ */
+function applyFields(item, fields, by = null) {
   const has = key => fields[key] !== undefined && fields[key] !== null;
   if (has('project')) {
     const project = clip(fields.project, 60);
@@ -317,7 +320,7 @@ function applyFields(item, fields) {
     // Approved by hand: it waits its turn like one approved with "do" (an agent is needed for its task).
     if (status === 'approved' && item.status !== 'approved') {
       if (!item.agent) throw new Error(`Item #${item.id} has no agent to do it: set one first (--agent).`);
-      item.approved_at = now();
+      Object.assign(item, { approved_at: now(), decided_by: by });
     }
     if (status === 'discarded' && item.status !== 'discarded') item.discarded_at = now();
     if (status !== 'discarded') item.discarded_at = null;
@@ -344,11 +347,11 @@ function applyFields(item, fields) {
   }
 }
 
-export function addItem(fields) {
+export function addItem(fields, { by = null } = {}) {
   const board = readBoard();
   const stamp = now();
   const item = { id: board.next, project: '', title: '', description: '', priority: 'medium', status: 'todo', created: stamp, updated: stamp, run: null, pr: null, run_status: null, archived: null };
-  applyFields(item, fields); // without a status given, an item linked to a run takes the run's
+  applyFields(item, fields, by); // without a status given, an item linked to a run takes the run's
   if (!item.project) throw new Error('The project is missing.');
   if (!item.title) throw new Error('The title is missing.');
   board.items.push(item);
@@ -358,10 +361,10 @@ export function addItem(fields) {
   return item;
 }
 
-export function updateItem(id, fields) {
+export function updateItem(id, fields, { by = null } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
-  applyFields(item, fields);
+  applyFields(item, fields, by);
   item.updated = now();
   saveBoard(board);
   if (item.status === 'approved') startApproved().catch(error => console.error('Planning:', error.message));
@@ -551,12 +554,25 @@ export function reorderItems(ids) {
   return wanted;
 }
 
-/** The instruction of an approved item's task. */
-function taskInstruction(item) {
+// Who approved an item (its decided_by), in its task's first line, and what that line alone doesn't say.
+const APPROVERS = {
+  owner: { line: 'approved by the owner' },
+  manager: { line: 'approved by the manager', note: "The approval on record is the manager's, not the owner's: don't write anywhere that the owner approved this." },
+  autopilot: { line: 'approved by the autopilot', note: "The autopilot approved it, not the owner: the manager put it on the queue by itself, within the limits the owner set. Don't write anywhere that the owner approved this." },
+};
+const UNKNOWN_APPROVER = { line: 'approved, not on record by whom', note: "Who approved it is not on record: don't write anywhere that the owner approved this." };
+
+/**
+ * The instruction of an approved item's task, which says who approved it. The first line becomes the run's title and,
+ * with no trace, its branch's name, cut short (runBranch, src/workspace.mjs): who approved comes early in it.
+ */
+export function taskInstruction(item) {
+  const approver = Object.hasOwn(APPROVERS, item.decided_by ?? '') ? APPROVERS[item.decided_by] : UNKNOWN_APPROVER;
   return [
-    `Planning board item #${item.id}, approved by the owner: ${item.title}`,
+    `Item #${item.id}, ${approver.line}: ${item.title}`,
     item.description,
     item.recommend_note ? `The manager's note: ${item.recommend_note}` : '',
+    `This is an item of the project's planning board.${approver.note ? ` ${approver.note}` : ''}`,
     'Do this item only. Fixes it needs are part of it; anything else you find goes in your report, or as a proposal.',
   ].filter(Boolean).join('\n\n');
 }
@@ -604,12 +620,13 @@ async function startNext() {
 
 /** The app's commands: { action: add | set | archive | restore | propose | triage | approve | later | discard | reorder, id, ...fields }. */
 export async function changePlan(body = {}) {
+  const by = body.by === 'manager' ? 'manager' : 'owner';
   const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':
-      return addItem(fields);
+      return addItem(fields, { by });
     case 'set':
-      return updateItem(body.id, fields);
+      return updateItem(body.id, fields, { by });
     case 'archive':
       return archiveItem(body.id, true);
     case 'restore':
@@ -627,7 +644,7 @@ export async function changePlan(body = {}) {
     case 'later':
     case 'discard':
       return decideItem(body.id, body.action, {
-        reason: body.reason, by: body.by === 'manager' ? 'manager' : 'owner', tool: body.tool, model: body.model, effort: body.effort, via: body.via,
+        reason: body.reason, by, tool: body.tool, model: body.model, effort: body.effort, via: body.via,
         // The owner's "Do" in the app starts the task after the undo window; the manager's and the command line's at once.
         grace: body.action === 'approve' && body.by !== 'manager' && ['app', 'remote'].includes(body.via) ? UNDO_GRACE_MS : 0,
       });
