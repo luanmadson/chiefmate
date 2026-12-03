@@ -158,6 +158,15 @@ export async function restoreShelf(dir, id, commit) {
     await git(dir, 'clean', '-fdq');
     throw new Error(t('git stash apply failed: {output}', { output: clip(r.output, 500) }));
   }
+  await dropShelf(dir, id, commit);
+}
+
+/**
+ * Deletes the stash and the ref of a paused run's work (see shelveWork): put back, or its run canceled. The other
+ * stashes stay. A copy that is gone has nothing to delete (never git in a folder with no repository of its own).
+ */
+export async function dropShelf(dir, id, commit) {
+  if (!existsSync(path.join(dir, '.git'))) return;
   // The stash list may have moved on: its entry is found by its commit.
   const list = (await git(dir, 'stash', 'list', '--format=%H')).split('\n');
   const at = list.indexOf(commit);

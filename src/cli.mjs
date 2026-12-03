@@ -217,7 +217,7 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs dev <project> [--dry-run]    starts the project's development environment ("dev_start" in its settings)
                                                 in a window of its own, in your clone; --dry-run shows what would run
   node src/cli.mjs dev stop <project>           stops it, with everything it started
-  node src/cli.mjs cancel <id>                  cancels a run
+  node src/cli.mjs cancel <id>                  cancels a run (a paused one's uncommitted work, put aside, is deleted)
   node src/cli.mjs resume <id> [--ignore-limits]
                                                 resumes a paused, failed or canceled run
   node src/cli.mjs queue [list]                 the queue in the order it runs, numbered, with the runs on hold

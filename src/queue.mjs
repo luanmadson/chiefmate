@@ -20,6 +20,7 @@ import { holdReason, readSteer } from './steer.mjs';
 import { terminalHold } from './terminal.mjs';
 import { updating } from './update.mjs';
 import { clip, now } from './util.mjs';
+import { dropShelf, projectDir } from './workspace.mjs';
 
 /**
  * How many runs (of different projects) may go on at once now: the session's (src/spending.mjs), a boost included;
@@ -193,13 +194,24 @@ export const accountHoldOf = (run, holds, config = loadConfig()) => holds?.get(p
  * What the app shows of a run in the queue beyond its summary: its hold, who placed it, whether it is the one to do now,
  * whether it resumes first (first: it stays ahead of the others; keepsCopy: it keeps its project's working copy), its
  * pass past the limits (pastLimits: passMark), the hold of its account's sign-in (accountHold; holds: accountHolds) and
- * the paused run of its project whose working copy it waits for (waitsForCopy: its id; holders: copyHolders).
+ * the paused run of its project whose working copy it waits for (waitsForCopy: its id; copyOf: its title; holders:
+ * copyHolders; runs: the records read). shelved: its uncommitted work is put aside, and canceling it deletes that work.
  */
-export const queueMarks = (run, d, holds = null, config = undefined, holders = null) => ({
+export const queueMarks = (run, d, holds = null, config = undefined, holders = null, runs = []) => ({
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
   pastLimits: passMark(run), accountHold: holds ? accountHoldOf(run, holds, config) : null,
-  waitsForCopy: holders && waitsForCopy(run, holders) ? [...holders.get(run.project)][0] : null,
+  shelved: !!run.shelf, ...copyWait(run, holders, runs),
 });
+
+/** The paused run whose working copy a run waits for: { waitsForCopy (its id), copyOf (its title) }, null in both for none. */
+export function copyWait(run, holders, runs = []) {
+  const id = holders && waitsForCopy(run, holders) ? [...holders.get(run.project)][0] : null;
+  return { waitsForCopy: id, copyOf: id ? runs.find(r => r.id === id)?.title ?? id : null };
+}
+
+/** Why a run waits for its project's working copy, for the manager (wait: copyWait), or ''. */
+export const copyWaitText = wait => (wait.waitsForCopy
+  ? `WAITS for the paused run "${wait.copyOf}" [${wait.waitsForCopy}], which keeps its project's working copy: it starts once that run resumes and ends, or is canceled` : '');
 
 /** Why a run waits for its account's sign-in, for the manager (hold: identityHold). */
 export function accountHoldText(hold, config = loadConfig()) {
@@ -393,13 +405,15 @@ function changeText(c, owner) {
 export function queueManagerLines(config = loadConfig(), runs = listRuns(), at = Date.now(), holds = accountHolds(config)) {
   const owner = ownerName(config);
   const d = doNowNow(runs, undefined, { holds, config });
+  const holders = copyHolders(runs);
   const entry = (r, i) => {
     const h = holdOf(r, d);
     const hold = !h ? '' : h.doNow ? `, waits for ${owner}'s "Do now"` : `, ON HOLD by ${h.by === 'owner' ? owner : 'you'}${h.reason ? ` (why: ${h.reason})` : ''} until released`;
     const placed = r.movedBy === 'owner' ? `, placed here by ${owner}` : '';
     const pass = passMark(r) ? `, ${passText(passMark(r), owner)}` : '';
     const signIn = accountHoldOf(r, holds, config) ? `, ${accountHoldText(accountHoldOf(r, holds, config), config)}` : '';
-    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
+    const copy = copyWaitText(copyWait(r, holders, runs));
+    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${copy ? `, ${copy}` : ''}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
   };
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
@@ -637,10 +651,32 @@ export function cancel(id) {
     delete run.limitPass;
     delete run.ignoreLimits;
     Object.assign(run, { status: 'canceled', ended: now(), note: t('canceled before it finished') });
+    const shelf = run.shelf;
+    if (shelf) {
+      // its work put aside goes with it; a step resumed later is told (runStep in src/runs.mjs)
+      delete run.shelf;
+      const step = stepsOf(run).find(s => s.paused) ?? stepsOf(run).find(s => s.status === 'pending');
+      if (step) step.shelfDropped = true;
+    }
     saveRun(run);
+    if (shelf) dropCanceledShelf(id, run.project, shelf);
     return 'canceled';
   }
   return run.status;
+}
+
+/** Deletes the work put aside of a run just canceled (dropShelf); when git refuses, the run still canceled keeps it. */
+async function dropCanceledShelf(id, project, shelf) {
+  try {
+    await dropShelf(projectDir(project), id, shelf.commit);
+  } catch (error) {
+    console.error('Queue: the work put aside of a canceled run was not deleted:', error.message);
+    const run = readRun(id);
+    if (run?.status !== 'canceled') return;
+    run.shelf = shelf;
+    for (const step of stepsOf(run)) delete step.shelfDropped;
+    saveRun(run);
+  }
 }
 
 /**

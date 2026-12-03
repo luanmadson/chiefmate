@@ -2763,6 +2763,9 @@ function accountHoldWhy(h) {
       : t('The folder of {account} shows another account: it waits for the manager', { account });
 }
 
+/** The paused run whose working copy a run of the queue waits for (src/queue.mjs, copyWait), in one line. */
+const copyWhy = r => t('Waits for the paused run “{title}”: it keeps the project’s working copy until it resumes and ends', { title: r.copyOf ?? r.waitsForCopy });
+
 /** A run's marks in the queue: do now, held (by whom), waiting for its account's sign-in, resumes first, past the limits. */
 const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.accountHold ? `<span class="tag held" title="${esc(t("Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it."))}">${esc(t('Waiting for its account'))}</span>` : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
 
@@ -2790,6 +2793,9 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
   ].join('');
   return `${move('up', prev)}${move('down', next)}${held ? `<button type="button" class="button secondary small" data-queue="release" data-id="${id}">${esc(t('Release it'))}</button>` : ''}<details class="menu queue-menu" data-keep-open="queue-menu-${key}-${id}"><summary class="button secondary small" aria-label="${esc(t('Actions for “{title}”', { title: r.title }))}">${esc(t('Actions'))}</summary><div class="menu-list">${items}</div></details>`;
 }
+
+/** What canceling a paused run deletes, said before it is confirmed. */
+const shelfLoss = () => t('What its agent had not committed yet is deleted; its commits stay.');
 
 /** When a queued run is expected to start, given what holds it (the owner, the manager, a "Do now", the focus). */
 function queueStart(r, expected) {
@@ -2861,12 +2867,12 @@ function drawQueue() {
     return room-- > 0 ? t('in a moment') : t('when a run ends');
   };
   // the run the server starts next (focus in src/queue.mjs): the first free one ready now, else the one that waits the least
-  const startable = list.filter(r => !steerHold(r.project) && !r.hold && !r.accountHold);
+  const startable = list.filter(r => !steerHold(r.project) && !r.hold && !r.waitsForCopy && !r.accountHold);
   const soon = r => !r.notBefore || new Date(r.notBefore).getTime() <= Date.now() + skew;
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
-      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
+      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.waitsForCopy ? `<span class="queue-why">${esc(copyWhy(r))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
     </tr>`);
@@ -2878,7 +2884,7 @@ function drawQueue() {
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -2967,7 +2973,7 @@ document.addEventListener('click', async event => {
     } else if (action === 'do-now-end') {
       await changeQueue({ action: 'do-now-end' }, t('The runs held for “Do now” go on.'));
     } else if (action === 'cancel' && r) {
-      const ok = await confirmDialog(t('Cancel run'), t('“{title}” leaves the queue without running. You can resume it later from its page in the Log.', { title: r.title }), t('Cancel run'));
+      const ok = await confirmDialog(t('Cancel run'), t('“{title}” leaves the queue without running. You can resume it later from its page in the Log.', { title: r.title }) + (r.shelved ? ` ${shelfLoss()}` : ''), t('Cancel run'));
       if (!ok) return;
       await changeQueue({ action: 'cancel', id }, t('Canceled.'));
     }
@@ -4130,7 +4136,7 @@ async function refreshDetail(force = false) {
       ${r.merged ? `<span class="hint">${stateHtml([t('Merged'), 'ok'])} <span class="num">${shortDate(r.merged.at)}</span> · ${esc(r.merged.by === 'manager' ? t('by the manager, with your authorization') : r.merged.by === 'outside' ? (r.merged.how === 'pr' ? t('on GitHub') : t('in your clone')) : t('by you'))}</span>` : ''}
       ${canResume ? `<button type="button" class="button secondary" data-resume="${esc(r.id)}">${esc(t('Resume'))}</button>` : ''}
       ${r.status === 'paused' ? `<button type="button" class="button secondary" data-resume="${esc(r.id)}" data-ignore>${esc(t('Resume past the limit'))}</button>` : ''}
-      ${canCancel ? `<button type="button" class="button danger" data-cancel="${esc(r.id)}">${esc(t('Cancel'))}</button>` : ''}
+      ${canCancel ? `<button type="button" class="button danger" data-cancel="${esc(r.id)}"${r.shelf && r.status !== 'running' ? ' data-shelved="1"' : ''}>${esc(t('Cancel'))}</button>` : ''}
     </div>
     ${runFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
   $('#log-detail').dataset.filesRun = r.id; // the paths in its reports are looked for in the run's files first
@@ -5129,7 +5135,7 @@ function drawProjectRuns(id) {
   const all = online ? queueOrder() : [];
   const waiting = queue.map((r, i) => `<div class="project-run queued-run"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}>
       <span class="num queue-place" title="${esc(t('Place in the queue'))}">${all.indexOf(r) + 1}</span>
-      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}${r.accountHold ? `<div class="queue-why">${esc(accountHoldWhy(r.accountHold))}</div>` : ''}${passLine(r, 'div')}</div>
+      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}${r.waitsForCopy ? `<div class="queue-why">${esc(copyWhy(r))}</div>` : ''}${r.accountHold ? `<div class="queue-why">${esc(accountHoldWhy(r.accountHold))}</div>` : ''}${passLine(r, 'div')}</div>
       <div class="queue-actions">${queueControls(r, { prev: queue[i - 1], next: queue[i + 1], list: all, key: 'project' })}</div>
     </div>`);
   const html = `<div class="panel">
@@ -5137,7 +5143,7 @@ function drawProjectRuns(id) {
       <div class="label" style="margin-top:16px">${esc(t('Queue'))}</div>${waiting.join('') || `<div class="hint">${esc(t('Nothing in the queue for this project.'))}</div>`}
     </div>`;
   const signature = [online, runs.map(a => [a.id, a.title, a.step, a.agent, a.status, a.doing, a.speech?.now, member(a.agent ?? 'manager', a.project).status]),
-    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold])];
+    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved])];
   if (draw('#project-runs', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
@@ -7509,7 +7515,7 @@ document.addEventListener('click', async event => {
       drawLog();
       await refreshDetail(true);
     } else if (target.dataset.cancel) {
-      const ok = await confirmDialog(t('Cancel run'), t('What has been done so far stays in the working copy, but it does not become a pull request.'), t('Cancel run'));
+      const ok = await confirmDialog(t('Cancel run'), target.dataset.shelved ? t('Its commits stay in the working copy, but they do not become a pull request.') + ` ${shelfLoss()}` : t('What has been done so far stays in the working copy, but it does not become a pull request.'), t('Cancel run'));
       if (!ok) return;
       const r = await api('/api/cancel', { id: target.dataset.cancel });
       toast(r.status === 'canceling' ? t('Canceling…') : t('Canceled.'));

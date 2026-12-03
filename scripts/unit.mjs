@@ -39,7 +39,7 @@ import {
   studyFolders, tableSummary, withStatus,
 } from '../src/deliveries.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
-import { copyHolders, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
+import { copyHolders, copyWait, copyWaitText, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
 import {
   changeSession, checkSpending, configuredStart, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
@@ -61,7 +61,7 @@ import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFac
 import { clipLines, parseLevel, readJson, ROOT } from '../src/util.mjs';
 import {
   behindOrigin, checkoutBranch, commitPending, commitsSince, conflictsNow, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, mergesCleanly, pendingChanges, projectLibraries,
-  pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
+  dropShelf, pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
 } from '../src/workspace.mjs';
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
@@ -1600,6 +1600,40 @@ test("a branch with commits of its own, or a copy with changes, isn't moved; wor
   rmSync(path.join(third.dir, 'mine.md'));
   await restoreShelf(third.dir, 'run-a', commit);
   assert.equal(lf(path.join(third.dir, 'app.md')), 'App by A\n');
+});
+
+test("a canceled run's work put aside is deleted, and only it: the other stashes and the copy stay", async () => {
+  const { dir, git } = pausedCopy();
+  const write = text => writeFileSync(path.join(dir, 'app.md'), text);
+  write('Work of A\n');
+  const a = await shelveWork(dir, 'run-a');
+  write('Work of B\n');
+  const b = await shelveWork(dir, 'run-b');
+  write('Work going on\n');
+  await dropShelf(dir, 'run-a', a);
+  assert.deepEqual(git('stash', 'list', '--format=%H').split('\n'), [b]);
+  assert.throws(() => git('rev-parse', '--verify', '-q', shelfRef('run-a')));
+  assert.equal(git('rev-parse', shelfRef('run-b')), b);
+  assert.match(readFileSync(path.join(dir, 'app.md'), 'utf8'), /Work going on/);
+  // Deleted already, or a copy that is gone: nothing to do, and never git in a folder above it.
+  await dropShelf(dir, 'run-a', a);
+  await dropShelf(path.join(dir, 'gone'), 'run-b', b);
+  assert.equal(git('rev-parse', shelfRef('run-b')), b);
+});
+
+test('a run that waits for a paused run of its project says which one, in the queue and to the manager', () => {
+  const run = (id, project, extra = {}) => ({ id, project, title: `Run ${id}`, status: 'queued', ...extra });
+  const paused = run('p', 'demo', { status: 'paused', prepared: true, shelf: { commit: 'x' } });
+  const all = [paused, run('b', 'demo'), run('c', 'other')];
+  const holders = copyHolders(all);
+  assert.deepEqual(copyWait(all[1], holders, all), { waitsForCopy: 'p', copyOf: 'Run p' });
+  assert.deepEqual(copyWait(all[2], holders, all), { waitsForCopy: null, copyOf: null });
+  assert.deepEqual(copyWait(paused, holders, all), { waitsForCopy: null, copyOf: null });
+  assert.match(copyWaitText(copyWait(all[1], holders, all)), /^WAITS for the paused run "Run p" \[p\]/);
+  assert.equal(copyWaitText(copyWait(all[2], holders, all)), '');
+  // Canceled: it keeps nothing, and nothing waits.
+  const after = [{ ...paused, status: 'canceled' }, all[1]];
+  assert.equal(copyWait(all[1], copyHolders(after), after).waitsForCopy, null);
 });
 
 test('a run paused in the middle of its work keeps the copy: no other run of the project starts until it resumes', () => {

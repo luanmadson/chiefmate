@@ -1331,7 +1331,7 @@ try {
     const { saveConfig } = await load('config');
     const { execute, live, pauseLive } = await load('runs');
     const { readRun, saveRun } = await load('store');
-    const { copyHolders, pickNext, queued } = await load('queue');
+    const { cancel, copyHolders, pickNext, queued, queueManagerLines, resume } = await load('queue');
     // Local delivery with no clone of the owner's: the work stays in the working copy, nothing is pushed.
     saveConfig({
       quick_model: false, max_parallel: 3, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
@@ -1385,6 +1385,27 @@ try {
     expect(copyHolders().size === 0, 'a finished run still keeps the working copy');
     await execute(readRun(second.id));
     expect(readRun(second.id).status === 'done', `the second run did not go on after the first: ${readRun(second.id).result ?? readRun(second.id).note}`);
+    // C is paused with work put aside: D waits for it, said to the manager. Canceled, its stash goes and D is free; C
+    // resumed later is told its work is gone.
+    const third = makeRun('paused-c', '2026-11-26T12:02:00.000Z');
+    const fourth = makeRun('paused-d', '2026-11-26T12:03:00.000Z');
+    saveRun(fourth);
+    writeFileSync(once, '');
+    rmSync(turn, { force: true });
+    const goingC = execute(third);
+    for (let n = 0; n < 200 && !(live.get(third.id)?.process && existsSync(path.join(copy, 'new.md'))); n++) await new Promise(r => setTimeout(r, 50));
+    expect(pauseLive(third.id, 'owner', { holdWhile: () => true }), 'the third run could not be paused');
+    await goingC;
+    expect(readRun(third.id).shelf?.commit, "the third run's work was not put aside");
+    const waits = () => queueManagerLines().join('\n');
+    expect(waits().includes('WAITS for the paused run "paused-c" [paused-c]'), `the manager isn't told which paused run a run waits for: ${waits()}`);
+    expect(cancel(third.id) === 'canceled', 'the paused run was not canceled');
+    for (let n = 0; n < 100 && (git(copy, 'stash', 'list') || git(copy, 'for-each-ref', 'refs/chiefmate/shelf')); n++) await new Promise(r => setTimeout(r, 50));
+    expect(git(copy, 'stash', 'list') === '' && git(copy, 'for-each-ref', 'refs/chiefmate/shelf') === '' && !readRun(third.id).shelf, "a canceled run's work put aside was left behind");
+    expect(copyHolders().size === 0 && !waits().includes('WAITS for the paused run'), 'a run still waits for a paused run that was canceled');
+    resume(third.id);
+    await execute(readRun(third.id));
+    expect(existsSync(turn) && readFileSync(turn, 'utf8').includes('was deleted with the cancellation'), 'the step resumed after the cancellation was not told its uncommitted work is gone');
   } catch (error) {
     failures.push(`paused run's working copy: ${error.message}`);
   } finally {
