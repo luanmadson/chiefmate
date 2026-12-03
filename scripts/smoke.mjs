@@ -3017,6 +3017,11 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
       `  appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ resume, id, prompt, account: process.env.CLAUDE_CONFIG_DIR ?? null, at: Date.now() }) + '\\n');`,
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  if (prompt.includes('SILENT-END')) {",
+      "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Merged the first one.' }] } });",
+      "    say({ type: 'result', subtype: 'success', result: '', session_id: id, num_turns: 1 });",
+      "    return;",
+      "  }",
       "  const wait = prompt.includes('LONGER-WAIT') ? 6000 : prompt.includes('LONG-WAIT') ? 1500 : 0;",
       "  if (wait) {",
       "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Waiting for the sign-in to go through.' }] } });",
@@ -3106,6 +3111,13 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
     const last = turns()[6];
     expect(conversation().slice(-4).join('\n') === ['manager (interrupted): Waiting for the sign-in to go through.', after.at(-3).who === 'system' ? `system: ${after.at(-3).text}` : '?', 'you: Stop that. OWNER-STOP', 'manager: Answer: OWNER-STOP'].join('\n')
       && last?.prompt.includes('interrupted your previous answer'), `the interrupted answer or the message after it are wrong: ${JSON.stringify(conversation().slice(-4))} ${last?.prompt}`);
+
+    // An answer that ends with no final text keeps what it wrote midway, before the plain line.
+    sendToManager('Merge them. SILENT-END');
+    expect(await waitFor(() => !chat.responding && turns().length >= 8), 'the answer with no final text never ended');
+    const silent = conversation().slice(-3);
+    expect(silent[0] === 'you: Merge them. SILENT-END' && silent[1] === 'manager (partial): Merged the first one.' && silent[2].startsWith('manager: My answer ended with no text'),
+      `an answer with no final text lost what it wrote midway: ${JSON.stringify(silent)}`);
   } catch (error) {
     failures.push(`messages in the middle of an answer: ${error.message}`);
   } finally {

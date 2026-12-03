@@ -649,7 +649,7 @@ async function chatCommand() {
         }
         const extra = [
           m.news ? `notice: ${m.news.join(', ')}` : '', m.queued ? `delivered ${time(m.delivered)}` : '', m.midAnswer ? 'received in the middle of the answer' : '',
-          m.partial ? 'partial: written before your message' : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : '',
+          m.partial ? 'partial: written midway, not the end of the answer' : '', m.interrupted ? 'interrupted' : '', m.who === 'manager' && m.cut ? 'cut off by the usage limit' : '',
           m.images?.length ? `${m.images.length} image(s) attached in the app` : '',
         ].filter(Boolean).join(', ');
         console.log(`[${time(m.at)}] ${who[m.who] ?? m.who}${extra ? ` (${extra})` : ''}:\n${m.text}\n`);
