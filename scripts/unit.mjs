@@ -22,7 +22,7 @@ import {
 } from '../src/browsers.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
-import { composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, faceSeed, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -5662,6 +5662,14 @@ test("the manager's answer cut off: Claude Code's warning, or no final text afte
   // The manager's own answer that quotes the warning (runClaude gives it no "limit") is an answer, never a cut.
   for (const ok of [true, false]) {
     assert.equal(limitCut({ ok, text: "O aviso foi: You've hit your session limit · resets 3pm", limit: null }, { actions: 2, usage: usageOut, at: cutAt }), null);
+  }
+});
+
+test("the manager's answer with no final text: a plain line, never 'undefined'", () => {
+  assert.equal(answerText({ ok: true, text: 'Merged.' }), 'Merged.');
+  assert.equal(answerText({ ok: false, text: '', error: 'timeout' }), "I couldn't answer: timeout");
+  for (const text of ['', ' \n', undefined]) {
+    assert.match(answerText({ ok: true, text }), /^My answer ended with no text/);
   }
 });
 

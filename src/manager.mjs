@@ -791,6 +791,13 @@ export function limitCut(r, { actions = 0, usage = managerUsage(), at = Date.now
   return next ? { until: usage[next].resets, window: next } : { until: new Date(at + 3600_000).toISOString(), window: null };
 }
 
+// What the conversation shows for an answer: its final text, the error, or a plain line when it ended well with no text.
+export function answerText(r) {
+  if (String(r.text ?? '').trim()) return r.text;
+  if (r.error) return t("I couldn't answer: {error}", { error: r.error });
+  return t('My answer ended with no text. Whatever I did before that is kept; if you expected a reply, ask me again.');
+}
+
 /**
  * Whether the conversation cut off by the limit goes on: past the renewal, or a reading since the cut shows the usage
  * back. That reading counts once: an answer cut off again as it went on (again) waits for the renewal, so a reading
@@ -1145,7 +1152,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       state.manager.cut = { at: now(), until: cut.until, window: cut.window, account: account.id, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
       delete state.manager.interrupted; // this answer told it
     } else {
-      addMessage('manager', r.text || t("I couldn't answer: {error}", { error: r.error }), { model, ...news, ...(r.ok ? {} : { error: r.error }) });
+      addMessage('manager', answerText(r), { model, ...news, ...(r.ok ? {} : { error: r.error }) });
       delete state.manager.interrupted; // this message told it
       // Claude Code's failure counts toward the alert; one stopped on purpose doesn't.
       if (r.ok) noteAnswered();
