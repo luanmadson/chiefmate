@@ -887,6 +887,21 @@ try {
       }
     };
     const ownerRefused = /owner's key|chave do dono/;
+    // Energy saving (src/energy.mjs): off; a preview changes nothing; refused to a step and a live session, to the manager
+    // without the owner's words, and to a command without the key. Its hooks are off here: nothing sleeps.
+    const energyNow = async () => (await (await fetch(`${base}/api/state`)).json()).energy;
+    const energyOff = await energyNow();
+    expect(energyOff?.enabled === false && energyOff.now.action === 'wait' && energyOff.now.blockers[0]?.id === 'off' && energyOff.countdownUntil === null && energyOff.restart.on === true, `/api/state has no energy saving, or it is on: ${JSON.stringify(energyOff)}`);
+    const energyPreview = await (await keyless('/api/energy', { action: 'preview', enabled: true, hours: '23:00-07:00' })).json();
+    expect(energyPreview.enabled && energyPreview.hours === '23:00-07:00' && energyPreview.now.action === 'wait' && energyPreview.problems[0]?.id === 'unreadable', `the energy preview is wrong: ${JSON.stringify(energyPreview)}`);
+    const energyTries = await Promise.all([
+      keyless('/api/energy', { action: 'set', enabled: true }), keyless('/api/energy', { action: 'set', enabled: true, by: 'manager' }), keyless('/api/energy', { action: 'set', enabled: true, by: 'manager', ownerSaid: 'made-up words' }),
+      post('/api/energy', { action: 'set', hours: 'at night' }), post('/api/energy', { action: 'cancel' }), post('/api/energy', { action: 'sleep' }),
+    ]);
+    expect(energyTries.map(r => r.status).join() === '403,400,400,400,400,400', `energy saving was changed or canceled when it should not: ${energyTries.map(r => r.status)}`);
+    expect(/Energy saving: off/.test(refusal(['energy'], as.step).out) && /Nothing was changed/.test(refusal(['energy', 'on', '--hours', '23:00-07:00'], as.manager).out), 'the energy command does not show what it would do');
+    for (const who of ['step', 'session']) expect(/never changes it/.test(refusal(['energy', 'on', '--yes'], as[who]).error), `a ${who} turned energy saving on`);
+    expect(refusal(['energy', 'on', '--owner-said', 'made-up words', '--yes'], as.manager).error && (await energyNow()).enabled === false, "the manager turned energy saving on without the owner's words");
     const idOf = out => Number(/#(\d+)/.exec(out ?? '')?.[1]);
     try {
       const fromStep = refusal(['plan', 'propose', 'Sample', 'Smoke keyless proposal', '--summary', 'From a step.', '--agent', 'generalist', '--priority', 'low'], as.step);

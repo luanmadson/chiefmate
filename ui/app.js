@@ -3,6 +3,7 @@ import { offered, onThisComputer } from './afar.js';
 import { face } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
 import { resetLabel, spare } from './countdown.js';
+import { energyControls } from './energy.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
 import {
@@ -1272,6 +1273,13 @@ document.addEventListener('click', event => {
   if (!button || button.disabled) return;
   if (button.closest('#power-dialog')) $('#power-dialog').close();
   setPower(button.dataset.power);
+});
+
+// ---------- Energy saving (ui/energy.js; src/energy.mjs on the server): the button, its panel and the countdown's notice ----------
+
+const energyUi = energyControls({
+  $, api, draw, toast, esc, t, clockTime, shortDate,
+  refresh: () => refresh(), tick: () => tickClocks(), state: () => state, online: () => online, here: () => onThisComputer(), skew: () => skew,
 });
 
 /** The project in focus: the run going on now, else the next one in the queue. */
@@ -6795,6 +6803,7 @@ function drawOffline() {
   drawPresence();
   drawPower();
   drawAway();
+  energyUi.draw();
   drawFocus();
   drawAlerts();
   drawNavAttention();
@@ -7145,6 +7154,7 @@ async function refresh() {
   drawPresence();
   drawPower();
   drawAway();
+  energyUi.draw();
   drawFocus();
   drawMics();
   if (linkedCall) {

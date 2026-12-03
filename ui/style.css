@@ -65,6 +65,73 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .away[hidden], .away-notice[hidden] { display: none; }
 .away-notice { display: flex; align-items: center; gap: 8px; padding: 4px 16px; background: var(--raised); border-bottom: 1px solid var(--line); color: var(--strong); }
 .away-notice select { width: auto; max-width: 55%; margin: 0; padding: 4px 8px; border-radius: 0; }
+/* Energy saving (ui/energy.js): a moon beside the away button, brass while it is on, red when Windows does not allow it */
+.energy { appearance: none; display: inline-flex; align-items: center; gap: 6px; flex: none; background: transparent; border: 1px solid var(--line-strong); border-radius: 0; color: var(--muted); font: inherit; font-size: 12px; padding: 3px 9px; cursor: pointer; white-space: nowrap; }
+.energy:hover { color: var(--text); border-color: var(--muted); background: var(--hover); }
+.energy[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-bg); }
+.energy[data-kind="error"] { color: var(--error); border-color: var(--error); background: rgba(224, 112, 106, 0.08); }
+.energy[data-kind="urgent"] { color: var(--urgent); border-color: var(--urgent); background: var(--urgent-bg); }
+.energy svg { width: 13px; height: 13px; flex: none; }
+.energy:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.energy[hidden], .energy-notice[hidden], .energy-next[hidden], .energy-hours[hidden], .energy-hours-save[hidden], .energy-afar[hidden], .energy-why[hidden] { display: none; }
+.energy-when:empty, .energy-short { display: none; }
+.energy-when { font-weight: 600; }
+.confirm.energy-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+.energy-dialog h2 { margin-top: 0; }
+.energy-dialog p { max-height: none; overflow: visible; }
+.energy-now { padding: 12px 14px; border: 1px solid var(--line-strong); border-left: 2px solid var(--line-strong); background: var(--raised); }
+.energy-now:has(.state-accent) { border-left-color: var(--accent); }
+.energy-now:has(.state-error), .energy-now:has(.energy-problem) { border-left-color: var(--error); }
+.energy-now:has(.state-urgent) { border-color: var(--urgent); border-left-width: 4px; background: var(--urgent-bg); }
+.energy-dialog .energy-line { margin: 0; font-size: 15px; font-weight: 600; line-height: 1.45; }
+.energy-line.state-accent, .energy-line.state-neutral, .energy-count .energy-line { color: var(--strong); }
+.energy-problem { display: grid; gap: 4px; margin-top: 10px; overflow-wrap: anywhere; }
+.energy-problem strong { color: var(--error); font-weight: 600; }
+.energy-problem span { color: var(--text); font-size: 13px; }
+.energy-more { margin-top: 8px; }
+.energy-more summary { color: var(--accent); font-size: 12.5px; cursor: pointer; }
+.energy-more ul { margin: 6px 0 0; padding-left: 18px; color: var(--text); }
+.energy-count { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
+.energy-cancel { flex: none; min-height: 44px; min-width: 120px; justify-content: center; text-align: center; font-size: 14px; }
+.energy-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 44px; padding: 8px 0; cursor: pointer; }
+.energy-row > span { min-width: 0; display: grid; gap: 2px; }
+.energy-row strong { color: var(--strong); font-weight: 600; }
+.energy-row small { color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.energy-row .energy-why { color: var(--warn); }
+.energy-row:has(input:disabled) { cursor: default; }
+.energy-row:has(input:disabled) strong { color: var(--muted); }
+.energy-row input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.energy-row input:disabled { opacity: 0.45; }
+.energy-main { margin-top: 6px; }
+.energy-main strong { font-size: 14px; }
+/* The switch: square, as the rest of the app; its thumb at the right and brass when it is on */
+.energy-row .energy-switch { appearance: none; position: relative; width: 46px; height: 26px; border: 1px solid var(--muted); border-radius: 0; background: var(--bg); cursor: pointer; }
+.energy-switch::before { content: ""; position: absolute; top: 4px; left: 4px; width: 16px; height: 16px; background: var(--muted); }
+.energy-switch:checked { border-color: var(--accent); background: var(--accent-bg); }
+.energy-switch:checked::before { left: 24px; background: var(--accent); }
+.energy-dialog .energy-said { color: var(--ok); }
+.energy-dialog .energy-said.state-error { display: block; color: var(--error); font-size: inherit; white-space: normal; }
+.energy-dialog .energy-said.state-error::before { content: none; }
+.energy-dialog .energy-said:empty { display: none; }
+.energy-dialog .energy-afar { margin: 4px 0 0; font-size: 13px; line-height: 1.5; padding: 8px 12px; border-left: 2px solid var(--warn); background: var(--raised); color: var(--strong); }
+.energy-next { margin: 10px 0 0; border-top: 1px solid var(--line); }
+.energy-next > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 2px 14px; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.energy-next dt { color: var(--muted); }
+.energy-next dd { margin: 0; color: var(--strong); overflow-wrap: anywhere; }
+.energy-next dd span { display: block; color: var(--muted); font-size: 12.5px; }
+.energy-set { border-bottom: 1px solid var(--line); padding: 4px 0; }
+.energy-hours { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding-bottom: 8px; }
+.energy-hours label { display: grid; gap: 4px; color: var(--muted); font-size: 12.5px; }
+.energy-hours input { width: 100%; margin: 0; }
+.energy-hours-save { margin: 2px 0 8px; }
+.energy-about { margin-top: 12px; color: var(--muted); font-size: 12.5px; }
+.energy-dialog .energy-about p { line-height: 1.5; }
+/* Close stays in view while a long panel scrolls */
+.energy-dialog .actions { position: sticky; bottom: -18px; margin: 8px -20px -18px; padding: 10px 20px 18px; background: var(--panel); border-top: 1px solid var(--line); }
+.energy-notice { position: fixed; z-index: 40; top: 48px; left: 50%; transform: translateX(-50%); display: flex; align-items: center; justify-content: space-between; gap: 18px; width: min(600px, calc(100vw - 32px)); padding: 14px 16px; background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); border: 1px solid var(--urgent); border-left-width: 4px; color: var(--strong); }
+.energy-notice p { margin: 0; min-width: 0; }
+.energy-notice strong { display: block; font-size: 15px; }
+.energy-notice span:not(.num) { color: var(--text); font-size: 13px; }
 /* The power mode at the top (drawPower in ui/app.js): on, standby or stopping, in its color, with the one-click action. */
 .power { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .power[hidden] { display: none; }
@@ -1017,6 +1084,8 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
   .presence .state { display: none; }
   .away { padding: 4px 7px; }
   .away .away-label, #away-since { display: none; }
+  .energy { padding: 4px 7px; }
+  .energy .energy-label { display: none; }
   .focus { margin: 0 12px; padding-left: 12px; }
   .focus .label { display: none; }
 }
@@ -1525,7 +1594,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
 /* Touch screens: buttons, tabs and fields of 44 px or more */
 @media (pointer: coarse) {
-  .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .away, .power-chip, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
+  .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .away, .energy, .power-chip, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
   .button, .button.small { display: inline-flex; align-items: center; justify-content: center; }
   .suggestion { padding: 6px 12px; }
   .button.mic { min-width: 44px; } /* the microphone alone beside Send (an agent's panel) */
@@ -1551,7 +1620,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   }
   .titlebar { height: auto; min-height: calc(48px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
   .titlebar-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
-  .away { min-width: 44px; justify-content: center; }
+  .away, .energy { min-width: 44px; justify-content: center; }
   .away-notice { padding-inline: max(12px, env(safe-area-inset-left)) max(12px, env(safe-area-inset-right)); }
   .away-notice select { font-size: 16px; }
   /* The status bar keeps only the account's usage, short (or the lost connection); the spare mark, while it lasts (under an hour), takes the whole bar */
@@ -2010,6 +2079,20 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
    square, as the app's other marks */
 @media (max-width: 600px) {
   .titlebar .power-chip, .titlebar .away { min-height: 44px; min-width: 44px; justify-content: center; padding: 0 8px; border-color: transparent; }
+  /* the moon with the time of the next sleep or wake under it, in the same 44 px */
+  .titlebar .energy { flex-direction: column; gap: 1px; min-height: 44px; min-width: 44px; justify-content: center; padding: 0 4px; border-color: transparent; }
+  .titlebar .energy-long { display: none; }
+  .titlebar .energy-short { display: block; font: 600 11px/1.2 var(--mono); }
+  .titlebar .energy-short:empty { display: none; }
+  .energy-notice { top: calc(56px + env(safe-area-inset-top)); left: 12px; right: 12px; transform: none; width: auto; gap: 12px; padding: 12px; }
+  .energy-dialog { padding: 16px; }
+  .energy-count { flex-direction: column; align-items: stretch; }
+  html.typing .energy-notice { top: calc(var(--vv-top, 0px) + 8px + env(safe-area-inset-top)); }
+  .energy-more summary { padding: 13px 0; }
+  .energy-dialog .actions { bottom: -16px; margin: 8px -16px -16px; padding: 10px 16px 16px; }
+  /* narrow: the power mode is its mark alone while it is simply on, so the focus keeps its words */
+  @media (max-width: 400px) { .titlebar .power-chip .state-ok { font-size: 0; gap: 0; } }
+  .energy-next > div { grid-template-columns: minmax(0, 1fr); }
   .titlebar .power-chip:has(.state-warn), .titlebar .power-chip:has(.state-error) { border-color: transparent; }
   .titlebar .steer-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 8px; border: 0; }
   .titlebar .steer-chip::before { content: ""; flex: none; width: 7px; height: 7px; background: currentColor; }

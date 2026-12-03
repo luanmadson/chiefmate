@@ -586,6 +586,81 @@ export const FLOWS = {
   // The projects scene (seedProjects): one made-up project in each state a tab shows. The title bar with its project
   // tabs (on a phone, the strip scrolled to its middle and its end too; with an older app, its project switcher
   // unfolded), then each section and one project's page, from the top.
+  // Energy saving: each of its states, made up in the page (the temporary Chiefmate never reads nor touches Windows), with
+  // the title bar's fit measured in each. On the computer the app opens at its own address, as the owner's.
+  energy: {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, tap, measure, capture, sleep, page, server, model }) {
+      const out = {};
+      const { send } = page;
+      const home = page.phone.desktop ? `http://localhost:${server.port}/#operations` : '#operations';
+      await send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const real = window.fetch;
+        const get = () => JSON.parse(sessionStorage.getItem('energy') || 'null');
+        window.fetch = async (route, options) => {
+          if (String(route) === '/api/energy') return new Response(JSON.stringify(get()), { status: 200, headers: { 'content-type': 'application/json' } });
+          if (String(route).startsWith('/api/state')) {
+            const r = await real(route, { ...options, headers: {} });
+            return r.ok ? new Response(JSON.stringify({ ...(await r.json()), energy: get() }), { status: 200, headers: { 'content-type': 'application/json' } }) : r;
+          }
+          return real(route, options);
+        };
+      })()` });
+      const iso = ms => new Date(Date.now() + ms).toISOString();
+      const atHour = (days, hour, minute) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(hour, minute, 0, 0); return d.toISOString(); };
+      const base = {
+        enabled: true, hours: '', restart: { on: true, possible: true, why: null }, problems: [], countdownUntil: null, holding: false, changes: [],
+        last: { sleptAt: atHour(-1, 1, 10), wokeAt: atHour(-1, 5, 55), wakeAt: atHour(-1, 5, 55), by: 'alarm', restarted: true },
+        now: { action: 'wait', blockers: [], next: { at: atHour(1, 6, 0), what: 'a missão Leitura da manhã' }, napAt: null, wakeAt: null, willRestart: false, restartWhy: null },
+      };
+      const block = (id, text) => ({ id, text });
+      const planned = { ...base, hours: '23:00-07:00', now: { ...base.now, blockers: [block('hours', 'Está fora do horário que você escolheu (23:00-07:00).')], napAt: atHour(0, 23, 0), wakeAt: atHour(1, 5, 55), willRestart: true } };
+      const states = {
+        off: { ...base, enabled: false, last: null, now: { ...base.now, next: null, blockers: [block('off', 'A economia de energia está desligada.')] } },
+        waiting: { ...base, now: { ...base.now, blockers: [block('run', 'A equipe está trabalhando.'), block('turn', 'Uma sessão ao vivo está respondendo.'), block('input', 'O teclado ou o mouse foi usado nos últimos 10 minutos.')] } },
+        'next-nap': planned,
+        countdown: { ...base, holding: true, countdownUntil: iso(3600_000), now: { ...planned.now, action: 'nap', blockers: [] } },
+        problem: {
+          ...base, restart: { on: true, possible: false, why: 'x' }, problems: [{ id: 'wake_timers', text: 'O Windows não deixa alarmes acordarem o computador.', fix: 'No Windows: Painel de Controle, Opções de Energia, Alterar configurações do plano, Alterar configurações de energia avançadas, Suspender, Permitir temporizadores de ativação: Habilitar.' }],
+          now: { ...base.now, blockers: [block('wake_timers', 'O Windows não deixa alarmes acordarem o computador.')] },
+        },
+      };
+      const set = async (name, hash = home) => {
+        if (states[name].countdownUntil) states[name].countdownUntil = iso(47_000);
+        await page.eval(`sessionStorage.setItem('energy', ${JSON.stringify(JSON.stringify(states[name]))})`);
+        await open(hash);
+      };
+      await open(home);
+      await page.eval("window.__errors = []; addEventListener('error', e => __errors.push(e.message))");
+      for (const name of Object.keys(states)) {
+        await set(name);
+        const bar = await page.eval(`(() => {
+          const right = document.querySelector('.titlebar-right');
+          const boxes = [...right.children].filter(x => x.getClientRects().length).map(x => { const r = x.getBoundingClientRect(); return [x.id, Math.round(r.left), Math.round(r.right), Math.round(r.width) + 'x' + Math.round(r.height)]; });
+          return { wide: document.documentElement.scrollWidth - innerWidth, titlebar: Math.round(document.querySelector('.titlebar').getBoundingClientRect().height), focus: Math.round(document.querySelector('#focus').getBoundingClientRect().width), boxes };
+        })()`);
+        if (name === 'countdown') {
+          await capture('energy-notice-operations');
+          await set(name, page.phone.desktop ? `http://localhost:${server.port}/#manager` : '#manager');
+          await capture('energy-notice-conversation');
+        } else if (['next-nap', 'off'].includes(name)) await capture(`energy-bar-${name}`);
+        await tap('#energy');
+        await sleep(700);
+        if (name === 'countdown') await page.eval("document.activeElement?.blur()");
+        const panel = await page.eval(`(() => { const d = document.querySelector('#energy-dialog'); return { open: d.open, over: d.scrollWidth - d.clientWidth, height: Math.round(d.getBoundingClientRect().height), scrolls: d.scrollHeight - d.clientHeight }; })()`);
+        await capture(`energy-${name}`);
+        const small = (await measure({})).small;
+        if (panel.scrolls > 4) {
+          await page.eval("document.querySelector('#energy-dialog').scrollTop = 9999");
+          await sleep(300);
+          await capture(`energy-${name}-end`);
+        }
+        out[name] = { bar, panel, small: small.filter(s => /energy|summary/.test(s)) };
+      }
+      return { model, ...out };
+    },
+  },
   'project-tabs': {
     scene: 'projects',
     desktop: true,
