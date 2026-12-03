@@ -8,7 +8,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { SAMPLE_CSV, SAMPLE_PNG, sampleXlsx } from './fixtures.mjs';
+import { removeFolders, SAMPLE_CSV, SAMPLE_PNG, sampleXlsx, sweepSmokeFolders } from './fixtures.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = 47000 + Math.floor(Math.random() * 900);
@@ -21,6 +21,7 @@ const READ_PROMPT = "let prompt = ''; const onPrompt = fn => { const streamed = 
   + "process.stdin.on('end', () => { if (!streamed) prompt = raw; fire(); }); }; onPrompt(";
 // Records of its own, so nothing of the installation's conversation, runs or usage is read or changed; and a Claude
 // Code that does not exist, so nothing here can start a real answer.
+sweepSmokeFolders(os.tmpdir());
 const data = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-data-'));
 Object.assign(process.env, { CHIEFMATE_DATA: data, CHIEFMATE_CLAUDE: path.join(data, 'no-claude.exe') });
 mkdirSync(path.join(data, 'manager'), { recursive: true });
@@ -62,6 +63,15 @@ const child = spawn(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'serve
   stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
 });
+const closed = new Promise(resolve => child.once('exit', resolve));
+// Removed as the process ends, failed or interrupted too: the checks' last writes would make the folder again.
+process.on('exit', () => {
+  child.kill();
+  const left = removeFolders([data, files]);
+  if (left.length) console.error(`Temporary folders left behind: ${left.join(', ')}`);
+});
+// A real signal comes with its name; the Ctrl+C a check below makes up does not.
+for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143], ['SIGHUP', 129]]) process.on(signal, name => name && process.exit(code));
 let output = '';
 child.stdout.on('data', d => (output += d));
 child.stderr.on('data', d => (output += d));
@@ -1014,6 +1024,7 @@ try {
   failures.push(error.message);
 } finally {
   child.kill();
+  await closed;
 }
 
 // Run two steps with a stand-in for Claude that changes the settings and reports 11% usage after the first step.
@@ -6675,13 +6686,6 @@ try {
     }
     rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
   }
-}
-
-try {
-  rmSync(data, { recursive: true, force: true, maxRetries: 5 });
-  rmSync(files, { recursive: true, force: true, maxRetries: 5 });
-} catch {
-  // a temporary folder left behind is harmless
 }
 
 if (failures.length) {

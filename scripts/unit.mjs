@@ -69,7 +69,7 @@ import {
 } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
-import { fakePage, SAMPLE_CSV, sampleUsagePage, sampleXlsx, zip } from './fixtures.mjs';
+import { fakePage, removeFolders, SAMPLE_CSV, sampleUsagePage, sampleXlsx, sweepSmokeFolders, zip } from './fixtures.mjs';
 import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft } from '../ui/countdown.js';
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
@@ -107,6 +107,26 @@ import { FRESH_HOURS, holdsCrew, staleWork, workLine } from '../src/worknow.mjs'
 const windows = process.platform === 'win32';
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-unit-'));
 after(() => rmSync(temp, { recursive: true, force: true }));
+
+test("the smoke test's temporary folders: old ones swept, a busy one left without stopping the others", () => {
+  const dir = mkdtempSync(path.join(temp, 'sweep-'));
+  const now = Date.now();
+  const old = new Date(now - 25 * 3_600_000);
+  const make = (name, aged) => {
+    mkdirSync(path.join(dir, name, 'runs'), { recursive: true });
+    writeFileSync(path.join(dir, name, 'runs', 'sample.json'), '{}');
+    if (aged) utimesSync(path.join(dir, name), old, old);
+  };
+  for (const name of ['chiefmate-smoke-data-aB3dE6', 'chiefmate-smoke-files-aB3dE6', 'chiefmate-smoke-data-mine', 'chiefmate-smoke-datax-aB3dE6', 'another']) make(name, true);
+  make('chiefmate-smoke-data-going1', false);
+  writeFileSync(path.join(dir, 'chiefmate-smoke-data-aFile1'), 'a file');
+  utimesSync(path.join(dir, 'chiefmate-smoke-data-aFile1'), old, old);
+  assert.deepEqual(sweepSmokeFolders(dir, now), []);
+  assert.deepEqual(readdirSync(dir).sort(), ['another', 'chiefmate-smoke-data-aFile1', 'chiefmate-smoke-data-going1', 'chiefmate-smoke-data-mine', 'chiefmate-smoke-datax-aB3dE6']);
+  const tried = [];
+  assert.deepEqual(removeFolders(['busy', 'free'], folder => { tried.push(folder); if (folder === 'busy') throw new Error('EBUSY'); }), ['busy']);
+  assert.deepEqual(tried, ['busy', 'free']);
+});
 
 test('project costs split a run at Monday and estimate account usage before filtering projects', () => {
   const monday = new Date(2026, 10, 23).getTime();

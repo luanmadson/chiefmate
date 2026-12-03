@@ -1244,7 +1244,7 @@ English is the source. The app, the notifications and the reports follow `langua
 
 - `npm run check` checks the syntax of every script and lists any text without a translation. A script it couldn't check is named with the reason and the error's code (for example `EPERM`, when a sandbox refuses to start Node.js), and the check ends with "Check failed".
 - `npm test` runs the unit tests (`scripts/unit.mjs`, with `node:test`): the file viewer's checks of paths, the opening on the computer of a file of your user folder (with nothing really opened) and its CSV and XLSX readers; the deliveries' choice of files, study folders, titles and summaries, and their new and read state (in temporary folders, with nothing written in the project).
-- `npm run smoke` starts a temporary Chiefmate on a spare port, with no queue, schedule or updates and with records of its own in a temporary folder (`CHIEFMATE_DATA`), and checks that the app and the API answer. It never starts a real answer of the manager.
+- `npm run smoke` starts a temporary Chiefmate on a spare port, with no queue, schedule or updates and with records of its own in a temporary folder (`CHIEFMATE_DATA`), and checks that the app and the API answer. It removes that folder at the end, and any left over a day ago by a test cut off midway. It never starts a real answer of the manager.
 - [docs/playbook.md](docs/playbook.md) has the rules for changing Chiefmate, for the crew and for people alike.
 
 ## Folders
