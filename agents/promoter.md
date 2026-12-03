@@ -8,6 +8,7 @@ max_minutes: 45
 order: 5
 color: "#5fa8e8"
 face: headset
+look: {"features": "strong", "age": "young", "skin": "rosy", "shape": "round", "nose": "straight", "brows": "thick", "eyes": "blue", "hair": "quiff", "hairColor": "copper", "beard": "none", "glasses": "none", "clothes": "polo", "clothesColor": "#c2452d", "accent": "#f0e7d8", "backdrop": "#25557f", "accessory": "headset"}
 tools:
   - Bash
   - Read

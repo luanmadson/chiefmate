@@ -7,7 +7,7 @@
 // Without "agents" in the settings, the roles and the projects' crews are the agents, as before.
 import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { EFFORTS, explicitAgent, loadAgents, loadConfig, memberSpecs, projectCrew, reservedAgentId, saveConfig } from './config.mjs';
+import { EFFORTS, explicitAgent, faceSeed, loadAgents, loadConfig, memberSpecs, projectCrew, reservedAgentId, saveConfig } from './config.mjs';
 import { readDefects } from './defects.mjs';
 import { effortSource, setEffort } from './effort.mjs';
 import { t } from './i18n.mjs';
@@ -490,7 +490,7 @@ export function agentsView({ config = loadConfig(), runs = listRuns(), agents = 
         model: choice.tool === 'claude' ? m.model ?? config.default_model ?? null : toolModel(choice.tool, m.model),
         tool: choice.tool, toolAsked: choice.asked, toolUntil: choice.until, toolReason: choice.reason,
         effort: m.effort ?? null, effortFrom: effortSource(config, a.kind === 'member' ? a.projects[0] : null, m), maxMinutes: m.max_minutes ?? null,
-        color: m.color ?? null, face: m.face ?? null,
+        color: m.color ?? null, face: m.face ?? null, look: m.look ?? null, seed: faceSeed(m),
         // Instructions of its own, besides its base's (the agent's, the project crew's or the installation's).
         own: (m.instructionParts ?? []).some(p => ['agent-own', 'project-member', 'installation'].includes(p.key)),
         record: perf, advice: a.status === 'active' ? rankAdvice(a.rank, perf.recent) : null,

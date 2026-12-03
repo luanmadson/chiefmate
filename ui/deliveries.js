@@ -104,7 +104,7 @@ export class Deliveries {
     const { t, esc } = this.ui;
     const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? e.kind;
     const fresh = e.status === 'new';
-    const meta = [project ? esc(e.projectName ?? e.project) : '', esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : ''), this.dateHtml(e.date)]
+    const meta = [project ? esc(e.projectName ?? e.project) : '', (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : ''), this.dateHtml(e.date)]
       .filter(Boolean).join('<span aria-hidden="true"> · </span>');
     const more = e.companions?.length ? `<span class="delivery-more">${esc(t('+{count} file(s) with it', { count: e.companions.length }))}</span>` : '';
     return `<li class="delivery${fresh ? ' new' : ''}"><button type="button" class="delivery-open" data-delivery="${esc(e.key)}" title="${esc(e.path)}">
