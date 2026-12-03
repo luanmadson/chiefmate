@@ -117,6 +117,7 @@ Pick one thing and finish it. Say in your report which issue it closes, if any.
 - `npm run check`: the syntax of every script, and the translations.
 - `npm test`: the unit tests (`scripts/unit.mjs`, `node:test`), with made-up files in a temporary folder.
 - `npm run smoke`: starts a temporary Chiefmate on a spare port, with records of its own in a temporary folder, and checks that the app and the API answer. Never let it send a real message to the manager: that starts Claude Code. Never let it open a window, a browser or a program on the owner's computer either: test what opens things with `dryRun` (or `--dry-run`) and made-up settings.
+  - Its temporary folders are removed as the process ends, and those over a day old, left by tests cut off midway, at the start (`sweepSmokeFolders` in `scripts/fixtures.mjs`).
 - For a change in the app's look, describe in your report what changed and where, so it can be checked without reading code.
 
 ## The pull request

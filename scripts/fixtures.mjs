@@ -1,5 +1,42 @@
-// Made-up files for the tests (npm test, npm run smoke): a zip writer, a small XLSX workbook, a CSV, a PNG and a made-up usage page of claude.ai.
+// Made-up files for the tests (npm test, npm run smoke): a zip writer, a small XLSX workbook, a CSV, a PNG and a made-up usage page of claude.ai;
+// and the smoke test's temporary folders, removed.
+import { lstatSync, readdirSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import zlib from 'node:zlib';
+
+const SMOKE_FOLDER = /^chiefmate-smoke-(data|files)-[A-Za-z0-9]{6}$/;
+const SMOKE_OLD = 24 * 3_600_000;
+
+/** Removes the folders, trying again while a closing program still holds a file; returns those left behind. */
+export function removeFolders(folders, remove = rmSync) {
+  return folders.filter(folder => {
+    try {
+      remove(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/** Removes the records and viewer folders that smoke tests cut off midway left in `dir`: over a day old, so never those of a test going on. */
+export function sweepSmokeFolders(dir, now = Date.now()) {
+  let names;
+  try {
+    names = readdirSync(dir);
+  } catch {
+    return []; // can't list: the test goes on
+  }
+  const old = names.filter(name => SMOKE_FOLDER.test(name)).map(name => path.join(dir, name)).filter(folder => {
+    try {
+      const info = lstatSync(folder);
+      return info.isDirectory() && now - info.mtimeMs > SMOKE_OLD;
+    } catch {
+      return false; // gone meanwhile
+    }
+  });
+  return removeFolders(old);
+}
 
 /** A zip file of { name: text or Buffer }, each part deflated. */
 export function zip(files) {
