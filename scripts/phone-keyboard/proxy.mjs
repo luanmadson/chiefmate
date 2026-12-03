@@ -6,7 +6,7 @@ import http from 'node:http';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-export function startProxy({ port, target, data, patchState = null }) {
+export function startProxy({ port, target, data, patchState = null, patchAll = () => null }) {
   const sent = new Map(); // run → the owner's messages written in its panel
   const key = () => {
     try {
@@ -39,7 +39,9 @@ export function startProxy({ port, target, data, patchState = null }) {
         const feed = url.pathname.match(/^\/api\/run\/([^/]+)\/feed$/);
         // the state, changed by the scene (patchState): a made-up run shown at work, for one
         const state = url.pathname === '/api/state' && patchState;
-        if ((!feed && !state) || upstream.statusCode !== 200) {
+        // every answer, in a scene whose texts are all made long (patchAll: what changes it)
+        const any = url.pathname.startsWith('/api/') && /json/.test(upstream.headers['content-type'] ?? '') && patchAll();
+        if ((!feed && !state && !any) || upstream.statusCode !== 200) {
           res.writeHead(upstream.statusCode, upstream.headers);
           return upstream.pipe(res);
         }
@@ -48,11 +50,11 @@ export function startProxy({ port, target, data, patchState = null }) {
         upstream.on('end', async () => {
           const f = JSON.parse(Buffer.concat(parts).toString());
           if (state) await patchState(f);
-          else {
+          else if (feed) {
             Object.assign(f, { live: true, talking: true, stepStatus: 'running', doing: f.doing ?? 'Rodando os testes do frete' });
             f.talk = [...(f.talk ?? []), ...(sent.get(decodeURIComponent(feed[1])) ?? [])];
           }
-          const text = JSON.stringify(f);
+          const text = JSON.stringify(any ? any(f) : f);
           const { 'content-length': _, ...rest } = upstream.headers;
           res.writeHead(200, { ...rest, 'content-length': Buffer.byteLength(text) });
           res.end(text);

@@ -1,6 +1,8 @@
 // The screens walked on each phone, as the owner would. Each flow says which made-up data it needs ("scene": the
 // request to act first in the call bar, the question first, or no call) and returns what it measured.
 // ctx: { page, model, server, open(hash), tap(selector), type(lines), measure({ field, send }), capture(name), sleep(ms) }
+import { lookAll, sideways, width } from './width.mjs';
+
 const REFRESH = 3200; // the app reads Chiefmate every 2.5 s while in view: a bit more than one reading
 
 const replyField = '.call-bar .call-answer textarea[data-reply]';
@@ -57,7 +59,7 @@ const openBar = page => page.eval("document.querySelector('.call-line')?.click()
 
 // A made-up state in the page (no Claude Code runs here): what the app reads, changed as "phone-check" (localStorage)
 // says, from the next load. { work: the manager and the live sessions at work, with three messages in each queue;
-// calls: false, no call from the crew; coarse: false, a phone whose touch screen the browser doesn't tell;
+// calls: false, no call from the crew; project: the live sessions are this project's; coarse: false, a phone whose touch screen the browser doesn't tell;
 // unseen: the app opened with the keyboard already there, so nothing tells it is open }
 const MADE_UP = `(() => {
   const asked = JSON.parse(localStorage.getItem('phone-check') ?? '{}');
@@ -76,6 +78,7 @@ const MADE_UP = `(() => {
     if (!r.ok || !(state || session)) return r;
     const d = await r.json();
     if (state && asked.calls === false) d.needs = [];
+    if (asked.project) for (const x of [...(d.sessions?.open ?? []), d.session]) if (x) x.project = asked.project;
     if (asked.work) {
       const turn = { since: at, last: { text: 'Comparando os fretes' } };
       if (state) {
@@ -102,7 +105,7 @@ async function openAs({ page, open }, hash, { folds = {}, focus = false, ...made
 
 // The field and Send as the owner sees them: each one's height whole in the visible area, most of its width, and nothing
 // over it at five points of what shows.
-const inSight = page => page.eval(`(() => {
+const inSight = (page, { field, send }) => page.eval(`(() => {
   const vv = visualViewport;
   const box = { top: vv.offsetTop, bottom: vv.offsetTop + vv.height, left: vv.offsetLeft, right: vv.offsetLeft + vv.width };
   const name = x => (x ? x.id || String(x.className).trim().split(/\\s+/)[0] || x.tagName : 'nothing');
@@ -118,12 +121,20 @@ const inSight = page => page.eval(`(() => {
     }
     return { whole, over: [...over], top: Math.round(r.top - box.top), bottom: Math.round(r.bottom - box.top) };
   };
-  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look('#message'), send: look('#send') };
+  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look(${JSON.stringify(field)}), send: look(${JSON.stringify(send)}) };
 })()`);
 // What a pinch with no keyboard must leave as it was.
 const layoutOf = page => page.eval(`JSON.stringify(['.app', '.titlebar', '.view.active', '#message', '#send', '.nav'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; }).concat([[document.documentElement.className]]))`);
 const OPEN = { top: false, queue: false, calls: false };
-/** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded. */
+/** Where the keyboard is measured: a field and its Send, where they are and what is tapped first to have them. */
+const PLACES = {
+  manager: { field: '#message', send: '#send', hash: '#manager' },
+  live: { field: '#live-text', send: '#live-send', hash: '#session/pesquisa-embalagens' },
+  'project live': { field: '#live-text', send: '#live-send', hash: '#project/loja/live/pesquisa-embalagens' },
+  panel: { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#operations', bar: true, tap: '.call-bar [data-call-open]' },
+};
+/** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded, then a live
+    session and an agent's panel ("at"). */
 const KEYBOARD_STATES = {
   plain: { calls: false },
   'manager answering': { calls: false, work: true },
@@ -144,23 +155,34 @@ const KEYBOARD_STATES = {
   'keyboard already there, the call bar folded': { coarse: false, unseen: true },
   'keyboard already there, the call bar open': { coarse: false, unseen: true, folds: { calls: false } },
   'keyboard already there, everything open': { coarse: false, unseen: true, work: true, folds: OPEN },
+  'a live session': { at: 'live', calls: false },
+  'a live session, keyboard not recognized': { at: 'live', coarse: false },
+  'a live session, keyboard already there': { at: 'live', coarse: false, unseen: true },
+  'a live session at work, its queue and the call bar open, keyboard already there': { at: 'live', coarse: false, unseen: true, work: true, folds: OPEN },
+  "a project's live session, keyboard already there": { at: 'project live', project: 'loja', coarse: false, unseen: true },
+  "an agent's panel": { at: 'panel' },
+  "an agent's panel, keyboard not recognized": { at: 'panel', coarse: false },
+  "an agent's panel, keyboard already there": { at: 'panel', coarse: false, unseen: true },
 };
 
-// What the owner would stumble on in a screen: scrolling sideways, text cut without saying so, taps under 44 px.
+// What the owner would stumble on in a screen: scrolling sideways (width.mjs), text cut without saying so, taps under 44 px.
 const faults = async ({ page, measure }) => page.eval(`(() => {
   const name = x => (x.id ? '#' + x.id : x.tagName.toLowerCase() + (typeof x.className === 'string' && x.className.trim() ? '.' + x.className.trim().split(/\\s+/).join('.') : ''));
-  const out = { sideways: [], cut: [] };
+  const cut = [];
   for (const x of document.querySelectorAll('.app *, dialog[open] *, .agent-panel:not([hidden]) *')) {
     const r = x.getBoundingClientRect();
     if (!r.width || !r.height || x.closest('svg')) continue;
     const s = getComputedStyle(x);
-    if (r.right > innerWidth + 1 && !x.closest('.pstrip-tabs, .tabs, .suggestions, .table, pre')) out.sideways.push(name(x) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
-    if (['hidden', 'clip'].includes(s.overflowX) && x.scrollWidth > x.clientWidth + 1 && x.textContent.trim() && s.clipPath === 'none') out.cut.push(name(x) + ' "' + x.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) + '"' + (s.textOverflow === 'ellipsis' ? ' …' : ''));
+    if (['hidden', 'clip'].includes(s.overflowX) && x.scrollWidth > x.clientWidth + 1 && x.textContent.trim() && s.clipPath === 'none') cut.push(name(x) + ' "' + x.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) + '"' + (s.textOverflow === 'ellipsis' ? ' …' : ''));
   }
-  return { sideways: out.sideways.slice(0, 6), cut: [...new Set(out.cut)].slice(0, 12) };
-})()`).then(async x => ({ ...x, small: (await measure({})).small }));
+  return { cut: [...new Set(cut)].slice(0, 12) };
+})()`).then(async x => ({ sideways: (await sideways(page)).map(f => `${f.block}: ${f.what}${f.by ? ` (${f.by})` : ''}`), ...x, small: (await measure({})).small }));
 
 export const FLOWS = {
+  // Every screen with long paths, links, words, tables and code: what scrolls sideways (width.mjs, scripts/phone-width.test.mjs).
+  width: { ...width, run: ctx => width.run(ctx, { openAs }) },
+  // Every screen of the width check, captured whole: to look at them one by one.
+  look: { ...lookAll, run: ctx => lookAll.run(ctx, { openAs, faults }) },
   // Every section of the app from the top, whole (the screen made as tall as it needs): what an audit of the phone looks at.
   audit: {
     scene: 'projects',
@@ -247,29 +269,39 @@ export const FLOWS = {
       const { tap, type, sleep, page, zoom } = ctx;
       const states = {};
       const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
-      for (const [name, { hash = '#manager', zoom: before, zoomTyping, ...as }] of Object.entries(KEYBOARD_STATES)) {
+      for (const [name, { at = 'manager', hash = PLACES[at].hash, zoom: before, zoomTyping, ...as }] of Object.entries(KEYBOARD_STATES)) {
         if (!only.test(name)) continue;
         const out = (states[name] = {});
+        const place = PLACES[at];
+        const { field } = place;
         try {
           await openAs(ctx, hash, as);
           await page.eval('document.activeElement?.blur()'); // the field focused at the opening, as on a computer
           await sleep(500);
           if (before) await zoom(before);
-          if (hash !== '#manager') await page.eval("document.querySelector('#message').scrollIntoView({ block: 'center' })"); // the owner scrolls to it
-          const place = await placeOf(page, '#message');
-          await tap('#message');
+          if (place.bar) await openBar(page);
+          if (place.tap) await tap(place.tap);
+          if (place.tap) {
+            await sleep(800);
+            if (!as.unseen) await page.eval('document.activeElement?.blur()'); // the panel's field focused as it opens
+            await sleep(500);
+          }
+          const el = `document.querySelector(${JSON.stringify(field)})`;
+          if (hash !== '#manager') await page.eval(`${el}.scrollIntoView({ block: ${at === 'manager' ? "'center'" : "'nearest'"} })`); // the owner scrolls to it
+          const were = await placeOf(page, field);
+          await tap(field);
           await type(['Pode adiantar a revisão?'], { fast: true });
           if (zoomTyping) await zoom(zoomTyping);
           await sleep(500);
-          out.typing = await inSight(page);
-          out.value = await page.eval("document.querySelector('#message').value");
+          out.typing = await inSight(page, place);
+          out.value = await page.eval(`${el}.value`);
           if (zoomTyping) await zoom(1);
-          await page.eval("document.querySelector('#message').value = ''; document.querySelector('#message').dispatchEvent(new Event('input', { bubbles: true }))");
-          const closed = await closeKeyboard(ctx, { field: '#message', before: place });
+          await page.eval(`${el}.value = ''; ${el}.dispatchEvent(new Event('input', { bubbles: true }))`);
+          const closed = await closeKeyboard(ctx, { field, before: were });
           out.moved = as.unseen ? [] : closed.moved; // opened shorter: its place before says nothing
-          await tap('#message');
+          await tap(field);
           await sleep(300);
-          out.again = await inSight(page);
+          out.again = await inSight(page, place);
           await page.eval('document.activeElement.blur()');
           await sleep(300);
           await zoom(1);

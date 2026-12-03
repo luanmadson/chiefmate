@@ -11,6 +11,8 @@ import {
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
+import { clamped, markMore, STRIPS } from './strips.js';
+import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
@@ -318,7 +320,8 @@ function md(text, { doc = null } = {}) {
     list = null;
   };
   const closeTable = () => {
-    if (table) parts.push(docTableHtml(doc && mdTable(table), doc) ?? `<pre>${esc(table.join('\n'))}</pre>`);
+    const read = table && mdTable(table);
+    if (table) parts.push(docTableHtml(doc && read, doc) ?? `<pre>${esc(table.join('\n'))}</pre>${read ? tableCards(read) : ''}`);
     table = null;
   };
   for (const line of String(text ?? '').replace(/\r/g, '').split('\n')) {
@@ -371,6 +374,9 @@ function md(text, { doc = null } = {}) {
   closeParagraph(); closeList(); closeTable();
   return parts.join('');
 }
+
+/** A table of a message as cards, one per row, each value after its column's name: on phones, in the fixed text's place. */
+const tableCards = table => `<div class="md-cards">${table.rows.map(r => `<div class="md-card">${r.map((c, i) => (c.trim() ? `<div><span class="md-th">${inline(table.head[i])}</span> ${inline(c)}</div>` : '')).join('')}</div>`).join('')}</div>`;
 
 /** A document's table (mdTable in ui/docs.js) in a box of its own that scrolls sideways on a narrow screen; null: none. */
 function docTableHtml(table, doc) {
@@ -534,8 +540,34 @@ function draw(selector, signature, html, { force = false } = {}) {
     again.focus({ preventScroll: true });
     again.setSelectionRange(typing.start, typing.end);
   }
+  moreSoon();
   return true;
 }
+
+// Phones (ui/strips.js): the boxes that scroll sideways say where there is more, and a long text cut to its first lines
+// gets "See more" under it. Looked at after a drawing, a scroll of such a box or another width.
+let moreFrame = 0;
+function moreSoon() {
+  moreFrame ||= requestAnimationFrame(() => {
+    moreFrame = 0;
+    markMore();
+  });
+}
+document.addEventListener('scroll', event => event.target.matches?.(STRIPS) && moreSoon(), { capture: true, passive: true });
+window.addEventListener('resize', moreSoon);
+new MutationObserver(moreSoon).observe($('#viewer-body'), { childList: true, subtree: true });
+const readWhole = new Set(); // the long texts opened whole, by key
+const longText = (key, html, kind = '') => clamped(key, html, readWhole.has(key), { t, esc }, kind);
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-clamp]');
+  if (!button) return;
+  const whole = !readWhole.delete(button.dataset.clamp);
+  if (whole) readWhole.add(button.dataset.clamp);
+  button.previousElementSibling.classList.toggle('whole', whole);
+  button.setAttribute('aria-expanded', String(whole));
+  button.textContent = whole ? t('See less') : t('See more');
+  if (!whole) button.previousElementSibling.scrollIntoView({ block: 'nearest' });
+});
 
 function meter(label, value, text, extra = '') {
   const v = Math.min(1, Math.max(0, value ?? 0));
@@ -849,18 +881,18 @@ $('#focus-bar').addEventListener('click', event => {
 // line) becomes one thin line with the manager's state and the marks of what needs you. "queue": the messages waiting
 // for the manager, or for a live session's agent, become one line, "N in the queue", until opened. "calls": the call
 // bar, on every page, becomes one line until opened (callLine in ui/calls.js). The field to write never folds.
+// Elsewhere (ui/folds.js): "project", a project's header inside its tabs; "crew:<id>", a project's crew in the Crew section;
+// "steer", the Focus panel's cards; "lives", a project's list of live sessions.
 const FOLDS_KEY = 'chiefmate.folds';
-const FOLD_DEFAULTS = { top: false, queue: true, calls: true };
-const folds = { ...FOLD_DEFAULTS };
+let folds = { ...FOLD_DEFAULTS };
 try {
-  const saved = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? '{}');
-  for (const name of Object.keys(FOLD_DEFAULTS)) if (typeof saved?.[name] === 'boolean') folds[name] = saved[name];
+  folds = readFolds(JSON.parse(localStorage.getItem(FOLDS_KEY) ?? '{}'));
 } catch {
   // no storage, or a value spoiled by hand: the defaults
 }
 function applyFolds() {
   for (const name of Object.keys(FOLD_DEFAULTS)) document.documentElement.classList.toggle(`fold-${name}`, folds[name]);
-  for (const toggle of document.querySelectorAll('[data-fold]')) toggle.setAttribute('aria-expanded', String(!folds[toggle.dataset.fold]));
+  for (const toggle of document.querySelectorAll('[data-fold]')) toggle.setAttribute('aria-expanded', String(!isFolded(folds, toggle.dataset.fold)));
 }
 function setFold(name, on) {
   folds[name] = on;
@@ -877,7 +909,8 @@ document.addEventListener('click', event => {
   const toggle = event.target.closest('[data-fold]');
   if (!toggle) return;
   const name = toggle.dataset.fold;
-  setFold(name, !folds[name]);
+  setFold(name, !isFolded(folds, name));
+  if (toggle.matches('.fold-line')) toggle.scrollIntoView({ block: 'nearest' }); // closed from the middle of its block
   // The control may go with its block: the focus moves to the one that brings it back.
   if (document.activeElement === toggle && !toggle.offsetParent) [...document.querySelectorAll(`[data-fold="${name}"]`)].find(x => x.offsetParent)?.focus();
 });
@@ -916,6 +949,7 @@ function drawChatTop() {
   draw('#chat-top', html, html);
 }
 
+let logTop = 0; // where the Log's list was, on a phone, when a run was opened from it
 function showView() {
   const view = currentView();
   if (view === 'usage' && started) drawProjectCosts();
@@ -940,8 +974,17 @@ function showView() {
   setNavMore(false);
   // Another page: the call bar folds back to its first call (an answer being written keeps its draft).
   [callsOpen, callAnswer] = [false, null];
+  if (phoneQuery.matches) attnOpen = false; // and, on a phone, the notices to their line
+  // A run's page on a phone takes the list's place, from its top ("All runs" goes back to it).
+  const log = $('#view-log');
+  if (phoneQuery.matches && log.classList.contains('run-open') !== !!run) {
+    if (run) logTop = log.scrollTop;
+    log.classList.toggle('run-open', !!run);
+    requestAnimationFrame(() => (log.scrollTop = run ? 0 : logTop)); // once it is on the screen
+  } else log.classList.toggle('run-open', !!run);
   if (state) drawAlerts();
   if (state) drawProjectStrip();
+  moreSoon();
   // Not on a touch screen: the keyboard would cover half of it at every visit.
   if (view === 'manager' && !touchScreen()) setTimeout(() => $('#message').focus(), 0);
   if (view === 'project' && state) {
@@ -1429,10 +1472,14 @@ function drawSteer() {
     <div class="steer-controls"><div class="steer-modes" role="group" aria-label="${esc(t('Which projects may work'))}">${modes}</div>
     <label class="steer-until"><span class="hint">${esc(t('Until when'))}</span><select id="steer-until">${until}</select></label></div>${pick}`;
   // three parts drawn apart, so the memory read every few seconds never redraws the controls in use
-  if (draw('#steer', 'on', '<div id="steer-top"></div><div id="steer-cards" class="steer-cards"></div><div id="steer-foot"></div>')) {
-    for (const key of ['#steer-top', '#steer-cards', '#steer-foot']) delete signatures[key];
+  if (draw('#steer', 'on', '<div id="steer-top"></div><div id="steer-line"></div><div id="steer-cards" class="steer-cards"></div><div id="steer-foot"></div>')) {
+    for (const key of ['#steer-top', '#steer-line', '#steer-cards', '#steer-foot']) delete signatures[key];
   }
   draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight()]), top);
+  // Phones: the projects in one line until opened, so what is running is not far down the page (ui/folds.js).
+  const busy = new Set(going().map(a => a.project));
+  const folded = projectsLine({ projects: s.projects.length, working: s.projects.filter(p => busy.has(p.id)).length, paused: s.projects.filter(p => p.control === 'paused').length }, { t, esc });
+  if (draw('#steer-line', folded, folded)) applyFolds();
   const cards = s.projects.map(steerCard).join('');
   draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
@@ -1927,6 +1974,7 @@ document.addEventListener('click', event => {
   const on = event.target.closest('[data-calls-fold]')?.dataset.callsFold;
   if (!on) return;
   [callsOpen, callAnswer] = [false, null];
+  if (on !== '1') attnOpen = false; // the calls and the notices open one at a time on a phone (see data-attn-more)
   setFold('calls', on === '1');
   drawAlerts(true);
   document.querySelector('#alerts [data-calls-fold]')?.focus({ preventScroll: true });
@@ -1949,9 +1997,10 @@ function drawAlerts(force = false) {
 function markLongCalls() {
   for (const what of document.querySelectorAll('#alerts .call-what')) {
     const more = what.nextElementSibling;
+    const head = phoneQuery.matches ? what.previousElementSibling : what; // on a phone, who calls and where are cut too
     if (more?.dataset.callMore === undefined) continue;
     const cuts = !what.closest('.call').querySelector('.call-answer') || document.documentElement.classList.contains('typing-call');
-    more.hidden = !cuts || (!what.classList.contains('whole') && what.scrollHeight <= what.clientHeight + 1);
+    more.hidden = !cuts || (!what.classList.contains('whole') && ![what, head].some(x => x.scrollHeight > x.clientHeight + 1));
   }
 }
 window.addEventListener('resize', markLongCalls);
@@ -3509,13 +3558,15 @@ function drawProjectLive(id) {
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
       <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
-  const html = `<div class="live-list">
+  // Phones: with a session on the screen, the list is one line until opened; another session's state shows in it.
+  const line = chosen ? sessionsLine({ open: open.length, earlier: earlier.length, others: open.filter(x => x !== chosen).map(x => ({ name: toolName(x.tool), word: sessionState(x)[0], waits: sessionState(x)[1] === 'warn' })) }, { t, esc }) : '';
+  const html = `${line}<div class="live-list">
       ${open.map(card).join('')}
       ${profiles.map(p => `<button type="button" class="button secondary" data-session-open="${esc(p.id)}"${noClone} title="${esc(p.name)}">${esc(t('New session: {tool}', { tool: toolName(p.tool) }))}</button>`).join('')}
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length ? '' : `<p class="hint">${esc(t("A conversation with Claude Code or Codex here in the app, in your clone of the project: you see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."))}</p>`}`;
-  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
+  if (draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language(), line]), html) && line) applyFolds();
   if (!chosen) {
     stopLive();
     return;
@@ -4012,10 +4063,11 @@ function drawTeams() {
   const teams = state.teams ?? [];
   const html = `<div class="teams">${teams.map(team => `
     <div class="team">
-      <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
+      ${crewLine({ project: team.project, name: team.name, agents: team.members.length + (team.lead ? 1 : 0), pulse: online ? state.pulse?.projects.find(p => p.id === team.project) : null, proposals: (state.agents?.list ?? []).filter(a => a.proposal && a.projects.includes(team.project)).length, nameOf: a => agentName(a, team.project) }, { t, esc })}
+      <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><a class="team-open" href="${esc(projectHash(team.project))}">${esc(t("Open the project's page"))}</a><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}
     </div>`).join('')}</div>`;
-  if (!pickingEffort('#teams')) draw('#teams', html, html);
+  if (!pickingEffort('#teams') && draw('#teams', html, html)) applyFolds();
 }
 
 /** This browser's notification of the calls (ui/calls.js): "on", "off", "ask", "blocked", "windows" or "none". */
@@ -4725,7 +4777,7 @@ function liveLine(s) {
 function processTable(p) {
   const flag = x => (x.crew ? t('crew') : x.session ? t('session') : x.dev ? t('development environment') : x.guarded ? t('kept') : '');
   const rows = p.processes.map(x =>
-    `<tr><td>${esc(x.name)}${flag(x) ? ` <span class="hint">· ${esc(flag(x))}</span>` : ''}</td><td class="num">${x.pid}</td><td class="num">${bytes(x.ram)}</td><td class="command">${esc(x.command)}</td></tr>`);
+    `<tr><td>${esc(x.name)}${flag(x) ? ` <span class="hint">· ${esc(flag(x))}</span>` : ''}</td><td class="num" data-th="PID">${x.pid}</td><td class="num" data-th="${esc(t('Memory'))}">${bytes(x.ram)}</td><td class="command">${esc(x.command)}</td></tr>`);
   return `<table class="table inner"><thead><tr><th>${esc(t('Process'))}</th><th>PID</th><th>${esc(t('Memory'))}</th><th>${esc(t('Command line'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
@@ -4768,7 +4820,7 @@ function drawComputer() {
     const open = has && expanded.has(p.id);
     const canStop = p.processes.some(x => !x.crew && !x.guarded);
     return `<tr class="${has ? 'clickable' : ''}${open ? ' selected' : ''}"${has ? ` data-expand="${esc(p.id)}"` : ''}>
-      <td><span class="primary">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
+      <td><span class="primary${has ? ' opens' : ''}">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
       <td>${stateHtml(projectState(p))}</td>
       <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
@@ -4816,7 +4868,7 @@ async function refreshProjectPage() {
   if (pageProject() === id && state) drawProjectPage();
 }
 
-const PAGE_PARTS = ['#project-title', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-team', '#project-runs', '#project-history', '#project-planning', '#project-computer', '#project-sessions', '#project-live-list', '#project-charge-top'];
+const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-team', '#project-runs', '#project-history', '#project-planning', '#project-computer', '#project-sessions', '#project-live-list', '#project-charge-top'];
 // Each tab and the part of the page it shows.
 const TAB_PARTS = { overview: '#project-overview', charge: '#project-charge', live: '#project-live', manager: '#project-manager', crew: '#project-crew', tasks: '#project-tasks', planning: '#project-planning', files: '#project-files', context: '#project-context', builder: '#project-builder' };
 
@@ -4859,6 +4911,7 @@ function drawProjectPage() {
   draw('#project-title', title, title);
   const system = openSystem(info ? info.dev?.url : p.devUrl);
   draw('#project-system', system, system);
+  drawProjectLine(id, p);
   drawProjectStatus(id, info);
   drawProjectActions(id, info);
   drawProjectMore(id, info);
@@ -4878,6 +4931,7 @@ function drawProjectPage() {
     if (open) strip.scrollLeft = open.offsetLeft - strip.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
   }
   for (const [key, part] of Object.entries(TAB_PARTS)) $(part).hidden = key !== tab;
+  $('#view-project').classList.toggle('in-tab', tab !== 'overview');
   if (tab !== 'manager') placeChat();
   $('#view-project').dataset.filesProject = id; // the paths on its page are looked for in its folders
   if (tab === 'files') drawProjectFiles(id);
@@ -4909,6 +4963,16 @@ function drawProjectPage() {
     drawProjectFacts(info);
     drawProjectComputer(id, info);
   }
+}
+
+/** Phones, inside a tab: the header in one line, the name and the situation (the project tabs' own word), opened with a tap. */
+function drawProjectLine(id, p) {
+  const pulse = online ? state.pulse?.projects.find(x => x.id === id) : null;
+  const [mark, word] = pulse ? tabLook(pulse) : ['idle', online ? t('Idle') : t('No connection to Chiefmate')];
+  const level = !pulse ? '' : pulse.needs.count ? (pulse.needs.urgent ? 'urgent' : 'important') : '';
+  const svg = `<svg class="ptab-mark" data-mark="${mark}" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>`;
+  const html = `<div role="heading" aria-level="1">${projectLine({ name: p.name ?? id, word, level, mark: svg, needs: pulse?.needs.count ?? 0, urgent: !!pulse?.needs.urgent }, { t, esc })}</div>`;
+  if (draw('#project-line', html, html)) applyFolds();
 }
 
 /** One line under the name: whether the crew is working on it, in the queue or stopped; its memory; your branch. */
@@ -5239,7 +5303,7 @@ function drawProjectPlanning(id, p) {
   const items = planItemsNow().filter(i => openItem(i) && (i.project === id || i.project === p.name));
   const rows = items.map(i => `<tr>
       <td class="num">#${i.id}</td>
-      <td><span class="primary">${faceChip(i.agent, i.project, 20, { named: true })}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}</td>
+      <td><span class="primary">${faceChip(i.agent, i.project, 20, { named: true })}${esc(i.title)}</span>${i.description ? longText(`plan:${i.id}`, esc(i.description), 'secondary plan-description') : ''}</td>
       <td>${esc(priorityLabel(i.priority))}</td>
       <td>${stateHtml(planState(i.status))}</td>
       <td>${planLinks(i)}</td>
@@ -6266,7 +6330,7 @@ function planRow(i) {
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
     <td class="num">#${i.id}</td>
-    <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
+    <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? longText(`plan:${i.id}`, esc(i.description), 'secondary plan-description') : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
     <td>${projectLink(i.project)}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
     <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
@@ -6671,8 +6735,8 @@ function drawAgentHead(f) {
   const where = [projectName(f.project), t('Step {n} of {total}', { n: f.step, total: f.total })].join(' · ');
   const html = `${face(who, look, 64)}<div style="min-width:0">
       <div class="name">${esc(f.agent ? agentName(f.agent, f.project) : t('Chiefmate, preparing the working copy'))}</div>
-      <div class="hint" title="${esc([f.title, f.summary].filter(Boolean).join(' · '))}">${esc(f.title)}</div>
-      ${f.live && f.doing ? `<div class="hint">${esc(t('Now: {what}', { what: f.doing }))}</div>` : ''}
+      <div class="hint" title="${esc([f.title, f.summary].filter(Boolean).join(' · '))}">${longText(`panel:${f.run}`, esc(f.title), 'agent-title')}</div>
+      ${f.live && f.doing ? `<div class="hint agent-doing">${esc(t('Now: {what}', { what: f.doing }))}</div>` : ''}
       <div class="hint">${esc(where)}${f.live && f.stepStatus === 'running' && f.stepStarted ? ` · ${ticking(f.stepStarted)}` : ''}</div>
       ${stateHtml(status)}
     </div>`;
@@ -7582,7 +7646,11 @@ document.addEventListener('click', async event => {
       $('#task-form').instruction.focus();
     } else if (target.dataset.select) {
       selectedRun = target.dataset.select;
-      if (pageRun()) history.replaceState(null, '', `#log/${encodeURIComponent(selectedRun)}`);
+      // On a phone, the run's page has its own address, so going back leads to the list.
+      if (phoneQuery.matches) {
+        event.preventDefault();
+        location.hash = `#log/${encodeURIComponent(selectedRun)}`;
+      } else if (pageRun()) history.replaceState(null, '', `#log/${encodeURIComponent(selectedRun)}`);
       drawLog();
       await refreshDetail(true);
     } else if (target.dataset.cancel) {
@@ -7675,10 +7743,16 @@ document.addEventListener('click', async event => {
       else toast(t('Left for later: it stays in the In progress section, and the agent goes on with what it can.'));
     } else if (target.hasAttribute('data-calls-more')) {
       callsOpen = !callsOpen;
+      if (callsOpen && phoneQuery.matches) attnOpen = false;
       drawAlerts(true);
       return;
     } else if (target.hasAttribute('data-attn-more')) {
       attnOpen = !attnOpen;
+      // A phone has room for one: with the notices open, the calls go back to their line (an answer keeps its draft).
+      if (attnOpen && phoneQuery.matches && callsNow().length) {
+        [callsOpen, callAnswer] = [false, null];
+        setFold('calls', true);
+      }
       drawAlerts(true);
     } else if (target.dataset.sessionOpen) {
       target.disabled = true;
@@ -8113,7 +8187,8 @@ document.addEventListener('keydown', event => {
 // messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
 // keyboard is open when the visible area is well shorter than the screen. Should it not be recognized (the app opened
 // with it already there, for one), the visible area alone decides what gives way to the field (html.short, --box-h: the
-// strip of projects, then the calls, the queue and the messages; ui/style.css).
+// strip of projects, then the calls, the queue and the messages; ui/style.css), and a field being written in that short
+// area is typing mode too: in a live session and an agent's panel as in the manager's conversation, Send stays in sight.
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');
 const screenSize = { width: 0, height: 0 }; // the tallest visible area seen at this width: the screen without the keyboard
@@ -8135,7 +8210,8 @@ let typingFrom = null; // the screen and its scroll before typing in a conversat
 let givenBack = null;
 function fitTyping() {
   const field = document.activeElement;
-  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && keyboardOpen();
+  const already = phoneQuery.matches && root.classList.contains('short'); // the keyboard there as the app opened
+  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && (keyboardOpen() || already);
   const places = Object.entries(TYPING_PLACES).map(([name, where]) => [name, typing && !!field.closest(where)]);
   if (root.classList.contains('typing') === typing && places.every(([name, on]) => root.classList.contains(name) === on)) return;
   const view = $('.view.active');
@@ -8201,6 +8277,12 @@ new ResizeObserver(([entry]) => {
 }).observe($('#manager-form'));
 document.addEventListener('focusin', fitTyping);
 document.addEventListener('focusout', () => setTimeout(fitTyping, 0));
+// A keyboard already there on a taller phone (the area is not short): nothing is folded, and the browser brings only the
+// field into view; its buttons come with it. Once a keyboard would have opened, so the place before the typing stays.
+document.addEventListener('focusin', ({ target }) => {
+  const box = phoneQuery.matches && typingField(target) && target.closest('.compose');
+  if (box) setTimeout(() => document.activeElement === target && !root.classList.contains('typing') && box.scrollIntoView({ block: 'nearest' }), 400);
+});
 
 // A conversation whose box changes height (the keyboard, the field growing) keeps the same last line in view.
 const feedBottoms = new WeakMap();

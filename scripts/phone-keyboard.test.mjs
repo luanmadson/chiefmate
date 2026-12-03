@@ -1,6 +1,7 @@
-// The on-screen keyboard never covers the manager's field nor Send: the conversation walked on simulated phones with the
-// phone check (scripts/phone-keyboard/), the keyboard cutting the visible area, in each state of its blocks, zoomed and
-// with the keyboard not recognized. Headless Edge or Chrome needed (skipped without one); about 6 minutes.
+// The on-screen keyboard never covers the field nor Send in the manager's conversation, a live session and an agent's
+// panel: walked on simulated phones with the phone check (scripts/phone-keyboard/), the keyboard cutting the visible area,
+// in each state of the blocks, zoomed and with the keyboard not recognized. Headless Edge or Chrome needed (skipped
+// without one); about 9 minutes.
 //   node --test scripts/phone-keyboard.test.mjs
 //   CHIEFMATE_APP_FROM=<folder> node --test ...   the same over another version's interface (git archive <commit>)
 import assert from 'node:assert/strict';
