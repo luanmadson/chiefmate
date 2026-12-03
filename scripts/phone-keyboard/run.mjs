@@ -251,7 +251,9 @@ function measure(page, { field, send }) {
     // sentence is left out, as is anything covered there.
     const small = [...document.querySelectorAll('button, a[href], summary, select, input:not([type=hidden]), textarea, [role=button]')].filter(x => {
       const r = x.getBoundingClientRect();
-      if (!r.width || !r.height || r.bottom <= top || r.top >= top + height || (r.height >= 43.5 && r.width >= 43.5)) return false;
+      const around = getComputedStyle(x, '::after');
+      const room = (...sides) => (around.content !== 'none' && around.position === 'absolute' ? sides.reduce((sum, s) => sum - (parseFloat(around[s]) || 0), 0) : 0); // the tap area around what is drawn
+      if (!r.width || !r.height || r.bottom <= top || r.top >= top + height || (r.height + room('top', 'bottom') >= 43.5 && r.width + room('left', 'right') >= 43.5)) return false;
       if (x.matches('a') && getComputedStyle(x).display === 'inline') return false;
       const hit = document.elementFromPoint(r.left + r.width / 2, Math.min(Math.max(r.top + r.height / 2, top + 1), top + height - 1));
       return !!hit && (hit === x || x.contains(hit));

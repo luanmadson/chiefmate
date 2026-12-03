@@ -146,7 +146,86 @@ const KEYBOARD_STATES = {
   'keyboard already there, everything open': { coarse: false, unseen: true, work: true, folds: OPEN },
 };
 
+// What the owner would stumble on in a screen: scrolling sideways, text cut without saying so, taps under 44 px.
+const faults = async ({ page, measure }) => page.eval(`(() => {
+  const name = x => (x.id ? '#' + x.id : x.tagName.toLowerCase() + (typeof x.className === 'string' && x.className.trim() ? '.' + x.className.trim().split(/\\s+/).join('.') : ''));
+  const out = { sideways: [], cut: [] };
+  for (const x of document.querySelectorAll('.app *, dialog[open] *, .agent-panel:not([hidden]) *')) {
+    const r = x.getBoundingClientRect();
+    if (!r.width || !r.height || x.closest('svg')) continue;
+    const s = getComputedStyle(x);
+    if (r.right > innerWidth + 1 && !x.closest('.pstrip-tabs, .tabs, .suggestions, .table, pre')) out.sideways.push(name(x) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
+    if (['hidden', 'clip'].includes(s.overflowX) && x.scrollWidth > x.clientWidth + 1 && x.textContent.trim() && s.clipPath === 'none') out.cut.push(name(x) + ' "' + x.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) + '"' + (s.textOverflow === 'ellipsis' ? ' …' : ''));
+  }
+  return { sideways: out.sideways.slice(0, 6), cut: [...new Set(out.cut)].slice(0, 12) };
+})()`).then(async x => ({ ...x, small: (await measure({})).small }));
+
 export const FLOWS = {
+  // Every section of the app from the top, whole (the screen made as tall as it needs): what an audit of the phone looks at.
+  audit: {
+    scene: 'projects',
+    async run(ctx) {
+      const { open, tap, capture, sleep, page, afterReading, visible } = ctx;
+      const found = {};
+      const { width, height } = page.phone;
+      const tall = h => page.send('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: true, screenWidth: width, screenHeight: h });
+      const shot = async (name, { whole = true } = {}) => {
+        await sleep(500);
+        found[name] = await faults(ctx);
+        const more = whole ? await page.eval("(() => { const v = document.querySelector('.view.active'); return v ? v.scrollHeight - v.clientHeight : 0; })()") : 0;
+        if (more > 0) {
+          page.phone = { ...page.phone, height: Math.min(height + more, 3600) };
+          await tall(page.phone.height);
+          await sleep(500);
+          const below = await faults(ctx);
+          for (const k of Object.keys(below)) found[name][k] = [...new Set([...found[name][k], ...below[k]])];
+        }
+        await capture(`audit-${name}`);
+        if (more > 0) {
+          page.phone = { ...page.phone, height };
+          await tall(height);
+        }
+      };
+      for (const hash of ['manager', 'decisions', 'operations', 'projects', 'deliveries', 'planning', 'radar', 'missions', 'crew', 'usage', 'log', 'builder']) {
+        await open(`#${hash}`);
+        await afterReading();
+        await shot(hash);
+      }
+      for (const tab of await page.eval("(location.hash = '#project/site', new Promise(ok => setTimeout(() => ok([...document.querySelectorAll('#view-project .tabs a, #view-project .tabs [data-tab]')].map(x => x.getAttribute('href')?.split('/')[2] ?? x.dataset.tab ?? '')), 1500)))")) {
+        await open(`#project/site${tab ? '/' + tab : ''}`);
+        await afterReading();
+        await shot(`project-${tab || 'overview'}`);
+      }
+      const session = await page.eval("document.querySelector('a[href*=\"/live/\"]')?.getAttribute('href') ?? null");
+      if (session) {
+        await open(session);
+        await afterReading();
+        await shot('session', { whole: false });
+      }
+      await open('#manager');
+      await tap('#nav-more');
+      await shot('more', { whole: false });
+      for (const [name, selector] of [['power', '#power button'], ['energy', '#energy'], ['away', '#away']]) {
+        await open('#operations');
+        await afterReading();
+        if (!(await visible(selector))) continue;
+        await tap(selector);
+        await shot(name, { whole: false });
+      }
+      await open('#operations');
+      await afterReading();
+      if (await visible('#operations [data-agent-run]')) {
+        await tap('#operations [data-agent-run]');
+        await shot('agent-panel', { whole: false });
+      }
+      for (const [name, selector] of [['new-conversation', '#new-conversation']]) {
+        await open('#manager');
+        await tap(selector);
+        await shot(name, { whole: false });
+      }
+      return found;
+    },
+  },
   // The keyboard over the manager's conversation in each state (KEYBOARD_STATES), closed and opened again in each, then
   // a pinch with no keyboard.
   'keyboard-states': {
@@ -323,7 +402,7 @@ export const FLOWS = {
       for (const [name, folds] of [['session', {}], ['session-queue-open', { queue: false }]]) {
         await openAs(ctx, '#session/pesquisa-embalagens', { folds, work: true });
         await sleep(2600);
-        await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })");
+        await page.eval("document.querySelector('#live-form').scrollIntoView({ block: 'end' })");
         await shot(name);
       }
       return shown;
