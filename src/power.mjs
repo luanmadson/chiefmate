@@ -19,7 +19,7 @@ import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
-import { listRuns, readState, saveRun, saveState, stepsOf } from './store.mjs';
+import { forgetEnd, listRuns, readState, saveRun, saveState, stepsOf } from './store.mjs';
 import { clip, DATA, now, readJson, writeJson } from './util.mjs';
 import { run } from './workspace.mjs';
 
@@ -317,8 +317,8 @@ export function recoverCutOff({ last, boot, runs = listRuns() }) {
     for (const step of stepsOf(r)) {
       if (failedThen ? ['failed', 'running', 'skipped'].includes(step.status) : cut(step)) Object.assign(step, { status: 'pending', error: null });
     }
-    Object.assign(r, {
-      status: 'queued', resumeFirst: true, ended: null, result: null, notBefore: null,
+    Object.assign(forgetEnd(r), {
+      status: 'queued', resumeFirst: true, ended: null, notBefore: null,
       note: t('The computer went down in the middle of the work (a power cut or a crash). The run continues where it stopped.'),
       cutOff: { at: last, boot: new Date(boot).toISOString(), was: r.status },
     });

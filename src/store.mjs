@@ -20,6 +20,14 @@ export const runFile = id => path.join(RUNS, `${id}.json`);
 export const runDir = id => ensureDir(path.join(RUNS, id));
 export const runEnded = run => ['done', 'failed', 'canceled'].includes(run.status);
 
+/** Drops how an earlier attempt of the run ended (its result and final summary), as the run goes back to work. */
+export function forgetEnd(run) {
+  run.result = null;
+  delete run.outcome;
+  delete run.prOutcome;
+  return run;
+}
+
 function closeRunRequests(run) {
   if (run && runEnded(run)) {
     for (const request of run.requests ?? []) {
