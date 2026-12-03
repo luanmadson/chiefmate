@@ -133,7 +133,7 @@ try {
     expect(state.crew?.some(a => a.id === 'manager'), 'the crew has no manager');
     const context = state.manager?.context;
     expect(typeof context?.renewAt === 'number' && typeof context.renewing === 'boolean', "/api/state has no context for the manager's conversation");
-    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
+    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/tabs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
@@ -220,16 +220,15 @@ try {
     expect((await keyless('/api/owner/pair', { code: 'made-up' })).status === 403, 'a made-up pairing code was taken');
     const appWindow = await (await keyless('/api/owner/window', { section: 'operations' })).json();
     expect(appWindow.dryRun === true && !appWindow.opened, `the smoke test's Chiefmate opened the app's window: ${JSON.stringify(appWindow)}`);
-    // Attention: the board's item waiting for the owner (#7) is an important notice; marked as seen, it fades.
+    // Attention: the board's item waiting for the owner with no delivery (#7) only informs; marked as seen, it is archived.
     const proposal = state.attention.items.find(i => i.id.startsWith('plan:7:'));
-    expect(proposal?.level === 'important' && proposal.kind === 'proposal' && !proposal.seen && state.attention.counts.important >= 1 && state.attention.top,
-      `the board's item waiting for the owner is not an important notice: ${JSON.stringify(state.attention)}`);
+    expect(proposal?.level === 'info' && proposal.kind === 'proposal' && !proposal.seen && state.attention.counts.info >= 1 && state.attention.top,
+      `the board's item waiting for the owner is not an info notice: ${JSON.stringify(state.attention)}`);
     if (proposal) {
       expect((await post('/api/attention/seen', { ids: [proposal.id] })).ok, 'marking a notice as seen failed');
       const after = (await (await fetch(`${base}/api/state`)).json()).attention;
-      const faded = after.items.find(i => i.id === proposal.id);
-      expect(faded?.seen && after.counts.important === state.attention.counts.important - 1, 'a notice marked as seen did not fade');
       const archived = await (await fetch(`${base}/api/attention/archived`)).json();
+      expect(!after.items.some(i => i.id === proposal.id) && after.counts.info === state.attention.counts.info - 1 && archived.items.some(i => i.id === proposal.id && i.reason === 'seen'), 'a notice marked as seen did not go to the archive');
       expect(typeof after.archived === 'number' && Array.isArray(archived.items) && archived.items.length === after.archived, `the archive's count or list is missing: ${JSON.stringify([after.archived, archived])}`);
     }
     // A copy of the settings failing (made up in this server's records, src/config.mjs): an important notice naming the
@@ -4193,6 +4192,9 @@ try {
   };
   const before = attentionItems(more);
   expect(['pr:a-pr', 'plan:3:', 'plan:4:', 'plan:5:', 'done:a-local'].every(id => before.some(i => i.id.startsWith(id))), `a notice to archive later is missing: ${JSON.stringify(before.map(i => i.id))}`);
+  // On the board: a delivery to approve (a pull request or a branch) is important; an item with nothing to approve only informs.
+  const boardLevel = id => before.find(i => i.id.startsWith(id))?.level;
+  expect(boardLevel('plan:3:') === 'important' && boardLevel('plan:4:') === 'important' && boardLevel('plan:5:') === 'info', `a board item's notice is at the wrong level: ${JSON.stringify(before.map(i => [i.id, i.level]))}`);
   const targets = pullRequestTargets(before, more.runs, more.items);
   await checkPullRequests(targets, {}, ask);
   const askedOnce = checked.length;

@@ -206,16 +206,20 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       add({ id: `reader:${reader.cause ?? 'other'}${tag}`, level: 'important', kind: 'reader', title: `${t('Usage reading failed')}${named}`, text: t('Reading claude.ai: {problem}', { problem: reader.error }), view: 'usage', at: reader.failing_since ?? reader.attempted ?? null, remind: DAY });
     }
   }
-  // Important: the board's items waiting for the owner: a pull request to approve, an item waiting for their action,
-  // or a crew proposal the manager triaged ("decision": the Planning view decides it in its Decide block).
+  // The board's items waiting for the owner. Important: a delivery to approve (a pull request, or a branch with its card)
+  // and a crew proposal the manager triaged ("decision": decided by its card). Info: an item that only waits for their
+  // action, with no card; Planning shows it, and it never lights "Needs you" (src/pulse.mjs).
   const waiting = items.filter(i => !i.archived && i.status === 'waiting_owner');
   for (const i of waiting) {
     const delivery = runs.find(r => r.id === i.run && r.delivered && !r.pullRequest);
     const url = delivery ? null : i.pr ?? null;
+    const run = runs.find(r => r.id === i.run);
+    const toApprove = !!url || (run?.status === 'done' && !run.merged && !run.discarded && !!(run.pullRequest || run.delivered));
     add({
       id: `plan:${i.id}:${delivery?.id ?? url ?? ''}`, level: 'important', kind: url ? 'pr' : 'proposal', title: url ? t('Pull request waiting for your approval') : t('Waiting for your action'),
       text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
       ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action')) : {}),
+      ...(toApprove ? {} : { level: 'info', lasting: true }),
     });
   }
   for (const i of items.filter(i => !i.archived && i.status === 'triaged')) {
@@ -297,13 +301,13 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const reason = archive[i.id]?.reason;
     if (final(reason)) settleRunOutside(noticeRun(i, runs, items), reason, i.url);
   }
-  // Shown last time and gone now: its cause ended (for an info notice, its day).
+  // Shown last time and gone now: its cause ended (for an info notice, its day; a board item's has none).
   for (const [id, i] of Object.entries(shown)) {
     if (ids.has(id) || archive[id]) continue;
     const run = i.run && runs.find(r => r.id === i.run);
     const reason = run?.merged?.by === 'outside' && run.merged.how === 'local' ? 'branch'
       : run?.discarded?.by === 'outside' && run.discarded.how === 'local' ? 'deleted' : null;
-    toArchive(i, reason ?? (i.level === 'info' ? 'expired' : 'resolved'));
+    toArchive(i, reason ?? (i.level === 'info' && !id.startsWith('plan:') ? 'expired' : 'resolved'));
   }
   // A delivery's mark outlives its notice (a week old) while it still holds the stalled alert.
   const holding = id => !ids.has(id) && list.some(i => i.kind === 'stale' && id === `pr:${i.run}`) && ago(seen[id], STALE_HOLD);
