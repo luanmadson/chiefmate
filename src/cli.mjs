@@ -138,7 +138,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the planning board: open items by priority (--all: done and archived too)
   node src/cli.mjs plan add <project> "<title>" [--priority high|medium|low] [--status <s>] [--description "<text>"]
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
-                                                in_progress, waiting_owner, done, discarded
+                                                in_progress, waiting_owner, done, discarded (from a step of a run it is a
+                                                proposal, like plan propose)
   node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
                             [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
                                                 changes item n (--run "" or --pr "" removes the link)
@@ -705,7 +706,9 @@ async function planCommand() {
   const planning = await import('./planning.mjs');
   // The options that take a value.
   const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
-  const [action = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
+  const [asked = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
+  // A step's new item is always a proposal, whatever the status given: it goes through the manager's triage.
+  const action = asked === 'add' && process.env.CHIEFMATE_RUN ? 'propose' : asked;
   const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
   const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
@@ -724,7 +727,7 @@ async function planCommand() {
   // The manager triages and the owner decides: a step of a run only proposes.
   const decided = ['proposed', 'triaged', 'approved', 'discarded'];
   if (process.env.CHIEFMATE_RUN && (['triage', 'approve', 'later', 'discard', 'restore', 'order'].includes(action)
-    || (['add', 'set'].includes(action) && option('--status') && decided.includes(planning.parseStatus(option('--status')))))) {
+    || (action === 'set' && option('--status') && decided.includes(planning.parseStatus(option('--status')))))) {
     throw new Error('A step of a run only proposes items: node src/cli.mjs plan propose <project> "<title>" --summary "..." --agent <member>.');
   }
   // Who decides, on every change: without the owner's key, the server takes a decision only from the manager.
