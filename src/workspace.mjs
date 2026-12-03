@@ -672,12 +672,17 @@ export function runBranch(project, id, title) {
   return `${prefix}${slug(title) || id.slice(0, 15)}`;
 }
 
-/** The name itself, or with -2, -3... when your clone already has a branch of that name. */
-export async function freeBranch(clone, name) {
+/** The name itself, or with -2, -3... when one of these repositories already has a branch of that name. */
+export async function freeBranch(name, ...dirs) {
+  const taken = async candidate => {
+    for (const dir of dirs) {
+      if ((await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${candidate}`], dir)).code === 0) return true;
+    }
+    return false;
+  };
   for (let n = 1; n < 100; n++) {
     const candidate = n === 1 ? name : `${name}-${n}`;
-    const r = await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${candidate}`], clone);
-    if (r.code !== 0) return candidate;
+    if (!(await taken(candidate))) return candidate;
   }
   return `${name}-${Date.now()}`;
 }
