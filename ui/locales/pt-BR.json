@@ -23,6 +23,7 @@
   "agents/manager.md is missing.": "Falta o arquivo agents/manager.md.",
   "New conversation. The manager keeps only its notes.": "Conversa nova. O gerente mantém só as anotações dele.",
   "I couldn't answer: {error}": "Não consegui responder: {error}",
+  "My answer ended with no text. Whatever I did before that is kept; if you expected a reply, ask me again.": "Minha resposta terminou sem texto. O que eu fiz antes disso foi mantido; se você esperava uma resposta, pergunte de novo.",
   "Chiefmate was shut down in the middle of the work. The run continues where it stopped.": "O Chiefmate foi desligado no meio do trabalho. A execução continua de onde parou.",
   "Run not found.": "Execução não encontrada.",
   "canceled by you": "cancelada por você",
