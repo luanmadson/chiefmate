@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { afterWaits } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
 import { reportEvent } from './news.mjs';
@@ -261,7 +262,8 @@ onRunSaved(syncRun);
 // ---------- Changes (the app, the command line) ----------
 
 const RUN_ID = /^[\w.-]{1,80}$/;
-// An approved item whose run waits or goes on: at most one per project (startApproved).
+// An approved item with one of these has its run queued or going on: at most one per project (startApproved), not
+// counting a run that only waits for another's work (--after, src/after.mjs).
 const ACTIVE = ['queued', 'in_progress'];
 
 /** The crew members of a project that take tasks (not the manager, not the team lead). */
@@ -563,6 +565,7 @@ let startChain = Promise.resolve();
 /**
  * Starts the approved items' tasks: in each project with no approved item queued or going on, the first approved one
  * in the owner's order becomes a task for its agent (with the manager's review), linked to the item. The rest wait.
+ * An item whose run only waits for another's work (--after) doesn't hold the project's turn.
  */
 export function startApproved() {
   // One at a time: two calls close together would otherwise start the same item twice.
@@ -574,7 +577,7 @@ export function startApproved() {
 async function startNext() {
   const config = loadConfig();
   const open = readBoard().items.filter(i => !i.archived);
-  const busy = new Set(open.filter(i => i.approved_at && ACTIVE.includes(i.status)).map(i => i.project));
+  const busy = new Set(open.filter(i => i.approved_at && ACTIVE.includes(i.status) && !(i.run && afterWaits(readRun(i.run)).length)).map(i => i.project));
   const next = new Map();
   // a project held by the owner's focus (src/steer.mjs) keeps its approved items until it is free
   const { holdReason, readSteer } = await import('./steer.mjs');

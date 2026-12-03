@@ -6,6 +6,7 @@
 // through the same functions), which never undoes the owner's changes; each change is kept with who made it
 // (data/state.json, "queue"). A move keeps the order shown with the change: the fair turn arranges only the runs no one
 // placed.
+import { afterText, afterWaits } from './after.mjs';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
@@ -196,6 +197,7 @@ export const accountHoldOf = (run, holds, config = loadConfig()) => holds?.get(p
  * pass past the limits (pastLimits: passMark), the hold of its account's sign-in (accountHold; holds: accountHolds) and
  * the paused run of its project whose working copy it waits for (waitsForCopy: its id; copyOf: its title; holders:
  * copyHolders; runs: the records read). shelved: its uncommitted work is put aside, and canceling it deletes that work.
+ * The runs whose work it waits for (--after, src/after.mjs) come in its summary (waitsAfter).
  */
 export const queueMarks = (run, d, holds = null, config = undefined, holders = null, runs = []) => ({
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
@@ -346,6 +348,8 @@ export function doNow(id, scope = 'project', by = 'owner') {
   // the run to do now is the owner's: released if held, and marked as placed by them even when it was first already
   const fresh = readRun(run.id);
   delete fresh.onHold;
+  // nor does it wait for another run's work: the owner asked for it now
+  if (fresh.after) Object.assign(fresh, { after: null, afterBy: by });
   saveRun(Object.assign(fresh, { movedBy: by, movedAt: now() }));
   const d = { ...runRef(run), scope, at: now(), by };
   keep({ by, action: 'do-now', ...runRef(run), scope }, d);
@@ -361,6 +365,26 @@ export function endDoNow(by = 'owner') {
   keep({ by, action: 'do-now-end', run: d.run, title: d.title, project: d.project }, null);
   nudgeQueue();
   return queueControl();
+}
+
+/**
+ * Lets a run start without waiting for the runs it depends on (--after, src/after.mjs). The manager never drops a wait
+ * the owner gave. Returns the run.
+ */
+export function dropWait(id, by = 'manager') {
+  const run = inQueue(id);
+  if (!run.after?.length) return run;
+  checkWaitBy(run, by);
+  Object.assign(run, { after: null, afterBy: by });
+  saveRun(run);
+  keep({ by, action: 'no-wait', ...runRef(run) });
+  nudgeQueue();
+  return run;
+}
+
+/** What a run waits for, once the owner chose it (given or dropped), is theirs to change. */
+function checkWaitBy(run, by) {
+  if (by !== 'owner' && run.afterBy === 'owner') throw new Error(t('{owner} chose what this run waits for: only they change it.', { owner: ownerName() }));
 }
 
 /** Cancels a run of the queue from the queue's own controls, recorded with who did it. */
@@ -394,6 +418,7 @@ function changeText(c, owner) {
     'do-now-end': `ended the "Do now" of "${c.title}"`,
     'do-now-ended': `ended the "Do now" of "${c.title}", as its run ended${c.status ? ` (${c.status})` : ''}`,
     cancel: `canceled "${c.title}" in the queue`,
+    'no-wait': `let "${c.title}" start without waiting for other runs' work`,
   }[c.action] ?? `${c.action} "${c.title}"`;
   return `${formatDateTime(c.at)}, ${who} ${what}`;
 }
@@ -413,7 +438,8 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
     const pass = passMark(r) ? `, ${passText(passMark(r), owner)}` : '';
     const signIn = accountHoldOf(r, holds, config) ? `, ${accountHoldText(accountHoldOf(r, holds, config), config)}` : '';
     const copy = copyWaitText(copyWait(r, holders, runs));
-    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${copy ? `, ${copy}` : ''}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
+    const after = afterText(afterWaits(r));
+    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${copy ? `, ${copy}` : ''}${after ? `, ${after}` : ''}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
   };
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
@@ -428,7 +454,11 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
 
 /** Changes a run still in the queue (src/runs.mjs, editRun), never one starting now. */
 export function editQueued(id, changes, options) {
-  inQueue(id);
+  const run = inQueue(id);
+  if (changes?.after != null) {
+    checkWaitBy(run, options?.by ?? 'manager');
+    if (activeDoNow()?.run === run.id) throw new Error(t('This is the run to do now: it waits for no other run.'));
+  }
   return editRun(id, changes, options);
 }
 
@@ -530,14 +560,14 @@ export function focus(config = loadConfig()) {
   if (running.length) return { ...running[0], others: running.slice(1) };
   // a run of a project the owner's focus holds (src/steer.mjs) is never next: it waits for the focus to end; nor one
   // that waits for a paused run of its project (copyHolders), nor one held in the queue or by the owner's "Do now", nor
-  // one of a project waiting for a quarantined file, for the owner's free terminal (src/terminal.mjs) or for its
+  // one that waits for another run's work (src/after.mjs), nor one of a project waiting for a quarantined file, for the owner's free terminal (src/terminal.mjs) or for its
   // account's sign-in (src/identity.mjs)
   const steer = readSteer();
   const runs = listRuns();
   const holders = copyHolders(runs);
   const holds = accountHolds(config);
   const d = doNowNow(runs, undefined, { holds, config });
-  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config));
+  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !afterWaits(r).length && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config));
   const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs))[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
   if (!next) return null;
   const agent = stepsOf(next).find(s => s.status === 'pending')?.agent ?? null;
@@ -582,13 +612,14 @@ function tick() {
   // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
   // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
   // (src/terminal.mjs), until it closes or the owner lets the crew go on; nor a run whose account's folder shows another
-  // identity, the same as another account's or no one signed in (src/identity.mjs), until the manager confirms it.
+  // identity, the same as another account's or no one signed in (src/identity.mjs), until the manager confirms it; nor a
+  // run that waits for another's work to come in (src/after.mjs): the ones behind it go on.
   const steer = readSteer();
   const holds = accountHolds(config);
   // a "Do now" run that can't start now holds no other project's run (doNowBlock)
   const doing = settled ? doNowNow(runs, settled, { holds, config }) : null;
   // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config)), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
   for (const next of withinAccounts(picked, going, config).slice(0, free)) {
     starting.add(next.id);
     // Each run goes on by itself; the queue looks again as soon as one ends.

@@ -8,6 +8,7 @@
 // about payment, a purchase, credits or the plan. Anything else is closed unconfirmed, and its reason kept. Each
 // account's attempts and the owner's changes are kept in its window-resets.json (src/accounts.mjs, accountData).
 import path from 'node:path';
+import { afterWaits } from './after.mjs';
 import { accountData, findAccount, manyAccounts, projectAccount } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, formatPercent, t } from './i18n.mjs';
@@ -89,10 +90,10 @@ const live = (w, at) => typeof w?.used === 'number' && (!w.resets || Date.parse(
 
 /**
  * The account's work in the queue: its projects' runs queued or waiting (for its limit), but those that can't start
- * anyway (held by the owner, a "Do now", the owner's focus, a quarantined file or the owner's free terminal).
+ * anyway (held by the owner, a "Do now", another run's work they wait for, the owner's focus, a quarantined file or the owner's free terminal).
  */
 export function queuedWork(config, account, runs = listRuns(), { steer = readSteer(), doing = activeDoNow(runs) } = {}) {
-  return runs.filter(r => ['queued', 'waiting'].includes(r.status) && !r.onHold && !heldByDoNow(r, doing)
+  return runs.filter(r => ['queued', 'waiting'].includes(r.status) && !r.onHold && !heldByDoNow(r, doing) && !afterWaits(r).length
     && projectAccount(config, r.project).id === account.id && !holdReason(r.project, steer) && !quarantineHold(r.project) && !terminalHold(r.project));
 }
 

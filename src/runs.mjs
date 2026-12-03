@@ -27,6 +27,7 @@ import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { refreshProcesses, startedSince, stopLeftovers, SUPPORTED as PROCESSES_READABLE } from './machine.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
+import { afterNote, parseAfter, waitedBy } from './after.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
   bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
@@ -41,7 +42,7 @@ import { agentSays, ownerTurn, pendingTalk, talkSection } from './talk.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
-  advanceClone, baseBranch, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch,
+  advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
@@ -143,7 +144,7 @@ export const missionLevel = mission => parseLevel(mission?.level);
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
   title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, area: givenArea = null, due = null,
-  fixOf = null, ownerApproved = null,
+  fixOf = null, ownerApproved = null, after: givenAfter = null,
 }, config = loadConfig()) {
   // The tool chosen for the run's crew steps (--tool); none: each member's own (src/tools.mjs).
   const tool = parseTool(givenTool);
@@ -152,6 +153,8 @@ export function createRun({
   const effort = taskEffort(givenEffort);
   // What the run is for (--area; src/consumption.mjs): given, else its mission's own (a wrong one in the settings is left out).
   const area = parseArea(givenArea) ?? (kind === 'mission' && AREAS.includes(config.missions?.[missionId]?.area) ? config.missions[missionId].area : null);
+  // The runs whose work it waits for before it starts (--after; src/after.mjs).
+  const after = parseAfter(givenAfter);
   let title, steps, finalReview, project;
   if (kind === 'mission') {
     const mission = config.missions?.[missionId];
@@ -215,6 +218,7 @@ export function createRun({
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     ...(area ? { area } : {}),
+    ...(after.length ? { after } : {}),
     // The planning board's item this run was queued for: the item follows the run (src/planning.mjs).
     ...(plan != null && plan !== '' ? { plan: Number(String(plan).replace(/^#/, '')) } : {}),
     // The prompt written in the app's prompt builder: the steps get it instead of the one put together from the document.
@@ -302,10 +306,11 @@ function stepAgent(run, step, agent, config) {
 /**
  * Changes a run before it starts (queued, or waiting for the account's limit): { append (more instructions, added to
  * every step's part), title, summary, agent (of its crew steps still to do, not the team lead's), tool (claude, codex
- * or grok; "" for each member's own), model and effort (of its crew steps; "" for each member's own), level }.
+ * or grok; "" for each member's own), model and effort (of its crew steps; "" for each member's own), level, after (the
+ * runs whose work it waits for, "none" for none: src/after.mjs) }.
  * Returns the run.
  */
-export function editRun(id, { append, title, summary, agent, tool, model, effort, area, level } = {}, { by = 'manager', config = loadConfig() } = {}) {
+export function editRun(id, { append, title, summary, agent, tool, model, effort, area, level, after } = {}, { by = 'manager', config = loadConfig() } = {}) {
   const run = readRun(String(id ?? ''));
   if (!run) throw new Error(t('Run not found.'));
   if (live.has(run.id) || !['queued', 'waiting'].includes(run.status)) throw new Error(t('Only a run still in the queue can be changed (this one is {status}). To redo a step of a run that ended, use retry.', { status: run.status }));
@@ -368,7 +373,12 @@ export function editRun(id, { append, title, summary, agent, tool, model, effort
     run.level = parseLevel(level);
     changes.push('level');
   }
-  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area or --level.'));
+  if (after != null) {
+    if (run.prepared) throw new Error(t('This run already started: it waits for no other run.'));
+    Object.assign(run, { after: parseAfter(after, run.id), afterBy: by });
+    changes.push('after');
+  }
+  if (!changes.length) throw new Error(t('Nothing to change: give --instruction-append, --title, --summary, --agent, --tool, --model, --effort, --area, --level or --after.'));
   run.briefBy = brief;
   (run.edits ??= []).push({ at: now(), by, changes });
   // A title or summary still being generated keeps what was given here.
@@ -608,9 +618,18 @@ export function stoppedProgramsNote(list) {
 /** The other run of the same project that keeps the working copy (see holdsCopy), or null. */
 export const copyHolder = (run, runs = listRuns()) => runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r)) ?? null;
 
-/** What the step is told when its branch was brought up to date as the run resumed (step.freshBase), or ''. */
+/** What the step is told when its branch was brought up to date as the run resumed or as the step starts (step.freshBase), or ''. */
 export function branchNote(fresh, base) {
   if (!fresh) return '';
+  // Brought up to date at the start of a step (bringBase), or left alone because it would conflict.
+  if (fresh.files) {
+    const list = fresh.files.slice(0, 10).join(', ');
+    return `${base} moved on by ${fresh.behind} commit(s) that conflict with this run's branch (${list}${fresh.files.length > 10 ? `, and ${fresh.files.length - 10} more` : ''}), so Chiefmate left the branch as it was, without them. Unless your part says so, don't merge ${base} for that: know that those files may change there.`;
+  }
+  if (fresh.merged) {
+    return `Before this step, ${base} had moved on by ${fresh.behind} commit(s) and merged with no conflict, so Chiefmate merged it into the run's branch: that merge commit and the files it brought are not this run's work. See them with git log ${fresh.from.slice(0, 7)}..${fresh.to.slice(0, 7)}.`;
+  }
+  if (fresh.step) return `Before this step, ${base} had moved on by ${fresh.behind} commit(s). The run's branch had no commits of its own, so Chiefmate moved it to the current ${base}.`;
   if (fresh.kept) {
     return `While this run was paused, ${base} moved on by ${fresh.behind} commit(s). Your uncommitted work did not apply on top of it, so the run's branch stays where it was, with your work back in place. Check what changed (git log HEAD..origin/${base}) before you go on.`;
   }
@@ -1191,6 +1210,27 @@ async function noteAuto(step, dir) {
   if (step?.attempt && sha) step.attempt.autos = [...(step.attempt.autos ?? []), sha].slice(-5);
 }
 
+/**
+ * Brings the run's branch up to date with its base branch before a step (bringBase), as the step is then told
+ * (step.freshBase). It never stops the run: what can't be done is logged.
+ */
+async function refreshBase(run, step, dir, project, base, log, signal) {
+  try {
+    const fresh = await bringBase(dir, base, { branch: run.branch, signal });
+    if (!fresh) return;
+    if (fresh.files) log(t("{base} moved on, but it conflicts with the run's branch ({files}): the branch stays as it was.", { base, files: clip(fresh.files.join(', '), 200) }));
+    else {
+      run.baseCommit = fresh.to;
+      log(t("The run's branch was brought up to date with {base} ({count} new commit(s)).", { base, count: fresh.behind }));
+      await installSetup(dir, project, log).catch(error => log(error.message));
+    }
+    step.freshBase = { ...fresh, step: true };
+    saveRun(run);
+  } catch (error) {
+    if (error.name !== 'AbortError') log(t("Couldn't bring the run's branch up to date: {error}", { error: error.message }));
+  }
+}
+
 async function runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview = false }) {
   if (!agents[step.agent]) throw new Error(t('Unknown agent: {id}', { id: step.agent }));
   // The model and effort chosen for the task (--model, --effort, the team lead's plan), else the member's own. Its effort
@@ -1250,7 +1290,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
-  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, freshNote, clashNote].filter(Boolean).join('\n\n');
+  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, afterNote(run), freshNote, clashNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
@@ -1912,6 +1952,7 @@ export async function execute(run) {
     }
     if (l.pauseRequest) return await pauseForUpdate();
     let dir;
+    let current = false; // the branch is on the base branch as it is now
     if (!run.prepared) {
       // A pause for an update stops the preparation at once (see pauseLive): it starts over when the run resumes.
       l.preparing = new AbortController();
@@ -1927,6 +1968,7 @@ export async function execute(run) {
       run.baseCommit = await headCommit(dir);
       await createBranch(dir, run.branch);
       run.prepared = true;
+      current = true;
       saveRun(run);
     } else {
       // Resuming: every finished step already left its work in commits on the run's branch.
@@ -2052,6 +2094,17 @@ export async function execute(run) {
       if (limit) return wait(limit.waitUntil, limit.note, limit.limitWait);
       // A lead's review starting afresh: the final one in a level 1 run (delegated review), else a first review.
       if (step.agent === LEAD && step.role === 'review' && !step.paused) markReview(run, step, config);
+      // A step starting afresh works on the base branch as it is now (one that goes on keeps the files it knows).
+      if (!current && !goesOn(step)) {
+        l.doing = t("bringing the run's branch up to date");
+        // a pause asked for meanwhile stops its download at once (pauseLive)
+        l.preparing = new AbortController();
+        await refreshBase(run, step, dir, project, base, log, l.preparing.signal);
+        l.preparing = null;
+        if (l.cancelRequest) break;
+        if (l.pauseRequest) return await pauseForUpdate();
+      }
+      current = false;
       // What the final review commits tells whether it had to correct the crew's work (the tools' quality, src/tools.mjs).
       const reviewFrom = finalReview ? await headCommit(dir).catch(() => null) : null;
       const { waitUntil, paused } = await runStep({ l, run, step, index, dir, project, config, agents, libraries, base, finalReview });
@@ -2179,7 +2232,7 @@ export async function execute(run) {
     Object.assign(run, { status: 'failed', ended: now(), result: error.message });
     saveRun(run);
     notify(t('Chiefmate hit an error'), t('{title}: {error}', { title: run.title, error: clip(error.message, 180) }), 'chiefmate:log', { urgent: true });
-    reportEvent('run_failed', `${aboutRun(run)} failed: ${clip(error.message, 400)}`);
+    reportEvent('run_failed', `${aboutRun(run)} failed: ${clip(error.message, 400)}${waitedBy(run.id, listRuns())}`);
   } finally {
     live.delete(run.id);
     closeAfterRun();

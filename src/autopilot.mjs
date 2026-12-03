@@ -6,6 +6,7 @@
 // what was done alone ("autopilot_report") and tells the owner in a few lines.
 // The week's pace comes as a spending mode: "save" (ends the week at 90%), "normal" (100%) or "all" (no pace: only the
 // 5-hour window and a used-up week stop it); any other share, above 1 too, is kept as a custom pace.
+import { afterWaits } from './after.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, formatPercent, t } from './i18n.mjs';
 import { newsSettings, reportEvent } from './news.mjs';
@@ -240,9 +241,12 @@ export function autopilotStatus(config = loadConfig(), usage = readUsage(), at =
   };
 }
 
-/** The projects in the settings with nothing queued, waiting, going on or paused, and not held by the owner's focus. */
+/**
+ * The projects in the settings with nothing queued, waiting, going on or paused, and not held by the owner's focus. A run
+ * that only waits for another's work to be merged (src/after.mjs) doesn't count: the project can go on with other work.
+ */
 export function idleProjects(config = loadConfig(), runs = listRuns()) {
-  const busy = new Set(runs.filter(r => BUSY.includes(r.status)).map(r => r.project));
+  const busy = new Set(runs.filter(r => BUSY.includes(r.status) && !afterWaits(r).length).map(r => r.project));
   const steer = readSteer();
   return new Set(Object.keys(config.projects ?? {}).filter(id => !busy.has(id) && !holdReason(id, steer)));
 }
@@ -261,7 +265,8 @@ function usageText(usage) {
 
 /**
  * Every minute (and once a run ends): in each idle project, the approved items waiting their turn start, and the
- * manager is woken once for the items triaged "now" (again only when they or the project's last run change). Then the
+ * manager is woken once for the items triaged "now" (again only when they or the project's last run change, a run that
+ * only waits for another's work not counting as the last). Then the
  * daily report, when it is due. Returns what it did, for the tests.
  */
 export async function checkAutopilot({ config = loadConfig(), usage = undefined, at = new Date(), runs = listRuns() } = {}) {
@@ -291,13 +296,15 @@ export async function checkAutopilot({ config = loadConfig(), usage = undefined,
         if (creditHold(account) || blockReason(manyAccounts(config) ? autopilotSettings(config, account) : settings, own, at)) continue;
         const next = candidates(project, items);
         if (!next.length) continue;
-        const last = runs.find(r => r.project === project);
+        // a run that only waits (--after) is not the last one: its end must change the key and wake again
+        const last = runs.find(r => r.project === project && !afterWaits(r).length);
+        const waits = runs.some(r => r.project === project && afterWaits(r).length);
         const key = `${next.map(i => i.id).join(',')}|${last?.id ?? ''}`;
         if (a.woken[project] === key) continue;
         a.woken[project] = key;
         done.woke.push(project);
         a.wakes = [...(a.wakes ?? []), { at: now(), project, items: next.map(i => i.id) }].slice(-MAX_LOG);
-        reportEvent('idle', `Autopilot: the queue of ${project} is empty${last ? ` (its last run, ${last.id}, ${last.status})` : ''}. Items triaged "now", in ${config.owner || 'the owner'}'s order: ${next.slice(0, 5).map(short).join('; ')}${next.length > 5 ? `; and ${next.length - 5} more` : ''}. Usage${manyAccounts(config) ? ` of its Claude account ${accountLabel(account)}` : ''}: ${usageText(own)}, within the autopilot's limits.`, { config });
+        reportEvent('idle', `Autopilot: the queue of ${project} ${waits ? 'has only runs that wait for other work (--after)' : 'is empty'}${last ? ` (its last run, ${last.id}, ${last.status})` : ''}. Items triaged "now", in ${config.owner || 'the owner'}'s order: ${next.slice(0, 5).map(short).join('; ')}${next.length > 5 ? `; and ${next.length - 5} more` : ''}. Usage${manyAccounts(config) ? ` of its Claude account ${accountLabel(account)}` : ''}: ${usageText(own)}, within the autopilot's limits.`, { config });
       }
     }
   }

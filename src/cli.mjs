@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, openSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { format } from 'node:util';
+import { afterText } from './after.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { fullReport, outcomeMarkdown } from './digest.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
@@ -18,10 +19,12 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
+/** A run just queued, with the runs whose work it waits for. */
+const queuedLine = run => `Queued: ${run.title} [${run.id}]${run.waitsAfter?.length ? `. It ${afterText(run.waitsAfter)}` : ''}`;
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -96,7 +99,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 when the tool is not available or signed in, or the project is
                                                 "sensitive"; the final review is always on Claude Code)
   node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
-                                                (mission, task and ask also take --model <alias or id> and
+                                                (mission, task and ask also take --after <run>[,<run>]: it starts
+                                                only once their work is merged or discarded; --model <alias or id> and
                                                 --effort <level>: the model and effort of the run's crew steps,
                                                 and --area product|app|accounts|security|continuity|conflicts|routine:
                                                 what the run is for, for costs --by area;
@@ -227,8 +231,10 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
                             [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--area ..|""] [--level 1|2|3|none]
+                            [--after <run>[,<run>]|none]
                                                 changes a run still in the queue: more instructions for its steps, its
-                                                title, summary, agent (of its crew steps), tool, model, effort, area or approval level
+                                                title, summary, agent (of its crew steps), tool, model, effort, area, approval level
+                                                or the runs whose work it waits for (none: it waits no more)
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
   node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
@@ -1295,7 +1301,8 @@ function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
   const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}${r.accountHold.state === 'signing_in' ? '' : `: accounts confirm ${r.accountHold.account}`})` : '';
   const copy = r.waitsForCopy ? `WAITS for the paused run "${r.copyOf}" [${r.waitsForCopy}]` : '';
-  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', copy, signIn,passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
+  const after = afterText(r.waitsAfter);
+  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', copy, after, signIn, passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
 
@@ -1329,10 +1336,10 @@ async function queueCommand() {
 async function editCommand() {
   notInStep('edit');
   const [id] = words();
-  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ...');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level') };
+  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ... | --after <run>|none');
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level'), after: option('--after') };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
-  console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).`);
+  console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).${r.waitsAfter?.length ? ` It ${afterText(r.waitsAfter)}.` : ''}`);
 }
 
 async function guideCommand() {
@@ -1543,20 +1550,20 @@ async function main() {
     }
     case 'mission': {
       const run = await api('/api/mission', { mission: words()[0], origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief() });
-      console.log(`Queued: ${run.title} [${run.id}]`);
+      console.log(queuedLine(run));
       return;
     }
     case 'task': {
       const [project, agent, instruction] = words();
       const modules = (option('--modules') ?? '').split(',').map(m => m.trim()).filter(Boolean);
       const run = await api('/api/task', { project, agent, instruction, review: has('--review'), modules, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief() });
-      console.log(`Queued: ${run.title} [${run.id}]`);
+      console.log(queuedLine(run));
       return;
     }
     case 'ask': {
       const [project, request] = words();
       const run = await api('/api/ask', { project, request, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief() });
-      console.log(`Queued: ${run.title} [${run.id}]. The team lead plans it into at most 3 tasks for the crew.`);
+      console.log(`${queuedLine(run)}. The team lead plans it into at most 3 tasks for the crew.`);
       return;
     }
     case 'level': {
