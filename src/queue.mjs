@@ -606,22 +606,7 @@ function tick() {
       saveRun(run);
     }
   }
-  const free = maxParallel(config) - live.size - starting.size;
-  if (free <= 0) return;
-  const going = busyProjects();
-  // The owner's focus (src/steer.mjs): a paused project, or one out of the focus, starts nothing; its runs wait in order.
-  // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
-  // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
-  // (src/terminal.mjs), until it closes or the owner lets the crew go on; nor a run whose account's folder shows another
-  // identity, the same as another account's or no one signed in (src/identity.mjs), until the manager confirms it; nor a
-  // run that waits for another's work to come in (src/after.mjs): the ones behind it go on.
-  const steer = readSteer();
-  const holds = accountHolds(config);
-  // a "Do now" run that can't start now holds no other project's run (doNowBlock)
-  const doing = settled ? doNowNow(runs, settled, { holds, config }) : null;
-  // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
-  for (const next of withinAccounts(picked, going, config).slice(0, free)) {
+  for (const next of startable(runs, queue, settled, config)) {
     starting.add(next.id);
     // Each run goes on by itself; the queue looks again as soon as one ends.
     Promise.resolve()
@@ -635,6 +620,44 @@ function tick() {
         setImmediate(nudgeQueue);
       });
   }
+}
+
+/** The runs to start now, in turn order. runs: every record; queue: the ones waiting; settled: the "Do now" in force. */
+function startable(runs, queue, settled, config) {
+  const free = maxParallel(config) - live.size - starting.size;
+  if (free <= 0) return [];
+  const going = busyProjects();
+  // The owner's focus (src/steer.mjs): a paused project, or one out of the focus, starts nothing; its runs wait in order.
+  // Nor a project waiting for a quarantined file (src/quarantine.mjs): its runs wait instead of failing; nor a run the
+  // owner's "Do now" holds (a held run is never ready: see pickNext); nor a project with the owner's free terminal open
+  // (src/terminal.mjs), until it closes or the owner lets the crew go on; nor a run whose account's folder shows another
+  // identity, the same as another account's or no one signed in (src/identity.mjs), until the manager confirms it; nor a
+  // run that waits for another's work to come in (src/after.mjs): the ones behind it go on.
+  const steer = readSteer();
+  const holds = accountHolds(config);
+  // a "Do now" run that can't start now holds no other project's run (doNowBlock)
+  const doing = settled ? doNowNow(runs, settled, { holds, config }) : null;
+  // every candidate in turn, then each account's room (withinAccounts) and the total
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
+  return withinAccounts(picked, going, config).slice(0, free);
+}
+
+/**
+ * What the queue has for energy saving (src/energyfacts.mjs), changing nothing: starting (how many runs are being
+ * started), startable (how many it would start now) and later: the runs that wait only for a time or a turn, with their
+ * project (the ones on hold, held by a "Do now", behind a paused run's working copy, waiting for another run's work, or
+ * whose project waits for a file, a terminal or a sign-in wait for something else instead, and are left out).
+ */
+export function queueAhead(config = loadConfig(), runs = listRuns()) {
+  const queue = queued(runs).filter(r => !live.has(r.id) && !starting.has(r.id));
+  const holds = accountHolds(config);
+  const d = doNowNow(runs, undefined, { holds, config });
+  const holders = copyHolders(runs);
+  return {
+    starting: starting.size,
+    startable: startable(runs, queue, d ? queueState().doNow : null, config).length,
+    later: queue.filter(r => !r.onHold && !heldByDoNow(r, d) && !waitsForCopy(r, holders) && !afterWaits(r).length && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config)),
+  };
 }
 
 /**

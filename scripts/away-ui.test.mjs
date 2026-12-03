@@ -53,7 +53,8 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
 test('away mode uses the general absence wording in Brazilian Portuguese', async () => {
   assert.match(html, /id="away"[^>]*><svg[^]*?<\/svg><span class="away-label" data-t="Away mode">/);
   assert.equal(pt['Away mode'], 'Não estou aqui');
-  assert.doesNotMatch(Object.values(pt).join('\n'), /soneca/i);
+  // only energy saving's own nap ("Next nap", "Last nap") is called that
+  assert.doesNotMatch(Object.entries(pt).filter(([key]) => !/\bnap\b/.test(key)).map(([, text]) => text).join('\n'), /soneca/i);
   const { nodes, toggle, toasts, calls, location } = awayUi();
   assert.equal(nodes['away-notice'].hidden, true);
   assert.equal(nodes.away['aria-label'], 'Não estou aqui');

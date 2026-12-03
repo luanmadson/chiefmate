@@ -19,6 +19,7 @@ import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t 
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
 import { processes } from './machine.mjs';
 import { autopilotLine, weekLine } from './autopilot.mjs';
+import { energyLine } from './energy.mjs';
 import { awayInfo, awayLine, takeNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { backupLine, computerLine, planLine } from './plan.mjs';
@@ -289,6 +290,8 @@ export function situation(libraries = []) {
   lines.push(autopilotLine(config, usage));
   const away = awayLine(config.owner || 'the owner');
   if (away) lines.push(away);
+  const energy = energyLine(config);
+  if (energy) lines.push(energy);
   lines.push(contextLine());
   const delivery = p => (p.deliver === 'local' ? `, local delivery: the result is a branch in ${p.local_clone ?? 'the working copy'}, nothing goes to GitHub` : ', delivered as a pull request')
     + (noTrace(p) ? ', no trace: others work on it, so its branch names (from the run titles), commits and files never name Chiefmate' : '')
