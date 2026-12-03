@@ -25,8 +25,15 @@
           <span id="clock" class="clock"></span>
         </div>
       </div>
-      <!-- One tab per project with its pulse (src/pulse.mjs): what is open first, the latest activity first (drawProjectStrip in ui/app.js) -->
-      <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden></nav>
+      <!-- The projects in focus, each a tab with its pulse (src/pulse.mjs), then the queued ones; the others in "More" (drawProjectStrip in ui/app.js) -->
+      <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden>
+        <div id="pstrip-tabs" class="pstrip-tabs"></div>
+        <div id="pstrip-more" class="pstrip-more" hidden>
+          <button type="button" id="pstrip-more-button" class="pstrip-more-button" aria-expanded="false" aria-controls="pstrip-list"></button>
+          <ul id="pstrip-list" class="pstrip-list" hidden></ul>
+        </div>
+        <a id="pstrip-all" class="pstrip-all" href="#projects"><span class="long" data-t="All projects">All projects</span><span class="short" data-t="All">All</span></a>
+      </nav>
       <div id="away-notice" class="away-notice" hidden>
         <label id="away-pace-label" for="away-pace"></label>
         <select id="away-pace">
