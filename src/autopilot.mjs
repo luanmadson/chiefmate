@@ -6,6 +6,7 @@
 // what was done alone ("autopilot_report") and tells the owner in a few lines.
 // The week's pace comes as a spending mode: "save" (ends the week at 90%), "normal" (100%) or "all" (no pace: only the
 // 5-hour window and a used-up week stop it); any other share, above 1 too, is kept as a custom pace.
+import { afterWaits } from './after.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, formatPercent, t } from './i18n.mjs';
 import { newsSettings, reportEvent } from './news.mjs';
@@ -240,9 +241,12 @@ export function autopilotStatus(config = loadConfig(), usage = readUsage(), at =
   };
 }
 
-/** The projects in the settings with nothing queued, waiting, going on or paused, and not held by the owner's focus. */
+/**
+ * The projects in the settings with nothing queued, waiting, going on or paused, and not held by the owner's focus. A run
+ * that only waits for another's work to be merged (src/after.mjs) doesn't count: the project can go on with other work.
+ */
 export function idleProjects(config = loadConfig(), runs = listRuns()) {
-  const busy = new Set(runs.filter(r => BUSY.includes(r.status)).map(r => r.project));
+  const busy = new Set(runs.filter(r => BUSY.includes(r.status) && !afterWaits(r).length).map(r => r.project));
   const steer = readSteer();
   return new Set(Object.keys(config.projects ?? {}).filter(id => !busy.has(id) && !holdReason(id, steer)));
 }

@@ -143,7 +143,7 @@ queue ─► fresh working copy ─► the crew, one after another ─► manage
 ```
 
 1. **One per project.** The queue runs one run per project at a time, in the order they were asked for, unless you change it: move a run, hold it in its place or put one on **Do now** (see "Ordering the queue"); the manager moves and holds runs too, through the same controls (`queue move`, `queue hold` until `queue release`). Runs of different projects go on side by side, up to `max_parallel` at once (the session's runs at a time, 3 by default; 1 brings back one run at a time). With less room than projects waiting, the turn is fair: the next place goes to the project that has gone longest without running (one never run first), so a long queue of one project doesn't hold up the others; within a project, the order asked, and a run paused for an update or a shutdown still goes first. A move, yours or the manager's, keeps the order shown with the change: the fair turn then arranges only the runs queued after it, which go after those. No agent sets off others in a chain.
-2. **A working copy.** Each project has a copy of its own for the crew, in `workspaces/<project>`, refreshed from GitHub at the start of every run. Nobody touches the folder you work in.
+2. **A working copy.** Each project has a copy of its own for the crew, in `workspaces/<project>`, refreshed from GitHub at the start of every run. Before each later step, the run's branch is brought up to date with the main branch when that has no conflict (a merge commit, which the step is told of); with a conflict, it stays as it was and the step is told which files. Nobody touches the folder you work in.
 3. **The crew in sequence.** Each agent does its part on the run's branch and leaves a report. The next one reads what came before.
 4. **The review.** The manager checks the work, fixes what is needed and writes the pull request text with its verdict. In a level 1 run of a project with a team lead, the lead's review is the final one instead, and the manager steps in only when needed (see "The delegated review" above).
 5. **The checks.** Chiefmate runs the project's checks, pushes the branch and opens the pull request. The crew cannot push anything to GitHub.
@@ -924,6 +924,7 @@ The queue, in **In progress** and in each project's **Tasks and history** tab, i
 - **Cancel** asks first; the run leaves the queue without running, its hold with it, and can be resumed from its page in the Log. A run paused with work put aside loses what its agent had not committed yet (the confirmation says so); its commits stay.
 - A run that **resumes first** (paused in the middle of its work, for an update or a restart) stays ahead of the others, as it keeps its project's working copy: it can't be moved or held, only canceled.
 - A run that waits for another run of its project, paused with the working copy, names it: “Waits for the paused run …”, and starts once that run resumes and ends, or is canceled.
+- A run queued to start after another (the manager's `--after <run>`) says which one and where it stands: “Waits for the work of “New menu” (waiting for approval) to be merged”. It starts once that work is merged or discarded, or that run is canceled or ends with no changes; a run that failed keeps it waiting until it is resumed, canceled or the wait is dropped. The project's other runs go ahead meanwhile. **Start without waiting…**, in **Actions**, drops the wait, and so does **Do now**.
 - A run whose Claude account's folder shows another identity, the same as another account's, or no one signed in (see "Who is signed in to each folder") shows **Waiting for its account**, with a line saying why (another account in the folder, no one signed in, or your sign-in being checked), and starts once the manager confirms the account or the sign-in is checked; a run going on then stops before its next step and waits there, first in its project.
 - A run resumed with **Resume past the limit** (or the manager's `resume <id> --ignore-limits`) shows the mark **Past the limits**, with a line under it saying who allowed it, when and which step it lets run, in the queue and then on the run going on. The pass is good once: the run starts even over its account's pause and the step it resumes runs, then the next step (and any later start, after an update or a restart) checks the limits again. A pass not used yet stays with the run through a restart; it ends with the run, and canceling the run drops it.
 
@@ -1031,7 +1032,8 @@ node src/cli.mjs task <project> <agent> "..." queues a one-off task (--review: t
                                               --modules A,B: optional blocks of the prompt builder; --plan <n>)
 node src/cli.mjs ask <project> "..."          queues a request for the project's team lead, who plans it into at most
                                               3 tasks for the crew and reviews them first (--plan <n>)
-                                              mission, task and ask take --title "..." (at most about 60 characters) and
+                                              mission, task and ask take --after <run>[,<run>] (it starts only once
+                                              their work is merged or discarded), --title "..." (at most about 60 characters) and
                                               --summary "..." (one or two sentences): nothing is generated for them;
                                               and --level 1|2|3, the approval level its decision card shows;
                                               and --tool claude|codex|grok, the tool of its crew's steps (see "A tool
@@ -1117,8 +1119,8 @@ node src/cli.mjs queue move <run> --before <run> | --top
                                               reorders the queue (still one run per project at a time)
 node src/cli.mjs queue hold <run>             holds a run in its place without canceling it; queue release <run> lets it go
 node src/cli.mjs edit <run> [--instruction-append "..."] [--title ...] [--summary ...] [--agent ...] [--tool ...] [--model ...]
-                         [--effort ...] [--level ...]
-                                              changes a run still in the queue
+                         [--effort ...] [--level ...] [--after <run>|none]
+                                              changes a run still in the queue (--after: the runs it waits for)
 node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work, delivered at a safe point
 node src/cli.mjs retry <run> [--step n] [--agent ...] [--tool ...] [--model ...] [--effort ...]
                                               redoes one step of a run that failed, was canceled or paused, and the

@@ -60,7 +60,7 @@ import { pageDate, parseUsagePage } from '../src/usagepage.mjs';
 import { changeWindowReset, checkDialog, checkWindowResets, readRecord, resetFacts, resetFlow, useWindowReset, windowResetSettings } from '../src/windowreset.mjs';
 import { clipLines, parseLevel, readJson, ROOT } from '../src/util.mjs';
 import {
-  behindOrigin, checkoutBranch, commitPending, commitsSince, conflictsNow, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, mergesCleanly, pendingChanges, projectLibraries,
+  behindOrigin, bringBase, checkoutBranch, commitPending, commitsSince, conflictsNow, excludeText, fastForward, freshenBranch, keepOutOfGit, LOCAL_EXCLUDES, mergesCleanly, pendingChanges, projectLibraries,
   dropShelf, pruneScratch, restoreShelf, sameRepository, SCRATCH_DAYS, scratchOwner, shelfRef, shelveWork, takeScratch, withoutScratch,
 } from '../src/workspace.mjs';
 import {
@@ -1635,6 +1635,90 @@ test('a run that waits for a paused run of its project says which one, in the qu
   // Canceled: it keeps nothing, and nothing waits.
   const after = [{ ...paused, status: 'canceled' }, all[1]];
   assert.equal(copyWait(all[1], copyHolders(after), after).waitsForCopy, null);
+});
+
+test('a run that depends on another waits until its work is merged or is known not to come', async () => {
+  const { afterNote, afterState, afterText, afterWaits, parseAfter, waitedBy } = await import('../src/after.mjs');
+  const all = [
+    { id: 'a', title: 'Menu', status: 'queued' }, { id: 'b', title: 'Texts', status: 'queued', after: ['a'] },
+    { id: 'f', title: 'Fix', status: 'done', pullRequest: 'u2' },
+  ];
+  const find = id => all.find(r => r.id === id) ?? null;
+  const waits = (fields, run = all[1]) => {
+    all[0] = { id: 'a', title: 'Menu', ...fields };
+    return afterWaits(run, find).map(w => w.state).join();
+  };
+  for (const status of ['queued', 'waiting', 'running', 'paused']) assert.equal(waits({ status }), 'going');
+  assert.equal(waits({ status: 'failed' }), 'failed');
+  assert.match(waitedBy('a', all, find), /"Texts" \[b\].*--after none/);
+  assert.match(afterText(afterWaits(all[1], find)), /^WAITS for the work of "Menu" \[a\] \(it FAILED/);
+  assert.equal(waits({ status: 'done', pullRequest: 'u' }), 'delivery');
+  assert.match(afterNote(all[1], find), /- a "Menu": its work is not merged now/);
+  assert.equal(waits({ status: 'done', delivered: 'C:/x' }), 'delivery');
+  // Its work is in, or is known not to come.
+  assert.equal(waits({ status: 'done' }), '');
+  assert.equal(waits({ status: 'canceled' }), '');
+  assert.equal(waits({ status: 'done', pullRequest: 'u', discarded: { by: 'owner' } }), '');
+  assert.equal(waits({ status: 'done', pullRequest: 'u', merged: { by: 'outside' } }), '');
+  assert.match(afterNote(all[1], find), /- a "Menu": its work was merged/);
+  assert.equal(waitedBy('a', all, find), '');
+  assert.equal(afterState('gone', find).over, true);
+  // Closed for a newer run's pull request: that one is waited for.
+  assert.equal(waits({ status: 'done', pullRequest: 'u', discarded: { replacedBy: 'f' } }), 'delivery');
+  assert.deepEqual(afterWaits(all[1], find)[0], { run: 'f', title: 'Fix', state: 'delivery' });
+  assert.equal(waits({ status: 'done', pullRequest: 'u', discarded: { replacedBy: 'a' } }), '');
+  // A run that started never waits again, nor one that depends on nothing.
+  assert.equal(waits({ status: 'queued' }, { ...all[1], prepared: true }), '');
+  assert.equal(afterText(afterWaits(all[2], find)), '');
+  assert.deepEqual(parseAfter('a, f,a', null, find), ['a', 'f']);
+  assert.deepEqual(parseAfter('none', 'b', find), []);
+  assert.deepEqual(parseAfter(null), []);
+  assert.throws(() => parseAfter('nope', null, find), /nope/);
+  assert.throws(() => parseAfter('../x', null, () => ({})));
+  assert.throws(() => parseAfter('b', 'b', find));
+  assert.throws(() => parseAfter('b', 'a', find), /b/);
+  assert.equal(queueHold({ project: 'p', waitsAfter: [{ run: 'a' }] }, {}), 'after');
+});
+
+test("before a step, the run's branch gets its base as it is now when that has no conflict", async () => {
+  const { dir, merged, git } = pausedCopy();
+  const { branchNote } = await import('../src/runs.mjs');
+  const opts = { branch: 'run-a' };
+  assert.equal(await bringBase(dir, 'main', opts), null);
+  // No commits of its own: it starts from the base as it is now.
+  merged('pr1.md', 'PR 1\n');
+  const moved = await bringBase(dir, 'main', opts);
+  assert.equal(moved.behind, 1);
+  assert.equal(git('rev-parse', 'HEAD'), git('rev-parse', 'origin/main'));
+  assert.match(branchNote({ ...moved, step: true }, 'main'), /Before this step, main had moved on by 1 commit/);
+  // Commits of its own: the base is merged in, and only the run's own work differs from it.
+  write(path.join(dir, 'own.md'), 'Own\n');
+  git('add', '-A');
+  git('commit', '-qm', 'own');
+  merged('pr2.md', 'PR 2\n');
+  // ... never on changes not committed, nor on another branch.
+  write(path.join(dir, 'dirty.md'), 'Dirty\n');
+  assert.equal(await bringBase(dir, 'main', opts), null);
+  rmSync(path.join(dir, 'dirty.md'));
+  assert.equal(await bringBase(dir, 'main', { branch: 'other' }), null);
+  const brought = await bringBase(dir, 'main', opts);
+  assert.equal(brought.merged, true);
+  assert.equal(brought.behind, 1);
+  assert.equal(git('log', '-1', '--format=%s'), 'Merge main into run-a');
+  assert.equal(git('rev-list', '--parents', '-1', 'HEAD').split(' ').length, 3);
+  assert.equal(git('diff', '--name-only', brought.to, 'HEAD'), 'own.md');
+  assert.match(branchNote({ ...brought, step: true }, 'main'), /merged with no conflict/);
+  assert.equal(await bringBase(dir, 'main', opts), null);
+  // A conflict: the branch and the copy stay as they were.
+  write(path.join(dir, 'app.md'), 'App by A\n');
+  git('commit', '-qam', 'app');
+  merged('app.md', 'App on main\n');
+  const head = git('rev-parse', 'HEAD');
+  const clash = await bringBase(dir, 'main', opts);
+  assert.deepEqual(clash.files, ['app.md']);
+  assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('status', '--porcelain'), '');
+  assert.match(branchNote({ ...clash, step: true }, 'main'), /conflict with this run's branch \(app\.md\)/);
 });
 
 test('a run paused in the middle of its work keeps the copy: no other run of the project starts until it resumes', () => {

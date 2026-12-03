@@ -191,6 +191,35 @@ export async function freshenBranch(dir, base, { signal } = {}) {
 }
 
 /**
+ * Brings a run's branch up to date with its base branch on origin before a step: one with no commits of its own starts
+ * again from it (freshenBranch); else the base is merged in, only when that has no conflict. Nothing on a copy with
+ * changes, in the middle of a Git operation or on another branch. Returns { from, to, behind } ("merged": true when it
+ * was merged), with "files" when they conflict and nothing changed, else null.
+ */
+export async function bringBase(dir, base, { branch, signal } = {}) {
+  if (await gitHalfway(dir) || (await git(dir, 'status', '--porcelain'))) return null;
+  const on = await git(dir, 'branch', '--show-current');
+  if (!on || (branch && on !== branch)) return null;
+  const fresh = await freshenBranch(dir, base, { signal });
+  if (fresh) return fresh;
+  const from = await headCommit(dir);
+  const to = await git(dir, 'rev-parse', `origin/${base}`);
+  const behind = Number(await git(dir, 'rev-list', '--count', `HEAD..${to}`));
+  if (!behind) return null;
+  const result = await mergesCleanly(dir, from, to);
+  if (!result) return null;
+  if (!result.clean) return { from, to, behind, files: result.files };
+  const r = await run('git', ['merge', '--no-ff', '-q', '-m', `Merge ${base} into ${on}`, to], dir);
+  if (r.code !== 0) {
+    // a hook that refused it, say: the branch goes back to where it was
+    await run('git', ['merge', '--abort'], dir);
+    await git(dir, 'reset', '--hard', '-q', from);
+    throw new Error(`git merge: ${clip(r.output, 300)}`);
+  }
+  return { from, to, behind, merged: true };
+}
+
+/**
  * A reference library: a git repository the crew and the manager read, such as your personal documentation.
  * It is cloned into workspaces/.library/<id> and reset to GitHub before use, so anything changed there is discarded.
  */

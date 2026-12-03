@@ -338,6 +338,21 @@ try {
       s = await now();
       expect(pair(s) === 'smoke-q5,smoke-q6' && s.queue[0]?.id === 'smoke-q5', `"Do now" on the run shown first did not keep it first: ${s.queue.map(r => r.id).join(',')}`);
       await post('/api/queue', { action: 'do-now-end' });
+      // A run that depends on another (--after): it says which one it waits for and is never next, the manager doesn't
+      // undo the owner's choice, and it is free once the other's work is merged.
+      const q6 = async () => (await now()).queue.find(r => r.id === 'smoke-q6');
+      const asManager = changes => post('/api/run/edit', { id: 'smoke-q6', by: 'manager', changes });
+      writeFileSync(path.join(data, 'runs', 'smoke-q7.json'), JSON.stringify({ ...made('smoke-q7', 'smoke-c', 7), status: 'done', pullRequest: 'https://example.com/pull/7', ended }));
+      expect((await asManager({ after: 'smoke-none' })).status === 400, 'a run was left waiting for one that does not exist');
+      expect((await asManager({ after: 'smoke-q7' })).ok && (await q6())?.waitsAfter?.[0]?.state === 'delivery', 'a run does not wait for the work of the one it depends on');
+      expect((await now()).focus?.run !== 'smoke-q6' && queueManagerLines().join().includes('WAITS for the work of "Queue smoke-q7" [smoke-q7]'), 'a run waiting for another is shown as next, or the manager is not told');
+      writeFileSync(path.join(data, 'runs', 'smoke-q7.json'), JSON.stringify({ ...made('smoke-q7', 'smoke-c', 7), status: 'done', pullRequest: 'https://example.com/pull/7', ended, merged: { at: ended, by: 'owner', how: 'pr' } }));
+      expect((await q6())?.waitsAfter?.length === 0, 'a run still waits for work already merged');
+      writeFileSync(path.join(data, 'runs', 'smoke-q7.json'), JSON.stringify({ ...made('smoke-q7', 'smoke-c', 7), status: 'failed', ended }));
+      expect((await q6())?.waitsAfter?.[0]?.state === 'failed', 'a run goes ahead of a failed one it depends on');
+      expect((await post('/api/queue', { action: 'no-wait', id: 'smoke-q6' })).ok && (await q6())?.waitsAfter?.length === 0, "the owner's Start without waiting did not take");
+      expect((await asManager({ after: 'smoke-q7' })).status === 400, "the manager undid the owner's Start without waiting");
+      expect(appJs.includes("'no-wait'"), 'the app has no Start without waiting');
       for (const id of ['smoke-q5', 'smoke-q6', 'smoke-q7']) rmSync(path.join(data, 'runs', `${id}.json`), { force: true });
     }
     expect((await post('/api/stop-project', { project: 'none' })).status === 400, 'stopping a project without a confirmed list was not refused');
@@ -1308,12 +1323,14 @@ try {
     const fake = path.join(fixture, 'fake-claude.mjs');
     const once = path.join(fixture, 'pause-once');
     const turn = path.join(fixture, 'resumed-turn.txt');
+    const prompts = path.join(fixture, 'last-prompt.txt');
     writeFileSync(once, '');
     writeFileSync(fake, [
       "import { existsSync, rmSync, writeFileSync } from 'node:fs';",
       `const once = ${JSON.stringify(once)};`,
       "const args = process.argv.slice(2);",
       READ_PROMPT + "() => {",
+      `  writeFileSync(${JSON.stringify(prompts)}, prompt);`,
       "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
       "  const id = args[args.indexOf(args.includes('--resume') ? '--resume' : '--session-id') + 1];",
       "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
@@ -1330,8 +1347,8 @@ try {
     const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
     const { saveConfig } = await load('config');
     const { execute, live, pauseLive } = await load('runs');
-    const { readRun, saveRun } = await load('store');
-    const { cancel, copyHolders, pickNext, queued, queueManagerLines, resume } = await load('queue');
+    const { onRunSaved, readRun, saveRun } = await load('store');
+    const { cancel, copyHolders, nudgeQueue, pickNext, queued, queueManagerLines, resume, startQueue } = await load('queue');
     // Local delivery with no clone of the owner's: the work stays in the working copy, nothing is pushed.
     saveConfig({
       quick_model: false, max_parallel: 3, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 },
@@ -1406,6 +1423,39 @@ try {
     resume(third.id);
     await execute(readRun(third.id));
     expect(existsSync(turn) && readFileSync(turn, 'utf8').includes('was deleted with the cancellation'), 'the step resumed after the cancellation was not told its uncommitted work is gone');
+    // Main moves while a run's first step works: its second one starts with it, the run's own commits kept, and hears it.
+    const fifth = makeRun('stepped-e', '2026-11-26T12:04:00.000Z');
+    fifth.steps.push({ ...fifth.steps[0] });
+    let moved = null;
+    onRunSaved(run => {
+      if (moved || run.id !== fifth.id || run.steps[0].status !== 'done') return;
+      git(copy, 'commit', '-q', '--allow-empty', '-m', 'Work of the first step');
+      writeFileSync(path.join(repo, 'pr9.md'), 'PR 9\n');
+      git(repo, 'add', '-A');
+      git(repo, 'commit', '-q', '-m', 'PR 9');
+      moved = git(repo, 'rev-parse', 'main');
+    });
+    rmSync(turn, { force: true });
+    await execute(fifth);
+    const stepped = readRun(fifth.id);
+    expect(moved && stepped.status === 'done' && stepped.baseCommit === moved && existsSync(path.join(copy, 'pr9.md')) && git(copy, 'log', '-1', '--format=%s') === `Merge main into ${fifth.branch}`
+      && git(copy, 'log', '--format=%s').includes('Work of the first step'), `a step did not start on the main branch as it is now: ${stepped.status} ${stepped.result ?? ''} ${git(copy, 'log', '-3', '--format=%s')}`);
+    expect(readFileSync(prompts, 'utf8').includes('merged with no conflict'), 'the step was not told main was merged into its branch');
+    // A run that depends on another: the queue starts it only once that one's work is merged (its project is not
+    // configured, so it fails as soon as it starts).
+    cancel(fourth.id);
+    const awaited = { ...makeRun('after-a', '2026-11-26T12:05:00.000Z'), status: 'done', ended: '2026-11-26T12:06:00.000Z', pullRequest: 'https://example.com/pull/1' };
+    saveRun(awaited);
+    saveRun({ ...makeRun('after-b', '2026-11-26T12:07:00.000Z'), project: 'unconfigured', after: [awaited.id] });
+    startQueue({ timer: false });
+    nudgeQueue();
+    await new Promise(r => setTimeout(r, 300));
+    expect(readRun('after-b').status === 'queued' && !live.has('after-b'), 'a run started before the work it depends on was merged');
+    saveRun({ ...awaited, merged: { at: awaited.ended, by: 'owner', how: 'pr' } });
+    nudgeQueue();
+    for (let n = 0; n < 100 && readRun('after-b').status === 'queued'; n++) await new Promise(r => setTimeout(r, 50));
+    expect(readRun('after-b').status !== 'queued', 'a run did not start once the work it depends on was merged');
+    for (let n = 0; n < 100 && live.has('after-b'); n++) await new Promise(r => setTimeout(r, 50));
   } catch (error) {
     failures.push(`paused run's working copy: ${error.message}`);
   } finally {

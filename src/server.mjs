@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { gzipSync } from 'node:zlib';
+import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
@@ -45,7 +46,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { accountHolds, cancel, cancelQueued, copyHolders, doNow, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
@@ -243,6 +244,8 @@ const summary = run => ({
     // A team lead's final review (delegated review) and its round, or a fix it sent back to the crew (src/leads.mjs).
     ...(s.final ? { final: true, round: s.round ?? 1 } : {}), ...(s.fix ? { fix: s.fix } : {}), ...(s.delegated ? { delegated: true } : {}),
   })),
+  // The runs whose work it waits for before it starts (--after, src/after.mjs).
+  waitsAfter: afterWaits(run),
   // Codex or Grok, when the run's crew steps ran (or were chosen to run) on them: the cards, the queue and the log show it.
   tools: runTools(run),
   // A request to a project's team lead, and what the lead decided: its plan, its opinion and, in a delegated review,
@@ -420,6 +423,8 @@ const brief = body => ({
   // The model and effort of the run's crew steps (--model, --effort); none: each member's own (src/effort.mjs).
   model: typeof body.model === 'string' && body.model.trim() ? body.model : null,
   effort: typeof body.effort === 'string' && body.effort.trim() ? body.effort : null,
+  // The runs whose work it waits for (--after; src/after.mjs).
+  after: body.after ?? null,
   // What the run is for (--area; src/consumption.mjs); none: its mission's, else its board item's.
   area: typeof body.area === 'string' && body.area.trim() ? body.area : !body.mission && body.plan != null && body.plan !== '' ? planItemArea(body.plan) : null,
 });
@@ -1142,7 +1147,7 @@ export function startServer() {
           // A line of the agent at work for its speech bubble (cli.mjs say, from its step; src/speech.mjs).
           return reply(res, 200, stepSays(body.run, body.step, body.text));
         case '/api/run/edit':
-          // A run still in the queue: more instructions, its title, summary, agent, tool, model, effort or level (src/runs.mjs, editRun).
+          // A run still in the queue: more instructions, its title, summary, agent, tool, model, effort, level or the runs it waits for (src/runs.mjs, editRun).
           return reply(res, 200, summary(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
         case '/api/retry': {
           // Redoes a step of a run that stopped, with another agent, tool, model or effort if given (src/runs.mjs, retryRun).
@@ -1275,10 +1280,12 @@ export function startServer() {
               return reply(res, 200, doNow(id, String(body.scope ?? ''), by));
             case 'do-now-end':
               return reply(res, 200, endDoNow(by));
+            case 'no-wait':
+              return reply(res, 200, summary(dropWait(id, by)));
             case 'cancel':
               return reply(res, 200, { status: cancelQueued(id, by) });
             default:
-              return reply(res, 400, { error: t('Say "move", "hold", "release", "do-now", "do-now-end" or "cancel".') });
+              return reply(res, 400, { error: t('Say "move", "hold", "release", "do-now", "do-now-end", "no-wait" or "cancel".') });
           }
         }
         case '/api/effort': {
