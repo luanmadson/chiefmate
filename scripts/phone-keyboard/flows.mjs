@@ -55,7 +55,155 @@ const overPanel = (page, selector) => page.eval(`(() => {
 // The call bar whole: on a phone it starts minimized into one line (an older app has no such line).
 const openBar = page => page.eval("document.querySelector('.call-line')?.click()");
 
+// A made-up state in the page (no Claude Code runs here): what the app reads, changed as "phone-check" (localStorage)
+// says, from the next load. { work: the manager and the live sessions at work, with three messages in each queue;
+// calls: false, no call from the crew; coarse: false, a phone whose touch screen the browser doesn't tell;
+// unseen: the app opened with the keyboard already there, so nothing tells it is open }
+const MADE_UP = `(() => {
+  const asked = JSON.parse(localStorage.getItem('phone-check') ?? '{}');
+  if (asked.coarse === false) {
+    const real = window.matchMedia.bind(window);
+    window.matchMedia = query => (/pointer: *coarse/.test(query) ? { matches: false, media: query, addEventListener() {}, removeEventListener() {} } : real(query));
+  }
+  const real = window.fetch;
+  const at = new Date(Date.now() - 60000).toISOString();
+  const line = (id, text) => ({ id, at, text });
+  const queue = [line('q1', 'Confira também o frete para Porto Alegre.'), line('q2', 'E veja o prazo da coleção nova.'), line('q3', 'Depois me mande o resumo do dia.')];
+  window.fetch = async (url, ...rest) => {
+    const r = await real(url, ...rest);
+    const path = String(url?.url ?? url);
+    const state = path.includes('/api/state'), session = path.includes('/api/session/') && !path.includes('/api/session/say');
+    if (!r.ok || !(state || session)) return r;
+    const d = await r.json();
+    if (state && asked.calls === false) d.needs = [];
+    if (asked.work) {
+      const turn = { since: at, last: { text: 'Comparando os fretes' } };
+      if (state) {
+        Object.assign(d.manager, { responding: true, since: at, midAnswer: true, pending: queue, lastAction: { at, text: 'Lendo a fila da equipe' } });
+        for (const x of d.sessions?.open ?? []) Object.assign(x, { phase: 'working', turn });
+      } else {
+        d.queue = queue;
+        if (d.session) Object.assign(d.session, { phase: 'working', turn });
+      }
+    }
+    return new Response(JSON.stringify(d), { status: r.status, headers: { 'content-type': 'application/json' } });
+  };
+})()`;
+/** Opens a screen with a made-up state and this phone's own choices (folds, focus), as if chosen before. */
+async function openAs({ page, open }, hash, { folds = {}, focus = false, ...madeUp } = {}) {
+  if (!page.madeUp) {
+    page.madeUp = true;
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `if (location.protocol.startsWith('http')) ${MADE_UP}` });
+    await open('#manager'); // a first load, to have the phone's own storage
+  }
+  await page.eval(`localStorage.setItem('phone-check', ${JSON.stringify(JSON.stringify(madeUp))}); localStorage.setItem('chiefmate.folds', ${JSON.stringify(JSON.stringify(folds))}); ${focus} ? localStorage.setItem('chiefmate.focus', '1') : localStorage.removeItem('chiefmate.focus')`);
+  await open(hash, { unseen: madeUp.unseen });
+}
+
+// The field and Send as the owner sees them: each one's height whole in the visible area, most of its width, and nothing
+// over it at five points of what shows.
+const inSight = page => page.eval(`(() => {
+  const vv = visualViewport;
+  const box = { top: vv.offsetTop, bottom: vv.offsetTop + vv.height, left: vv.offsetLeft, right: vv.offsetLeft + vv.width };
+  const name = x => (x ? x.id || String(x.className).trim().split(/\\s+/)[0] || x.tagName : 'nothing');
+  const look = selector => {
+    const x = document.querySelector(selector);
+    const r = x.getBoundingClientRect();
+    const left = Math.max(r.left, box.left), right = Math.min(r.right, box.right);
+    const whole = r.height > 30 && r.top >= box.top - 1 && r.bottom <= box.bottom + 1 && right - left >= r.width * 0.6;
+    const over = new Set();
+    for (const [fx, fy] of [[0.5, 0.5], [0.1, 0.15], [0.9, 0.15], [0.1, 0.85], [0.9, 0.85]]) {
+      const hit = document.elementFromPoint(left + (right - left) * fx, r.top + r.height * fy);
+      if (hit !== x && !x.contains(hit)) over.add(name(hit));
+    }
+    return { whole, over: [...over], top: Math.round(r.top - box.top), bottom: Math.round(r.bottom - box.top) };
+  };
+  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look('#message'), send: look('#send') };
+})()`);
+// What a pinch with no keyboard must leave as it was.
+const layoutOf = page => page.eval(`JSON.stringify(['.app', '.titlebar', '.view.active', '#message', '#send', '.nav'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; }).concat([[document.documentElement.className]]))`);
+const OPEN = { top: false, queue: false, calls: false };
+/** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded. */
+const KEYBOARD_STATES = {
+  plain: { calls: false },
+  'manager answering': { calls: false, work: true },
+  'queue open': { calls: false, work: true, folds: { queue: false } },
+  'call bar open': { folds: { calls: false } },
+  'everything open, the manager answering': { work: true, folds: OPEN },
+  'header folded': { calls: false, folds: { top: true } },
+  'focus mode': { calls: false, focus: true },
+  "a project's Manager tab": { calls: false, hash: '#project/loja/manager' },
+  "a project's Manager tab, the call bar open": { folds: { calls: false }, hash: '#project/loja/manager' },
+  'zoom 1.02': { calls: false, zoom: 1.02 },
+  'zoom 1.1': { calls: false, zoom: 1.1 },
+  'zoom 1.1, the call bar open': { folds: { calls: false }, zoom: 1.1 },
+  'zoomed while typing': { calls: false, zoomTyping: 1.1 },
+  'keyboard not recognized, the call bar folded': { coarse: false },
+  'keyboard not recognized, the call bar open': { coarse: false, folds: { calls: false } },
+  'keyboard not recognized, everything open': { coarse: false, work: true, folds: OPEN },
+  'keyboard already there, the call bar folded': { coarse: false, unseen: true },
+  'keyboard already there, the call bar open': { coarse: false, unseen: true, folds: { calls: false } },
+  'keyboard already there, everything open': { coarse: false, unseen: true, work: true, folds: OPEN },
+};
+
 export const FLOWS = {
+  // The keyboard over the manager's conversation in each state (KEYBOARD_STATES), closed and opened again in each, then
+  // a pinch with no keyboard.
+  'keyboard-states': {
+    scene: 'action',
+    async run(ctx) {
+      const { tap, type, sleep, page, zoom } = ctx;
+      const states = {};
+      const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
+      for (const [name, { hash = '#manager', zoom: before, zoomTyping, ...as }] of Object.entries(KEYBOARD_STATES)) {
+        if (!only.test(name)) continue;
+        const out = (states[name] = {});
+        try {
+          await openAs(ctx, hash, as);
+          await page.eval('document.activeElement?.blur()'); // the field focused at the opening, as on a computer
+          await sleep(500);
+          if (before) await zoom(before);
+          if (hash !== '#manager') await page.eval("document.querySelector('#message').scrollIntoView({ block: 'center' })"); // the owner scrolls to it
+          const place = await placeOf(page, '#message');
+          await tap('#message');
+          await type(['Pode adiantar a revisão?'], { fast: true });
+          if (zoomTyping) await zoom(zoomTyping);
+          await sleep(500);
+          out.typing = await inSight(page);
+          out.value = await page.eval("document.querySelector('#message').value");
+          if (zoomTyping) await zoom(1);
+          await page.eval("document.querySelector('#message').value = ''; document.querySelector('#message').dispatchEvent(new Event('input', { bubbles: true }))");
+          const closed = await closeKeyboard(ctx, { field: '#message', before: place });
+          out.moved = as.unseen ? [] : closed.moved; // opened shorter: its place before says nothing
+          await tap('#message');
+          await sleep(300);
+          out.again = await inSight(page);
+          await page.eval('document.activeElement.blur()');
+          await sleep(300);
+          await zoom(1);
+        } catch (error) {
+          out.error = error.message;
+        }
+      }
+      const pinch = {};
+      for (const [name, as] of Object.entries({ folded: { work: true }, open: { work: true, folds: OPEN } })) {
+        await openAs(ctx, '#manager', as);
+        const before = await layoutOf(page);
+        for (const scale of [1.02, 1.1, 1.6]) {
+          await zoom(scale);
+          pinch[`${name}, ${scale}`] = (await layoutOf(page)) === before;
+          if (page.model === 'iphone') { // moved around while zoomed
+            await page.eval('window.__panTo(9999)');
+            await sleep(200);
+            pinch[`${name}, ${scale}, panned`] = (await layoutOf(page)) === before;
+          }
+        }
+        await zoom(1);
+        pinch[`${name}, back`] = (await layoutOf(page)) === before;
+      }
+      return { states, pinch };
+    },
+  },
   // The call bar: "Answer here" on a request to act, three lines typed, then a reading of Chiefmate.
   'call-answer': {
     scene: 'action',
@@ -144,67 +292,39 @@ export const FLOWS = {
       return { typed, closed: await closeKeyboard(ctx, { field: '#message', before, shot: 'manager-closed' }) };
     },
   },
-  // The room left for the conversation: the manager at work with three messages in its queue (the state read by the
-  // page changed, no Claude Code runs here) and two calls, then a live session at work with its queue, each block folded
-  // and unfolded; the heights say what each takes. "narrow": the same at 360 px.
+  // The room left for the conversation, the blocks open and folded, with the keyboard closed and open: two calls, the
+  // manager idle ("room", what each block takes), then at work with three messages in its queue, and a live session.
   compact: {
     scene: 'action',
-    async run({ open, tap, capture, sleep, page, visible, afterReading }) {
-      const fake = () => page.eval(`(() => {
-        const real = window.fetch;
-        const at = new Date(Date.now() - 60000).toISOString();
-        const line = (id, text) => ({ id, at, text });
-        const queue = [line('q1', 'Confira também o frete para Porto Alegre.'), line('q2', 'E veja o prazo da coleção nova.'), line('q3', 'Depois me mande o resumo do dia.')];
-        window.fetch = async (url, ...rest) => {
-          const r = await real(url, ...rest);
-          const path = String(url?.url ?? url);
-          const state = path.includes('/api/state'), session = path.includes('/api/session/') && !path.includes('/api/session/say');
-          if (!r.ok || !(state || session)) return r;
-          const d = await r.json();
-          const turn = { since: at, last: { text: 'Comparando os fretes' } };
-          if (state) {
-            Object.assign(d.manager, { responding: true, since: at, midAnswer: true, pending: queue, lastAction: { at, text: 'Lendo a fila da equipe' } });
-            for (const x of d.sessions?.open ?? []) Object.assign(x, { phase: 'working', turn });
-          } else {
-            d.queue = queue;
-            if (d.session) Object.assign(d.session, { phase: 'working', turn });
-          }
-          return new Response(JSON.stringify(d), { status: r.status, headers: { 'content-type': 'application/json' } });
-        };
-      })()`);
-      const heights = () => page.eval(`Object.fromEntries(['.call-bar', '.view.active .chat', '.view.active .chat-queue', '.view.active .compose', '.view.active .suggestions'].map(s => [s, Math.round(document.querySelector(s)?.getBoundingClientRect().height ?? 0)]).concat([['wide', document.documentElement.scrollWidth]]))`);
+    async run(ctx) {
+      const { tap, capture, sleep, page, visible } = ctx;
+      const heights = () => page.eval(`Object.fromEntries([['strip', '#project-strip'], ['calls', '.call-bar'], ['header', '.view.active .view-header'], ['messages', '.view.active .chat'], ['queue', '.view.active .chat-queue'], ['box', '.view.active .compose']].map(([n, s]) => { const x = document.querySelector(s), r = x?.getBoundingClientRect(); const margin = n === 'header' && r ? parseFloat(getComputedStyle(x).marginBottom) : 0; return [n, Math.round((r?.height ?? 0) + margin)]; }).concat([['wide', document.documentElement.scrollWidth - innerWidth]]))`);
       const shown = {};
       const shot = async name => { await sleep(400); shown[name] = await heights(); await capture(`compact-${name}`); };
-      const narrow = async name => {
-        await page.send('Emulation.setDeviceMetricsOverride', { width: 360, height: 740, deviceScaleFactor: 1, mobile: true });
+      const folded = { top: true, queue: true, calls: true };
+      for (const [name, folds, work] of [['open', OPEN, false], ['folded', folded, false], ['open-work', OPEN, true], ['folded-work', { ...folded, top: false }, true]]) {
+        await openAs(ctx, '#manager', { folds, work });
         await shot(name);
-        await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height, deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
-        await sleep(300);
-      };
-      await open('#manager');
-      await shot('manager-idle');
-      await fake();
-      await afterReading();
-      await shot('manager');
-      await narrow('manager-narrow');
-      if (await visible('[data-calls-fold]')) {
-        await tap('[data-calls-fold]');
-        await shot('call-open');
-        await tap('.call-bar [data-call-answer]');
-        await shot('call-answering');
-        await tap('[data-calls-fold]');
-        shown.foldedAgain = await page.eval("[!!document.querySelector('.call-line'), document.activeElement?.className]");
+        await tap('#message');
+        await shot(`${name}-keyboard`);
+        await page.eval('document.activeElement.blur()');
+        await sleep(600);
       }
-      await open('#session/pesquisa-embalagens');
-      await fake();
-      await sleep(2600);
-      await afterReading();
-      await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })");
-      await shot('session');
-      await narrow('session-narrow');
-      if (await visible('#live-queue [data-fold]')) {
-        await tap('#live-queue [data-fold]');
-        await shot('session-queue-open');
+      await openAs(ctx, '#manager', { folds: { calls: false } });
+      if (await visible('.call-bar [data-call-answer]')) {
+        await tap('.call-bar [data-call-answer]');
+        await page.eval('document.activeElement?.blur()');
+        await shot('call-answering');
+        if (await visible('[data-calls-fold]')) {
+          await tap('[data-calls-fold]');
+          shown.foldedAgain = await page.eval("[!!document.querySelector('.call-line'), document.activeElement?.className]");
+        }
+      }
+      for (const [name, folds] of [['session', {}], ['session-queue-open', { queue: false }]]) {
+        await openAs(ctx, '#session/pesquisa-embalagens', { folds, work: true });
+        await sleep(2600);
+        await page.eval("document.querySelector('#live-text').scrollIntoView({ block: 'end' })");
+        await shot(name);
       }
       return shown;
     },

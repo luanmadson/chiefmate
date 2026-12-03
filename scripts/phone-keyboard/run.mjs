@@ -22,11 +22,12 @@ const arg = (name, fallback) => {
 };
 const PHONES = {
   android: { width: 412, height: 915, keyboard: 330, ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' },
-  small: { width: 360, height: 800, keyboard: 300, ua: 'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' }, // a narrow Android phone
+  small: { width: 360, height: 780, keyboard: 300, ua: 'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' }, // a narrow Android phone
   desktop: { width: 1440, height: 900, keyboard: 0, desktop: true },
   laptop: { width: 1366, height: 768, keyboard: 0, desktop: true }, // a common laptop screen
   iphone: { width: 390, height: 844, keyboard: 340, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1' },
 };
+const isAndroid = phone => /Android/.test(phone.ua ?? '');
 const phones = arg('phones', 'android,iphone').split(',');
 const screens = arg('screens', 'call-answer,call-question,agent-panel,manager,live-session').split(',');
 const prefix = arg('prefix', 'shot');
@@ -139,16 +140,16 @@ async function phonePage(cdp, model, base) {
   await send('Emulation.setFocusEmulationEnabled', { enabled: true });
   if (phone.ua) await send('Emulation.setUserAgentOverride', { userAgent: phone.ua });
   await send('Runtime.addBinding', { name: '__kbd' });
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__phone = ${JSON.stringify({ model, keyboard: phone.keyboard })};\n${keyboardJs}` });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__phone = ${JSON.stringify({ model, keyboard: phone.keyboard })};\nwindow.__phone.there = () => location.protocol === 'http:' && JSON.parse(localStorage.getItem('phone-check') ?? '{}').unseen;\n${keyboardJs}` });
   await cdp.send('Browser.grantPermissions', { origin: base, permissions: ['notifications'] });
   const page = { model, phone, targetId, sessionId, send, eval: evaluate, keyboard: false, base, n: 0, readings: 0 };
   // Each reading of Chiefmate the app makes (every 2.5 s in view): a flow can type just after one.
   cdp.on(msg => msg.sessionId === sessionId && msg.method === 'Network.responseReceived' && msg.params.response.url.includes('/api/state') && (page.readings += 1));
-  // Android: the keyboard cuts the viewport's height (resizes-content), and Chrome brings the focused field into view.
+  // Every Android: the keyboard cuts the viewport's height (resizes-content), and Chrome brings the focused field into view.
   cdp.on(async msg => {
     if (msg.sessionId !== sessionId || msg.method !== 'Runtime.bindingCalled' || msg.params.name !== '__kbd') return;
     page.keyboard = msg.params.payload === 'open';
-    if (model !== 'android') return;
+    if (!isAndroid(phone)) return;
     await metrics(page.keyboard ? phone.height - phone.keyboard : phone.height);
     if (page.keyboard) {
       await sleep(60);
@@ -159,9 +160,10 @@ async function phonePage(cdp, model, base) {
 }
 
 /** Opens the app at a hash, fresh (a new load), and waits until it has read Chiefmate. */
-async function open(page, hash) {
+async function open(page, hash, { unseen = false } = {}) {
   page.keyboard = false;
-  if (page.model === 'android') await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height, deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
+  // unseen: the keyboard already there (what is asked of the page, "phone-check"; the iPhone's in keyboard.js)
+  if (isAndroid(page.phone)) await page.send('Emulation.setDeviceMetricsOverride', { width: page.phone.width, height: page.phone.height - (unseen ? page.phone.keyboard : 0), deviceScaleFactor: 1, mobile: true, screenWidth: page.phone.width, screenHeight: page.phone.height });
   await page.send('Page.navigate', { url: 'about:blank' });
   await sleep(100);
   // a full address opens the app as it is on the computer (the accounts' flows on the computer: its sign-in buttons)
@@ -181,7 +183,10 @@ const center = (page, selector) => page.eval(`(() => {
   if (!el) return null;
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); // the owner scrolls to it first
   const r = el.getBoundingClientRect();
-  return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 20)) };
+  // where it is on the screen: an Android's page may be zoomed (the iPhone's zoom and pan are a stand-in's)
+  const { scale, offsetLeft, offsetTop } = ${isAndroid(page.phone)} ? visualViewport : { scale: 1, offsetLeft: 0, offsetTop: 0 };
+  const left = Math.max(r.left, offsetLeft), right = Math.min(r.right, offsetLeft + innerWidth / scale);
+  return { x: Math.round((left + right) / 2 - offsetLeft), y: Math.round(r.top + Math.min(r.height / 2, 20) - offsetTop) };
 })()`);
 async function tap(page, selector) {
   const at = await center(page, selector);
@@ -208,6 +213,13 @@ async function type(page, lines, { fast = false } = {}) {
     }
   }
   await sleep(300);
+}
+
+/** The page zoomed by the owner's fingers: Android's own zoom, the iPhone's in its stand-in. */
+async function zoom(page, scale) {
+  if (isAndroid(page.phone)) await page.send('Emulation.setPageScaleFactor', { pageScaleFactor: scale });
+  else await page.eval(`window.__zoom(${scale})`);
+  await sleep(500);
 }
 
 /** Waits for the app's next reading of Chiefmate, and for it to be drawn. */
@@ -330,7 +342,8 @@ try {
       if (PHONES[model].desktop && !flow.desktop) continue; // the computer only where a flow says so
       await startServer(flow.scene);
       const page = await phonePage(browser.cdp, model, base);
-      const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: hash => open(page, hash), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), measure: o => measure(page, o), sleep };
+      await browser.cdp.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'local_storage' }, page.sessionId); // no choice of the phone before
+      const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: (hash, o) => open(page, hash, o), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), zoom: scale => zoom(page, scale), measure: o => measure(page, o), sleep };
       ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${names[model] ?? model}.png`));
       let result;
       try {

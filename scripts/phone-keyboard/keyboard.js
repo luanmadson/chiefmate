@@ -31,25 +31,32 @@
   }
 
   // The iPhone's visual viewport: shorter while the keyboard is up, panned to keep the field above it.
-  const view = { height: null, offsetTop: 0 };
+  const view = { height: null, offsetTop: 0, scale: 1 };
+  let there = iphone && !!cfg.there?.(); // the app opened with the keyboard already there, until it first closes
+  const seen = () => (view.height ?? innerHeight - (there ? cfg.keyboard : 0)) / view.scale; // the height in view, zoomed or not
   if (iphone) {
     class VisualViewportStandIn extends EventTarget {
-      get width() { return innerWidth; }
-      get height() { return view.height ?? innerHeight; }
+      get width() { return innerWidth / view.scale; }
+      get height() { return seen(); }
       get offsetTop() { return view.offsetTop; }
       get offsetLeft() { return 0; }
       get pageTop() { return scrollY + view.offsetTop; }
       get pageLeft() { return scrollX; }
-      get scale() { return 1; }
+      get scale() { return view.scale; }
     }
     const stand = new VisualViewportStandIn();
     Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => stand });
     window.__panTo = top => { // what Safari's own scrolling would do: the harness may pan by hand
-      view.offsetTop = Math.max(0, Math.min(top, innerHeight - (view.height ?? innerHeight)));
+      view.offsetTop = Math.max(0, Math.min(top, innerHeight - seen()));
       stand.dispatchEvent(new Event('scroll'));
     };
+    window.__zoom = scale => { // the owner's fingers
+      view.scale = scale;
+      view.offsetTop = Math.max(0, Math.min(view.offsetTop, innerHeight - seen()));
+      stand.dispatchEvent(new Event('resize'));
+    };
   }
-  const shown = () => innerHeight - cfg.keyboard;
+  const shown = () => (innerHeight - cfg.keyboard) / view.scale;
   // Where Safari pans to show a field (its bottom, where the caret is while typing) above the keyboard.
   const panFor = el => {
     const r = el.getBoundingClientRect();
@@ -67,7 +74,7 @@
     open = true;
     note('keyboard-open', { field: describe(el) });
     if (iphone) {
-      view.height = shown();
+      view.height = innerHeight - cfg.keyboard;
       view.offsetTop = panFor(el);
       visualViewport.dispatchEvent(new Event('resize'));
       visualViewport.dispatchEvent(new Event('scroll'));
@@ -81,6 +88,7 @@
     field = null;
     if (iphone) {
       view.height = null;
+      there = false;
       view.offsetTop = 0;
       visualViewport.dispatchEvent(new Event('resize'));
       visualViewport.dispatchEvent(new Event('scroll'));
@@ -99,6 +107,7 @@
       note('focus-without-keyboard', { field: describe(el) });
       return;
     }
+    if (!iphone && !gesture && !open && !navigator.userActivation.hasBeenActive) return; // Android: not before the page's first touch
     show(el);
   }, true);
   // A tap on a field that already has the focus (given by a script) opens the keyboard.
