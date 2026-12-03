@@ -571,6 +571,7 @@ Run it again whenever you change a mission's schedule. To remove everything it c
 | `work_now_mode` | What **Work now** does when a run of the crew is going on in the same project (see "Working now"): `"pause"` (the default) opens the session at once in your clone and pauses the crew's task until it ends; `"copy"` opens it in a separate copy of your clone while the task goes on; `"ask"` asks you first |
 | `auto_update_mode` | How the self-update installs an approved update (see "Chiefmate improves itself"): `"pause"` (the default) pauses the work going on at a safe point, installs and resumes it by itself; `"wait"` installs only once no run is going on and the manager is free |
 | `autopilot` | The optional autopilot (see "Planning"): `{ "enabled": false, "week_pace": 1, "stop_at_5h_window": 0.85, "quiet_hours": "", "daily_report": "08:00" }`. `week_pace` is the spending mode: `0.9` (save), `1` (normal), `"all"` (spend all: no week's pace) or any other share, above 1 too (kept as given). `quiet_hours` such as `"23:00-07:00"`; `daily_report: false` turns the report off. Read on every check, with no restart |
+| `energy` | Energy saving (see "Energy saving"): `{ "enabled": false, "hours": "", "restart": true }`. `hours`: such as `"23:00-07:00"`; empty: any time. `restart`: one restart a night |
 | `manager_digest_minutes` | How long the manager's routine news waits to go as one digest, in minutes (`30` by default, 5 to 240; `0` or `"off"`: at once, as the rest). See "News from the manager" |
 | `manager_renew_tokens` | The size at which the manager's conversation is renewed with its summary, in tokens (`250000` by default; or 75% of a smaller window; `"off"`: only at 75%). See "The conversation's context" |
 | `manager_updates` | The manager's news in the conversation (see "News from the manager"): `true` (the default, every event), `false` (none) or a list of the events that wake it, such as `["run_failed", "pr_ready", "needs_you"]` |
@@ -887,6 +888,21 @@ The mark at the top of every screen, next to the away button, always says how Ch
 
 Stopping and shutting down take a strong confirmation, so an accidental click does nothing: hold the red button for 2 seconds, or type **SHUT DOWN** (in Portuguese, **DESLIGAR**) and confirm. Before stopping or shutting down, the confirmation lists what would be affected: the runs that pause, the live sessions open (a session in its own window ends with the computer; after a restart, it opens again), the folders of those sessions with changes not committed, and text not sent in the app. Until Chiefmate starts closing, **Cancel** at the top stops it and the paused work goes on. From another device (the remote access), only standby: a Chiefmate stopped there could not be started again from it. The manager hears of each change (the `power` news, always told). On the command line: `node src/cli.mjs power standby|on|stop|shutdown|cancel`, which only shows what would happen until you add `--yes`.
 
+### Energy saving
+
+Off by default, and yours to turn on. It is apart from away mode: away, the computer stays on as always. Off, the computer never sleeps because of Chiefmate.
+
+- **It sleeps** when nothing is going on and the next work is more than an hour away. Work is: a run waiting for a limit to renew or for its time, a mission, a timed focus that ends, the autopilot, and messages or news to hand to the manager. What waits for a person (a run on hold or parked, a project you paused, one waiting for a file or a sign-in) is not work. With no work known, it sleeps 12 hours at most.
+- **It wakes** by a Windows alarm 5 minutes before that work. The alarm is a scheduled task of its own, `\Chiefmate\Wake from energy saving`, apart from the missions' one. Chiefmate reads it back first: without it, the computer does not sleep.
+- **You have 60 seconds.** An urgent notification says it is about to sleep. Touching the keyboard or the mouse, **Cancel**, or any new work stops it. Canceled, it tries again an hour later.
+- **It waits** while the crew, a live session or the manager works, a step waits for you, an update is going in, the computer was used in the last 10 minutes (from another device, 15), another program keeps it awake, or it runs on battery. After the last work it waits 10 quiet minutes.
+- **One restart a night**, when its own alarm woke the computer and no one used it since. The night is inside your hours, or from 22:00 to 08:00. It needs Windows to sign in by itself. If the computer does not come back within 15 minutes, the restart turns itself off and tells you.
+- **Hours** (such as 23:00-07:00), if you want: it sleeps only inside them, and wakes at their end at the latest.
+
+Example: at 01:00 the crew has finished, and Ana's next mission is at 06:00. At about 01:10 the computer sleeps. At 05:55 it wakes, restarts once, and the mission runs at its time, or a few minutes later if the restart takes longer.
+
+Windows must allow it: sleep available, wake timers on ("Allow wake timers: Enable", not "important only"), and no automatic sleep after an alarm. When something is missing, Chiefmate says what and how to fix it, and never sleeps meanwhile. It changes no Windows setting. The settings are `energy` in `config/chiefmate.json`: `enabled` (`false`), `hours` (`""`: any time) and `restart` (`true`). `node src/cli.mjs energy` shows what it would do now.
+
 ### Restarting the computer
 
 Some problems only go away with a restart of Windows: a file of a working copy that stays locked (unreadable), say, keeps its project's queue waiting until then. A file the antivirus removed comes back through Windows Security instead, not with a restart (see "When a step needs you"). The manager can restart the computer when it is needed, and the work comes back by itself:
@@ -1176,6 +1192,12 @@ node src/cli.mjs power standby|on|stop|shutdown|cancel [--yes]
                                               computer down (see "Standby and shutting down"); without --yes, only
                                               shows what would happen. Yours only: refused inside a step and the
                                               manager's answer
+node src/cli.mjs energy [status] | on | off | cancel [--hours 23:00-07:00|off] [--restart on|off] [--yes]
+                                              energy saving: the computer sleeps when nothing is going on and the next
+                                              work is over an hour away, and wakes 5 minutes before it. Without --yes,
+                                              only shows what it would do now and what keeps it awake. Yours; the
+                                              manager turns it off or cancels, and changes anything else only on your
+                                              words (--owner-said "..."); a step or a live session only reads it
 node src/cli.mjs reboot --reason "<why>" [--yes]
                                               restarts the computer at a safe point and resumes everything afterwards
                                               (see "Restarting the computer"); without --yes, only shows what would
@@ -1239,7 +1261,7 @@ English is the source. The app, the notifications and the reports follow `langua
 ## Development
 
 - `npm run check` checks the syntax of every script and lists any text without a translation. A script it couldn't check is named with the reason and the error's code (for example `EPERM`, when a sandbox refuses to start Node.js), and the check ends with "Check failed".
-- `npm test` runs the unit tests (`scripts/unit.mjs`, with `node:test`): the file viewer's checks of paths, the opening on the computer of a file of your user folder (with nothing really opened) and its CSV and XLSX readers; the deliveries' choice of files, study folders, titles and summaries, and their new and read state (in temporary folders, with nothing written in the project).
+- `npm test` runs the unit tests (`scripts/unit.mjs`, with `node:test`, and `scripts/energy.test.mjs` for energy saving, with a made-up Windows: the computer never sleeps nor restarts): the file viewer's checks of paths, the opening on the computer of a file of your user folder (with nothing really opened) and its CSV and XLSX readers; the deliveries' choice of files, study folders, titles and summaries, and their new and read state (in temporary folders, with nothing written in the project).
 - `npm run smoke` starts a temporary Chiefmate on a spare port, with no queue, schedule or updates and with records of its own in a temporary folder (`CHIEFMATE_DATA`), and checks that the app and the API answer. It never starts a real answer of the manager.
 - [docs/playbook.md](docs/playbook.md) has the rules for changing Chiefmate, for the crew and for people alike.
 

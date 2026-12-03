@@ -3513,6 +3513,9 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/quarantine', { action: 'release', project: 'p', by: 'owner' }], ['/api/quarantine', { action: 'release', project: 'p' }],
     ['/api/power', { action: 'reboot', by: 'owner', reason: 'x' }], ['/api/power', { action: 'reboot', reason: 'x' }], ['/api/power', { action: 'cancel', by: 'manager' }],
     ['/api/power', { action: 'stop', by: 'manager' }],
+    // Energy saving (src/energy.mjs): only its preview, and the manager's own (its words are checked in changeByManager).
+    ['/api/energy', { action: 'set', enabled: true }], ['/api/energy', { action: 'set', enabled: false, by: 'owner' }], ['/api/energy', { action: 'cancel' }], ['/api/energy', { action: 'set', enabled: true, by: 'cli' }],
+    ['/api/energy', { action: 'other', by: 'manager' }],
     // The owner's changes to the queue from the app (src/queue.mjs).
     ['/api/queue', { action: 'move', id: 'r', top: true }], ['/api/queue', { action: 'hold', id: 'r', reason: 'x' }], ['/api/queue', { action: 'release', id: 'r' }],
     ['/api/queue', { action: 'do-now', id: 'r', scope: 'all' }], ['/api/queue', { action: 'do-now-end' }], ['/api/queue', { action: 'cancel', id: 'r' }],
@@ -3550,6 +3553,8 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/calls', { action: 'park', run: 'r', by: 'manager' }], ['/api/quarantine', {}], ['/api/quarantine', { action: 'release', project: 'p', by: 'manager' }],
     // The manager's restart of the computer, and what it would stop.
     ['/api/power', { action: 'preview' }], ['/api/power', { action: 'reboot', by: 'manager', reason: 'x' }],
+    // What energy saving would do now, and the manager's cancel and changes.
+    ['/api/energy', {}], ['/api/energy', { action: 'preview', enabled: true }], ['/api/energy', { action: 'cancel', by: 'manager' }], ['/api/energy', { action: 'set', enabled: false, by: 'manager' }],
     // What a window reset would do, and the manager's use of one (src/windowreset.mjs).
     ['/api/window-reset', { account: 'a', preview: true }], ['/api/window-reset', { account: 'a', use: true, by: 'manager' }],
   ];

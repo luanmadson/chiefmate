@@ -51,7 +51,7 @@ const MAX_CHANGES = 50;
 // ---------- The settings ----------
 
 /** { enabled (false), hours (parseQuietHours, or null: any time), restart (true) }. */
-export function energySettings(config = loadConfig()) {
+export function energySettings(config = engine.config()) {
   const e = config.energy ?? {};
   return { enabled: e.enabled === true, hours: parseQuietHours(e.hours), restart: e.restart !== false };
 }
@@ -61,7 +61,7 @@ export function energySettings(config = loadConfig()) {
  * again on every check. Each change is kept with who made it and when ("energy.changes" in data/state.json).
  * dryRun: only validated. Returns the new "energy".
  */
-export function changeEnergy(body, { config = loadConfig(), dryRun = false, by = 'owner', save = saveConfig } = {}) {
+export function changeEnergy(body, { config = engine.config(), dryRun = false, by = 'owner', save = engine.save } = {}) {
   const before = config.energy ?? {};
   const changes = { ...before };
   for (const key of ['enabled', 'restart']) {
@@ -279,6 +279,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const engine = {
   hooks: null, timer: null, checking: false, busyAt: Date.now(), remoteAt: null, lastTick: null, decision: null, decidedAt: null,
   win: null, winAt: null, countdownUntil: null, holding: false, cancelable: false, cancel: null, clock: () => Date.now(), sleep: pause,
+  config: () => loadConfig(), save: config => saveConfig(config),
 };
 
 /** Notes that the owner used the app from another device (isRemoteUse), now. */
@@ -503,12 +504,11 @@ async function awake(hooks, { sleptAt, wokeAt, wakeAt, next }, s) {
   // Used during its warning: the restart is canceled.
   while (restarting()) {
     const r = await Promise.resolve(hooks.watchInput(s('restartWatch') ?? 5000, {})).catch(() => ({ error: true }));
-    if (r.used && restarting()) {
-      cancelStop({ by: 'used' });
-      keep({ last });
-    }
-    if (!r.used) await engine.sleep(s('look'));
+    if (r.used && restarting()) cancelStop({ by: 'used' });
+    else if (!r.used) await engine.sleep(s('look'));
   }
+  // canceled, here or by anyone else (the power mark, the command line)
+  if (!held0()) keep({ last });
 }
 
 // A stop already going on when the computer woke (the owner's): no restart on top of it.
@@ -550,11 +550,11 @@ export function checkRestart({ boot = bootTime(), at = Date.now(), log = powerLo
 /**
  * Starts energy saving in this process (the server). hooks: facts(at) (gatherFacts), readWindows(), watchInput(ms,
  * { signal }), setAlarm(ms), clearAlarm(), suspend({ signal }) (src/winpower.mjs), resume() (the queue, the manager's
- * messages and the sessions go on) and restart(reason). For the tests: clock, sleep, ms, timer: false.
+ * messages and the sessions go on) and restart(reason). For the tests: clock, sleep, ms, config and save, timer: false.
  */
 export function startEnergy(hooks) {
   clearInterval(engine.timer);
-  Object.assign(engine, { hooks, timer: null, checking: false, clock: hooks.clock ?? (() => Date.now()), sleep: hooks.sleep ?? pause, decision: null, win: null, winAt: null, remoteAt: null, lastTick: null, cancel: null, holding: false, cancelable: false, countdownUntil: null });
+  Object.assign(engine, { hooks, timer: null, checking: false, clock: hooks.clock ?? (() => Date.now()), sleep: hooks.sleep ?? pause, ...(hooks.config ? { config: hooks.config, save: hooks.save } : {}), decision: null, win: null, winAt: null, remoteAt: null, lastTick: null, cancel: null, holding: false, cancelable: false, countdownUntil: null });
   engine.busyAt = engine.clock();
   try {
     if (kept().sleeping) keep({ sleeping: null });
@@ -583,7 +583,7 @@ const shown = d => ({
 });
 
 /** The state of energy saving for the app, from what was read last (nothing slow). decision, win: those of a preview. */
-export function energyInfo({ config = loadConfig(), decision = engine.decision, win = engine.win } = {}) {
+export function energyInfo({ config = engine.config(), decision = engine.decision, win = engine.win } = {}) {
   const s = energySettings(config);
   const k = kept();
   const why = s.restart ? restartProblem(win) : null;
@@ -606,7 +606,7 @@ export function energyInfo({ config = loadConfig(), decision = engine.decision, 
  * What it would do now, read afresh (Windows too, even while something else blocks), as energyInfo; with the option off,
  * as if it were on (with "off" among the blockers). changes: the settings to try ({ enabled, hours, restart }), not saved.
  */
-export async function energyPreview({ facts, readWindows, changes = {}, config = loadConfig() }) {
+export async function energyPreview({ facts, readWindows, changes = {}, config = engine.config() }) {
   const tried = structuredClone(config);
   changeEnergy(changes, { config: tried, dryRun: true });
   const settings = energySettings(tried);
@@ -626,7 +626,7 @@ export async function energyPreview({ facts, readWindows, changes = {}, config =
 }
 
 /** One line for the manager's situation, only while it is on (else null). */
-export function energyLine(config = loadConfig()) {
+export function energyLine(config = engine.config()) {
   const i = energyInfo({ config });
   if (!i.enabled) return null;
   const n = i.now;

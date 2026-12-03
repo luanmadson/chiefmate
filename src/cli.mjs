@@ -320,6 +320,12 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the next start resumes the work). shutdown: the same, then Windows shuts
                                                 down after a 60-second countdown. cancel: stops a stop, shutdown or
                                                 restart going on. Without --yes, only shows what would happen
+  node src/cli.mjs energy [status] | on | off | cancel [--hours 23:00-07:00|off] [--restart on|off] [--yes]
+                                                energy saving: the computer sleeps when nothing is going on and the next
+                                                work is over an hour away, and wakes 5 minutes before it. Without --yes,
+                                                only shows what it would do now and what keeps it awake. Yours; the
+                                                manager turns it off or cancels, and changes anything else only on your
+                                                words (--owner-said "..."); a step or a live session only reads it
   node src/cli.mjs reboot --reason "<why>" [--yes]
                                                 restarts the computer (the manager's, or your terminal's): shows what
                                                 stops; with --yes, pauses everything at a safe point as for an update,
