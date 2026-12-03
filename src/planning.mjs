@@ -574,10 +574,16 @@ export function startApproved() {
   return next;
 }
 
+/**
+ * The projects with an approved item queued or going on: one whose run only waits for another's work (--after) doesn't
+ * count. find: reads a run by its id.
+ */
+export const approvedBusy = (items, find = readRun) => new Set(items.filter(i => i.approved_at && ACTIVE.includes(i.status) && !(i.run && afterWaits(find(i.run), find).length)).map(i => i.project));
+
 async function startNext() {
   const config = loadConfig();
   const open = readBoard().items.filter(i => !i.archived);
-  const busy = new Set(open.filter(i => i.approved_at && ACTIVE.includes(i.status) && !(i.run && afterWaits(readRun(i.run)).length)).map(i => i.project));
+  const busy = approvedBusy(open);
   const next = new Map();
   // a project held by the owner's focus (src/steer.mjs) keeps its approved items until it is free
   const { holdReason, readSteer } = await import('./steer.mjs');

@@ -12,7 +12,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { identityHold, identityRead, identityStore, identityView, noteIdentity, noteTwinReadings, signInStamp, usageAccount } from './identity.mjs';
 import { reportEvent } from './news.mjs';
 import { recordUsage } from './store.mjs';
-import { clip, now } from './util.mjs';
+import { clip, now, workedSince } from './util.mjs';
 
 /** The settings, or none when they can't be read now. */
 const settingsOf = config => {
@@ -617,7 +617,7 @@ export function runClaude(options) {
   let last = Date.now();
   const timer = setInterval(() => {
     const at = Date.now();
-    if (!isHeld()) spent += at - last;
+    if (!isHeld()) spent += workedSince(last, at);
     last = at;
     if (spent >= maxMinutes * 60_000) cancel(t('went over the time limit ({minutes} min)', { minutes: maxMinutes }));
   }, 5000);

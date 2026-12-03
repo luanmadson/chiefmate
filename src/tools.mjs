@@ -11,7 +11,7 @@ import { createInterface } from 'node:readline';
 import { describeAction, describeDoing, environment, executable as claudeExecutable, shellCommand, writtenFile } from './claude.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { t } from './i18n.mjs';
-import { clip, DATA, ensureDir, now } from './util.mjs';
+import { clip, DATA, ensureDir, now, workedSince } from './util.mjs';
 
 export const TOOLS = ['claude', 'codex', 'grok'];
 export const TOOL_NAMES = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' };
@@ -336,7 +336,7 @@ export function qualitySummary(records = readQuality()) {
 
 // ---------- Each tool's usage: its plan's limits, as the tool last read them, and the steps it ran ----------
 
-const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+export const codexHome = () => process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
 
 /** The end of a text file, at most "bytes" of it, from its first whole line. */
 function fileTail(file, bytes) {
@@ -388,7 +388,7 @@ function readCached(file, read) {
 const iso = ms => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
 
 /** Codex's newest sessions (sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl), at most "count". */
-function codexSessions(home, count) {
+export function codexSessions(home, count) {
   const found = [];
   const numbered = dir => {
     try {
@@ -768,7 +768,7 @@ export function runTool(tool, options) {
   let last = Date.now();
   const timer = setInterval(() => {
     const at = Date.now();
-    if (!isHeld()) spent += at - last;
+    if (!isHeld()) spent += workedSince(last, at);
     last = at;
     if (spent >= maxMinutes * 60_000) cancel(t('went over the time limit ({minutes} min)', { minutes: maxMinutes }));
   }, 5000);

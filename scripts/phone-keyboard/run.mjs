@@ -22,6 +22,7 @@ const arg = (name, fallback) => {
 };
 const PHONES = {
   android: { width: 412, height: 915, keyboard: 330, ua: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' },
+  small: { width: 360, height: 800, keyboard: 300, ua: 'Mozilla/5.0 (Linux; Android 14; SM-S911B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36' }, // a narrow Android phone
   desktop: { width: 1440, height: 900, keyboard: 0, desktop: true },
   laptop: { width: 1366, height: 768, keyboard: 0, desktop: true }, // a common laptop screen
   iphone: { width: 390, height: 844, keyboard: 340, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1' },

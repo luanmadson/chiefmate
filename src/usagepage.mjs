@@ -136,7 +136,8 @@ async function closeWindow(login, profile = PROFILE_DIR) {
 }
 
 // Windows' own calls: the process of the window in front, and the time since the owner last typed or moved the mouse.
-const IN_USE_SCRIPT = [
+/** The PowerShell that prints "<process in front> <ms since the last key or mouse move>" (also src/winpower.mjs's). */
+export const IN_USE_SCRIPT = [
   "Add-Type -Namespace ChiefmateWin -Name Input -MemberDefinition '[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); [DllImport(\"user32.dll\")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid); [StructLayout(LayoutKind.Sequential)] public struct Last { public uint size; public uint tick; } [DllImport(\"user32.dll\")] public static extern bool GetLastInputInfo(ref Last last);'",
   '$p = 0; [void][ChiefmateWin.Input]::GetWindowThreadProcessId([ChiefmateWin.Input]::GetForegroundWindow(), [ref]$p)',
   '$l = New-Object ChiefmateWin.Input+Last; $l.size = 8; [void][ChiefmateWin.Input]::GetLastInputInfo([ref]$l)',
