@@ -5669,7 +5669,7 @@ try {
 }
 
 // No trace of Chiefmate (src/workspace.mjs), with made-up repositories in the temporary folder: a neutral branch name
-// that never overwrites one of the clone's, the traces found in the run's work, and the clone's branch moved forward
+// that never overwrites one of the clone's or of the working copy's, the traces found in the run's work, and the clone's branch moved forward
 // without switching branches.
 try {
   const ws = await import(pathToFileURL(path.join(root, 'src', 'workspace.mjs')).href);
@@ -5688,8 +5688,9 @@ try {
   expect(ws.runBranch({}, 'id1', 'Fix') === 'chiefmate/id1' && ws.runBranch(local, 'id1', 'Fix the report!') === 'wip/fix-the-report'
     && ws.runBranch({ ...local, deliver_branch: 'work' }, 'id1', 'Fix') === 'work/fix' && ws.runBranch({ ...local, deliver_branch: 'current' }, 'id1', 'Fix') === 'wip/fix',
   'the run branch names are wrong');
-  const branch = await ws.freeBranch(owner, 'wip/fix-the-report');
-  expect(branch === 'wip/fix-the-report-2', `a branch of the clone would be reused: ${branch}`);
+  git(copy, 'branch', 'wip/fix-the-report-2');
+  const branch = await ws.freeBranch('wip/fix-the-report', copy, owner);
+  expect(branch === 'wip/fix-the-report-3', `a branch of the clone or of the working copy would be reused: ${branch}`);
   git(copy, 'checkout', '-q', '-b', branch);
   writeFileSync(path.join(copy, 'b.txt'), 'b\n');
   git(copy, 'add', '.');
@@ -6576,6 +6577,11 @@ try {
     const finished = readRun('quarantined');
     expect(finished.status === 'done' && existsSync(told) && readFileSync(told, 'utf8').includes(file), `the step did not resume told about the file: ${finished.status} ${finished.result ?? ''}`);
     expect(['notes.md', 'tool.ps1'].every(f => inCopy('ls-tree', '-r', '--name-only', 'work/quarantined').split('\n').includes(f)), "the resumed step's work and the file restored were not committed");
+    // No trace: another run whose title gives the same branch name gets a name of its own, the first one's work kept.
+    const kept = inCopy('rev-parse', 'work/quarantined');
+    await execute(saveRun({ ...run, id: 'same-name', status: 'queued', branch: 'work/quarantined', prepared: false, steps: [{ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' }] }));
+    expect(readRun('same-name').branch === 'work/quarantined-2' && inCopy('rev-parse', 'work/quarantined') === kept && inCopy('rev-parse', '--verify', 'work/quarantined-2'),
+      `a run took the branch of another with the same name: ${readRun('same-name').branch}`);
   } catch (error) {
     failures.push(`antivirus quarantine in a run: ${error.stack ?? error.message}`);
   } finally {

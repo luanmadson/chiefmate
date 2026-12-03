@@ -1960,9 +1960,11 @@ export async function execute(run) {
       l.preparing.signal.throwIfAborted();
       dir = await prepareWorkspace(run.project, project, run.base, log, { signal: l.preparing.signal });
       l.preparing = null;
-      // A neutral name is not unique by itself: a branch of yours with that name is never overwritten.
-      if (noTrace(project) && project.deliver === 'local' && project.local_clone && existsSync(project.local_clone)) {
-        run.branch = await freeBranch(project.local_clone, run.branch);
+      // A neutral name is not unique by itself: neither a branch of yours with that name nor another run's, whose work
+      // may still be only in the working copy, is ever overwritten.
+      if (noTrace(project)) {
+        const clone = project.deliver === 'local' && project.local_clone && existsSync(project.local_clone) ? [project.local_clone] : [];
+        run.branch = await freeBranch(run.branch, dir, ...clone);
       }
       // Where the run starts: what it created or changed is read against it (the app's "Files", src/files.mjs).
       run.baseCommit = await headCommit(dir);
