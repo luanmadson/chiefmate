@@ -260,6 +260,30 @@ export async function gitHalfway(dir) {
   return operation || files.length ? { operation, files } : null;
 }
 
+/** Whether the commit "head" merges cleanly into "base" (git merge-tree, which touches no files): { clean, files }, or null. */
+export async function mergesCleanly(dir, base, head) {
+  // Names as they are: git would write one with accents as octal codes between quotes.
+  const r = await run('git', ['-c', 'core.quotePath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages', base, head], dir, { maxMinutes: 5 });
+  // The merged tree first, then the files in conflict; anything else (a commit git can't find exits with 1 too) is no answer.
+  const lines = r.output.split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^(warning|hint|remote):/i.test(l));
+  if (![0, 1].includes(r.code) || !/^[0-9a-f]{40,64}$/.test(lines[0] ?? '')) return null;
+  return r.code === 0 ? { clean: true, files: [] } : { clean: false, files: [...new Set(lines.slice(1))] };
+}
+
+/**
+ * The conflicts of a branch with a base branch as both are now, read from a working copy without touching its files:
+ * the base from its origin, the branch from there too or from a clone (a local delivery). { clean, files }, with
+ * inside: true when the copy's own branch already has it; null when there is no answer (no network, no such branch).
+ */
+export async function conflictsNow(dir, { base, branch, clone = null }) {
+  const fetch = (...args) => run('git', ['fetch', '-q', '--no-tags', ...args], dir, { maxMinutes: 2 });
+  if ((await fetch('origin', `+refs/heads/${base}:refs/remotes/origin/${base}`)).code !== 0) return null;
+  if ((await fetch(clone ?? 'origin', `refs/heads/${branch}`)).code !== 0) return null;
+  const head = await git(dir, 'rev-parse', '--verify', 'FETCH_HEAD');
+  if ((await run('git', ['merge-base', '--is-ancestor', head, 'HEAD'], dir)).code === 0) return { clean: true, files: [], inside: true };
+  return mergesCleanly(dir, `refs/remotes/origin/${base}`, head);
+}
+
 /** Returns a working copy to its run branch, recovering any Git operation left by an interrupted step. */
 export async function checkoutBranch(dir, branch, onRecovery = () => {}) {
   if (!existsSync(path.join(dir, '.git'))) throw new Error(t('No Git working copy found at "{path}".', { path: dir }));
