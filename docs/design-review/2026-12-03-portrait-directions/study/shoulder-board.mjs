@@ -11,7 +11,7 @@ const LETTERS = {
   w: 'M0 0V14L5 8L10 14V0', x: 'M0 0L10 14M10 0L0 14', y: 'M0 0V3.6L5 7.4L10 3.6V0M5 7.4V14', z: 'M0 0H10L0 14H10',
 };
 // The devices of the functions, on a 24 x 24 grid
-const DEVICES = {
+export const DEVICES = {
   helm: c => `<circle cx="12" cy="12" r="6.4" fill="none" stroke="${c}" stroke-width="2"/><circle cx="12" cy="12" r="1.9" fill="${c}"/>` + s('M12 0.6V23.4M0.6 12H23.4M4 4L20 20M20 4L4 20', c, 1.7),
   compass: c => p('M12 0L14.6 9.4L24 12L14.6 14.6L12 24L9.4 14.6L0 12L9.4 9.4Z', c) + s('M4.4 4.4L8 8M19.6 4.4L16 8M4.4 19.6L8 16M19.6 19.6L16 16', c, 1.5),
   loupe: c => `<circle cx="9.6" cy="9.6" r="7.4" fill="none" stroke="${c}" stroke-width="2.4"/>` + s('M15 15L23 23', c, 3.4) + s('M6 9.8L8.8 12.4L13.4 6.8', c, 1.7),

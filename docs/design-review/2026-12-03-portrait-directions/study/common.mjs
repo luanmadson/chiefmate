@@ -24,13 +24,13 @@ export const STATES = {
 };
 
 // The frame and the mark over a drawing of side w at (x, y): the mark takes more of a small portrait, to read at 20 px.
-export function frame(state, color, x, y, w, px, left = false) {
+export function frame(state, color, x, y, w, px, left = false, marked = true) {
   const m = STATES[state] ?? {};
   const u = w / px; // one screen pixel
   const tone = m.tone === 'agent' ? color : m.tone;
   const wide = tone ? (px < 44 ? 1.6 : 2) * u : u;
   const line = `<rect class="face-frame" x="${n(x + wide / 2)}" y="${n(y + wide / 2)}" width="${n(w - wide)}" height="${n(w - wide)}" fill="none" stroke="${tone ?? '#3a4350'}" stroke-width="${n(wide)}"${m.dashed ? ` stroke-dasharray="${n(3 * u)} ${n(2 * u)}"` : ''}/>`;
-  if (!m.glyph) return line;
+  if (!m.glyph || !marked) return line;
   const side = Math.max(px < 44 ? 10 : 16, px * (px < 44 ? 0.42 : 0.24)) * u;
   const k = n((side / 10) * 100) / 100;
   return `${line}<g transform="translate(${n(left ? x : x + w - side)} ${n(y + w - side)})"><rect x="${n(left ? 0 : -u)}" y="${n(-u)}" width="${n(side + u)}" height="${n(side + u)}" fill="${INK}"/><rect width="${n(side)}" height="${n(side)}" fill="${tone}"/><g${m.busy ? ' class="face-mark-busy"' : ''} transform="scale(${k})">${m.glyph}</g></g>`;
@@ -39,19 +39,22 @@ export function frame(state, color, x, y, w, px, left = false) {
 const escapeAttr = v => String(v).replace(/[&"<>]/g, c => ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[c]);
 
 /** A face(agent, state, size, label) from a drawing: draw({ agent, color, state, px, small }) gives { box: [x, y, w], inner, markLeft }. */
-export function makeFace(draw) {
+export function makeFace(draw, marked = true) {
   const cache = new Map();
   return function face(agent, state = 'idle', size = 48, label = '') {
     const name = Object.hasOwn(STATES, state) ? state : 'idle';
     const px = Number(size) || 48;
-    const key = JSON.stringify([agent?.id, agent?.project, agent?.name, agent?.look, agent?.color, agent?.rank, agent?.mark, name, px]);
+    const key = JSON.stringify([agent?.id, agent?.project, agent?.name, agent?.look, agent?.bot, agent?.color, agent?.rank, agent?.mark, name, px]);
     if (!cache.has(key)) {
       const color = colorOf(agent);
       const { box: [x, y, w], inner, markLeft } = draw({ agent: agent ?? {}, color, state: name, px, small: px < 44 });
-      cache.set(key, { viewBox: `${x} ${y} ${w} ${w}`, inner: inner + frame(name, color, x, y, w, px, markLeft) });
+      cache.set(key, { viewBox: `${x} ${y} ${w} ${w}`, inner: inner + frame(name, color, x, y, w, px, markLeft, marked) });
     }
     const made = cache.get(key);
     const a11y = label ? `role="img" aria-label="${escapeAttr(label)}"` : 'aria-hidden="true"';
     return `<svg class="face face-${name}" viewBox="${made.viewBox}" width="${px}" height="${px}" ${a11y}>${made.inner}</svg>`;
   };
 }
+
+/** The same with the frame only: the drawing itself shows the state's sign. */
+export const makeBare = draw => makeFace(draw, false);
