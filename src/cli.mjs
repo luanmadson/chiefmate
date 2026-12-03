@@ -1294,7 +1294,8 @@ function passLine(pass) {
 function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
   const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}${r.accountHold.state === 'signing_in' ? '' : `: accounts confirm ${r.accountHold.account}`})` : '';
-  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', signIn, passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
+  const copy = r.waitsForCopy ? `WAITS for the paused run "${r.copyOf}" [${r.waitsForCopy}]` : '';
+  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', copy, signIn,passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
 

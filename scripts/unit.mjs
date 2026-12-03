@@ -1630,6 +1630,7 @@ test('a run that waits for a paused run of its project says which one, in the qu
   assert.deepEqual(copyWait(all[2], holders, all), { waitsForCopy: null, copyOf: null });
   assert.deepEqual(copyWait(paused, holders, all), { waitsForCopy: null, copyOf: null });
   assert.match(copyWaitText(copyWait(all[1], holders, all)), /^WAITS for the paused run "Run p" \[p\]/);
+  assert.match(copyWaitText(copyWait(all[1], holders, all)), /canceling it deletes what its agent had not committed yet; its commits stay/);
   assert.equal(copyWaitText(copyWait(all[2], holders, all)), '');
   // Canceled: it keeps nothing, and nothing waits.
   const after = [{ ...paused, status: 'canceled' }, all[1]];

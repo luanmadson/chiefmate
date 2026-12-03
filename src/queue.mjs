@@ -211,7 +211,7 @@ export function copyWait(run, holders, runs = []) {
 
 /** Why a run waits for its project's working copy, for the manager (wait: copyWait), or ''. */
 export const copyWaitText = wait => (wait.waitsForCopy
-  ? `WAITS for the paused run "${wait.copyOf}" [${wait.waitsForCopy}], which keeps its project's working copy: it starts once that run resumes and ends, or is canceled` : '');
+  ? `WAITS for the paused run "${wait.copyOf}" [${wait.waitsForCopy}], which keeps its project's working copy: it starts once that run resumes and ends, or is canceled (canceling it deletes what its agent had not committed yet; its commits stay)` : '');
 
 /** Why a run waits for its account's sign-in, for the manager (hold: identityHold). */
 export function accountHoldText(hold, config = loadConfig()) {
