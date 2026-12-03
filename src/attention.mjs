@@ -27,6 +27,7 @@ const PR_FOR = 7 * DAY; // ...a pull request for a week...
 const DONE_FOR = DAY; // ...a finished task and an installed update for a day
 export const STALE_AFTER = 12 * HOUR; // a delivery with no merge or discard by then is stalled...
 const STALE_FOR = 30 * DAY; // ...and stays so for a month at most
+const STALE_HOLD = DAY; // the owner left the delivery for later: its stalled alert waits for a day
 const ARCHIVE_MAX = 500;
 const CHECK_EVERY = 5 * 60_000; // a pull request's state on GitHub is asked at most every 5 minutes
 const WINDOWS = [
@@ -277,6 +278,8 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     archive[i.id] = { ...compact(i), archived: new Date().toISOString(), reason };
     changed = true;
   };
+  // A stalled alert whose delivery the owner left for later waits out of the list (not archived), still checked for a merge.
+  const held = list.filter(i => i.kind === 'stale' && leftForLater(runs.find(r => r.id === i.run), items, state));
   const active = [];
   for (const i of list) {
     const kept = archive[i.id];
@@ -288,7 +291,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const settled = resolution(i, runs, items);
     if (settled) toArchive(i, settled);
     else if (i.level === 'info' && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
-    else active.push(i);
+    else if (!held.includes(i)) active.push(i);
   }
   for (const i of list) {
     const reason = archive[i.id]?.reason;
@@ -302,13 +305,15 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       : run?.discarded?.by === 'outside' && run.discarded.how === 'local' ? 'deleted' : null;
     toArchive(i, reason ?? (i.level === 'info' ? 'expired' : 'resolved'));
   }
-  const keptSeen = Object.fromEntries(Object.entries(seen).filter(([id]) => ids.has(id) && !archive[id]));
+  // A delivery's mark outlives its notice (a week old) while it still holds the stalled alert.
+  const holding = id => !ids.has(id) && list.some(i => i.kind === 'stale' && id === `pr:${i.run}`) && ago(seen[id], STALE_HOLD);
+  const keptSeen = Object.fromEntries(Object.entries(seen).filter(([id]) => (ids.has(id) && !archive[id]) || holding(id)));
   const nowShown = Object.fromEntries(active.map(i => [i.id, compact(i)]));
   if (changed || Object.keys(keptSeen).length !== Object.keys(seen).length || !sameKeys(nowShown, shown)) {
     const newest = Object.values(archive).sort((a, b) => b.archived.localeCompare(a.archived)).slice(0, ARCHIVE_MAX);
     saveState({ ...readState(), attention_seen: keptSeen, attention_shown: nowShown, attention_archive: Object.fromEntries(newest.map(i => [i.id, i])) });
   }
-  if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets(active, runs, items), config);
+  if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets([...active, ...held.filter(i => !archive[i.id])], runs, items), config);
   const rank = i => LEVELS.indexOf(i.level);
   // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
   return active
@@ -340,16 +345,31 @@ export function pendingDeliveries(runs, { project = null } = {}) {
     .sort((a, b) => b.waited - a.waited);
 }
 
+/**
+ * Whether the owner left a delivery for later within the last day: "Not now" on its card or "Mark as seen" on its
+ * notice (an info one goes to the archive). "state" is data/state.json's.
+ */
+function leftForLater(r, items, { attention_seen: seen = {}, attention_archive: archive = {} }) {
+  const own = id => id === `pr:${r.id}` || items.some(i => id.startsWith(`plan:${i.id}:`) && (i.run === r.id || (r.pullRequest && i.pr === r.pullRequest)));
+  return Object.entries(seen).some(([id, at]) => own(id) && ago(at, STALE_HOLD))
+    || Object.values(archive).some(a => a.reason === 'seen' && own(a.id) && ago(a.archived, STALE_HOLD));
+}
+
 /** Where a delivery waits, in a few words for the manager and the agent in charge. */
 export const deliveryPlace = r => (r.pullRequest ? `pull request ${r.pullRequest}` : `branch ${r.branch ?? '?'} in ${r.delivered}`);
 
-/** For the manager's situation: the stalled deliveries, or '' when none; "config" tells the ones someone else reviews. */
-export function staleLine(runs, owner = 'the owner', config = null) {
+/**
+ * For the manager's situation: the stalled deliveries, or '' when none; "config" tells the ones someone else reviews,
+ * "items" (the board's) the ones the owner left for later.
+ */
+export function staleLine(runs, owner = 'the owner', config = null, items = []) {
   const stale = pendingDeliveries(runs).filter(d => d.stale);
   if (!stale.length) return '';
   const hours = ms => `${Math.floor(ms / HOUR)} h`;
+  const state = readState();
+  const later = r => (leftForLater(r, items, state) ? `, left for later by ${owner} in the last day: no alert now, don't remind` : '');
   const who = r => (config?.projects?.[r.project]?.merge_by_owner === false ? 'someone else reviews it' : `level ${r.level ?? '?'}`);
-  return `Stalled deliveries (over ${STALE_AFTER / HOUR} hours with no merge and no discard; each is also an alert in the app; settle the level 1 ones when a standing authorization of ${owner}'s covers them, else remind ${owner} when it fits that its card in "${t('Needs you')}" waits for Approve or Discard): ${stale.slice(0, 10).map(({ run: r, waited }) => `[${r.id}] ${r.title} (project ${r.project}, ${who(r)}, ${deliveryPlace(r)}, waiting for ${hours(waited)})`).join('; ')}${stale.length > 10 ? `; and ${stale.length - 10} more` : ''}.`;
+  return `Stalled deliveries (over ${STALE_AFTER / HOUR} hours with no merge and no discard; each is also an alert in the app; settle the level 1 ones when a standing authorization of ${owner}'s covers them, else remind ${owner} when it fits that its card in "${t('Needs you')}" waits for Approve or Discard): ${stale.slice(0, 10).map(({ run: r, waited }) => `[${r.id}] ${r.title} (project ${r.project}, ${who(r)}, ${deliveryPlace(r)}, waiting for ${hours(waited)}${later(r)})`).join('; ')}${stale.length > 10 ? `; and ${stale.length - 10} more` : ''}.`;
 }
 
 // ---------- The pull requests and branches already merged ----------

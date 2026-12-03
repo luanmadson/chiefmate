@@ -3957,7 +3957,7 @@ try {
 // info, the seen marks (an info notice goes away), and the urgent Windows notification that stays until seen.
 try {
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
-  const { attentionArchive, attentionItems, attentionSummary, checkPullRequests, markSeen, pendingDeliveries, pullRequestTargets, staleLine } = await import(src('attention.mjs'));
+  const { attentionArchive, attentionItems, attentionSummary, checkPullRequests, markSeen, pendingDeliveries, pullRequestTargets, staleLine, unmarkSeen } = await import(src('attention.mjs'));
   const { toastXml } = await import(src('notify.mjs'));
   // gh and git stand-ins; a check done now also keeps the background check (real gh) away for its 5 minutes.
   const checked = [];
@@ -4032,7 +4032,7 @@ try {
   expect(back.some(i => i.id === 'memory:low') && !why('memory:low') && !back.some(i => i.id === 'done:a-local'), 'a cause back did not return to the list, or an expired info notice came back');
   expect(attentionArchive().every(i => i.archived && i.title), 'an archived notice lost what it said');
   // Merged outside Chiefmate (a pull request on GitHub, a branch in the owner's clone): the run is merged, its item done.
-  const { readRun, saveRun } = await import(src('store.mjs'));
+  const { readRun, readState, saveRun, saveState } = await import(src('store.mjs'));
   const { addItem, planItem, triageItem } = await import(src('planning.mjs'));
   const onGitHub = addItem({ project: 'p', title: 'Merged on GitHub' });
   const inClone = addItem({ project: 'p', title: 'Merged in the clone' });
@@ -4076,6 +4076,30 @@ try {
     `the manager's situation does not list the stalled deliveries: ${managerStale}`);
   expect(pendingDeliveries(staleRuns, { project: 'q' }).map(d => d.run.id).join() === 's-local', "one project's deliveries include another's");
   expect(pullRequestTargets(staleList, staleRuns, []).some(x => x.run?.id === 's-local'), "a stalled branch is not checked for a merge outside Chiefmate");
+  // "Not now" (or "Mark as seen") on the delivery holds its stalled alert for a day, not the others'; undone, or past
+  // the day, it is back, never archived meanwhile. Also by its board item's notice, as an info notice (archived once
+  // seen) and for a delivery over a week old, whose own notice is gone.
+  const heldItem = { id: 99, project: 'q', title: 'Branch on the board', status: 'waiting_owner', run: 's-local' };
+  const old = new Date(Date.now() - 8 * 24 * 3600_000).toISOString();
+  const heldRuns = [...staleRuns, { id: 's-old', project: 'p', title: 'Old PR', status: 'done', created: old, ended: old, pullRequest: 'https://github.com/o/r/pull/13' }];
+  const listNow = () => attentionItems({ config: { projects: { third: { merge_by_owner: false } } }, runs: heldRuns, items: [heldItem] });
+  const alerts = () => listNow().filter(i => i.kind === 'stale' && !i.seen).map(i => i.run).sort().join();
+  const marks = [listNow().find(i => i.id.startsWith(`plan:${heldItem.id}:`))?.id, 'pr:s-other', 'pr:s-pr', 'pr:s-old'];
+  const unheld = alerts();
+  const left = marks.map(id => (markSeen([id]), listNow(), alerts()));
+  const managerHeld = staleLine(heldRuns, 'Owner', null, [heldItem]);
+  expect(unheld === 's-local,s-old,s-other,s-pr' && left.join(' | ') === 's-old,s-other,s-pr | s-old,s-pr | s-old | ', `"Not now" on a delivery does not hold its stalled alert: ${JSON.stringify([marks, unheld, left])}`);
+  expect(!attentionArchive().some(i => i.kind === 'stale' && heldRuns.some(r => r.id === i.run)) && managerHeld.split('left for later by Owner').length === 5, `a held stalled alert was archived, or the manager is not told it was left for later: ${managerHeld}`);
+  unmarkSeen(['pr:s-pr']);
+  const undone = alerts();
+  const aged = readState();
+  const dayAgo = new Date(Date.now() - 25 * 3600_000).toISOString();
+  for (const id of marks) {
+    if (aged.attention_seen[id]) aged.attention_seen[id] = dayAgo;
+    if (aged.attention_archive[id]) aged.attention_archive[id].archived = dayAgo;
+  }
+  saveState(aged);
+  expect(undone === 's-pr' && alerts() === unheld, `a held stalled alert did not come back once undone or past a day: ${JSON.stringify([undone, alerts()])}`);
   const urgent = toastXml('Needs you', 'Sign in', 'chiefmate:operations', { urgent: true });
   expect(urgent.includes('scenario="reminder"') && urgent.includes('activationType="system"') && !toastXml('Done', 'x').includes('scenario'), 'an urgent Windows notification does not stay until seen');
 } catch (error) {
