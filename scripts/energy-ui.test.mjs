@@ -102,6 +102,14 @@ test('energy saving: the countdown counts on every section and can be canceled; 
   assert.match(energyNowHtml(held, ui), /indo dormir agora/);
   assert.match(energyNextHtml(e, ui), /Próxima soneca<\/dt><dd>Agora/);
   assert.match(energyNowHtml({ ...held, last: { wokeAt: new Date(NOW - 20_000).toISOString() } }, ui), /acabou de acordar/);
+  // still held after its alarm's time (the nightly restart's countdown): not said to wake at a time gone by
+  const after = { ...held, now: { ...held.now, wakeAt: new Date(NOW - 5 * 60_000).toISOString() }, last: { wokeAt: new Date(NOW - 4 * 60_000).toISOString() } };
+  assert.equal(energyChip(after, ui).long, 'acabou de acordar');
+});
+
+test('energy saving: no text of the app is in the translation twice', () => {
+  const keys = readFileSync(new URL('../ui/locales/pt-BR.json', import.meta.url), 'utf8').split('\n').map(line => line.trim().split('": "')[0]).filter(key => key.length > 1);
+  assert.deepEqual(keys.filter((key, i) => keys.indexOf(key) !== i), []);
 });
 
 test('energy saving: a problem in red with how to fix it, said once', () => {

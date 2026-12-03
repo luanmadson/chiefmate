@@ -465,6 +465,43 @@ test('energy saving: a sleep that fails releases the hold, says so and waits', a
   }
 });
 
+test('energy saving: three naps in a row cut short or failed make it wait, and someone back does not', async () => {
+  // asleep for "minutes", then something wakes it; idle: whether no one is at the computer
+  const tries = async ({ minutes, idle, suspend }) => {
+    const pc = computer({ suspend, wakes: c => {
+      c.win.idleMs = idle ? 5 * HOUR : 1000;
+      return c.at + minutes * MIN;
+    } });
+    pc.facts.work = work(NIGHT + 40 * HOUR);
+    for (let i = 0; i < 3; i++) {
+      Object.assign(pc.win, { idleMs: 5 * HOUR });
+      pc.at += i ? 31 * MIN : 0;
+      await goOn(pc, 45);
+    }
+    return pc;
+  };
+  const cut = await tries({ minutes: 2, idle: true });
+  assert.equal(cut.names().filter(n => n === 'suspend').length, 3);
+  assert.equal(kept().cut, 0);
+  const until = Date.parse(kept().cutUntil);
+  assert.ok(until > cut.at + 11 * HOUR && until <= cut.at + 12 * HOUR, kept().cutUntil);
+  cut.win.idleMs = 5 * HOUR;
+  assert.ok(ids(await goOn(cut, 30)).includes('cut'), 'it tried a fourth time');
+  assert.ok(kept().told.nap && !kept().told.failed);
+  cut.at = until;
+  assert.equal((await goOn(cut, 15)).action, 'nap', 'and goes on afterwards');
+  await tries({ suspend: () => ({ ok: false, why: 'no' }) });
+  assert.ok(kept().cutUntil && kept().told.failed);
+  for (const fine of [{ minutes: 2, idle: false }, { minutes: 45, idle: true }]) {
+    await tries(fine);
+    assert.ok(!kept().cutUntil && kept().cut === 0, JSON.stringify(fine));
+  }
+  energy.changeEnergy({ enabled: false }, { by: 'app' });
+  saveState({ ...readState(), energy: { ...readState().energy, cut: 2, cutUntil: new Date(NIGHT + 60 * HOUR).toISOString() } });
+  energy.changeEnergy({ enabled: true }, { by: 'app' });
+  assert.deepEqual([kept().cut, kept().cutUntil], [0, null], 'turned on again, it starts afresh');
+});
+
 test('energy saving: the hold is released whatever breaks, and the check never throws', async () => {
   computer({ hooks: { facts: async () => { throw new Error('no facts'); } } });
   assert.equal(await energy.checkEnergy(), null);

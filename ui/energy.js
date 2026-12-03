@@ -11,8 +11,8 @@ export const SUGGESTED_HOURS = ['23:00', '07:00'];
 export function energyMode(e, now = Date.now()) {
   if (!e || typeof e !== 'object') return 'none';
   if (e.countdownUntil) return 'countdown';
-  // held with no countdown: about to sleep, or the minute after waking
-  if (e.holding) return now - Date.parse(e.last?.wokeAt ?? '') < 2 * 60_000 ? 'awake' : 'asleep';
+  // held with no countdown: about to sleep, or awake again (the minute after waking, the nightly restart's countdown)
+  if (e.holding) return now - Date.parse(e.last?.wokeAt ?? '') < 2 * 60_000 || Date.parse(e.now?.wakeAt ?? '') <= now ? 'awake' : 'asleep';
   if (!e.enabled) return 'off';
   if (e.problems?.length) return 'problem';
   return e.now?.action === 'nap' ? 'soon' : 'waiting';
@@ -66,7 +66,7 @@ export function energyChip(e, ui) {
       return chip('accent', esc(text), esc(clockTime(e.now.napAt)), `${t('turned on')}, ${text}. ${why}`);
     }
     default:
-      return chip('', '', '', t('turned off'));
+      return chip('', '', '', t('switched off'));
   }
 }
 

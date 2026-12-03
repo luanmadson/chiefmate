@@ -66,9 +66,6 @@ export const holdForNap = on => {
   napHold = !!on;
 };
 
-/** Whether a nap of energy saving holds new starts now. */
-export const napping = () => napHold;
-
 /** Whether nothing new may start now: on standby, while Chiefmate stops, or around a nap (src/energy.mjs). */
 export const held = () => !!job || !!standbyNow() || napHold;
 

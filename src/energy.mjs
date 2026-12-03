@@ -29,6 +29,13 @@ export const WINDOW_MIN = 30;
 /** After a nap the owner canceled, and after one that failed, it waits this long. */
 export const CANCELED_MIN = 60;
 export const FAILED_MIN = 30;
+/**
+ * After this many naps in a row that failed, or that ended by themselves (no alarm, no one at the computer) in less than
+ * CUT_MIN, it waits CUT_HOURS: something wakes the computer, and each try costs the owner a notice.
+ */
+export const MAX_CUT = 3;
+export const CUT_MIN = 30;
+export const CUT_HOURS = 12;
 /** The seconds of warning before the computer sleeps, and of wait after it wakes (the network). */
 export const COUNTDOWN_S = 60;
 export const AWAKE_S = 60;
@@ -81,7 +88,7 @@ export function changeEnergy(body, { config = engine.config(), dryRun = false, b
   const diff = Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(changes)])]
     .filter(k => JSON.stringify(before[k]) !== JSON.stringify(changes[k])).map(k => [k, [before[k] ?? null, changes[k] ?? null]]));
   const turnedOn = changes.enabled === true && before.enabled !== true;
-  keep({ changes: [...(kept().changes ?? []), { at: now(), by: clip(String(by), 120), changes: diff }].slice(-MAX_CHANGES), ...(turnedOn ? { canceledAt: null, failedAt: null } : {}) });
+  keep({ changes: [...(kept().changes ?? []), { at: now(), by: clip(String(by), 120), changes: diff }].slice(-MAX_CHANGES), ...(turnedOn ? { canceledAt: null, failedAt: null, cut: 0, cutUntil: null } : {}) });
   if (turnedOn) engine.busyAt = engine.clock();
   soon();
   return changes;
@@ -102,7 +109,8 @@ export function changeByManager(body, { conversation = [], answering = false, ..
   return changeEnergy({ enabled, hours, restart }, { ...options, by: 'manager' });
 }
 
-// What data/state.json keeps ("energy"): changes, sleeping, last, alarm, canceledAt, failedAt, restartNight, checkedRestart.
+// What data/state.json keeps ("energy"): changes, sleeping, last, alarm, canceledAt, failedAt, cut (naps in a row that
+// failed or were cut short), cutUntil, told (the night of the last news of each kind), restartNight, checkedRestart.
 const kept = () => readState().energy ?? {};
 function keep(patch) {
   const state = readState();
@@ -160,7 +168,7 @@ const NO_RESTART = ['run_going', 'turn', 'window', 'manager_answers', 'update', 
 
 /**
  * What energy saving does now. facts: from gatherFacts (src/energyfacts.mjs), with what the engine knows (busyAt,
- * remoteAt, canceledAt, failedAt, restartNight) and win, the reading of Windows (undefined: not read, as it is only read
+ * remoteAt, canceledAt, failedAt, cutUntil, restartNight) and win, the reading of Windows (undefined: not read, as it is only read
  * once nothing else blocks; then readWindows comes true). settings: energySettings (slack: ms by which the hour may have
  * shortened since the countdown began). Returns { action ("nap" or "wait"), blockers ([{ id, text, until }], any one
  * means wait), next ({ at, what }, or null), napAt (when it would sleep, as known now, or null), wakeAt (that nap's
@@ -205,7 +213,8 @@ export function decide(facts, settings, at = Date.now()) {
   const canceled = recent(facts.canceledAt, CANCELED_MIN);
   if (canceled) add('canceled', t('The last nap was canceled: the next try is at {time}.', { time: formatDateTime(canceled) }), canceled);
   const failed = recent(facts.failedAt, FAILED_MIN);
-  if (failed) add('failed', t('The computer could not sleep: the next try is at {time}.', { time: formatDateTime(failed) }), failed);
+  if (facts.cutUntil > at) add('cut', t('The computer did not stay asleep {count} times in a row: the next try is at {time}.', { count: MAX_CUT, time: formatDateTime(facts.cutUntil) }), facts.cutUntil);
+  else if (failed) add('failed', t('The computer could not sleep: the next try is at {time}.', { time: formatDateTime(failed) }), failed);
   const slack = settings.slack ?? 0;
   if (next && next.at - at <= NAP_MIN * MINUTE - slack) add('soon', t('The next work is less than an hour away: {what}.', { what: next.what }));
   else if (settings.hours && inQuietHours(settings.hours, new Date(at)) && quietHoursEnd(settings.hours, new Date(at)) - at <= (NAP_MIN - WAKE_BEFORE) * MINUTE - slack) {
@@ -301,7 +310,7 @@ export function isRemoteUse(method, pathname) {
 const factsNow = async (hooks, at) => {
   const k = kept();
   const ms = value => Date.parse(value ?? '') || null;
-  return { ...(await hooks.facts(at)), busyAt: engine.busyAt, remoteAt: engine.remoteAt, canceledAt: ms(k.canceledAt), failedAt: ms(k.failedAt), restartNight: k.restartNight ?? null };
+  return { ...(await hooks.facts(at)), busyAt: engine.busyAt, remoteAt: engine.remoteAt, canceledAt: ms(k.canceledAt), failedAt: ms(k.failedAt), cutUntil: ms(k.cutUntil), restartNight: k.restartNight ?? null };
 };
 
 async function readWin(hooks) {
@@ -378,8 +387,28 @@ async function clearAlarm(hooks) {
 function failed(text, detail) {
   console.error('Energy saving:', detail ?? text);
   keep({ failedAt: new Date(engine.clock()).toISOString() });
+  const until = countCut();
   notify(t('The computer did not sleep'), text, 'chiefmate:operations');
-  reportEvent('power', `Energy saving could not put the computer to sleep (${detail ?? text}). It tries again in ${FAILED_MIN} minutes.`, { routine: true });
+  tell('failed', `Energy saving could not put the computer to sleep (${detail ?? text}). ${until ? waitsUntil(until) : `It tries again in ${FAILED_MIN} minutes.`}`, !!until);
+}
+
+/** One more nap in a row that failed or was cut short. Returns the end of the wait it brings (ms), or null. */
+function countCut() {
+  const cut = (kept().cut ?? 0) + 1;
+  const until = cut >= MAX_CUT ? engine.clock() + CUT_HOURS * 60 * MINUTE : null;
+  keep(until ? { cut: 0, cutUntil: new Date(until).toISOString() } : { cut });
+  return until;
+}
+
+const waitsUntil = until => `It failed or was cut short ${MAX_CUT} times in a row: the next try is at ${formatDateTime(until)}.`;
+
+/** The manager's news of a kind ("nap" or "failed"), once a night unless it must go: each one takes an answer of it. */
+function tell(kind, text, always = false) {
+  const { told = {} } = kept();
+  const night = nightOf(engine.clock());
+  if (told[kind] === night && !always) return;
+  keep({ told: { ...told, [kind]: night } });
+  reportEvent('power', text, { routine: true });
 }
 
 /** The nap: the countdown, the verified alarm, the sleep, the wake and, once a night, the restart. */
@@ -489,7 +518,11 @@ async function awake(hooks, { sleptAt, wokeAt, wakeAt, next }, s) {
   keep({ last });
   const deadline = wokeAt + s('awake');
   while (engine.clock() < deadline) await engine.sleep(Math.min(s('poll'), Math.max(0, deadline - engine.clock())));
-  reportEvent('power', `Energy saving: the computer slept from ${formatDateTime(sleptAt)} to ${formatDateTime(wokeAt)}, ${alarm ? `woken by its alarm${next ? ` for the next work (${next.what}, ${formatDateTime(next.at)})` : ''}` : 'woken by something else (a person or another program)'}.`, { routine: true });
+  // cut short: not its alarm, and no one at the computer (someone back is no reason to wait)
+  const short = !alarm && wokeAt - sleptAt < CUT_MIN * MINUTE && (await readWin(hooks)).idleMs >= engine.clock() - wokeAt + ALARM_EARLY_MS;
+  if (!short) keep({ cut: 0 });
+  const until = short ? countCut() : null;
+  tell('nap', `Energy saving: the computer slept from ${formatDateTime(sleptAt)} to ${formatDateTime(wokeAt)}, ${alarm ? `woken by its alarm${next ? ` for the next work (${next.what}, ${formatDateTime(next.at)})` : ''}` : 'woken by something else (a person or another program)'}.${until ? ` ${waitsUntil(until)}` : ''}`, !!until);
   if (!alarm || !hooks.restart) return;
   const settings = energySettings();
   if (!settings.enabled || !settings.restart || held0()) return;
