@@ -85,7 +85,7 @@ import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, par
 import { docImage, mdTable } from '../ui/docs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
 import { clamped, markMore, moreOf } from '../ui/strips.js';
-import { tabGroups } from '../ui/tabs.js';
+import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
 import { face } from '../ui/faces.js';
 import { KINDS } from '../ui/looks.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
@@ -7057,6 +7057,44 @@ test('focus: the strip shows the urgent first, then the latest activity; the pro
   assert.deepEqual(ids(tabGroups(list, 'e')), { focus: 'd a f', queued: 'c', current: 'e', more: 'b' });
   for (const on of ['a', 'c', 'other']) assert.deepEqual(ids(tabGroups(list, on)), ids(tabGroups(list)), 'it has a tab already, or is no project');
   assert.deepEqual(ids(tabGroups([], null)), { focus: '', queued: '', current: '', more: '' });
+});
+
+test('focus: while the owner reaches for a tab or a row, none moves; what it says is of now', () => {
+  const p = (id, group, urgent = false) => ({ id, group, needs: { urgent } });
+  const ids = g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map(x => x.id).join(' ')]));
+  const places = { focus: ['a', 'f'], queued: ['c'], current: [], more: ['b', 'e', 'h'] };
+  // f became urgent, c started, e has activity, h is gone from the settings, g is new
+  const now = [p('e', 'focus'), p('f', 'focus', true), p('c', 'focus'), p('a', 'rest'), p('g', 'rest'), p('b', 'rest')];
+  const groups = tabGroups(now);
+  assert.equal(heldGroups(now, groups, places), groups, 'no one reaching: as they are now');
+  assert.equal(heldGroups(now, groups, null, { tabs: true, list: true }), groups, 'nothing drawn yet');
+  assert.deepEqual(ids(heldGroups(now, groups, places, { tabs: true })), { focus: 'a f', queued: 'c', current: 'e', more: 'g b' }, 'the tabs in their places, the new one last; one that left stays while it lasts');
+  assert.deepEqual(ids(heldGroups(now, groups, places, { list: true })), { focus: 'f e c', queued: '', current: '', more: 'b e a g' }, 'the rows in their places, the new ones last');
+  assert.deepEqual(ids(heldGroups(now, groups, places, { tabs: true, list: true })), { focus: 'a f', queued: 'c', current: 'e', more: 'b e g' });
+  assert.equal(heldGroups(now, groups, places, { tabs: true }).focus[1].needs.urgent, true, 'what a held tab says is of now');
+  assert.deepEqual(ids(groups), { focus: 'f e c', queued: '', current: '', more: 'a g b' }, 'nothing of the given ones is changed');
+});
+
+test('focus: the tabs and the rows of More, their counts never by color alone, and labels that say what is seen', () => {
+  const ui = { t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (_, k) => v[k]), esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
+  const p = (needs = {}, more = {}) => ({ id: 'a b', name: '<Shop>', state: 'idle', group: 'rest', board: 0, needs: { count: 0, quiet: 0, urgent: false, ...needs }, ...more });
+  const look = ['needs', 'Needs you', '<Shop>: Needs you: 2'];
+  const lit = tabHtml(p({ count: 2, quiet: 1 }), look, { current: true, esc: ui.esc });
+  assert.match(lit, /class="ptab-count" aria-hidden="true">2</);
+  assert.match(lit, /class="ptab-quiet" aria-hidden="true">1</);
+  assert.match(lit, /href="#project\/a%20b"/);
+  assert.match(lit, /aria-current="page"/);
+  assert.ok(!lit.includes('<Shop>'), 'escaped');
+  const urgent = tabHtml(p({ count: 1, urgent: true }), look, { esc: ui.esc });
+  assert.match(urgent, /class="ptab-count" data-urgent aria-hidden="true"><svg/, 'a triangle, not only the red');
+  assert.ok(!/ptab-quiet|aria-current/.test(urgent));
+  const row = moreRow(p({ quiet: 3 }, { board: 12 }), ['idle', 'Idle', '<Shop>: In Needs you, no hurry: 3; On the board, waiting for you: 12'], { when: '2 days ago', ...ui });
+  assert.match(row, /In Needs you, no hurry: <span class="ptab-quiet">3<\/span>/, 'the number once, outlined in its sentence');
+  assert.match(row, /On the board, waiting for you: <span class="ptab-quiet">12<\/span>/);
+  assert.match(row, /aria-label="[^"]*no hurry: 3; On the board, waiting for you: 12; last activity 2 days ago"/);
+  assert.match(row, /class="pmore-when" aria-hidden="true">2 days ago</);
+  assert.ok(!/pmore-when|last activity|pmore-quiet/.test(moreRow(p(), ['idle', 'Idle', 'Shop: Idle'], ui)));
+  assert.match(noneHtml(ui.t, ui.esc), /Nothing active now.*shows up here when/);
 });
 
 test("each project's pulse: whose turn it is in a live session", async () => {

@@ -946,8 +946,35 @@ export const FLOWS = {
       must(!(await now()).open, 'a tap outside did not close it');
       return { rows: opened.rows, small, problems };
     },
+    /** While the owner reaches (the pointer over the tabs, More open, the keyboard on a row), nothing moves; then all is of now. */
+    async still({ page, open, sleep, afterReading, variant, visible }) {
+      if (!(await visible('#pstrip-more-button'))) return null;
+      const look = () => page.eval(`({
+        tabs: [...document.querySelectorAll('#pstrip-tabs .ptab')].map(x => x.dataset.tabProject), rows: [...document.querySelectorAll('#pstrip-list [data-tab-project]')].map(x => x.dataset.tabProject),
+        open: !document.querySelector('#pstrip-list').hidden, on: document.activeElement?.dataset.tabProject ?? document.activeElement?.id,
+      })`);
+      const problems = [];
+      const must = (ok, what, seen) => ok || problems.push(`${what}: ${JSON.stringify(seen)}`);
+      const before = await look();
+      await page.eval(`document.querySelector('#pstrip-more-button').click(); document.querySelectorAll('#pstrip-list .pmore-row')[2].focus(); window.__reach = setInterval(() => document.querySelector('#project-strip').dispatchEvent(new PointerEvent('pointermove')), 500)`);
+      const on = (await look()).on;
+      await variant('swap');
+      await afterReading();
+      const held = await look();
+      must(before.tabs.every((id, i) => held.tabs[i] === id), 'a tab moved', [before.tabs, held.tabs]);
+      must(String(held.rows) === String(before.rows) && held.open && held.on === on, 'a row moved, or the list or the focus was lost', [before, held]);
+      await page.eval(`clearInterval(window.__reach); document.activeElement.blur(); document.querySelector('#pstrip-more-button').click()`);
+      await sleep(5000);
+      await afterReading();
+      const after = await look();
+      must(after.tabs[0] === 'agenda' || after.tabs[0] === 'mobile', 'the order is not of now', after);
+      must(after.tabs.includes('agenda') && !after.rows.includes('agenda'), 'the session with activity has no tab', after);
+      await variant(null);
+      await open('#operations');
+      return problems;
+    },
     async run(ctx) {
-      const { open, measure, capture, sleep, page, afterReading } = ctx;
+      const { open, measure, capture, sleep, page, afterReading, variant } = ctx;
       const small = [];
       const shot = async (name, hash, at = null) => {
         await open(hash);
@@ -960,6 +987,7 @@ export const FLOWS = {
       await open('#operations');
       await afterReading();
       const more = await this.more(ctx);
+      const still = await this.still(ctx);
       // the switcher unfolded as a list (a select's own menu is not drawn in a capture)
       const switcher = await page.eval(`(() => {
         const s = document.querySelector('#project-jump');
@@ -992,10 +1020,23 @@ export const FLOWS = {
       await shot('project-idle', '#project/agenda');
       if (more) {
         small.push(...more.small);
-        if (!(await page.eval(`!!document.querySelector('#pstrip-tabs [data-tab-project="agenda"][aria-current]')`))) more.problems.push('the project on screen has no tab');
+        const whole = await page.eval(`(() => { const x = document.querySelector('#pstrip-tabs [data-tab-project="agenda"][aria-current]'); if (!x) return 'no tab'; const r = x.getBoundingClientRect(), b = x.parentElement.getBoundingClientRect(); return r.left >= b.left - 1 && r.right <= b.right + 1 ? '' : 'its tab is cut'; })()`);
+        if (whole) more.problems.push(`the project on screen: ${whole}`);
       }
       const tabs = await page.eval(`[...document.querySelectorAll('#project-strip .ptab')].map(x => x.getAttribute('aria-label'))`);
-      return { switcher, more: more && { rows: more.rows, problems: more.problems }, tabs, small: [...new Set(small)] };
+      // a project with only a board item; an urgent call; nothing active, More closed and open
+      await shot('project-board', '#project/portal');
+      await variant('urgent');
+      await shot('urgent', '#operations');
+      await variant('calm');
+      await shot('calm', '#manager');
+      if (more) {
+        await page.eval(`document.querySelector('#pstrip-more-button').click()`);
+        await sleep(300);
+        await capture('calm-more');
+      }
+      await variant(null);
+      return { switcher, more: more && { rows: more.rows, problems: [...more.problems, ...(still ?? [])] }, tabs, small: [...new Set(small)] };
     },
   },
 };

@@ -12,7 +12,7 @@ import {
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
-import { tabGroups } from './tabs.js';
+import { discreet, heldGroups, moreRow, noneHtml, REACH_MS, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
@@ -1047,15 +1047,6 @@ const projectLink = (id, label = projectName(id)) =>
 
 // ---------- The project tabs under the title bar: what is in focus, each with its pulse (src/pulse.mjs) ----------
 
-// Each state's mark, in line art on a 12 px grid; never the color alone: the tab also says it in words.
-const TAB_MARKS = {
-  needs: '<rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/><path d="M6 3.4v3.6M6 8.2v.6" stroke="var(--on-accent)" stroke-width="1.5"/>',
-  yours: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
-  working: '<circle cx="6" cy="6" r="3.6" fill="currentColor"/>',
-  queued: '<path d="M1.5 3.2h9M1.5 6h9M1.5 8.8h5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
-  paused: '<path d="M4 2.2v7.6M8 2.2v7.6" fill="none" stroke="currentColor" stroke-width="1.7"/>',
-  idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
-};
 /**
  * A project's tab in words: [the mark, the short word on the tab, the whole sentence for its label and title]. The mark
  * shows the work going on (an agent working, the owner's turn) even when something also waits for the owner, whose
@@ -1074,8 +1065,8 @@ function tabLook(p) {
   ];
   const waits = p.queued ? t('In the queue: {count}', { count: p.queued }) : '';
   const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
-  const needs = p.needs.count ? t('Needs you: {count}', { count: p.needs.count }) : '';
-  const word = p.needs.count ? t('Needs you')
+  const needs = p.needs.count ? (p.needs.urgent ? t('Needs you, urgent: {count}', { count: p.needs.count }) : t('Needs you: {count}', { count: p.needs.count })) : '';
+  const word = p.needs.count ? (p.needs.urgent ? t('Urgent') : t('Needs you'))
     : yours.some(s => s.turn === 'owner') ? t('Your turn')
       // a session in its own window (turn null): Chiefmate can't see whose turn it is
       : yours.length ? t('Live session')
@@ -1086,39 +1077,13 @@ function tabLook(p) {
               : p.queued ? t('Queue on hold')
                 : cooled ? t('Session idle')
                   : t('Idle');
-  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.group === 'queued' ? 'queued' : p.hold || p.queued ? 'paused' : 'idle';
-  const sentence = [needs, ...doing, cooled ? t('Session open, idle for a long time: {count}', { count: cooled }) : '', doing.length ? '' : waits, p.queued && p.queued === p.queuedHeld ? t('Queue on hold') : '', held, ...discreet(p)].filter(Boolean).join('; ') || t('Idle');
+  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.group === 'queued' ? 'queued' : p.hold || p.queued ? 'paused' : cooled ? 'cooled' : 'idle';
+  const sentence = [needs, ...doing, cooled ? t('Session open, idle for a long time: {count}', { count: cooled }) : '', doing.length ? '' : waits, p.queued && p.queued === p.queuedHeld ? t('Queue on hold') : '', held, ...discreet(p, t).map(([text]) => text)].filter(Boolean).join('; ') || t('Idle');
   return [mark, word, `${p.name}: ${sentence}`];
 }
 
-/** What waits with no hurry, in words: the discreet needs (counted in Needs you) and the board's items waiting for you. */
-const discreet = p => [
-  p.needs.quiet ? t('In Needs you, no hurry: {count}', { count: p.needs.quiet }) : '',
-  p.board ? t('On the board, waiting for you: {count}', { count: p.board }) : '',
-].filter(Boolean);
-
-/** A project's counts: what needs you (solid) and, apart, the discreet ones (outlined). */
-const tabCounts = p => `${p.needs.count ? `<span class="ptab-count"${p.needs.urgent ? ' data-urgent' : ''} aria-hidden="true">${p.needs.count}</span>` : ''}${p.needs.quiet ? `<span class="ptab-quiet" aria-hidden="true">${p.needs.quiet}</span>` : ''}`;
-
-function tabHtml(p) {
-  const [mark, word, sentence] = tabLook(p);
-  const current = pageProject() === p.id;
-  const count = tabCounts(p);
-  return `<a class="ptab" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-group="${p.group}" data-mark="${mark}"${p.needs.urgent ? ' data-urgent' : ''}${current ? ' aria-current="page"' : ''} aria-label="${esc(sentence)}" title="${esc(sentence)}">
-      <svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>
-      <span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(p.name)}</span><span class="ptab-state">${esc(word)}</span></span>${count}
-    </a>`;
-}
-
-/** A project out of the top, in More's list: its name, its state in words and what waits with no hurry. */
-function moreRow(p) {
-  const [mark, word, sentence] = tabLook(p);
-  const under = [word, ...discreet(p)].join(' · ');
-  return `<li><a class="pmore-row" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-mark="${mark}" aria-label="${esc(sentence)}" title="${esc(sentence)}">
-      <svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>
-      <span class="pmore-text" aria-hidden="true"><span class="pmore-name">${esc(p.name)}</span><span class="pmore-state">${esc(under)}</span></span>${tabCounts(p)}
-    </a></li>`;
-}
+/** What the strip drew last (the places of each project, the project on screen) and when the owner last reached for it. */
+const tabStrip = { places: null, here: null, touched: 0 };
 
 /** Draws a list of projects again, the keyboard's focus kept on the same project (else on "after"). */
 function drawTabs(selector, html, after) {
@@ -1130,25 +1095,41 @@ function drawTabs(selector, html, after) {
 
 /**
  * The strip (tabGroups in ui/tabs.js): the projects in focus, the urgent first, then the queued ones and the one on
- * screen; the others under "More (N)", a list of its own; "All projects" at the end opens the Projects section. Each
- * part is drawn apart, so a reading of the app never closes the list nor takes the focus off its button.
+ * screen; the others under "More (N)", a list of its own; "All projects" opens the Projects section (on a phone, the
+ * last row of More's list: the bar below has Projects). Each part is drawn apart, so a reading of the app never closes
+ * the list nor takes the focus off its button; while the owner reaches for a tab or a row, none moves (heldGroups).
  */
 function drawProjectStrip() {
   const pulse = online ? state.pulse : null;
   const strip = $('#project-strip');
   strip.hidden = !pulse?.projects.length;
   if (strip.hidden) return setTabList(false);
-  const { focus, queued, current, more } = tabGroups(pulse.projects, pageProject());
-  const first = focus.length ? focus.map(tabHtml).join('') : `<span class="pstrip-none">${esc(t('Nothing active now'))}</span>`;
-  const then = [queued, current].filter(list => list.length).map(list => `<span class="pstrip-sep" aria-hidden="true"></span>${list.map(tabHtml).join('')}`).join('');
+  const here = pageProject();
+  const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
+  const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
+  const tabs = list => list.map(p => tabHtml(p, tabLook(p), { current: p.id === here, esc })).join('');
+  const first = focus.length ? tabs(focus) : noneHtml(t, esc);
+  const then = [queued, current].filter(list => list.length).map(list => `<span class="pstrip-sep" aria-hidden="true"></span>${tabs(list)}`).join('');
   const button = $('#pstrip-more-button');
-  if (drawTabs('#pstrip-tabs', first + then, $('#pstrip-all'))) showCurrentTab();
-  draw('#pstrip-more-button', more.length + language(), `<span>${esc(t('More ({count})', { count: more.length }))}</span>`);
-  drawTabs('#pstrip-list', more.map(moreRow).join(''), more.length ? button : $('#pstrip-all'));
+  // the button first: its width is the tabs' room
+  const label = t('More ({count})', { count: more.length });
+  if (draw('#pstrip-more-button', label, `<span aria-hidden="true">${esc(label)}</span>`)) {
+    const said = `${label}: ${t('projects with nothing active now')}`;
+    button.setAttribute('aria-label', said);
+    button.title = said;
+  }
   $('#pstrip-more').hidden = !more.length;
-  if (!more.length) setTabList(false);
+  strip.classList.toggle('with-more', !!more.length);
   if (currentView() === 'projects') $('#pstrip-all').setAttribute('aria-current', 'page');
   else $('#pstrip-all').removeAttribute('aria-current');
+  const moved = tabStrip.here !== here;
+  const seen = moved || currentTabSeen();
+  if (drawTabs('#pstrip-tabs', first + then, $('#pstrip-all')) && seen) showCurrentTab();
+  const all = `<li class="pmore-all"><a class="pmore-row" href="#projects">${esc(t('All projects'))}</a></li>`;
+  drawTabs('#pstrip-list', more.map(p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc })).join('') + all, more.length ? button : $('#pstrip-all'));
+  if (!more.length) setTabList(false);
+  const ids = list => list.map(p => p.id);
+  Object.assign(tabStrip, { here, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
 }
 
 /** More's list, opened and closed; "back": the focus returns to its button. */
@@ -1172,14 +1153,29 @@ document.addEventListener('keydown', event => {
   setTabList(false, { back: true });
 }, { capture: true });
 window.addEventListener('hashchange', () => setTabList(false));
+// the owner reaches for a tab: a move of the pointer, a finger, a slide or the keyboard on the strip
+for (const type of ['pointermove', 'pointerdown', 'touchmove', 'wheel', 'keydown', 'focusin']) $('#project-strip').addEventListener(type, () => (tabStrip.touched = Date.now()), { passive: true });
+window.addEventListener('resize', () => showCurrentTab());
 
-/** The current project's tab in view, when the strip scrolls sideways (a phone, many projects). */
-function showCurrentTab() {
+/** The current project's tab, its strip, and where it is in it. */
+function currentTab() {
   const tab = $('#pstrip-tabs .ptab[aria-current="page"]');
   const box = tab?.parentElement;
-  if (!tab || !box) return;
+  if (!box) return null;
   const left = tab.offsetLeft - box.offsetLeft;
-  if (left < box.scrollLeft || left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
+  return { box, left, right: left + tab.offsetWidth };
+}
+/** Whether it is whole in view (or there is none): the owner may have slid the strip away from it. */
+const currentTabSeen = () => {
+  const c = currentTab();
+  return !c || (c.left >= c.box.scrollLeft - 1 && c.right <= c.box.scrollLeft + c.box.clientWidth + 1);
+};
+/** Brings it into view, when the strip scrolls sideways (a phone, many projects), as little as it takes. */
+function showCurrentTab() {
+  const c = currentTab();
+  if (!c || currentTabSeen()) return;
+  const { box, left, right } = c;
+  box.scrollLeft = Math.max(0, left < box.scrollLeft || right - left > box.clientWidth ? left - 24 : Math.min(left - 8, right - box.clientWidth + 24));
 }
 
 // ---------- Fixed parts: presence, counters and the status bar ----------
