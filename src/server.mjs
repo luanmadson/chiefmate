@@ -35,6 +35,9 @@ import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
+import { cancelEnergy, changeByManager, changeEnergy, energyInfo, energyPreview, isRemoteUse, noteRemote } from './energy.mjs';
+import { gatherFacts } from './energyfacts.mjs';
+import { readWindows } from './winpower.mjs';
 import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
 import { quarantineList, releaseQuarantine } from './quarantine.mjs';
 import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
@@ -679,6 +682,8 @@ function buildState() {
     away: awayInfo(),
     // The power mode (src/power.mjs): on, standby or stopping, shown at the top of the app.
     power: powerInfo(),
+    // Energy saving (src/energy.mjs): its settings, what it would do now and why, from its last check.
+    energy: energyInfo({ config }),
     notifications: readNotifications().slice(-8).reverse(),
     // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
     deliveries: deliveryCounts(),
@@ -875,6 +880,9 @@ const KEYLESS = {
   '/api/gap': b => b.by === 'manager',
   // What a restart of the computer would stop, and the manager's restart (src/power.mjs); never the owner's own.
   '/api/power': b => b.action === 'preview' || (b.action === 'reboot' && b.by === 'manager'),
+  // Energy saving (src/energy.mjs): what it would do now, and the manager's cancel and changes (turning it on only on
+  // the owner's words, changeByManager).
+  '/api/energy': b => (b.action ?? 'preview') === 'preview' || (b.by === 'manager' && ['set', 'cancel'].includes(b.action)),
   // The agents (src/agents.mjs): the manager adjusts them and proposes a rank; hiring, the status and the rank are the owner's.
   '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
@@ -978,6 +986,8 @@ export function startServer() {
         return reply(res, 403, { error: 'address not allowed' });
       }
       const url = new URL(req.url, `http://${req.headers.host}`);
+      // The owner using the app from another device keeps energy saving from putting the computer to sleep.
+      if (remote && isRemoteUse(req.method, url.pathname)) noteRemote();
       if (req.method === 'GET') {
         if (url.pathname === '/api/health') return reply(res, 200, { ok: true, version: VERSION });
         if (url.pathname === '/api/state') return replyState(req, res);
@@ -1424,6 +1434,21 @@ export function startServer() {
           if (action === 'cancel') return reply(res, 200, cancelStop());
           if (['stop', 'shutdown'].includes(action)) return reply(res, 200, stopSystem(action));
           return reply(res, 400, { error: t('Unknown power mode.') });
+        }
+        case '/api/energy': {
+          // Energy saving (src/energy.mjs): preview (what it would do now, with the settings to try), set and cancel. A
+          // request with the owner's key is the owner's; without it, the manager's (KEYLESS).
+          const action = String(body.action ?? 'preview');
+          const { enabled, hours, restart } = body;
+          if (action === 'preview') {
+            return reply(res, 200, await energyPreview({ facts: gatherFacts, readWindows: process.env.CHIEFMATE_SMOKE ? async () => ({ error: 'not read in the test' }) : readWindows, changes: { enabled, hours, restart } }));
+          }
+          const manager = body.by === 'manager';
+          if (action === 'cancel') return reply(res, 200, cancelEnergy(manager ? 'manager' : 'owner'));
+          if (action !== 'set') return reply(res, 400, { error: t('Unknown action: {action}', { action }) });
+          if (manager) changeByManager(body, { conversation: readConversation(), answering: chat.responding });
+          else changeEnergy({ enabled, hours, restart }, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : body.by === 'cli' ? 'cli' : 'app' });
+          return reply(res, 200, energyInfo());
         }
         case '/api/manager/interrupt':
           return reply(res, 200, { interrupted: interruptManager() });

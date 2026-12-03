@@ -18,7 +18,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--hours', '--restart', '--owner-said'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area') });
@@ -1004,7 +1004,7 @@ async function terminalCommand() {
 function powerLine(p) {
   if (p.mode === 'standby') return `Standby since ${formatDateTime(p.since)}: nothing new starts. Back on with: node src/cli.mjs power on --yes`;
   if (p.mode !== 'stopping') return 'On.';
-  const what = p.target === 'reboot' ? `Restarting the computer (asked by ${p.by === 'manager' ? 'the manager' : 'the owner'}: ${p.reason})`
+  const what = p.target === 'reboot' ? `Restarting the computer (${p.by === 'energy' ? 'by energy saving' : `asked by ${p.by === 'manager' ? 'the manager' : 'the owner'}`}: ${p.reason})`
     : p.target === 'shutdown' ? 'Shutting the computer down' : 'Stopping Chiefmate';
   const waiting = (p.waitingFor ?? []).map(w => `${w.title ?? w.run}${w.doing ? ` (${w.doing})` : ''}`);
   const stage = p.stage === 'pausing' ? `pausing the work going on at a safe point${waiting.length ? `; waiting for: ${waiting.join('; ')}` : ''}`
@@ -1209,7 +1209,7 @@ async function rebootCommand() {
   if (words()[0] === 'history') {
     const { powerLog } = await import('./power.mjs');
     const list = powerLog().slice(-20);
-    console.log(list.length ? list.map(e => `${formatDateTime(e.at)}  ${e.action} ${e.outcome}  by ${e.by}${e.reason ? `: ${e.reason}` : ''}${e.why ? ` (${e.why})` : ''}`).join('\n') : 'No restart recorded.');
+    console.log(list.length ? list.map(e => `${formatDateTime(e.at)}  ${e.action} ${e.outcome}  by ${e.by === 'energy' ? 'energy saving' : e.by}${e.reason ? `: ${e.reason}` : ''}${e.why ? ` (${e.why})` : ''}`).join('\n') : 'No restart recorded.');
     return;
   }
   if (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) throw new Error('A step or a live session never restarts the computer: ask the manager, or the owner with needs-you.');
@@ -1231,6 +1231,47 @@ async function rebootCommand() {
   const r = await api('/api/power', { action: 'reboot', by, reason });
   if (r.asked) console.log(`Waiting for the owner's confirmation: question #${r.asked} in the app's "${t('Needs you')}". The restart starts only with their yes; you hear of it in the news.`);
   else console.log(powerLine(r));
+}
+
+/** Energy saving (src/energy.mjs), in a few lines. i: energyInfo. */
+function energyText(i) {
+  const at = iso => formatDateTime(iso);
+  const n = i.now;
+  return [
+    `Energy saving: ${i.enabled ? 'on' : 'off'}${i.hours ? `, only ${i.hours}` : ''}. Nightly restart: ${i.restart.on ? (i.restart.possible === false ? `not possible (${i.restart.why})` : 'on') : 'off'}.`,
+    ...i.problems.map(p => `Windows does not allow it: ${p.text} How to fix it: ${p.fix}`),
+    i.countdownUntil ? `The computer sleeps at ${at(i.countdownUntil)}. To cancel: node src/cli.mjs energy cancel` : n.action === 'nap' ? 'Now: the computer would sleep.' : 'Now: it waits.',
+    ...n.blockers.map(b => `  - ${b.text}`),
+    n.next ? `Next work: ${n.next.what}, ${at(n.next.at)}.` : 'Next work: none known.',
+    n.napAt ? `It would sleep at ${at(n.napAt)} and wake at ${at(n.wakeAt)}${n.willRestart ? ', and then restart (if no one used it)' : `, with no restart${n.restartWhy ? ` (${n.restartWhy})` : ''}`}.` : 'When it would sleep is not known yet.',
+    i.last ? `Last sleep: ${at(i.last.sleptAt)} to ${at(i.last.wokeAt)}${i.last.restarted ? ', then restarted' : ''}.` : '',
+  ].filter(Boolean).join('\n');
+}
+
+/**
+ * "energy": energy saving (src/energy.mjs), the owner's to turn on. The manager turns it off or cancels freely, and
+ * changes anything else only on the owner's words (--owner-said). Without --yes, only what it would do now. Refused
+ * inside a step or a live session.
+ */
+async function energyCommand() {
+  const action = words()[0] ?? 'status';
+  const usage = 'Use: node src/cli.mjs energy [status] | on | off | cancel [--hours 23:00-07:00|off] [--restart on|off] [--owner-said "<words>"] [--yes]';
+  if (!['status', 'on', 'off', 'cancel'].includes(action)) throw new Error(usage);
+  const changes = {
+    ...(action === 'on' ? { enabled: true } : action === 'off' ? { enabled: false } : {}),
+    ...(option('--hours') !== undefined ? { hours: option('--hours') } : {}),
+    ...(option('--restart') !== undefined ? { restart: { on: true, off: false }[option('--restart')] ?? option('--restart') } : {}),
+  };
+  const asks = action === 'cancel' || Object.keys(changes).length > 0;
+  const step = process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION;
+  if (asks && step && !process.env.CHIEFMATE_MANAGER) throw new Error("Energy saving is the owner's: a step or a live session never changes it.");
+  if (!asks || !has('--yes')) {
+    console.log(energyText(await api('/api/energy', { action: 'preview', ...changes })));
+    if (asks) console.log('Nothing was changed. Add --yes to go ahead.');
+    return;
+  }
+  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'cli';
+  console.log(energyText(await api('/api/energy', action === 'cancel' ? { action, by } : { action: 'set', by, ...changes, ...(option('--owner-said') !== undefined ? { ownerSaid: option('--owner-said') } : {}) })));
 }
 
 /** What an update going on is doing, in one line. */
@@ -1488,6 +1529,12 @@ async function main() {
         const startLeft = () => startApproved().catch(error => console.error('Planning:', error.message));
         startLeft();
         setTimeout(startLeft, (await import('./store.mjs')).UNDO_GRACE_MS + 250).unref?.();
+        // Energy saving (src/energy.mjs), off unless the owner turned it on: last, so it sees the work of this start.
+        const { startEnergy } = await import('./energy.mjs');
+        const { gatherFacts } = await import('./energyfacts.mjs');
+        const { stopSystem } = await import('./power.mjs');
+        const { clearAlarm, readWindows, setAlarm, suspend, watchInput } = await import('./winpower.mjs');
+        startEnergy({ facts: gatherFacts, readWindows, watchInput, setAlarm, clearAlarm, suspend, resume: pausing.resume, restart: reason => stopSystem('reboot', { by: 'energy', reason }) });
       }
       console.log(`Chiefmate running at http://localhost:${p} (${new Date().toISOString()})`);
       return;
@@ -1970,6 +2017,10 @@ async function main() {
     }
     case 'reboot': {
       await rebootCommand();
+      return;
+    }
+    case 'energy': {
+      await energyCommand();
       return;
     }
     case 'focus':

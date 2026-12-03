@@ -140,6 +140,12 @@ export function reportEvent(kind, text, { config, later = false, urgent = false,
   }
 }
 
+/** The events gathered and not handed to the manager yet (not the ones away mode holds): { count, due (ms, or null) }. */
+export function newsWaiting(config = loadConfig()) {
+  const events = readNews();
+  return { count: events.length, due: newsDue(events, digestMs(config)) };
+}
+
 /** Takes the events gathered so far out of the news (the digest's too), for a message that goes now. */
 export function takeNews() {
   clearTimeout(timer);

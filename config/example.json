@@ -72,6 +72,11 @@
     "quiet_hours": "",
     "daily_report": "08:00"
   },
+  "energy": {
+    "enabled": false,
+    "hours": "",
+    "restart": true
+  },
   "auto_update_mode": "pause",
   "work_now_mode": "pause",
   "remote_access": {

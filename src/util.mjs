@@ -48,6 +48,11 @@ export function writeJson(file, data) {
   }
 }
 
+/**
+ * The time a step's clock counts between two looks: no more than a minute, as a longer gap is the computer asleep, not work.
+ */
+export const workedSince = (last, at = Date.now()) => Math.min(Math.max(0, at - last), 60_000);
+
 export const now = () => new Date().toISOString();
 const pad = n => String(n).padStart(2, '0');
 

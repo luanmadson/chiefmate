@@ -1,5 +1,5 @@
 // The schedule: starts missions on their days and times, sends the eve reminder and catches up on a missed run.
-// A mission whose time came while Chiefmate was off or on standby (src/power.mjs), or while the owner's focus held its
+// A mission whose time came while Chiefmate was off, asleep or on standby (src/power.mjs, src/energy.mjs), or while the owner's focus held its
 // project (src/steer.mjs), runs once at the next chance, however many of its times went by: the run is marked late
 // ("due") and starts at once.
 import { loadConfig } from './config.mjs';
@@ -69,7 +69,7 @@ function startScheduledRun(id, mission, last) {
     if (late) {
       notify(
         t('Late mission'),
-        t('"{name}" was due at {when}, while Chiefmate was off, on standby or its project was held by your focus. It runs now; to cancel, open Chiefmate.', { name: mission.name, when: formatDateTime(last) }),
+        t('"{name}" was due at {when}, while Chiefmate was off or asleep, on standby or its project was held by your focus. It runs now; to cancel, open Chiefmate.', { name: mission.name, when: formatDateTime(last) }),
         'chiefmate:operations',
       );
     }

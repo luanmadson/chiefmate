@@ -83,13 +83,21 @@ export function autopilotSettings(config = loadConfig(), account = undefined) {
   };
 }
 
+/** When the quiet hours going on at "date" end (ms). */
+export function quietHoursEnd(quiet, date = new Date()) {
+  const end = new Date(date);
+  end.setHours(Math.floor(quiet.to / 60), quiet.to % 60, 0, 0);
+  if (end <= date) end.setDate(end.getDate() + 1);
+  return end.getTime();
+}
+
 /**
  * Why the autopilot can't put anything on the queue now, for the app: { reason: "off" | "standby" |
  * "updating" | "quiet" | "window" | "week_full" | "week", and its values }, or null when it can.
  */
-export function blockInfo(settings, usage = readUsage(), at = new Date()) {
+export function blockInfo(settings, usage = readUsage(), at = new Date(), standby = held()) {
   if (!settings.enabled) return { reason: 'off' };
-  if (held()) return { reason: 'standby' };
+  if (standby) return { reason: 'standby' };
   if (updating()) return { reason: 'updating' };
   if (inQuietHours(settings.quiet_hours, at)) return { reason: 'quiet', quiet: settings.quiet_hours.text };
   const w = usage.five_hour;
@@ -292,7 +300,7 @@ export async function checkAutopilot({ config = loadConfig(), usage = undefined,
         const next = candidates(project, items);
         if (!next.length) continue;
         const last = runs.find(r => r.project === project);
-        const key = `${next.map(i => i.id).join(',')}|${last?.id ?? ''}`;
+        const key = wakeKey(next, last);
         if (a.woken[project] === key) continue;
         a.woken[project] = key;
         done.woke.push(project);
@@ -311,13 +319,75 @@ export async function checkAutopilot({ config = loadConfig(), usage = undefined,
   return done;
 }
 
-/** At the report's time, once a day: what the autopilot did since the last report, to the manager. Nothing done, no report. */
-function dailyReport(settings, a, at, config) {
-  if (!settings.daily_report) return null;
+/** When what stops it (b: a blockInfo) is over (ms), or null when no time is known. */
+function blockEnds(b, settings, usage, at) {
+  if (b.reason === 'quiet') return quietHoursEnd(settings.quiet_hours, at);
+  if (b.reason === 'window') return Date.parse(usage.five_hour?.resets ?? '') || null;
+  if (b.reason === 'week_full') return Date.parse(b.resets ?? '') || null;
+  // the week's pace: the straight line reaches what is used when that share of the week went by
+  if (b.reason === 'week') {
+    const resets = Date.parse(usage.seven_day?.resets ?? '');
+    return resets ? Math.min(resets, resets - 7 * DAY + (b.used / b.target) * 7 * DAY) : null;
+  }
+  return null;
+}
+
+/**
+ * What the autopilot will do by itself, for energy saving (src/energyfacts.mjs): [{ project, at (ms) }], at = now when
+ * it would wake the manager in the next minute, else the end of what stops it. Only projects with items it may start
+ * and has not woken the manager for; one whose queue is not empty comes with its runs. Changes nothing. free(project):
+ * when the owner's focus lets the project work (ms; Infinity: no time known).
+ */
+export function autopilotAhead({ config = loadConfig(), at = new Date(), runs = listRuns(), items = planItems(), free = () => 0 } = {}) {
+  const settings = autopilotSettings(config);
+  const news = newsSettings(config);
+  if (!settings.enabled || !news.enabled || !news.events.has('idle')) return [];
+  const woken = readState().autopilot?.woken ?? {};
+  const busy = new Set(runs.filter(r => BUSY.includes(r.status)).map(r => r.project));
+  const ahead = [];
+  for (const project of Object.keys(config.projects ?? {})) {
+    const next = busy.has(project) ? [] : candidates(project, items);
+    if (!next.length || woken[project] === wakeKey(next, runs.find(r => r.project === project))) continue;
+    const account = projectAccount(config, project);
+    const credit = creditHold(account);
+    const own = manyAccounts(config) ? autopilotSettings(config, account) : settings;
+    const usage = readUsage(account);
+    const b = blockInfo(own, usage, at, false);
+    const ends = credit ? Date.parse(credit.until ?? '') || null : b ? blockEnds(b, own, usage, at) : at.getTime();
+    const when = Math.max(ends ?? Infinity, free(project));
+    if (Number.isFinite(when)) ahead.push({ project, at: Math.max(when, at.getTime()) });
+  }
+  return ahead;
+}
+
+/** When the daily report goes next (ms), only if there is something to report and it reaches the manager; else null. */
+export function reportAhead({ config = loadConfig(), at = new Date() } = {}) {
+  const settings = autopilotSettings(config);
+  const news = newsSettings(config);
+  const state = readState();
+  const a = state.autopilot ?? {};
+  // in away mode the report waits for the owner's return (HELD_WHILE_AWAY in src/news.mjs)
+  if (!settings.daily_report || state.away || !news.enabled || !news.events.has('autopilot_report')) return null;
+  const since = a.report_since ?? new Date(at.getTime() - DAY).toISOString();
+  if (![...(a.log ?? []), ...(a.wakes ?? [])].some(e => e.at > since)) return null;
+  const { due, day } = reportTime(settings, at);
+  if (a.reported === day) due.setDate(due.getDate() + 1);
+  return Math.max(due.getTime(), at.getTime());
+}
+
+const wakeKey = (next, last) => `${next.map(i => i.id).join(',')}|${last?.id ?? ''}`;
+
+function reportTime(settings, at) {
   const [h, m] = settings.daily_report.split(':').map(Number);
   const due = new Date(at);
   due.setHours(h, m, 0, 0);
-  const day = `${due.getFullYear()}-${due.getMonth() + 1}-${due.getDate()}`;
+  return { due, day: `${due.getFullYear()}-${due.getMonth() + 1}-${due.getDate()}` };
+}
+
+/** At the report's time, once a day: what the autopilot did since the last report, to the manager. Nothing done, no report. */
+function dailyReport(settings, a, at, config) {
+  if (!settings.daily_report) return null;
+  const { due, day } = reportTime(settings, at);
   if (at < due || a.reported === day) return null;
   const since = a.report_since ?? new Date(at.getTime() - DAY).toISOString();
   Object.assign(a, { reported: day, report_since: at.toISOString() });

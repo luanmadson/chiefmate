@@ -58,8 +58,19 @@ const standbyNow = () => {
   return standby;
 };
 
-/** Whether nothing new may start now: on standby, or while Chiefmate stops. */
-export const held = () => !!job || !!standbyNow();
+// Energy saving (src/energy.mjs) is about to suspend the computer, or just woke it: nothing new starts meanwhile.
+let napHold = false;
+
+/** Holds new starts (or lets them go again) around a nap of energy saving (src/energy.mjs). Kept in memory only. */
+export const holdForNap = on => {
+  napHold = !!on;
+};
+
+/** Whether a nap of energy saving holds new starts now. */
+export const napping = () => napHold;
+
+/** Whether nothing new may start now: on standby, while Chiefmate stops, or around a nap (src/energy.mjs). */
+export const held = () => !!job || !!standbyNow() || napHold;
 
 /** Whether Chiefmate is stopping (or shutting the computer down): no update begins meanwhile. */
 export const stopping = () => !!job;
@@ -106,7 +117,7 @@ export function setStandby(on, config = loadConfig()) {
 
 /**
  * Stops Chiefmate ("stop"), shuts the computer down ("shutdown") or restarts it ("reboot"), at a safe point: see
- * shutDown. by: "owner" or "manager"; reason: why (a restart needs one). Refused while an update is installed, and a
+ * shutDown. by: "owner", "manager" or "energy" (the nightly restart of energy saving, src/energy.mjs); reason: why (a restart needs one). Refused while an update is installed, and a
  * restart while a live session's turn goes on (rebootRefusal). Returns powerInfo().
  */
 export function stopSystem(target = 'stop', { by = 'owner', reason = '', confirmedBy = null } = {}) {
@@ -126,7 +137,8 @@ export function stopSystem(target = 'stop', { by = 'owner', reason = '', confirm
     logPower({ action: 'reboot', outcome: 'started', by, reason: why, confirmedBy });
     const seconds = Math.round((hooks.countdownMs ?? REBOOT_COUNTDOWN_S * 1000) / 1000);
     notify(t('The computer restarts'), t('Chiefmate pauses the work at a safe point and restarts Windows in about {seconds} seconds ({reason}). To cancel, open Chiefmate.', { seconds, reason: why }), 'chiefmate:operations', { urgent: true });
-    reportEvent('power', `${by === 'manager' ? 'You (the manager)' : owner()} asked to restart the computer${confirmedBy ? `, confirmed by ${owner()} in the app` : ''}: ${why}. The runs and the live sessions' turns pause at a safe point, then Windows restarts after a ${seconds}-second countdown. Everything resumes once Chiefmate is back.`, { urgent: true });
+    // Energy saving's own restart is routine: the manager hears once Chiefmate is back.
+    if (by !== 'energy') reportEvent('power', `${by === 'manager' ? 'You (the manager)' : owner()} asked to restart the computer${confirmedBy ? `, confirmed by ${owner()} in the app` : ''}: ${why}. The runs and the live sessions' turns pause at a safe point, then Windows restarts after a ${seconds}-second countdown. Everything resumes once Chiefmate is back.`, { urgent: true });
   }
   shutDown(mine, hooks).catch(error => {
     console.error('Power:', error);
@@ -135,13 +147,18 @@ export function stopSystem(target = 'stop', { by = 'owner', reason = '', confirm
   return powerInfo();
 }
 
-/** Cancels the stop going on (before Chiefmate starts closing): the work paused for it resumes. Returns powerInfo(). */
-export function cancelStop() {
+/**
+ * Cancels the stop going on (before Chiefmate starts closing): the work paused for it resumes. by: "owner", "manager",
+ * or "used" (energy saving's restart: the computer was used meanwhile). Returns powerInfo().
+ */
+export function cancelStop({ by = 'owner' } = {}) {
   if (!job) return powerInfo();
   if (job.stage === 'closing') throw new Error(t('Too late to cancel: Chiefmate is closing.'));
   if (job.target === 'reboot') {
     logPower({ action: 'reboot', outcome: 'canceled', by: job.by, reason: job.reason });
-    reportEvent('power', `${owner()} canceled the restart of the computer (${job.reason}): the work paused for it resumes now.`, { urgent: true });
+    const who = by === 'manager' ? 'You (the manager)' : owner();
+    if (job.by === 'energy') reportEvent('power', by === 'used' ? `Energy saving canceled its restart (${job.reason}): the computer was used meanwhile.` : `${who} canceled energy saving's restart (${job.reason}).`, { routine: true });
+    else reportEvent('power', `${who} canceled the restart of the computer (${job.reason}): the work paused for it resumes now.`, { urgent: true });
   }
   release(job, hooks);
   return powerInfo();
@@ -193,8 +210,9 @@ export async function shutDown(j, h = hooks) {
   const { power, ...rest } = readState();
   saveState({ ...rest, power: { mode: 'off', since: now(), target: j.target, by: j.by, reason: j.reason, paused: j.paused, sessions: j.sessions } });
   const what = j.target === 'reboot' ? 'restarted the computer' : j.target === 'shutdown' ? 'shut the computer down' : 'stopped Chiefmate';
-  const who = j.by === 'manager' ? `You (the manager)${j.confirmedBy ? `, with ${owner(config)}'s confirmation,` : ''}` : owner(config);
-  reportEvent('power', `${who} ${what} at ${formatDateTime(new Date())}${j.reason ? ` (${j.reason})` : ''}.${j.paused.length ? ` ${j.paused.length} run(s) paused at a safe point resume at the next start.` : ''}${j.sessions.length ? ` ${j.sessions.length} live session(s) paused carry on then.` : ''}`, { config, later: true });
+  const who = j.by === 'energy' ? 'Energy saving' : j.by === 'manager' ? `You (the manager)${j.confirmedBy ? `, with ${owner(config)}'s confirmation,` : ''}` : owner(config);
+  // the start after energy saving's own restart tells it: one news, not two
+  if (j.by !== 'energy') reportEvent('power', `${who} ${what} at ${formatDateTime(new Date())}${j.reason ? ` (${j.reason})` : ''}.${j.paused.length ? ` ${j.paused.length} run(s) paused at a safe point resume at the next start.` : ''}${j.sessions.length ? ` ${j.sessions.length} live session(s) paused carry on then.` : ''}`, { config, later: true });
   if (j.target === 'reboot') logPower({ action: 'reboot', outcome: 'restarting', by: j.by, reason: j.reason, paused: j.paused.length, sessions: j.sessions.length });
   await h.closeBrowsers?.().catch(error => console.error('Power:', error.message));
   await h.stopCrew?.().catch(error => console.error('Power:', error.message));
@@ -367,16 +385,18 @@ export function startPower(options) {
     const restarted = reboot && Date.parse(power.since) < boot;
     const windows = restarted ? options.reopenWindows?.(boot) ?? [] : [];
     if (reboot) logPower({ action: 'reboot', outcome: restarted ? 'back' : 'not-restarted', by: power.by, reason: power.reason, paused, windows: windows.length });
-    const asker = power.by === 'manager' ? 'you (the manager)' : 'the owner';
+    const asker = power.by === 'energy' ? 'energy saving' : power.by === 'manager' ? 'you (the manager)' : 'the owner';
     const what = !reboot ? `the owner ${power.target === 'shutdown' ? 'shut the computer down' : 'stopped it'}` : restarted ? `${asker} restarted the computer` : `${asker} asked to restart the computer`;
     // Windows did not restart (a program held it, or it was canceled on its screen): Chiefmate started again without it.
     const held = reboot && !restarted ? ' Windows did not restart, though (a program held it, or the restart was canceled on its screen): what the restart was for may still be there.' : '';
-    reportEvent('power', `Chiefmate started again after ${what} at ${formatDateTime(power.since)}${power.reason ? ` (${power.reason})` : ''}.${held}${paused ? ` The ${paused} run(s) paused then resume now, first in the queue.` : ''}${windows.length ? ` ${windows.length} live session window(s) opened again.` : ''} Each mission missed meanwhile runs once now.`, { urgent: !!held });
+    reportEvent('power', `Chiefmate started again after ${what} at ${formatDateTime(power.since)}${power.reason ? ` (${power.reason})` : ''}.${held}${paused ? ` The ${paused} run(s) paused then resume now, first in the queue.` : ''}${windows.length ? ` ${windows.length} live session window(s) opened again.` : ''} Each mission missed meanwhile runs once now.`, { urgent: !!held, routine: power.by === 'energy' && !held });
     return;
   }
   if (!cutOff({ power, last, boot })) return;
   const runs = recoverCutOff({ last, boot });
   const windows = options.reopenWindows?.(boot) ?? [];
   logPower({ action: 'cut-off', outcome: 'back', by: 'none', reason: `the computer went down without a stop after ${formatDateTime(last)}`, runs: runs.length, windows: windows.length });
-  reportEvent('power', `The computer went down without a stop from Chiefmate (a power cut, a crash or Windows restarting by itself) after ${formatDateTime(last)}, and Chiefmate is back. ${runs.length ? `The ${runs.length} run(s) it cut off (${runs.join(', ')}) resume now, first in the queue; none counts as failed.` : 'No run was cut off.'}${windows.length ? ` ${windows.length} live session window(s) opened again.` : ''} The live sessions in the app keep their conversation. Each mission missed meanwhile runs once now.`, { urgent: true });
+  // asleep to save energy (src/energy.mjs): a power cut then ends the sleep, and no work was going on
+  const asleep = state.energy?.sleeping ? ' (it slept to save energy)' : '';
+  reportEvent('power', `The computer went down without a stop from Chiefmate (a power cut, a crash or Windows restarting by itself) after ${formatDateTime(last)}${asleep}, and Chiefmate is back. ${runs.length ? `The ${runs.length} run(s) it cut off (${runs.join(', ')}) resume now, first in the queue; none counts as failed.` : 'No run was cut off.'}${windows.length ? ` ${windows.length} live session window(s) opened again.` : ''} The live sessions in the app keep their conversation. Each mission missed meanwhile runs once now.`, { urgent: true });
 }

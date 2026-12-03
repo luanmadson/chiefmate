@@ -160,7 +160,11 @@ export function queueHold(run, state) {
 export function findProblems({ health, state, memory, orphans = [], seen = {}, lastCheck = null, at = Date.now(), off = false, down = null }) {
   const problems = [];
   const add = (id, level, text, say) => problems.push({ id, level, text, say });
-  const lasting = id => age(seen[id], at) >= PERSIST_MS;
+  // A problem seen before the computer slept to save energy (src/energy.mjs) counts from when it woke: meanwhile nothing
+  // could go on.
+  const woke = state?.energy?.last?.wokeAt ?? null;
+  const since = id => (seen[id] && woke && Date.parse(woke) > Date.parse(seen[id]) ? woke : seen[id]);
+  const lasting = id => age(since(id), at) >= PERSIST_MS;
   // Stopped by the owner (the power modes, src/power.mjs): off on purpose, and left off. A restart from Chiefmate is not,
   // once the computer is back: Chiefmate is meant to start again.
   if (!health && off) {
@@ -184,8 +188,8 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
     // project free and no update going on, that doesn't start.
     const ready = (state.queue ?? []).filter(r => r.status === 'queued' && (!r.notBefore || Date.parse(r.notBefore) <= at) && !running.some(x => x.project === r.project)
       && !queueHold(r, state) && !holds.get(accountOf(r.project)?.id));
-    // On standby (or stopping), nothing starts on purpose.
-    const held = !!state.power && state.power.mode !== 'on';
+    // On standby (or stopping), and around a nap of energy saving, nothing starts on purpose.
+    const held = (!!state.power && state.power.mode !== 'on') || !!state.energy?.holding;
     if (ready.length && !installing && !held && running.length < (state.parallel?.max ?? 3)) {
       const on = r => (accounts.length > 1 && accountOf(r.project) ? `, account ${accountOf(r.project).name ?? accountOf(r.project).id}` : '');
       const text = `The queue is stuck: ${ready.map(r => `"${r.title}" [${r.id}] (${r.project}${on(r)})`).join(', ')} ready to start, with room for it, and nothing starts.`;
@@ -214,7 +218,7 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
     const update = state.update ?? {};
     if (update.waiting > 0 && !installing && !(update.mode === 'wait' && running.length)) {
       const text = `An approved update of Chiefmate (${update.waiting} change(s)) has waited for over ${WAITING_MS / 3600_000} hours${update.blocked ? `, blocked (${update.blocked})` : ''}.`;
-      if (age(seen.update_waiting, at) >= WAITING_MS) add('update_waiting', update.blocked ? 'warn' : 'stuck', text, t('An approved update has been waiting for hours.'));
+      if (age(since('update_waiting'), at) >= WAITING_MS) add('update_waiting', update.blocked ? 'warn' : 'stuck', text, t('An approved update has been waiting for hours.'));
       else add('update_waiting', 'pending', text, '');
     }
     for (const s of state.sessions?.open ?? []) {
