@@ -1119,7 +1119,8 @@ node src/cli.mjs resume <id>                  resumes a run (--ignore-limits: pa
 node src/cli.mjs queue [list]                 the queue in the order it runs, numbered, with the runs on hold
 node src/cli.mjs queue move <run> --before <run> | --top
                                               reorders the queue (still one run per project at a time)
-node src/cli.mjs queue hold <run>             holds a run in its place without canceling it; queue release <run> lets it go
+node src/cli.mjs queue hold <run> [--reason "<why>"]
+                                              holds a run in its place without canceling it (the app shows why); queue release <run> lets it go
 node src/cli.mjs edit <run> [--instruction-append "..."] [--title ...] [--summary ...] [--agent ...] [--tool ...] [--model ...]
                          [--effort ...] [--level ...] [--after <run>|none]
                                               changes a run still in the queue (--after: the runs it waits for)
