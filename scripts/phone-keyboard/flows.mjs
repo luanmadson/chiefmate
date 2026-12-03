@@ -908,7 +908,46 @@ export const FLOWS = {
   'project-tabs': {
     scene: 'projects',
     desktop: true,
-    async run({ open, measure, capture, sleep, page, afterReading }) {
+    /** More's list (with an app that has it): opened, kept open by a reading of the app, closed by Esc and by a tap outside. */
+    async more({ page, tap, measure, capture, sleep, afterReading, visible }) {
+      if (!(await visible('#pstrip-more-button'))) return null;
+      const now = () => page.eval(`(() => {
+        const list = document.querySelector('#pstrip-list');
+        const button = document.querySelector('#pstrip-more-button');
+        const r = list.getBoundingClientRect();
+        const rows = [...list.querySelectorAll('.pmore-row')];
+        const row = rows[0]?.getBoundingClientRect();
+        const top = row && document.elementFromPoint(row.left + 20, row.top + row.height / 2);
+        return {
+          open: !list.hidden, said: button.getAttribute('aria-expanded'), focus: document.activeElement === button, rows: rows.map(x => x.innerText.replace(/\\s+/g, ' ').trim()),
+          seen: list.hidden || (r.left >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight && rows.length > 0 && list.contains(top)),
+          low: rows.map(x => x.getBoundingClientRect().height).filter(h => h && h < 44),
+        };
+      })()`);
+      const key = async k => { for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27, Enter: 13 }[k], ...(k === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) }); await sleep(200); };
+      const problems = [];
+      const must = (ok, what) => ok || problems.push(what);
+      await tap('#pstrip-more-button');
+      await sleep(300);
+      const opened = await now();
+      must(opened.open && opened.said === 'true' && opened.seen && !opened.low.length, `not open, cut, covered or under 44 px: ${JSON.stringify(opened)}`);
+      const { small } = await measure({});
+      await capture('more-open');
+      await afterReading();
+      await sleep(3000);
+      must((await now()).open, 'a reading of the app closed the list');
+      await key('Escape');
+      const closed = await now();
+      must(!closed.open && closed.said === 'false' && closed.focus, `Esc did not close it, or lost the focus: ${JSON.stringify(closed)}`);
+      await key('Enter');
+      must((await now()).open, 'Enter on its button did not open it');
+      await tap('.view.active h1');
+      await sleep(300);
+      must(!(await now()).open, 'a tap outside did not close it');
+      return { rows: opened.rows, small, problems };
+    },
+    async run(ctx) {
+      const { open, measure, capture, sleep, page, afterReading } = ctx;
       const small = [];
       const shot = async (name, hash, at = null) => {
         await open(hash);
@@ -920,6 +959,7 @@ export const FLOWS = {
       };
       await open('#operations');
       await afterReading();
+      const more = await this.more(ctx);
       // the switcher unfolded as a list (a select's own menu is not drawn in a capture)
       const switcher = await page.eval(`(() => {
         const s = document.querySelector('#project-jump');
@@ -948,7 +988,14 @@ export const FLOWS = {
       await shot('planning', '#planning');
       await shot('projects', '#projects');
       await shot('project', '#project/site');
-      return { switcher, small: [...new Set(small)] };
+      // a project out of the strip, on screen: its tab is there
+      await shot('project-idle', '#project/agenda');
+      if (more) {
+        small.push(...more.small);
+        if (!(await page.eval(`!!document.querySelector('#pstrip-tabs [data-tab-project="agenda"][aria-current]')`))) more.problems.push('the project on screen has no tab');
+      }
+      const tabs = await page.eval(`[...document.querySelectorAll('#project-strip .ptab')].map(x => x.getAttribute('aria-label'))`);
+      return { switcher, more: more && { rows: more.rows, problems: more.problems }, tabs, small: [...new Set(small)] };
     },
   },
 };

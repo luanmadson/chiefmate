@@ -44,6 +44,7 @@ const PROJECTS = {
   atendimento: ['AtendimentoAoClienteIntegradoComMarketplaces', `O nome interno é ${WORD}.`],
   manual: ['Manual do cliente', `Ajuda ao cliente em ${LINK}`],
   campo: ['Notas de campo', 'Caderno de visitas.'],
+  parado: ['CadastroDeFornecedoresDeEmbalagensReciclaveisPorRegiao', 'Nada em andamento: só em "Mais".'],
 };
 export function wideConfig(clones, data) {
   return {
@@ -109,7 +110,7 @@ export function seedWide(data, clones) {
   write(path.join(data, 'plan.json'), { next: 20, items: [
     item(1, 'loja', 'triaged', { level: 2, recommend: 'now', recommend_note: SAID, triaged_at: ago(40), risk: SAID }), item(2, 'atendimento', 'triaged', { level: 1, recommend: 'later', recommend_note: LINK, triaged_at: ago(40) }),
     item(3, 'loja', 'proposed'), item(4, 'loja', 'todo'), item(5, 'manual', 'todo', { due: ahead(40).slice(0, 10) }), item(6, 'loja', 'future'), item(7, 'loja', 'in_progress'), item(8, 'loja', 'waiting_owner', { note: SAID }),
-    item(9, 'loja', 'done', { closed: ago(100), result: SAID }), item(10, 'campo', 'discarded', { reason: SAID }),
+    item(9, 'loja', 'done', { closed: ago(100), result: SAID }), item(10, 'campo', 'discarded', { reason: SAID }), item(11, 'parado', 'waiting_owner'),
   ] });
   write(path.join(data, 'radar.json'), { next: 4, ideas: [1, 2, 3].map(id => ({
     id, title: id === 1 ? WORD : `Ideia ${id} ${LINK}`, summary: SAID, problem: SAID, audience: SAID, fundamentals: { market: SAID, competitors: [{ name: WORD, url: LINK }, { name: 'Outro', url: LINK }], trend: SAID, revenue: SAID, advantage: SAID, risks: SAID },
