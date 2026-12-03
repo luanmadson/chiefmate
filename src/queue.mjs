@@ -12,7 +12,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
-import { forgetEnd, listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
+import { asNew, forgetEnd, listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
 import { accountLabel, findAccount, legacyAccount, listAccounts, projectAccount } from './accounts.mjs';
 import { identityHold, identityText } from './identity.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
@@ -78,8 +78,9 @@ export function queued(runs = listRuns()) {
     .sort((a, b) => (b.resumeFirst ? 1 : 0) - (a.resumeFirst ? 1 : 0) || rankOf(a) - rankOf(b) || a.created.localeCompare(b.created));
 }
 
-// A run's place in the queue: the one a move gave it (the owner's or the manager's), else its creation time, so new runs go last.
-const rankOf = run => (Number.isFinite(run.rank) ? run.rank : Date.parse(run.created) || 0);
+// A run's place in the queue: the one a move gave it (the owner's or the manager's), else since when it waits (its creation, or
+// its return after it ended: asNew in src/store.mjs), so new runs go last.
+const rankOf = run => (Number.isFinite(run.rank) ? run.rank : Date.parse(run.requeued ?? run.created) || 0);
 
 // A run on hold keeps its place but does not start until it is released (holdRun).
 const ready = (run, at = Date.now()) => !run.onHold && (!run.notBefore || new Date(run.notBefore).getTime() <= at);
@@ -711,7 +712,7 @@ async function dropCanceledShelf(id, project, shelf) {
 }
 
 /**
- * Resumes a paused, failed or canceled run. With ignoreLimits, it goes past the limits this one time: it starts over
+ * Resumes a paused, failed or canceled run (one that ended waits its turn as new: asNew). With ignoreLimits, it goes past the limits this one time: it starts over
  * them and the step it resumes runs, then the next step checks them again (limitPass in src/runs.mjs). by: who gave
  * that pass, "owner", "manager" or "agent" (another agent's command line), kept with when. A pass not used yet stays.
  */
@@ -721,7 +722,7 @@ export function resume(id, ignoreLimits = false, by = 'owner') {
   if (live.has(id) || !['paused', 'waiting', 'failed', 'canceled'].includes(run.status)) return run.status;
   // Steps skipped after a team lead's failed planning come back too: the plan is made again.
   for (const step of stepsOf(run)) if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
-  Object.assign(forgetEnd(run), { status: 'queued', notBefore: null, note: null, ended: null });
+  Object.assign(forgetEnd(asNew(run)), { status: 'queued', notBefore: null, note: null, ended: null });
   if (ignoreLimits) {
     run.limitPass = { by: ['owner', 'manager'].includes(by) ? by : 'agent', at: now(), step: null };
     delete run.ignoreLimits;

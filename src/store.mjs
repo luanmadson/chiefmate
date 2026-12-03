@@ -28,6 +28,17 @@ export function forgetEnd(run) {
   return run;
 }
 
+/**
+ * Before a run goes back to the queue: one that had ended (failed or canceled) waits its turn as a new one, without the
+ * place a move gave it nor its mark to go first (requeued: since when it waits). One paused or waiting keeps its place.
+ */
+export function asNew(run) {
+  if (!runEnded(run)) return run;
+  for (const key of ['rank', 'movedBy', 'movedAt', 'resumeFirst']) delete run[key];
+  run.requeued = now();
+  return run;
+}
+
 function closeRunRequests(run) {
   if (run && runEnded(run)) {
     for (const request of run.requests ?? []) {

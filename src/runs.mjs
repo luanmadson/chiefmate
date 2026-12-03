@@ -37,7 +37,7 @@ import { effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
-import { forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
+import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, ownerTurn, pendingTalk, talkSection } from './talk.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
@@ -446,7 +446,7 @@ export function retryRun(id, { step, agent, tool, model, effort } = {}, { by = '
     delete s.delegated;
   }
   (run.retries ??= []).push({ at: now(), by, step: n, agent: target.agent, ...(target.toolAsked ? { tool: target.toolAsked } : {}), ...(target.modelAsked ? { model: target.modelAsked } : {}), ...(target.effortAsked ? { effort: target.effortAsked } : {}) });
-  Object.assign(forgetEnd(run), { status: 'queued', notBefore: null, note: t('Step {n} runs again ({agent}).', { n, agent: target.agent }), ended: null });
+  Object.assign(forgetEnd(asNew(run)), { status: 'queued', notBefore: null, note: t('Step {n} runs again ({agent}).', { n, agent: target.agent }), ended: null });
   saveRun(run);
   return run;
 }
