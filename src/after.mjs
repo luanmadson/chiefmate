@@ -58,6 +58,9 @@ const WAITING = {
 /** Why a run waits for others, for the manager (waits: afterWaits), or ''. */
 export const afterText = waits => (waits?.length ? `WAITS for the work of ${waits.map(w => `"${w.title}" [${w.run}] (${WAITING[w.state]})`).join(' and ')} to come in (--after)` : '');
 
+// Merged in the owner's clone (merged.how "local"): the team's working copy may not have it yet.
+const MERGED_LOCALLY = "its work was merged in the owner's clone and may not be in this working copy yet: check git log before counting on it";
+
 const OUTCOME = {
   merged: 'its work was merged',
   discarded: "its work was discarded: don't count on it",
@@ -71,7 +74,7 @@ export function afterNote(run, find = readRun) {
   if (!run?.after?.length) return '';
   const lines = run.after.map(id => {
     const x = afterState(id, find);
-    return `- ${x.id}${x.title ? ` "${x.title}"` : ''}: ${x.over ? OUTCOME[x.state] : 'its work is not merged now'}`;
+    return `- ${x.id}${x.title ? ` "${x.title}"` : ''}: ${!x.over ? 'its work is not merged now' : x.state === 'merged' && find(x.id).merged.how === 'local' ? MERGED_LOCALLY : OUTCOME[x.state]}`;
   });
   return `This run was queued to start after the work of:\n${lines.join('\n')}`;
 }

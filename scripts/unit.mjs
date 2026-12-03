@@ -1660,7 +1660,10 @@ test('a run that depends on another waits until its work is merged or is known n
   assert.equal(waits({ status: 'canceled' }), '');
   assert.equal(waits({ status: 'done', pullRequest: 'u', discarded: { by: 'owner' } }), '');
   assert.equal(waits({ status: 'done', pullRequest: 'u', merged: { by: 'outside' } }), '');
-  assert.match(afterNote(all[1], find), /- a "Menu": its work was merged/);
+  assert.match(afterNote(all[1], find), /- a "Menu": its work was merged$/);
+  // Merged in the owner's clone only.
+  assert.equal(waits({ status: 'done', delivered: 'C:/x', merged: { by: 'owner', how: 'local' } }), '');
+  assert.match(afterNote(all[1], find), /- a "Menu": its work was merged in the owner's clone and may not be in this working copy yet: check git log/);
   assert.equal(waitedBy('a', all, find), '');
   assert.equal(afterState('gone', find).over, true);
   // Closed for a newer run's pull request: that one is waited for.

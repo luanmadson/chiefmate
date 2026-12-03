@@ -2665,6 +2665,22 @@ try {
     saveRun({ ...readRun(first.run), status: 'done' });
     await planning.startApproved();
     expect(planning.planItem(b.id).status === 'done' && planning.planItem(a.id).status === 'queued', 'the next approved item did not start when the first one ended');
+    // A run that only waits for another's work (--after) doesn't hold the project's turn; one that doesn't wait does.
+    const [c, d] = ['Third approved', 'Fourth approved'].map(title => planning.proposeItem({ project: projectId, title: `Smoke ${title}`, agent, by: 'manager' }));
+    await planning.decideItem(c.id, 'approve');
+    expect(planning.planItem(c.id).status === 'approved' && !planning.planItem(c.id).run, 'an approved item started while the run before it did not wait');
+    saveRun({ id: 'smoke-plan-awaited', kind: 'task', project: 'Other', title: 'Awaited', status: 'done', created: '2026-01-01T00:00:00.000Z', pullRequest: 'https://example.com/pull/1' });
+    const held = planning.planItem(a.id).run;
+    saveRun({ ...readRun(held), after: ['smoke-plan-awaited'] });
+    await planning.startApproved();
+    expect(planning.planItem(c.id).status === 'queued' && planning.planItem(c.id).run, 'the second approved item did not start while the run of the first one waited');
+    // The autopilot's approval starts the item in such a project too.
+    saveRun({ ...readRun(planning.planItem(c.id).run), status: 'done' });
+    planning.triageItem(d.id, { recommend: 'now' });
+    const autopilot = await import(pathToFileURL(path.join(root, 'src', 'autopilot.mjs')).href);
+    await autopilot.autopilotApprove(d.id, { config: { ...config, autopilot: { enabled: true } }, usage: {} });
+    expect(planning.planItem(d.id).status === 'queued' && planning.planItem(d.id).run, 'the autopilot approved an item that did not start beside a run that waits');
+    for (const id of [held, planning.planItem(d.id).run]) saveRun({ ...readRun(id), status: 'canceled' });
   }
 } catch (error) {
   failures.push(`proposal checks: ${error.message}`);
@@ -2733,6 +2749,15 @@ try {
   const refused = async (cfg, usage) => autopilot.autopilotApprove(item.id, { config: cfg, usage }).then(() => false, () => true);
   expect(await refused({ ...config, autopilot: { enabled: false } }, {}) && await refused(config, { five_hour: { used: 0.95, resets: later(1) } }), 'the autopilot approved while off or above its limits');
   expect(newsMessage('Owner', [{ kind: 'idle', text: 'Empty', at: new Date().toISOString() }]).includes('plan approve <n> --autopilot'), 'the idle news does not tell the manager how to queue the next item');
+  // A run that only waits (--after) is not the project's last one: once it ends, the manager is woken again.
+  const { saveRun } = await import(pathToFileURL(path.join(root, 'src', 'store.mjs')).href);
+  const waitConfig = { ...config, projects: { AutoWait: {} } };
+  saveRun({ id: 'smoke-ap-awaited', kind: 'task', project: 'Other', title: 'Awaited', status: 'done', created: '2026-01-01T00:00:00.000Z', pullRequest: 'https://example.com/pull/1' });
+  const waiting = { id: 'smoke-ap-waits', project: 'AutoWait', status: 'queued', after: ['smoke-ap-awaited'] };
+  planning.triageItem(planning.proposeItem({ project: 'AutoWait', title: 'Smoke autopilot beside a wait', agent: 'someone', by: 'manager' }).id, { recommend: 'now' });
+  const wake = async run => (await autopilot.checkAutopilot({ config: waitConfig, usage: {}, runs: [run] })).woke.join();
+  expect(await wake(waiting) === 'AutoWait' && await wake(waiting) === '', 'a project with only a run that waits did not wake the manager once');
+  expect(await wake({ ...waiting, status: 'done' }) === 'AutoWait', 'the manager was not woken again once the run that waited ended');
   const state = readState();
   state.autopilot = { ...state.autopilot, log: [{ at: new Date().toISOString(), item: item.id, project: 'Auto', title: 'Smoke autopilot item', agent: 'someone' }] };
   saveState(state);
