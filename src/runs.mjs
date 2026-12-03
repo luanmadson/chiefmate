@@ -1240,6 +1240,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   for (const a of built?.adaptations ?? []) logAction(l, { type: 'action', text: t('Prompt builder: a line of "{block}" was adapted to the crew\'s rules', { block: a.block }) });
   const op = step.gitRecovery;
   const gitRecovery = op ? `Chiefmate found an unfinished git ${op} in the working copy and aborted it before checking out the run branch: the commits are as they were, but what that ${op} had not committed yet is gone. Check the working copy (git status, git log) and redo the ${op} if it is still needed.` : '';
+  // Its run was canceled while paused, then resumed: the work put aside went with the cancellation (src/queue.mjs).
+  const droppedNote = step.shelfDropped ? 'This run was canceled while paused and then resumed: the work you had not committed then was deleted with the cancellation; your commits are as you left them. Check git status and git log, and redo what is missing.' : '';
   const freshNote = branchNote(step.freshBase, base);
   // A Git operation left halfway when work last stopped (run.halfway, or a step before this one): told with the
   // conflicts as they are now (a team lead, to send it back to the crew); and so are the programs a pause stopped.
@@ -1248,7 +1250,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const programsNote = stoppedProgramsNote(step.paused?.stoppedPrograms);
   // The fix of a conflict: the files in conflict as they are now, read against the base branch of the moment.
   const clashNote = half || finalReview || agent.lead ? '' : conflictNote(await fixConflicts(run, dir, { base, config }));
-  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, halfNote, programsNote, freshNote, clashNote].filter(Boolean).join('\n\n');
+  const prompt = [stepPrompt({ run, step, project, previous, finalReview, changes, traces: found, config, libraries, base, access, built, agents, tool }), gitRecovery, droppedNote, halfNote, programsNote, freshNote, clashNote].filter(Boolean).join('\n\n');
   const { tools, disallowed } = tool === 'claude' ? stepTools(agent, mcp, access) : { tools: [], disallowed: tool === 'grok' ? GROK_DENY : [] };
   const name = stepFileName(index, step);
   const contextFile = path.join(runDir(run.id), `${name}.context.md`);
@@ -1286,6 +1288,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // Told once: a later resume finds, and tells, an operation of its own.
   delete step.gitRecovery;
   delete step.freshBase;
+  delete step.shelfDropped;
   // A step keeps the folder it starts in until it ends (configDir): its conversation is read there.
   Object.assign(step, { status: 'running', started: paused ? step.started ?? now() : now(), error: null, model, tool, effort: toolEffort(tool, agent.effort), levels: levels.model || levels.effort ? 'task' : 'member', promptBlocks: built?.blocks ?? null, adaptations: built?.adaptations ?? null, ...(tool === 'claude' ? { account: account.id, configDir: home } : {}) });
   // a pass past the limits lets this step run, and only this one
@@ -1425,7 +1428,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const unheard = unheardAnswers(run, index + 1, skip).filter(r => !settlingNow(r));
     markTold([...unheard, ...(run.requests ?? []).filter(r => skip.includes(r.id) && r.status === 'done')]);
     const notes = [...(programsNote ? [programsNote] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
-    turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, halfNote, freshNote, clashNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes, { halfway: !!paused.halfway });
+    turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, droppedNote, halfNote, freshNote, clashNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes, { halfway: !!paused.halfway });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
   } else if (ranBefore) {

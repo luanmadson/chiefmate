@@ -629,7 +629,7 @@ function buildState() {
     parallel: { max: maxParallel(config) },
     // In the order it runs, each run with what holds it and why, who placed it and whether it resumes first; and the
     // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
-    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config, holders) })),
+    queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config, holders, runs) })),
     queueControl: control,
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).

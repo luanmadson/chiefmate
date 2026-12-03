@@ -217,7 +217,7 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs dev <project> [--dry-run]    starts the project's development environment ("dev_start" in its settings)
                                                 in a window of its own, in your clone; --dry-run shows what would run
   node src/cli.mjs dev stop <project>           stops it, with everything it started
-  node src/cli.mjs cancel <id>                  cancels a run
+  node src/cli.mjs cancel <id>                  cancels a run (a paused one's uncommitted work, put aside, is deleted)
   node src/cli.mjs resume <id> [--ignore-limits]
                                                 resumes a paused, failed or canceled run
   node src/cli.mjs queue [list]                 the queue in the order it runs, numbered, with the runs on hold
@@ -1294,7 +1294,8 @@ function passLine(pass) {
 function queueLine(r, i) {
   const agents = [...new Set((r.steps ?? []).filter(s => s.status === 'pending' && !s.review).map(s => s.agent))];
   const signIn = r.accountHold ? `WAITS FOR ITS ACCOUNT ${r.accountHold.account} (${r.accountHold.state.replace('_', ' ')}${r.accountHold.state === 'signing_in' ? '' : `: accounts confirm ${r.accountHold.account}`})` : '';
-  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', signIn, passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
+  const copy = r.waitsForCopy ? `WAITS for the paused run "${r.copyOf}" [${r.waitsForCopy}]` : '';
+  const facts = [r.project, agents.join(', '), r.status === 'waiting' ? 'waiting for the limit' : '', r.onHold ? 'ON HOLD' : '', copy, signIn,passLine(r.pastLimits), r.notBefore && Date.parse(r.notBefore) > Date.now() ? `not before ${formatDateTime(r.notBefore)}` : ''];
   return `${String(i + 1).padStart(2)}. ${r.title} [${r.id}] (${facts.filter(Boolean).join('; ')})`;
 }
 
