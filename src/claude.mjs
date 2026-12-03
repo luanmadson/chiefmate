@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { userClaudeExcludes } from './access.mjs';
 import { accountEnv, accountLabel, listAccounts, managerAccount, manyAccounts } from './accounts.mjs';
+import { readContextWindows, saveContextWindow } from './store.mjs';
 import { loadConfig } from './config.mjs';
 import { addCredit, creditBudget, creditHold, creditRefused, estimateCost, resultCost } from './credit.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -475,8 +476,9 @@ export function describeDoing(name, input = {}, dir) {
 }
 
 // The context window of each model, as Claude Code reports it at the end of every call ("contextWindow").
-// Until a model has been seen: 1 million tokens for the "[1m]" variants, 200,000 for the others.
-const windows = {};
+// Kept in data/context-windows.json, so a restart doesn't forget it. Until a model has been seen: 1 million tokens for
+// the "[1m]" variants, 200,000 for the others.
+const windows = readContextWindows();
 export const contextWindow = model => windows[model] ?? (/\[1m\]/i.test(model ?? '') ? 1_000_000 : 200_000);
 
 /** The context a turn filled: the input it read, fresh or from the cache. */
@@ -766,7 +768,10 @@ export function runClaude(options) {
       }
       const models = event.modelUsage ?? {};
       const reported = models[mainModel]?.contextWindow ?? Math.max(0, ...Object.values(models).map(m => m?.contextWindow || 0));
-      if (reported > 0) context.window = windows[mainModel] = reported;
+      if (reported > 0) {
+        context.window = windows[mainModel] = reported;
+        saveContextWindow(mainModel, reported);
+      }
       if (inputOpen) nextOrEnd(event);
     }
   });

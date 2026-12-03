@@ -935,7 +935,7 @@ From the app these are your commands (with your key, or through the remote acces
 
 ### The conversation's context
 
-Every turn of Claude Code reports how much of the model's context window it filled. Chiefmate shows it as a bar, in tokens and as a share, for the conversation with the manager and for the agent at work, with the number of times Claude Code compacted each one on its own.
+Every turn of Claude Code reports how much of the model's context window it filled. Chiefmate shows it as a bar, in tokens and as a share, for the conversation with the manager and for the agent at work, with the number of times Claude Code compacted each one on its own. Each model's window is the one Claude Code last reported, kept in `data/context-windows.json`.
 
 - **The manager's conversation** carries on from message to message, so it grows. Below 250,000 tokens (`manager_renew_tokens`; or 75% of a smaller window), Claude Code's own compaction takes care of it, and the conversation notes each compaction. Past that, since every answer rereads the whole conversation, as soon as the manager is free, it writes a short summary of the conversation (`data/manager/handoff.md`); your next message then starts a new conversation that opens with that summary and the manager's notes (`data/manager/notes.md`). The conversation says when this happens. The **New conversation** button starts over at any time, keeping only the notes.
 - **Each agent's step** starts with a new session, so nothing is renewed: the context is shown, compactions go to the logbook, and the step's record keeps the context it ended with. Claude Code compacts a step's context at 300,000 tokens rather than near the end of its 1M window, since every turn rereads it all (`compact_window` in the settings).
