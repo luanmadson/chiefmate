@@ -335,7 +335,7 @@ export function seedBase(data, { charge = true } = {}) {
 `);
   write(path.join(data, 'manager', 'conversation.json'), [
     { who: 'you', text: 'Bom dia! Como estão os projetos hoje?', at: ago(50) },
-    { who: 'manager', text: 'Bom dia, Ana. Três frentes andando:\n\n- **Loja virtual:** o Designer está ligando o frete no checkout e precisa de você para uma informação da transportadora.\n- **Blog de receitas:** o Faz-tudo pergunta qual serviço usar nos e-mails de pedido.\n- **Manual do cliente:** revisão das páginas de troca, sem pendências.', at: ago(49) },
+    { who: 'manager', text: 'Bom dia, Ana. Três frentes andando:\n\n- **Loja virtual:** o Designer está ligando o frete no checkout e precisa de você para uma informação da transportadora.\n- **Blog de receitas:** o Generalista pergunta qual serviço usar nos e-mails de pedido.\n- **Manual do cliente:** revisão das páginas de troca, sem pendências.', at: ago(49) },
     { who: 'you', text: 'Ótimo. Deixa o manual para depois do almoço.', at: ago(30) },
     { who: 'manager', text: 'Combinado: deixei a revisão do manual para as 14h. Aviso quando terminar.', at: ago(29) },
   ]);

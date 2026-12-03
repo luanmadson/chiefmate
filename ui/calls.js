@@ -27,6 +27,17 @@ export function callsLayout(calls, open, chosen = null) {
 }
 
 /**
+ * Under the call shown, with two or more: the other callers' portraits and who they are (folded), and the button that
+ * folds or unfolds them; '' with one call. "layout" is callsLayout's; "who" names a call, "chip" draws its caller.
+ */
+export function callStack(calls, { shown, more, count }, { open, t, esc, who, chip }) {
+  if (count <= 1) return '';
+  const rest = open ? [] : calls.filter(c => c !== shown[0]);
+  const folded = open ? '' : `${rest.slice(0, 4).map(chip).join('')}<span class="call-others">${esc(t('+{count} calling you: {who}', { count: more, who: rest.map(who).join(' · ') }))}</span>`;
+  return `<button type="button" class="call-stack" data-calls-more aria-expanded="${open}">${folded}<span class="call-toggle">${esc(open ? t('Show less') : t('See all {count}', { count }))}</span></button>`;
+}
+
+/**
  * The address a call's notification opens: the app on that call, its answer ready in the bar ("all": every call, for
  * the notification that counts the rest). callOfLink reads it back: the key, "all" or null.
  */
