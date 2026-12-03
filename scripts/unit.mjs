@@ -73,6 +73,7 @@ import { fakePage, SAMPLE_CSV, sampleUsagePage, sampleXlsx, zip } from './fixtur
 import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft } from '../ui/countdown.js';
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
+import './energy-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';

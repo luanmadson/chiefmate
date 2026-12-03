@@ -20,6 +20,7 @@
         <div class="titlebar-right">
           <span id="power" class="power" hidden></span>
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
+          <button type="button" id="energy" class="energy" aria-haspopup="dialog" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.7A5.9 5.9 0 1 1 6.3 2.6a4.7 4.7 0 0 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span class="energy-label" data-t="Save energy">Save energy</span><span id="energy-when" class="energy-when"></span></button>
           <div id="presence" class="presence"></div>
           <span id="clock" class="clock"></span>
         </div>
@@ -539,6 +540,33 @@
       </div>
     </form>
   </dialog>
+  <dialog id="energy-dialog" class="confirm energy-dialog" aria-labelledby="energy-title">
+    <form method="dialog">
+      <h2 class="label" id="energy-title" data-t="Energy saving">Energy saving</h2>
+      <div id="energy-now" class="energy-now" role="status" aria-live="polite"></div>
+      <label class="energy-row energy-main"><span><strong data-t="Let the computer sleep when there is nothing to do">Let the computer sleep when there is nothing to do</strong></span><input type="checkbox" role="switch" id="energy-on" class="energy-switch"></label>
+      <p id="energy-said" class="energy-said" role="status" aria-live="polite"></p>
+      <p id="energy-afar" class="energy-afar" hidden data-t="You are on another device: while the computer sleeps, Chiefmate does not open here.">You are on another device: while the computer sleeps, Chiefmate does not open here.</p>
+      <dl id="energy-next" class="energy-next" hidden></dl>
+      <div class="energy-set">
+        <label class="energy-row"><span><strong data-t="At any time of the day">At any time of the day</strong><small data-t="Uncheck it to choose the hours it may sleep">Uncheck it to choose the hours it may sleep</small></span><input type="checkbox" id="energy-all-day"></label>
+        <div id="energy-hours-fields" class="energy-hours" hidden>
+          <label><span data-t="It may sleep from">It may sleep from</span><input type="time" id="energy-from"></label>
+          <label><span data-t="It may sleep until">It may sleep until</span><input type="time" id="energy-to"></label>
+        </div>
+        <button type="button" class="button energy-hours-save" id="energy-hours-save" hidden data-t="Save the hours">Save the hours</button>
+        <label class="energy-row"><span><strong data-t="Restart once a night">Restart once a night</strong><small data-t="Clears the memory. Only at night, after its own alarm, and if no one used the computer. Windows closes the programs left open.">Clears the memory. Only at night, after its own alarm, and if no one used the computer. Windows closes the programs left open.</small><small id="energy-restart-why" class="energy-why" hidden></small></span><input type="checkbox" id="energy-restart" aria-describedby="energy-restart-why"></label>
+      </div>
+      <div class="energy-about">
+        <p data-t="The computer sleeps when the next work is more than an hour away, and wakes by itself 5 minutes before it. Sleeping is not shutting down: what is open stays open.">The computer sleeps when the next work is more than an hour away, and wakes by itself 5 minutes before it. Sleeping is not shutting down: what is open stays open.</p>
+        <p data-t="It never sleeps while you use the computer, and gives you 60 seconds to cancel.">It never sleeps while you use the computer, and gives you 60 seconds to cancel.</p>
+        <p data-t="Away mode does not turn this on. While the computer sleeps, the phone can't open Chiefmate.">Away mode does not turn this on. While the computer sleeps, the phone can't open Chiefmate.</p>
+      </div>
+      <div class="actions">
+        <button value="no" class="button secondary" data-t="Close">Close</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="voice-notice" class="confirm">
     <form method="dialog">
       <div class="label" data-t="Dictation">Dictation</div>
@@ -600,6 +628,8 @@
     </form>
   </dialog>
   <div id="undo-bar" class="undo-bar" role="status" aria-live="polite" hidden></div>
+  <!-- The countdown before the computer sleeps, over every section, focus mode and the phone's keyboard (ui/energy.js) -->
+  <div id="energy-notice" class="energy-notice" role="alert" hidden></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/app.js" type="module"></script>
 </body>
