@@ -4,7 +4,9 @@ A study, with nothing of the app changed: ways to draw the crew, for the owner t
 
 Made-up data: an owner, three projects and nine agents with invented names and looks. Captured on a temporary Chiefmate with its own data folder, in headless Edge, as a computer (1366×768) and a phone (390×844), the interface in Brazilian Portuguese. No image generator, no download, no dependency.
 
-## Second round: bots, from the original drawing
+**Result: no direction was chosen, and the app keeps its portraits.** Neither round pleased. Of the second one, the original line bust was preferred, without being satisfactory either. A next round should be more expressive and show details, expressions and animation, not only still images.
+
+## Second round, refused: bots, from the original drawing
 
 The owner found the first round strange, and asked to start from the app's original line bust, more bot and tech, not human. Here a small screen of lights takes the face's place and shows the state itself; the frame takes the state's color, with no mark in the corner.
 
