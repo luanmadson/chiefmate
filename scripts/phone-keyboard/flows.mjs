@@ -223,6 +223,19 @@ export const FLOWS = {
         await tap(selector);
         await shot(name, { whole: false });
       }
+      // The Undo band, after a proposal put off; then the message it leaves once undone.
+      await open('#decisions');
+      const later = "[...document.querySelectorAll('#view-decisions .decision-buttons button')].find(b => /Depois|Later/.test(b.textContent))";
+      if (await page.eval(`(() => { const b = ${later}; if (b) b.id = 'audit-later'; return Boolean(b); })()`)) {
+        await tap('#audit-later');
+        await sleep(600);
+        await shot('undo', { whole: false });
+        if (await visible('#undo-bar [data-undo]')) {
+          await tap('#undo-bar [data-undo]');
+          await sleep(600);
+          await shot('toast', { whole: false });
+        }
+      }
       return found;
     },
   },

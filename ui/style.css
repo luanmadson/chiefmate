@@ -1511,6 +1511,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .brand span, .clock { display: none; }
   .focus .label { display: none; } /* the line itself says it */
   .focus-none { white-space: normal; line-height: 1.25; }
+  .focus-project { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .focus-detail { display: none; } /* a phone has no room for it: In progress has it whole */
   .focus { margin: 0; padding-left: 10px; }
   .titlebar-right { gap: 10px; }
   .nav a { padding: 10px 14px; }
@@ -1690,7 +1692,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* The toasts above the bottom bar (with the keyboard open, at the top of the visible area, off the field; with an agent's
      panel on the screen, over the title bar, off the panel's field, Send and Close); an agent's panel from the title bar
      down to the visible bottom (above the keyboard) */
-  .toast, .undo-bar { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  .toast, .undo-bar { bottom: calc(92px + env(safe-area-inset-bottom)); } /* over the nav (56 px) and the usage line (28 px) */
   html.typing .toast, html.typing .undo-bar { top: calc(var(--vv-top, 0px) + 8px + env(safe-area-inset-top)); bottom: auto; }
   .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { top: calc(var(--vv-top, 0px) + env(safe-area-inset-top)); bottom: auto; }
   .agent-panel { top: calc(var(--vv-top, 0px) + 48px + env(safe-area-inset-top)); bottom: auto; height: calc(var(--app-h, 100dvh) - 48px - env(safe-area-inset-top)); width: 100vw; }
@@ -1757,8 +1759,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decision-facts dt::after { content: ": "; }
   .decision-facts dd { display: inline; }
   .decision-progress { flex: 1 1 100%; min-height: 44px; padding: 8px 12px; line-height: 1.35; }
-  .decision-buttons { gap: 6px; }
-  .decision-buttons .button { min-height: 44px; padding: 0 12px; }
+  .decision-buttons { gap: 8px 6px; }
+  .decision-buttons .button { position: relative; flex: 1 1 auto; min-height: 36px; padding: 0 8px; } /* drawn 36 px, 44 to tap */
+  .decision-buttons .button::after { content: ""; position: absolute; inset: -5px 0; }
   .decision-buttons .long { display: none; }
   .decision-buttons .short { display: inline; }
   .reply { max-width: none; }
@@ -1778,6 +1781,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* The images about to go right under the field; a finger's room to take one out */
   .image-remove { min-width: 44px; min-height: 44px; }
   .compose .button.attach { gap: 6px; font-size: 13px; }
+  @media (max-width: 400px) { #live-form .button.attach svg { display: none; } } /* with Interrupt, one row still holds its four buttons */
   .suggestions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .compose-footer > :first-child:empty { display: none; }
   .suggestion { flex: none; }
@@ -1796,12 +1800,14 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .table:not(.inner) > tbody > tr > td:has(.primary), .table:not(.inner) > tbody > tr > td[colspan] { flex: 1 1 calc(100% - 60px); }
   .table:not(.inner) > tbody > tr > td.row-actions { margin-left: auto; }
   .table:not(.inner) > tbody > tr.selected { background: var(--raised); box-shadow: inset 2px 0 0 var(--accent); }
+  .table:not(.inner) > tbody > tr.selected > td:first-child { box-shadow: none; } /* the card's bar is enough */
   .table:not(.inner) > tbody > tr.next { background: var(--raised); box-shadow: inset 2px 0 0 var(--accent); }
   /* The queue: a held run's card has the amber edge (the card's, not its number's); when it starts on the left and
      its controls on the right of the same line */
   .table.queue tr.next td:first-child, .table.queue tr[data-held] td:first-child { box-shadow: none; }
   .table.queue > tbody > tr[data-held] { box-shadow: inset 2px 0 0 var(--warn); }
   .table.queue td.queue-place { align-self: flex-start; }
+  .table.queue td:nth-child(2) .primary { display: block; }
   .table.queue td.queue-start { flex: 1 1 120px; min-width: 0; }
   .table.queue td.queue-actions { flex: none; width: auto; }
   .table.queue .queue-buttons { flex-wrap: nowrap; }
@@ -1858,6 +1864,14 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .attn-band:not(:has([data-attn-more][aria-expanded="true"])) > .attn-more { position: static; flex: none; padding: 0 12px 0 0; }
   .attn-band { background: var(--attn-bg); border-left: 3px solid var(--attn); }
   .attn-band .attn { border-left: 0; }
+  /* With buttons, the text takes the first line and the buttons the one under it: side by side, the text had no width left */
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) > .attn { display: contents; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .attn-text { flex: 1 1 calc(100% - 60px); }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .attn-actions { flex: 1 1 auto; flex-wrap: nowrap; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .attn-actions > * { flex: 1 1 auto; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) > .attn-more { padding: 0; }
+  .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .button { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 
   /* The running work: the face smaller, the title on up to two lines */
   .live { grid-template-columns: 40px minmax(0, 1fr) auto; padding: 12px; }
@@ -1900,8 +1914,65 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .project-head-top { flex-wrap: nowrap; }
   .project-head-top > :first-child { min-width: 0; }
   .project-head-top p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
-  .project-main-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .action-big { padding: 8px 12px; min-height: 44px; justify-content: center; }
+  .project-head { margin-bottom: 8px; padding-bottom: 12px; }
+  .project-status .sep { display: none; } /* a dot left alone at a line's end */
+  .project-main-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .action-big { padding: 7px 10px; min-height: 44px; gap: 1px; }
+  .action-big .action-title { line-height: 1.25; }
+  .action-big .action-hint { white-space: normal; line-height: 1.3; }
+  .action-big.primary:only-child, .action-big:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  /* In a tab, its content starts sooner: the actions' hints stay in At a glance */
+  #view-project:has(#project-tabs .tab.active:not(:first-child)) .action-hint { display: none; }
+  .tabs { margin-bottom: 12px; }
+
+  /* Tables as cards: a number keeps its column's name; a cell with nothing to say steps aside */
+  .table:not(.inner) > tbody > tr > td[data-th]::before { content: attr(data-th) " "; color: var(--muted); font: 12.5px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  .table:not(.inner) > tbody > tr > td.nothing { display: none; }
+  /* The board: filters and an item's two fields side by side; its number on its title's line */
+  .plan-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  .table.plan-table > tbody > tr.plan-row { grid-template-columns: 34px repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
+  .table.plan-table > tbody > tr.plan-row > td { grid-column: 2 / -1; }
+  .table.plan-table > tbody > tr.plan-row > td:first-child { align-self: start; padding-top: 3px; }
+  .table.plan-table > tbody > tr.plan-row > td:has(> select) { grid-column: auto; }
+  .table.plan-table > tbody > tr.plan-row > td:has(> select):not(td:has(> select) + td) { grid-column: 2; }
+  .table.plan-table > tbody > tr.plan-row > td.nothing { display: none; }
+  .table.plan-table > tbody > tr.plan-row .plan-actions { justify-content: flex-end; }
+  .plan-row .plan-actions .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  .plan-row .plan-actions .button::after { content: ""; position: absolute; inset: -5px 0; }
+  #plan-form .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
+  #plan-form .fields label:first-child:nth-last-child(3) { grid-column: 1 / -1; }
+  /* Projects: the list comes before how it works */
+  #computer { display: flex; flex-direction: column; }
+  #computer > .usage-grid { display: contents; }
+  #computer > .usage-grid > .panel:last-child { order: 1; margin-top: 20px; }
+  #computer > .table { margin-top: 12px !important; }
+  #computer .meter-top { align-items: baseline; }
+  /* The org chart: a person's state under their name, so what they do keeps the width */
+  .team-member { align-items: start; }
+  .team-member > :first-child { grid-row: span 2; }
+  .team-member > :nth-child(3) { grid-column: 2; justify-self: start; }
+  .org-top { align-items: flex-start; flex-wrap: wrap; }
+  .org-top .hint { flex: 1 1 100%; margin-left: 0; text-align: left; }
+  /* What an agent receives: each part's name on a line of its own, its source under it */
+  .context-part > summary { grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; padding: 10px 0 10px 16px; }
+  .context-source { grid-column: 1 / -1; grid-row: 2; max-width: 100%; justify-self: start; white-space: normal; overflow-wrap: anywhere; }
+  #project-context .state, #project-context .hint { white-space: normal; overflow-wrap: anywhere; }
+  /* Who works on a project, and what it does now, on two lines before they are cut */
+  .steer-card .steer-who, .view .live-last .text { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .steer-card .steer-needs { position: relative; min-height: 0; }
+  .steer-card .steer-needs::after { content: ""; position: absolute; inset: -13px -8px; }
+  .live-card { flex: 1 1 100%; }
+  .live-list > .button, .live-list > form, .live-list > button { flex: 1 1 40%; }
+  /* The fields' lines that open something: a finger's height */
+  details > summary:not(.menu > summary, .context-part > summary, .agent-row > summary, .msg > summary, .attn-fold > summary, .chat-queue-head) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; box-sizing: border-box; }
+  .form .option, label:has(> input[type="checkbox"]) { min-height: 44px; }
+  .form .option input[type="checkbox"] { flex: none; width: 20px; height: 20px; }
+  /* An agent's panel: its portrait beside its name, the field one line that grows, the live feed the rest */
+  .agent-head { align-items: flex-start; gap: 10px; }
+  .agent-head .face { width: 48px; height: 48px; }
+  .agent-form textarea { min-height: 44px; height: 44px; }
+  .agent-panel-head .button, .agent-form-foot .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  .agent-panel-head .button::after, .agent-form-foot .button::after { content: ""; position: absolute; inset: -5px 0; }
 
   /* Fields in the app's own look (Safari draws a gray bubble otherwise); tabs scroll without a bar */
   select, select.inline-select, select.effort-select { appearance: none; -webkit-appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a0'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; text-overflow: ellipsis; }

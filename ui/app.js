@@ -3287,8 +3287,8 @@ function sessionTable(open) {
   const rows = open.map(x => `<tr>
       <td><span class="primary">${sessionChip(x, 22, true)}${x.mode === 'app' ? `<a href="${esc(sessionHash(x))}">${esc(x.name)}</a>` : esc(x.name)}</span><span class="secondary">${esc([toolName(x.tool), x.mode === 'app' ? t('in the app') : t('in a window'), x.terminal ? t('free: you approve each action') : '', sessionWhere(x), x.missing?.length ? t('not in the prompt builder: {list}', { list: x.missing.join(', ') }) : ''].filter(Boolean).join(' · '))}</span>${terminalCrewLine(x)}</td>
       <td>${stateHtml(sessionState(x))}${queueTag(x)}</td>
-      <td class="num">${x.status === 'login' ? '—' : ticking(x.started)}</td>
-      <td class="num">${x.ram ? bytes(x.ram) : '—'}</td>
+      <td class="num" data-th="${esc(t('Open for'))}">${x.status === 'login' ? '—' : ticking(x.started)}</td>
+      <td class="num${x.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${x.ram ? bytes(x.ram) : '—'}</td>
       <td class="row-actions">${x.mode === 'app' ? `<a class="button secondary small" href="${esc(sessionHash(x))}">${esc(t('Conversation'))}</a> ` : ''}${x.terminal && x.project && !x.released ? `<button type="button" class="button secondary small" data-terminal-release="${esc(x.id)}">${esc(t('Let the crew go on'))}</button> ` : ''}<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.status === 'login' ? t('Cancel') : t('End'))}</button></td>
     </tr>`);
   return rows.length
@@ -4396,7 +4396,7 @@ function drawUsage() {
   const measured = u.updated
     ? t('Measured {when}, from what Claude Code reports on every run.', { when: shortDate(u.updated) })
     : t('Measured on the next agent run, from what Claude Code reports.');
-  const steps = (tools.steps ?? []).map(s => `<tr><td>${esc(s.name)}</td><td class="num">${s.today}</td><td class="num">${s.week}</td></tr>`);
+  const steps = (tools.steps ?? []).map(s => `<tr><td>${esc(s.name)}</td><td class="num" data-th="${esc(t('Today'))}">${s.today}</td><td class="num" data-th="${esc(t('Last 7 days'))}">${s.week}</td></tr>`);
   const many = (state.accounts ?? []).length > 1;
   const html = `${many ? accountsPanel() : ''}<div class="usage-grid">
     ${many ? '' : `<div class="panel">
@@ -4770,7 +4770,7 @@ function drawComputer() {
     return `<tr class="${has ? 'clickable' : ''}${open ? ' selected' : ''}"${has ? ` data-expand="${esc(p.id)}"` : ''}>
       <td><span class="primary">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
       <td>${stateHtml(projectState(p))}</td>
-      <td class="num">${p.ram ? bytes(p.ram) : '—'}</td>
+      <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
     </tr>${open ? processRows(p) : ''}`;
   });
@@ -4872,7 +4872,11 @@ function drawProjectPage() {
     ['overview', t('At a glance')], ['live', t('Live'), live.length], ['manager', t('Manager')], ...(state.charge?.[id] ? [['charge', state.charge[id].lead ? t('Team lead') : t('In charge'), chargeOpen(id).length]] : []), ['crew', t('Crew')], ['tasks', t('Tasks and history'), working], ['planning', t('Planning'), projectOpenItems(id, p).length],
     ['files', t('Files')], ['context', t('Context')], ...(builderOn ? [['builder', t('Builder')]] : []),
   ].map(([key, label, n]) => `<a href="${projectHash(id, key)}" class="tab${key === tab ? ' active' : ''}"${key === tab ? ' aria-current="page"' : ''}>${esc(label)}${count(n)}</a>`).join('');
-  draw('#project-tabs', tabs, tabs);
+  if (draw('#project-tabs', tabs, tabs)) {
+    const strip = $('#project-tabs');
+    const open = strip.querySelector('.active');
+    if (open) strip.scrollLeft = open.offsetLeft - strip.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
+  }
   for (const [key, part] of Object.entries(TAB_PARTS)) $(part).hidden = key !== tab;
   if (tab !== 'manager') placeChat();
   $('#view-project').dataset.filesProject = id; // the paths on its page are looked for in its folders
@@ -5460,8 +5464,8 @@ function contextMemberHtml(m) {
 function contextSummaryHtml(d) {
   const rows = d.members.map(m => `<tr class="clickable${m.id === projectContext.member ? ' selected' : ''}" data-context-member="${esc(m.id)}">
       <td><span class="primary">${esc(t(m.name))}</span><span class="secondary">${esc(memberRoleLabel(m))}</span></td>
-      <td class="num">${tokenCount(m.tokens.system)}</td><td class="num">${tokenCount(m.tokens.repository)}</td><td class="num">${tokenCount(m.tokens.prompt)}</td>
-      <td class="num"><strong>${tokenCount(m.tokens.total)}</strong></td>
+      <td class="num" data-th="${esc(t('System prompt'))}">${tokenCount(m.tokens.system)}</td><td class="num" data-th="${esc(t('Repository'))}">${tokenCount(m.tokens.repository)}</td><td class="num" data-th="${esc(t('First message'))}">${tokenCount(m.tokens.prompt)}</td>
+      <td class="num" data-th="${esc(t('Total'))}"><strong>${tokenCount(m.tokens.total)}</strong></td>
       <td>${m.diff ? (m.diff.changes.length ? stateHtml([t('{count} change(s)', { count: m.diff.changes.length }), 'warn']) : stateHtml([t('as in the last run'), 'ok'])) : `<span class="hint">${esc(t('no run yet'))}</span>`}</td>
     </tr>`);
   return `<table class="table"><thead><tr><th>${esc(t('Who works on the project'))}</th><th>${esc(t('System prompt'))}</th><th>${esc(t('Repository'))}</th><th>${esc(t('First message'))}</th><th>${esc(t('Total'))}</th><th>${esc(t('Since the last run'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
@@ -6266,7 +6270,7 @@ function planRow(i) {
     <td>${projectLink(i.project)}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
     <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
-    <td>${planLinks(i)}</td>
+    <td${i.run || i.pr ? '' : ' class="nothing"'}>${planLinks(i)}</td>
     <td class="row-actions"><div class="plan-actions">${i.archived || i.status === 'discarded'
       ? `<button type="button" class="button secondary small" data-plan-restore="${i.id}">${esc(t('Restore'))}</button>`
       : `<button type="button" class="button secondary small" data-plan-edit="${i.id}">${esc(t('Edit'))}</button><button type="button" class="button secondary small" data-plan-archive="${i.id}">${esc(t('Archive'))}</button>`}</div></td>
