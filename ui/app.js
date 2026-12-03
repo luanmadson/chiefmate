@@ -8107,7 +8107,9 @@ document.addEventListener('keydown', event => {
 // height of their screen (--view-h). With the keyboard open over a field, the app is in typing mode: the bottom bar and
 // the notices step aside (html.typing); in a conversation, so do the headers and the decisions, leaving its last
 // messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
-// keyboard is open when the visible area is well shorter than the screen.
+// keyboard is open when the visible area is well shorter than the screen. Should it not be recognized (the app opened
+// with it already there, for one), the visible area alone decides what gives way to the field (html.short, --box-h: the
+// strip of projects, then the calls, the queue and the messages; ui/style.css).
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');
 const screenSize = { width: 0, height: 0 }; // the tallest visible area seen at this width: the screen without the keyboard
@@ -8129,7 +8131,7 @@ let typingFrom = null; // the screen and its scroll before typing in a conversat
 let givenBack = null;
 function fitTyping() {
   const field = document.activeElement;
-  const typing = touchScreen() && typingField(field) && keyboardOpen();
+  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && keyboardOpen();
   const places = Object.entries(TYPING_PLACES).map(([name, where]) => [name, typing && !!field.closest(where)]);
   if (root.classList.contains('typing') === typing && places.every(([name, on]) => root.classList.contains(name) === on)) return;
   const view = $('.view.active');
@@ -8151,15 +8153,21 @@ function fitTyping() {
 if (window.visualViewport) {
   let fitted = 0; // the visible area's height at the last fit
   const fit = () => {
-    if (visualViewport.scale > 1.01) return; // zoomed in by the owner: leave the layout as it is
-    const height = Math.round(visualViewport.height);
+    // Zoomed in with no keyboard, the height times the zoom stays the screen's: the owner reads, nothing moves. Zoomed in
+    // while typing, the app fits what shows, so the field and Send stay above the keyboard.
+    const { scale, offsetTop } = visualViewport;
+    const page = Math.max(innerHeight, root.clientHeight);
+    const whole = Math.abs(visualViewport.height * scale - page) < 2 ? page : visualViewport.height * scale;
+    const writing = typingField(document.activeElement) && keyboardOpen();
+    const height = Math.round(writing ? visualViewport.height : whole);
     const shrank = height < fitted;
     fitted = height;
     root.style.setProperty('--app-h', `${height}px`);
     // Safari pans the visible area over the page instead of shrinking it: the app, fixed on phones, follows its top.
-    root.style.setProperty('--vv-top', `${Math.round(Math.max(0, visualViewport.offsetTop))}px`);
+    root.style.setProperty('--vv-top', `${Math.round(Math.max(0, Math.min(offsetTop, page - height)))}px`);
+    root.classList.toggle('short', whole < 520);
     // A page left scrolled once the keyboard is gone goes back to the top; never while typing, against Safari's own pan.
-    if (scrollY && !keyboardOpen()) scrollTo(0, 0);
+    if (scrollY && scale <= 1.01 && !keyboardOpen()) scrollTo(0, 0);
     fitTyping();
     // The keyboard gone: the conversation takes its height now, and the screen its scroll before the typing (givenBack).
     if (givenBack && !keyboardOpen()) {
@@ -8169,13 +8177,24 @@ if (window.visualViewport) {
       if (Date.now() < until && view === $('.view.active')) view.scrollTop = top;
     }
     // The field being typed in stays in sight once the app fits above the keyboard (in its screen's own scrolling).
-    if (shrank && typingField(document.activeElement)) requestAnimationFrame(() => document.activeElement?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }));
+    // In a conversation, with its buttons.
+    if (shrank && typingField(document.activeElement)) {
+      requestAnimationFrame(() => {
+        const field = document.activeElement;
+        (field?.closest?.('.compose') ?? field)?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+      });
+    }
   };
   visualViewport.addEventListener('resize', fit);
   visualViewport.addEventListener('scroll', fit);
   fit();
 }
 new ResizeObserver(([entry]) => root.style.setProperty('--view-h', `${Math.round(entry.contentRect.height)}px`)).observe($('.content'));
+// The room the conversation's field and its buttons take: the screen never gets less (ui/style.css).
+new ResizeObserver(([entry]) => {
+  const height = Math.ceil(entry.borderBoxSize[0].blockSize);
+  if (height) root.style.setProperty('--box-h', `${height}px`);
+}).observe($('#manager-form'));
 document.addEventListener('focusin', fitTyping);
 document.addEventListener('focusout', () => setTimeout(fitTyping, 0));
 

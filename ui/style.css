@@ -245,7 +245,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 /* Phones: the mark and "Calling you" on a line of their own, the face beside who and what, the buttons in one row of
    44 px under them; what it needs in three lines at most until "Answer here" opens */
 @media (max-width: 600px) {
-  .call-bar { position: relative; max-height: 60dvh; overflow-y: auto; }
+  .call-bar { position: relative; max-height: calc(var(--app-h, 100dvh) * 0.6); overflow-y: auto; }
   /* Minimized: one line with the mark, who calls and what it needs; open, the arrow at its top right minimizes it */
   .call-line { appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 0 max(12px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left)); background: var(--urgent-bg); border: 0; border-left: 3px solid var(--urgent); color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
   .call-line .attn-mark { flex: none; }
@@ -1616,8 +1616,15 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .app {
     position: fixed; top: var(--vv-top, 0px); left: 0; right: 0;
     height: var(--app-h, 100dvh);
-    grid-template: "title" auto "alerts" auto "content" minmax(0, 1fr) "status" auto "nav" auto / minmax(0, 1fr);
+    /* The screen keeps the room of a conversation's field and its buttons, whatever the height left: the calls and the
+       notices above it shrink first, scrolling in place; where the height is short, so does the strip of projects */
+    grid-template: "title" auto "alerts" minmax(0, auto) "content" minmax(var(--content-min, 150px), 1fr) "status" auto "nav" auto / minmax(0, 1fr);
   }
+  .app:has(#view-manager.active) { --content-min: calc(var(--box-h, 100px) + 54px); }
+  html:is(.typing-chat, .typing-call) .app { --content-min: 0px; }
+  .alerts { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .alerts > * { flex: 0 1 auto; min-height: 44px; }
+  html.short .pstrip, html.short .statusbar:not(.offline) { display: none; }
   .titlebar { height: auto; min-height: calc(48px + env(safe-area-inset-top)); padding: env(safe-area-inset-top) max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left)); }
   .titlebar-right { flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
   .away, .energy { min-width: 44px; justify-content: center; }
@@ -1656,7 +1663,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* The notices: closed, one row of two lines of text with no "where and when" (below); open, it scrolls.
      On the manager's page, the notices with a decision card are left to the cards (drawAlerts in ui/app.js). */
-  .attn-band { position: relative; max-height: 40dvh; overflow-y: auto; }
+  .attn-band { position: relative; max-height: calc(var(--app-h, 100dvh) * 0.4); overflow-y: auto; }
   .attn-band > .attn:first-child { padding-top: 7px; padding-bottom: 7px; }
   /* Collapsed, a notice takes two lines; a permission asked keeps its facts, so it is never allowed unread */
   .attn-band:not(:has([data-attn-more][aria-expanded="true"])) .attn-text:not(:has(.perm)) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
@@ -1720,7 +1727,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   #view-manager .view-header-actions .button { padding: 0 10px; }
   .view-header-actions .long { display: none; }
   .view-header-actions .short { display: inline; }
-  #view-manager .chat-column { min-height: 200px; }
+  #view-manager .view-header, .compose { flex: none; }
   .chat { max-height: none; overscroll-behavior: contain; overflow-wrap: anywhere; }
   .msg { padding: 10px 12px; }
   .msg-head { margin-bottom: 4px; }
