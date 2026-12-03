@@ -8,6 +8,7 @@ max_minutes: 75
 order: 2
 color: "#e0a25e"
 face: glasses
+look: {"features": "soft", "age": "adult", "skin": "olive", "shape": "oval", "nose": "straight", "brows": "straight", "eyes": "hazel", "hair": "bob", "hairColor": "espresso", "beard": "none", "glasses": "square", "clothes": "sweater", "clothesColor": "#6b4a2c", "accent": "#e3dccb", "backdrop": "#5d3030", "accessory": "none"}
 tools:
   - Bash
   - Read

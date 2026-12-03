@@ -19,7 +19,7 @@ import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
-import { EFFORTS, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
+import { EFFORTS, faceSeed, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
@@ -498,7 +498,7 @@ function crew(agents, config, runs, going, queue, conversation) {
       tool: choice.tool, toolAsked: choice.asked, toolUntil: choice.until, toolReason: choice.reason,
       effort: agent.effort ?? null, effortFrom: effortSource(config, agent.project ?? null, agent), maxMinutes: agent.max_minutes ?? null,
       ...(agent.id === 'manager' ? { chatEffort: agent.chat_effort ?? agent.effort ?? null } : {}),
-      color: agent.color ?? null, face: agent.face ?? null, status, run, last, week, waitingFor,
+      color: agent.color ?? null, face: agent.face ?? null, look: agent.look ?? null, seed: faceSeed(agent), status, run, last, week, waitingFor,
       // Its rank and whether it was deactivated (src/agents.mjs): an inactive agent takes no new work.
       rank: agent.rank ?? null, inactive: agent.status === 'inactive',
       // The runs this member is at work on now: a click on it opens its panel.
