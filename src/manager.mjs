@@ -1152,6 +1152,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       state.manager.cut = { at: now(), until: cut.until, window: cut.window, account: account.id, items: answered.map(m => ({ ...m, cut: true })), ...(resuming ? { again: true } : {}) };
       delete state.manager.interrupted; // this answer told it
     } else {
+      // No final text: what it wrote midway stays, marked, before the line that says how the answer ended.
+      if (chat.partial && !String(r.text ?? '').trim()) addMessage('manager', chat.partial, { model, partial: true, at: chat.partialAt ?? now(), ...news });
       addMessage('manager', answerText(r), { model, ...news, ...(r.ok ? {} : { error: r.error }) });
       delete state.manager.interrupted; // this message told it
       // Claude Code's failure counts toward the alert; one stopped on purpose doesn't.
