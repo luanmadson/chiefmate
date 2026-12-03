@@ -11,7 +11,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
 import { held } from './power.mjs';
 import { accountsParallel, effectiveLimits } from './spending.mjs';
-import { listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
+import { forgetEnd, listRuns, readRun, readState, readUsage, runEnded, saveRun, saveState, stepsOf } from './store.mjs';
 import { accountLabel, findAccount, legacyAccount, listAccounts, projectAccount } from './accounts.mjs';
 import { identityHold, identityText } from './identity.mjs';
 import { parkWaitingWhileAway } from './needs.mjs';
@@ -654,7 +654,7 @@ export function resume(id, ignoreLimits = false, by = 'owner') {
   if (live.has(id) || !['paused', 'waiting', 'failed', 'canceled'].includes(run.status)) return run.status;
   // Steps skipped after a team lead's failed planning come back too: the plan is made again.
   for (const step of stepsOf(run)) if (['failed', 'running', 'skipped'].includes(step.status)) step.status = 'pending';
-  Object.assign(run, { status: 'queued', notBefore: null, note: null, ended: null });
+  Object.assign(forgetEnd(run), { status: 'queued', notBefore: null, note: null, ended: null });
   if (ignoreLimits) {
     run.limitPass = { by: ['owner', 'manager'].includes(by) ? by : 'agent', at: now(), step: null };
     delete run.ignoreLimits;

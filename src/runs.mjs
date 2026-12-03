@@ -36,7 +36,7 @@ import { effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
-import { listRuns, readRun, readUsage, runDir, runFile, saveRun, stepsOf } from './store.mjs';
+import { forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, ownerTurn, pendingTalk, talkSection } from './talk.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
@@ -436,7 +436,7 @@ export function retryRun(id, { step, agent, tool, model, effort } = {}, { by = '
     delete s.delegated;
   }
   (run.retries ??= []).push({ at: now(), by, step: n, agent: target.agent, ...(target.toolAsked ? { tool: target.toolAsked } : {}), ...(target.modelAsked ? { model: target.modelAsked } : {}), ...(target.effortAsked ? { effort: target.effortAsked } : {}) });
-  Object.assign(run, { status: 'queued', notBefore: null, note: t('Step {n} runs again ({agent}).', { n, agent: target.agent }), ended: null });
+  Object.assign(forgetEnd(run), { status: 'queued', notBefore: null, note: t('Step {n} runs again ({agent}).', { n, agent: target.agent }), ended: null });
   saveRun(run);
   return run;
 }
@@ -1734,7 +1734,7 @@ async function settleOutcome(run, config, prLang) {
   run.prOutcome = review ?? pr ?? run.outcome;
 }
 
-const outcomeTried = new Set();
+const outcomeTried = new Set(); // one try per end of a run: its id and when it ended
 
 /**
  * The final summary of a run that ended without one (an older run, or one that failed or was canceled), generated in
@@ -1742,20 +1742,23 @@ const outcomeTried = new Set();
  */
 export function outcomeLater(id) {
   const run = readRun(id);
-  if (!run || run.outcome || live.has(id) || outcomeTried.has(id) || !['done', 'failed', 'canceled'].includes(run.status)) return null;
-  outcomeTried.add(id);
+  if (!run || run.outcome || live.has(id) || !runEnded(run)) return null;
+  const end = `${id} ${run.ended}`;
+  if (outcomeTried.has(end)) return null;
+  outcomeTried.add(end);
   const config = loadConfig();
   return settleOutcome(run, config, config.projects?.[run.project]?.language || config.language || 'en')
     .then(() => {
       const fresh = readRun(id);
-      if (fresh && run.outcome && !fresh.outcome) saveRun(Object.assign(fresh, { outcome: run.outcome, prOutcome: run.prOutcome }));
+      // Resumed meanwhile: the summary is of an attempt already over.
+      if (fresh && runEnded(fresh) && fresh.ended === run.ended && run.outcome && !fresh.outcome) saveRun(Object.assign(fresh, { outcome: run.outcome, prOutcome: run.prOutcome }));
     })
     .catch(error => console.error('Final summary:', error.message));
 }
 
 /** A run for the manager's news: its short title, its summary and, once it ended, its final summary. */
-function aboutRun(run) {
-  const o = run.outcome;
+export function aboutRun(run) {
+  const o = runEnded(run) ? run.outcome : null;
   const outcome = o ? ` [final summary: done: ${o.done.join('; ') || '-'}; what changes: ${o.change || '-'}; needs the owner: ${o.needs || 'no'}]` : '';
   return `Run ${run.id} "${run.title}" (project ${run.project}${run.summary ? `; ${run.summary}` : ''})${outcome}`;
 }
@@ -1823,7 +1826,7 @@ export async function execute(run) {
   live.set(run.id, l);
   const log = text => logAction(l, { type: 'action', text });
   const firstTime = !run.started;
-  Object.assign(run, { status: 'running', started: run.started ?? now(), notBefore: null, note: null });
+  Object.assign(forgetEnd(run), { status: 'running', started: run.started ?? now(), notBefore: null, note: null });
   delete run.resumeFirst;
   delete run.limitWait;
   // Parked until the owner answered (src/needs.mjs): its step knows the request (step.paused.request).

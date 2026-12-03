@@ -1088,6 +1088,29 @@ try {
     settings(0.05, 0.05);
     recordUsage(usage(0.11));
     live.set('busy', { project: 'other' });
+    // Canceled, resumed and paused: its notice tells the present state, not how the canceled attempt ended.
+    const { aboutRun, outcomeLater, retryRun } = await load('runs');
+    const ended = { status: 'canceled', ended: '2026-01-01T10:00:00.000Z', result: 'canceled by Ana', outcome: { done: ['Half of it'], change: 'Nothing yet', needs: 'decide whether to start it again', lang: 'en' }, prOutcome: { title: 'Old' } };
+    const forgot = run => run.status === 'queued' && !run.result && !run.outcome && !run.prOutcome;
+    saveRun({ ...makeRun('stale'), ...ended });
+    expect(aboutRun(readRun('stale')).includes('start it again'), 'the notice of a run that ended lost its final summary');
+    expect(!aboutRun({ ...readRun('stale'), status: 'waiting' }).includes('start it again'), 'a paused run resumed before told the final summary of its canceled attempt');
+    resume('stale');
+    expect(forgot(readRun('stale')), 'a resumed run kept how its canceled attempt ended');
+    saveRun({ ...makeRun('stale-retry'), ...ended });
+    retryRun('stale-retry');
+    expect(forgot(readRun('stale-retry')), 'a run with a step redone kept how its canceled attempt ended');
+    // Its summary is written once per end, and one still being written as the run goes back to work is dropped.
+    const step = { agent: 'generalist', status: 'done', outcome: ended.outcome };
+    saveRun({ ...makeRun('stale-late'), ...ended, outcome: null, steps: [step] });
+    const late = outcomeLater('stale-late');
+    saveRun({ ...readRun('stale-late'), status: 'queued', ended: null });
+    await late;
+    expect(late && !readRun('stale-late').outcome, 'the summary of an attempt already over was kept in the run resumed meanwhile');
+    saveRun({ ...readRun('stale-late'), status: 'canceled', ended: '2026-01-02T10:00:00.000Z' });
+    await outcomeLater('stale-late');
+    expect(readRun('stale-late').outcome?.done?.[0] === 'Half of it' && outcomeLater('stale-late') === null, 'a run canceled again got no final summary');
+    for (const id of ['stale', 'stale-retry', 'stale-late']) saveRun({ ...readRun(id), status: 'canceled', ended: ended.ended });
     saveRun({ ...makeRun('passed'), status: 'paused', note: 'paused' });
     resume('passed', true, 'manager');
     const kept = readRun('passed');
