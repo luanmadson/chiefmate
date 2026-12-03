@@ -254,6 +254,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
   .call-line-toggle { flex: none; color: var(--accent); font-size: 13px; }
   .call-line-toggle::after { content: " ▾"; }
   .call-fold { appearance: none; position: absolute; top: 0; right: max(0px, env(safe-area-inset-right)); z-index: 2; display: flex; align-items: center; justify-content: center; width: 44px; height: 30px; padding: 0; background: none; border: 0; color: var(--text); cursor: pointer; }
+  .call-stack::after { content: ""; position: absolute; inset: -3px 0 0; }
   .call-fold::after { content: ""; position: absolute; inset: 0 0 -14px; } /* on its mark's line, a finger's room under it */
   .call-line:focus-visible, .call-fold:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
   .call-fold + .call .call-head { padding-right: 34px; }
@@ -277,7 +278,7 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
   .call-where, .call-meta { font-size: 13px; }
   .call-actions { grid-column: 1 / -1; max-width: none; justify-content: stretch; gap: 8px 6px; padding-top: 6px; }
   .call-actions .button { flex: 1 1 auto; padding: 0 8px; }
-  .call-stack { position: relative; min-height: 38px; padding: 4px max(12px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); border-left-width: 3px; font-size: 13px; }
+  .call-stack { position: relative; min-height: 41px; padding: 4px max(12px, env(safe-area-inset-right)) 6px max(10px, env(safe-area-inset-left)); border-left-width: 3px; font-size: 13px; }
   /* The Calls panel: each setting's name above its value */
   .calls-panel .facts { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .calls-panel .facts dd { margin-bottom: 10px; }
@@ -1823,8 +1824,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* The buttons of the fixed blocks are drawn 36 px high, with 44 px to tap (4 px over and under them, where nothing else
      is tapped: their rows stand 8 px apart) */
-  :is(.call-actions, .compose-buttons, #view-manager .view-header-actions, .queued-actions, .call-answer .request-options, .attn-actions, .attn-more) .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
-  :is(.call-actions, .compose-buttons, #view-manager .view-header-actions, .queued-actions, .call-answer .request-options, .attn-actions, .attn-more) .button::after { content: ""; position: absolute; inset: -5px 0; }
+  :is(.call-actions, .compose-buttons, #view-manager .view-header-actions, .queued-actions, .call-answer .request-options, .attn-actions, .attn-more) .button:not(summary) { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  :is(.call-actions, .compose-buttons, #view-manager .view-header-actions, .queued-actions, .call-answer .request-options, .attn-actions, .attn-more) .button:not(summary)::after { content: ""; position: absolute; inset: -5px 0; }
 
   /* Type: 15 px for reading, as in a phone's own apps; hints, states and buttons a step below */
   body { font-size: 15px; }
