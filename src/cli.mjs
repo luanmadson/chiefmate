@@ -227,8 +227,9 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs queue [list]                 the queue in the order it runs, numbered, with the runs on hold
   node src/cli.mjs queue move <run> --before <run> | --top
                                                 moves a run in the queue (one per project still runs at a time)
-  node src/cli.mjs queue hold <run>             holds a run in the queue without canceling it; queue release <run>
-                                                lets it go again, in the same place
+  node src/cli.mjs queue hold <run> [--reason "<why>"]
+                                                holds a run in the queue without canceling it (the app shows the owner
+                                                why); queue release <run> lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
                             [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--area ..|""] [--level 1|2|3|none]
                             [--after <run>[,<run>]|none]
@@ -1324,12 +1325,14 @@ async function queueCommand() {
     }
     case 'hold':
     case 'release': {
-      const r = await api('/api/queue', { action, id, by });
-      console.log(action === 'hold' ? `On hold: ${r.title} [${r.id}]. It keeps its place and starts only after "queue release ${r.id}".` : `Released: ${r.title} [${r.id}]. It starts in its turn.`);
+      const reason = action === 'hold' ? option('--reason')?.trim() : undefined;
+      if (action === 'hold' && has('--reason') && !reason) throw new Error('Why? node src/cli.mjs queue hold <run> --reason "<why>"');
+      const r = await api('/api/queue', { action, id, by, ...(reason ? { reason } : {}) });
+      console.log(action === 'hold' ? `On hold: ${r.title} [${r.id}]${reason ? ` (why: ${reason})` : ''}. It keeps its place and starts only after "queue release ${r.id}".` : `Released: ${r.title} [${r.id}]. It starts in its turn.`);
       return;
     }
     default:
-      throw missing(`queue ${action}`, 'Use: queue [list] | move <run> --before <run> | move <run> --top | hold <run> | release <run>');
+      throw missing(`queue ${action}`, 'Use: queue [list] | move <run> --before <run> | move <run> --top | hold <run> [--reason "<why>"] | release <run>');
   }
 }
 

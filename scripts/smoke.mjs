@@ -950,6 +950,11 @@ try {
     expect(/smoke-q1\].*ON HOLD/.test(cli(['queue'])) && readJson(path.join(data, 'runs', 'smoke-q1.json')).onHold?.by === 'manager', 'a run was not held in the queue');
     expect((await (await fetch(`${base}/api/state`)).json()).queue.find(r => r.id === 'smoke-q1')?.onHold === true, 'the app is not told that a run is on hold');
     cli(['queue', 'release', 'smoke-q1'], manager);
+    // the manager's hold with a reason, shown to the owner in the app (holdOf in src/queue.mjs)
+    cli(['queue', 'hold', 'smoke-q1', '--reason', 'Waiting for the API key'], manager);
+    const heldByManager = (await (await fetch(`${base}/api/state`)).json()).queue.find(r => r.id === 'smoke-q1')?.hold;
+    expect(heldByManager?.by === 'manager' && heldByManager.reason === 'Waiting for the API key', `the manager's hold lost its reason: ${JSON.stringify(heldByManager)}`);
+    cli(['queue', 'release', 'smoke-q1'], manager);
     expect(!readJson(path.join(data, 'runs', 'smoke-q1.json')).onHold, 'a held run was not released');
     cli(['edit', 'smoke-q1', '--instruction-append', 'Also check the footer.', '--title', 'Smoke edited', '--agent', 'designer', '--level', '2'], manager);
     const changedRun = readJson(path.join(data, 'runs', 'smoke-q1.json'));
@@ -963,6 +968,7 @@ try {
         return String(error.stderr);
       }
     };
+    expect(/Why[?]/.test(refusedCli(['queue', 'hold', 'smoke-q1', '--reason', ''], manager)) && !readJson(path.join(data, 'runs', 'smoke-q1.json')).onHold, 'a run was held with an empty reason');
     // The server's errors come in the installation's language: what is checked is that it refused and changed nothing.
     expect(/Error/.test(refusedCli(['edit', 'smoke-q1', '--agent', 'nobody'], manager)) && readJson(path.join(data, 'runs', 'smoke-q1.json')).steps[0].agent === 'designer', 'a queued run took an agent outside the crew');
     expect(/only the manager steers/.test(refusedCli(['queue', 'move', 'smoke-q1', '--top'], { CHIEFMATE_RUN: 'x', CHIEFMATE_MANAGER: '' })), 'a step of a run moved the queue');
