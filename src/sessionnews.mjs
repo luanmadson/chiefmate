@@ -56,7 +56,7 @@ export function runChanges(before, mark, run, owner = 'the owner') {
   }
   if (mark.edits > before.edits) {
     const edit = run.edits.at(-1);
-    parts.push(t('edited {who} ({what})', { who: whoDid(edit?.by, owner), what: (edit?.changes ?? []).join(', ') }));
+    parts.push(t('edited {who} ({what})', { who: whoDid(edit?.by, owner), what: (edit?.changes ?? []).map(editWords).join(', ') }));
   }
   if (mark.retries > before.retries) parts.push(t('a step redone {who}', { who: whoDid(run.retries.at(-1)?.by, owner) }));
   if (mark.guided > before.guided) parts.push(t('the manager wrote to its agent: "{text}"', { text: clip([...run.talk].reverse().find(m => m.who === 'manager')?.text, 120) }));
@@ -143,6 +143,12 @@ export function runSaved(run) {
 }
 
 onRunSaved(runSaved);
+
+// What an edit of a queued run changed (src/runs.mjs editQueued), in words.
+const editWords = field => ({
+  instruction: t('instruction'), title: t('title'), summary: t('summary'), agent: t('agent'), tool: t('tool'), model: t('model'),
+  effort: t('effort'), area: t('area'), level: t('level'), after: t('the run it waits for'),
+}[field] ?? field);
 
 // A board item's status, in words.
 const statusWords = (status, owner) => ({

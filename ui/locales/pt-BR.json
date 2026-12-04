@@ -3346,5 +3346,15 @@
   "moved in the queue {who}": "movida na fila {who}",
   "archived {who}": "arquivado {who}",
   "restored {who}": "restaurado {who}",
-  "now {status}, {who}": "agora {status}, {who}"
+  "now {status}, {who}": "agora {status}, {who}",
+  "instruction": "instrução",
+  "title": "título",
+  "summary": "resumo",
+  "agent": "agente",
+  "tool": "ferramenta",
+  "model": "modelo",
+  "effort": "esforço",
+  "area": "área",
+  "level": "nível",
+  "the run it waits for": "a execução que ela espera"
 }

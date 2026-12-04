@@ -100,6 +100,7 @@ test('case 3: the manager merges, cancels, holds and edits; the session hears of
   const sent = sendToManager('Is PR 21 still pending? The board says so.', { sender: agentSender({ session: mine.id }) });
   chat.responding = false;
   assert.ok(sessions.readSession(mine.id).wroteManager?.at, 'the session that wrote to the manager was not marked');
+  assert.ok(sessions.waitsForManager(sessions.readSession(mine.id)), "the manager's situation does not show the session waiting for its answer");
   const told = composeMessage('Sam', [sent]);
   assert.match(told, new RegExp(`chat reply ${mine.id} "<your answer>"`), told);
   assert.match(told, /never by Sam copying it/);
@@ -120,6 +121,7 @@ test('case 3: the manager merges, cancels, holds and edits; the session hears of
   // The manager's answer: it lands in the session, and its turn reads the changes gathered so far first.
   const answer = sessions.replyToSession(mine.id, 'Yes, it was merged a minute ago; I canceled the old search.');
   assert.equal(answer.by, 'reply');
+  assert.equal(sessions.waitsForManager(sessions.readSession(mine.id)), null, 'an answered session still shows as waiting');
   await idle(mine.id);
   const [turn] = turnsOf(mine.id);
   assert.ok(turn, 'the answer started no turn of the session');
@@ -165,6 +167,7 @@ test("case 3: the manager answers only a session that wrote to it lately and is 
   assert.throws(() => sessions.replyToSession(never.id, 'Hello'), e => e.message.includes(String(sessions.REPLY_HOURS)) && e.message.includes('--owner-asked'));
   const old = session(shop, { wroteManager: { at: minutesAgo(sessions.REPLY_HOURS * 60 + 5) } });
   assert.throws(() => sessions.replyToSession(old.id, 'Hello'));
+  assert.equal(sessions.waitsForManager(sessions.readSession(old.id)), null, 'a question older than the reply window still shows as waiting');
   const closed = session(shop, { status: 'ended', wroteManager: { at: minutesAgo(10) } });
   assert.throws(() => sessions.replyToSession(closed.id, 'Hello'));
   const window = session(shop, { mode: 'window', wroteManager: { at: minutesAgo(10) } });

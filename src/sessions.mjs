@@ -750,7 +750,17 @@ export function replyToSession(id, text) {
   }
   if (session.mode !== 'app') throw new Error(t('This session runs in a window of its own: Chiefmate cannot write to it. Tell {owner} in your conversation.', { owner: loadConfig().owner || t('the owner') }));
   if (session.status !== 'open') throw new Error(t('This session has ended: your answer would reach no one. Tell {owner} in your conversation.', { owner: loadConfig().owner || t('the owner') }));
-  return sayToSession(id, text, { by: 'reply' });
+  const sent = sayToSession(id, text, { by: 'reply' });
+  // Answered: the manager's situation no longer shows it waiting (sessionLine).
+  patchSession(id, s => { s.wroteManager = { ...s.wroteManager, answered: sent.at }; });
+  return sent;
+}
+
+/** Since when a session in the app waits for the manager's answer to its message (within REPLY_HOURS), or null. */
+export function waitsForManager(s, at = Date.now()) {
+  const w = s?.wroteManager;
+  if (!w?.at || s.status !== 'open' || s.mode !== 'app' || (w.answered && w.answered >= w.at) || at - Date.parse(w.at) > REPLY_HOURS * 3600_000) return null;
+  return w.at;
 }
 
 /** From now on, the projects' changes reach their open sessions in the app (src/sessionnews.mjs): at Chiefmate's start. */
@@ -1554,7 +1564,7 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       blocks: s.blocks ?? [], missing: s.missing ?? [], request: (s.requests ?? []).find(r => r.status === 'open') ?? null,
       ...(app ? {
         phase: appPhase(s), turn: turnOf(s.id), queued: (s.queue ?? []).length, turns: s.turns ?? 0, lastTurn: s.lastTurn ?? null,
-        said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession,
+        said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession, asked: waitsForManager(s),
         // a crew member answering a consultation of this session (src/consult.mjs)
         consulting: s.consulting ? { name: s.consulting.name, agent: s.consulting.agent, since: s.consulting.at, by: s.consulting.by } : null,
       } : {}),
@@ -1609,7 +1619,9 @@ function sessionLine(s, config) {
     waiting: "the owner's turn (the agent waits for a message)",
   }[s.phase] ?? s.phase;
   const said = s.said ? ` Last said: "${clip(s.said.replace(/\s+/g, ' '), 160)}"` : '';
-  return `${head}: ${phase}; open since ${formatDateTime(s.started)}, ${s.turns} turn(s)${s.queued ? `, ${s.queued} message(s) in its queue` : ''}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.${said}`;
+  // Its agent wrote to the manager and has no answer yet: the manager answers it there (chat reply).
+  const asked = s.asked ? ` Its agent wrote to you at ${formatDateTime(s.asked)} and has no answer from you yet: node src/cli.mjs chat reply ${s.id} "<your answer>".` : '';
+  return `${head}: ${phase}; open since ${formatDateTime(s.started)}, ${s.turns} turn(s)${s.queued ? `, ${s.queued} message(s) in its queue` : ''}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.${said}${asked}`;
 }
 
 /** For the manager's situation: each session open, in one line. */
