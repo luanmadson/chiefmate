@@ -1216,6 +1216,14 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .agent-talk .talk.owner .talk-who { color: var(--accent); }
 .agent-talk .talk.request { border-left: 2px solid var(--accent); padding-left: 8px; }
 .agent-talk .talk-text { white-space: pre-wrap; color: var(--strong); }
+/* The live conversation with the task's agent (src/talk.mjs): its state at a glance and its button. */
+.agent-convo { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0 0 6px; padding: 6px 8px; border: 1px solid var(--line); border-left: 2px solid var(--accent); font-size: 12.5px; }
+.agent-convo[hidden] { display: none; }
+.agent-convo-state { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.agent-convo-text { flex: 1 1 180px; min-width: 0; }
+.agent-talk .talk.system .talk-text { color: var(--muted); font-style: italic; }
+.task-choices { display: grid; gap: 8px; margin: 8px 0; }
+.action-big .action-task { color: var(--strong); }
 .agent-form { margin-top: 10px; }
 .agent-form textarea { width: 100%; min-height: 60px; }
 .agent-form-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
@@ -1850,6 +1858,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   html.typing-panel .agent-head { gap: 10px; }
   html.typing-panel .agent-head .face { width: 28px; height: 28px; }
   html.typing-panel .agent-section { margin: 6px 0 4px; }
+  html.typing-panel .agent-convo-text { display: none; }
+  html.typing-panel .agent-convo { margin-bottom: 4px; padding: 4px 6px; }
   html.typing-panel .agent-talk { flex: 1 1 auto; min-height: 0; }
   html.typing-panel .agent-form { flex: none; margin-top: 6px; }
   html.typing-panel .agent-form textarea { min-height: 44px; height: 44px; } /* one line, growing with the text (fitField) */
