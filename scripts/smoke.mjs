@@ -2337,6 +2337,9 @@ try {
   const settle = () => new Promise(resolve => setTimeout(resolve, 100));
   const away = { owner: 'Owner', manager_updates: ['run_failed', 'needs_you'] };
   const gone = news.setAway(true, away);
+  // gathered for a minute, so an Undo right after takes it back unread (src/modeundo.mjs); then handed over
+  expect(news.newsWaiting(away).count === 1, 'turning away mode on did not gather its news for the manager');
+  await news.flushNews();
   await settle();
   const leaving = readPending().find(m => m.from === 'chiefmate');
   expect(gone?.since && gone.held === 0 && leaving?.events.map(e => e.kind).join() === 'away' && composeMessage('Owner', [leaving]).includes('For the away event'), `turning away mode on did not tell the manager: ${JSON.stringify(leaving)}`);

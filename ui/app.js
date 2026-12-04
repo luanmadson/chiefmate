@@ -235,6 +235,15 @@ function undoLater(ms) {
   });
 }
 
+/**
+ * After a switch in the app (away mode, the focus, the usage modes, the autopilot, a hold): the band with its Undo,
+ * which puts back the state before it (src/modeundo.mjs); with no Undo (nothing changed), the toast.
+ */
+function doneUndo(r, what, fallback = what) {
+  if (r?.undo) showUndo(r.undo, what);
+  else toast(fallback);
+}
+
 document.addEventListener('click', async event => {
   const button = event.target.closest('[data-undo]');
   if (!button) return;
@@ -243,7 +252,7 @@ document.addEventListener('click', async event => {
   let back = null;
   try {
     back = await api('/api/undo', { id: button.dataset.undo });
-    toast({ request: t('Undone: the call is open again, at the top of the page.'), plan: t('Undone: the item is back on the board as it was.') }[back.kind] ?? t('Undone: it is back for your decision.'));
+    toast({ request: t('Undone: the call is open again, at the top of the page.'), plan: t('Undone: the item is back on the board as it was.'), mode: t('Undone: back to how it was before.') }[back.kind] ?? t('Undone: it is back for your decision.'));
   } catch (error) {
     toast(error.message);
   }
@@ -1240,10 +1249,10 @@ $('#away').addEventListener('click', async () => {
   const button = $('#away');
   button.disabled = true;
   try {
-    await api('/api/away', { on });
-    if (on) toast(t('You are away. The team keeps working as configured, and the manager holds notices for your return.'));
+    const r = await api('/api/away', { on });
+    if (on) doneUndo(r, t('Away mode on'), t('You are away. The team keeps working as configured, and the manager holds notices for your return.'));
     else {
-      toast(t('Welcome back: the manager is writing the summary of the time away.'));
+      doneUndo(r, t("Away mode off: you're back"), t('Welcome back: the manager is writing the summary of the time away.'));
       location.hash = '#manager';
     }
     await refresh();
@@ -1261,6 +1270,7 @@ $('#away-pace').addEventListener('change', async event => {
   }
   pendingAwayPace = event.target.value;
   try {
+    // "Spend all" asks first; refused, the list shows the pace in force again (drawAway)
     await setAutopilotMode(pendingAwayPace);
     await refresh();
   } catch (error) {
@@ -1558,7 +1568,9 @@ async function changeSteer(body) {
       full.running = choice;
     }
     const r = await api('/api/steer', full);
-    toast(r.paused.length ? t('{line}. The work going on pauses at a safe point.', { line: r.steer.line }) : r.steer.line);
+    const line = r.paused.length ? t('{line}. The work going on pauses at a safe point.', { line: r.steer.line }) : r.steer.line;
+    // the band says the new state in a few words (the latest change first, src/steer.mjs steerView)
+    doneUndo(r, r.steer.changes[0]?.text ?? r.steer.line, line);
     steerPick.open = false;
     refresh();
   } catch (error) {
@@ -3277,9 +3289,11 @@ document.addEventListener('keydown', event => {
 });
 
 /** Sends a change to the queue (the owner's key goes with it) and shows the queue as it is now. */
-async function changeQueue(body, done) {
-  await api('/api/queue', body);
-  if (done) toast(done);
+async function changeQueue(body, done, band = null) {
+  const r = await api('/api/queue', body);
+  // a hold or a release: the band with its Undo ("band": the action and the run's title)
+  if (band && r?.undo) showUndo(r.undo, ...band);
+  else if (done) toast(done);
   await refresh();
 }
 
@@ -3294,11 +3308,11 @@ document.addEventListener('click', async event => {
       if (where !== 'top') queueFocus = { id, where, at: Date.now() };
       await changeQueue(body, where === 'top' ? t('“{title}” is now at the top of the queue.', { title: r?.title ?? '' }) : '');
     } else if (action === 'release') {
-      await changeQueue({ action: 'release', id }, t('Released: “{title}” waits for its turn again.', { title: r?.title ?? '' }));
+      await changeQueue({ action: 'release', id }, t('Released: “{title}” waits for its turn again.', { title: r?.title ?? '' }), [t('released'), r?.title ?? '']);
     } else if (action === 'hold' && r) {
       const reason = await holdChoice(r);
       if (reason === null) return;
-      await changeQueue({ action: 'hold', id, reason }, t('Held: “{title}” keeps its place until you release it.', { title: r.title }));
+      await changeQueue({ action: 'hold', id, reason }, t('Held: “{title}” keeps its place until you release it.', { title: r.title }), [t('held'), r.title]);
     } else if (action === 'do-now' && r) {
       const scope = await doNowChoice(r);
       if (!scope) return;
@@ -4806,8 +4820,7 @@ function drawSpending() {
 
 async function setSession(body, message) {
   try {
-    await api('/api/spending', body);
-    toast(message);
+    doneUndo(await api('/api/spending', body), message);
     refresh();
   } catch (error) {
     toast(error.message);
@@ -4857,9 +4870,18 @@ const AUTOPILOT_MODES = () => [
   ['all', t('Spend all'), t("No week's pace: only the 5-hour window and a used-up week stop it.")],
 ];
 
+/**
+ * "Spend all" asks first, for the week or the session: it starts more work and may use the plan up (false: refused).
+ * The other modes go at once, with an Undo.
+ */
+function confirmSpendAll(which, about) {
+  return confirmDialog(which === 'week' ? t('Spend all this week') : t('Spend all in this session'), `${about} ${t('You can go back to Save usage or Normal at any time.')}`, t('Spend all'));
+}
+
 async function setAutopilotMode(mode) {
-  await api('/api/autopilot', { mode });
-  toast(t('Spending mode: {mode}.', { mode: AUTOPILOT_MODES().find(m => m[0] === mode)?.[1] ?? mode }));
+  if (mode === 'all' && !(await confirmSpendAll('week', AUTOPILOT_MODES()[2][2]))) return;
+  const name = AUTOPILOT_MODES().find(m => m[0] === mode)?.[1] ?? mode;
+  doneUndo(await api('/api/autopilot', { mode }), t('Spending mode for the week: {mode}', { mode: name }), t('Spending mode: {mode}.', { mode: name }));
 }
 
 /** Who changed the autopilot ("by" in src/autopilot.mjs, recordChange). */
@@ -7909,6 +7931,8 @@ document.addEventListener('click', async event => {
       toast([message, done.copiesNote].filter(Boolean).join(' '));
       if (selectedRun === target.dataset.merge) await refreshDetail(true);
     } else if (target.dataset.resume) {
+      // past the limit spends what the owner's limits keep: it asks first
+      if (target.hasAttribute('data-ignore') && !(await confirmDialog(t('Resume past the limit'), t('The run goes back to the queue and runs even though the usage limit you set was reached: it uses the plan beyond that limit.'), t('Resume past the limit')))) return;
       await api('/api/resume', { id: target.dataset.resume, ignoreLimits: target.hasAttribute('data-ignore') });
       toast(t('Back in the queue.'));
     } else if (target.dataset.suggestion) {
@@ -8025,8 +8049,7 @@ document.addEventListener('click', async event => {
       toast(status.ok ? (library ? t('Document updated from the library.') : t('Prompt builder copied.')) : status.error);
     } else if (target.dataset.autopilot) {
       const on = target.dataset.autopilot === 'on';
-      await api('/api/autopilot', { enabled: on });
-      toast(on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
+      doneUndo(await api('/api/autopilot', { enabled: on }), on ? t('Autopilot on') : t('Autopilot off'), on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
     } else if (target.dataset.autopilotMode) {
       await setAutopilotMode(target.dataset.autopilotMode);
     } else if (target.dataset.accountAssist) {
@@ -8037,12 +8060,15 @@ document.addEventListener('click', async event => {
       toast(t('A sign-in window opened on this computer: sign in with the account of {account} in the private window and click Authorize. Chiefmate checks it by itself.', { account: (state.accounts ?? []).find(a => a.id === id)?.name ?? id }));
     } else if (target.dataset.sessionMode) {
       // the session's shortcuts fill both settings (src/spending.mjs), of one account when the button names it
-      await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
-      toast(t('Session mode: {mode}.', { mode: SESSION_MODES().find(m => m[0] === target.dataset.sessionMode)?.[1] ?? target.dataset.sessionMode }));
+      const mode = SESSION_MODES().find(m => m[0] === target.dataset.sessionMode);
+      if (target.dataset.sessionMode === 'all' && !(await confirmSpendAll('session', mode?.[2] ?? ''))) return;
+      const r = await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
+      doneUndo(r, t('Session mode: {mode}', { mode: mode?.[1] ?? target.dataset.sessionMode }), t('Session mode: {mode}.', { mode: mode?.[1] ?? target.dataset.sessionMode }));
     } else if (target.dataset.sessionBoost) {
       const on = target.dataset.sessionBoost === 'on';
-      await api('/api/spending', { boost: on, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
-      toast(on ? t('Spending all until the session renews; then your mode holds again.') : t('Back to your mode now.'));
+      if (on && !(await confirmDialog(target.textContent.trim(), t('Until the session renews, {about} Then your mode holds again by itself.', { about: SESSION_MODES()[2][2] }), t('Spend all')))) return;
+      const r = await api('/api/spending', { boost: on, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
+      doneUndo(r, on ? t('Spending all until the session renews') : t('Back to your mode'), on ? t('Spending all until the session renews; then your mode holds again.') : t('Back to your mode now.'));
     } else if (target.hasAttribute('data-spending-dismiss')) {
       await api('/api/spending', { dismiss: true, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
       toast(t('Not now: no more offers until the session renews.'));
