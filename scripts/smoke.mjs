@@ -4308,7 +4308,7 @@ try {
   expect(pullRequestTargets(staleList, staleRuns, []).some(x => x.run?.id === 's-local'), "a stalled branch is not checked for a merge outside Chiefmate");
   // "Not now" (or "Mark as seen") on the delivery holds its stalled alert for a day, not the others'; undone, or past
   // the day, it is back, never archived meanwhile. Also by its board item's notice, as an info notice (archived once
-  // seen) and for a delivery over a week old, whose own notice is gone.
+  // seen) and for a delivery over a week old.
   const heldItem = { id: 99, project: 'q', title: 'Branch on the board', status: 'waiting_owner', run: 's-local' };
   const old = new Date(Date.now() - 8 * 24 * 3600_000).toISOString();
   const heldRuns = [...staleRuns, { id: 's-old', project: 'p', title: 'Old PR', status: 'done', created: old, ended: old, pullRequest: 'https://github.com/o/r/pull/13' }];
