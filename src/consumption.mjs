@@ -14,8 +14,9 @@ const DAY = 24 * HOUR;
 const SPANS = { five_hour: 5 * HOUR, seven_day: 7 * DAY };
 
 // Who spent: the crew's steps, the manager's final reviews, the team leads, the manager's conversation, the live
-// sessions and Chiefmate's own short calls (titles, summaries, digests); "rescuer" and "analyst" are older rows'.
-export const PURPOSES = ['crew', 'review', 'lead', 'manager', 'live', 'rescuer', 'analyst', 'short'];
+// sessions, a crew member consulted in real time (src/consult.mjs; "caller": who asked) and Chiefmate's own short calls
+// (titles, summaries, digests); "rescuer" and "analyst" are older rows'.
+export const PURPOSES = ['crew', 'review', 'lead', 'manager', 'live', 'consult', 'rescuer', 'analyst', 'short'];
 // What a run is for, chosen by who queues it (--area), else by its mission or board item; conflicts and scheduled
 // missions have their own when none was given.
 export const AREAS = ['product', 'app', 'accounts', 'security', 'continuity', 'conflicts', 'routine'];
@@ -61,6 +62,7 @@ export function spendEntry({ spend = {}, result = {}, account = null, tool = 'cl
     v: 1, at, purpose: PURPOSES.includes(spend.purpose) ? spend.purpose : 'short',
     project: spend.project ?? null, area: spend.area ?? null, run: spend.run ?? null, step: spend.step ?? null, agent: spend.agent ?? null,
     ...(spend.trigger ? { trigger: spend.trigger } : {}),
+    ...(spend.caller ? { caller: spend.caller } : {}),
     account, tool, model: model ?? null, effort: effort ?? null,
     tokens: { input: num(tokens.input), output: num(tokens.output), cacheRead: num(tokens.cacheRead), cacheWrite: num(tokens.cacheWrite) },
     context: result.context ? { used: num(result.context.used), window: num(result.context.window), compactions: num(result.context.compactions) } : null,
@@ -224,7 +226,7 @@ export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries
 export const PLAN_PERIODS = ['window', 'week', 'lastweek', '7d', 'month', 'custom'];
 // Each purpose's part in a project's usage: the crew's work (steps, reviews, team leads), live sessions, the manager's
 // conversation, and Chiefmate's short calls (titles, summaries).
-const PART = { crew: 'crew', review: 'crew', lead: 'crew', rescuer: 'crew', analyst: 'crew', live: 'live', manager: 'manager', short: 'other' };
+const PART = { crew: 'crew', review: 'crew', lead: 'crew', consult: 'crew', rescuer: 'crew', analyst: 'crew', live: 'live', manager: 'manager', short: 'other' };
 const MANAGER = '@manager';
 const OTHER = '@other';
 const localDayStart = ms => new Date(new Date(ms).setHours(0, 0, 0, 0)).getTime();

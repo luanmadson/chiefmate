@@ -39,6 +39,7 @@ import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, ownerTurn, pendingTalk, talkSection } from './talk.mjs';
+import { consultRule, consultSection, memberKey } from './consult.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
@@ -101,7 +102,9 @@ function cliCommand() {
   return 'node ' + (/\s/.test(cli) ? '"' + cli + '"' : cli);
 }
 
-function crewRules(config, project, projectId, reportLang = config.language || 'en') {
+// self: the step's own member (its key), left out of the crew it may consult; null: no consultation (the final review).
+function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null) {
+  const consult = self ? consultRule(config, projectId, cliCommand(), self) : '';
   const owner = languageName(config.language || 'en');
   const content = languageName(project.language || config.language || 'en');
   return `## Chiefmate rules (for the whole crew)
@@ -119,7 +122,8 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - When you notice an error or failure of Chiefmate or of the communication between agents (a notice that never came, outdated information on the board or in your opening context, a Chiefmate command or tool that failed, a missing instruction), report it on your own at once, without waiting for ${config.owner || 'the owner'} to ask: \`${cliCommand()} defect report "<what happened>. Expected: <what should have happened>."\`. One report per defect, then go on with your work, and mention it in your report. It reaches the manager marked as your step's, never as ${config.owner || 'the owner'}'s message, and writes nothing in the project's folder.
 - ${config.owner || 'The owner'} may write to you directly from the app while you work: the message arrives as your next turn, with your work kept as it was. Answer it in one short message, then go on. To ask ${config.owner || 'the owner'} to choose ("Resend or SES?"), run \`${cliCommand()} needs-you "<the question, in ${owner}>" --options "<option>|<option>" --recommend <option> --why "<one short sentence: why you recommend it>"\` (2 to 6 short options, in ${owner}): they get one button per option and a field to write, and the command waits and prints the answer: the option, their own words, or both. Keep needs-you without options for what they must do outside the app. For an open question, use needs-you with --wait: they can answer from the app, and the answer comes back as the command's output.
 - A level 1 choice within your task (low risk and inside what was already approved: a name, an order, which of two equivalent ways) is not ${config.owner || 'the owner'}'s to make: ask it first of the manager with \`${cliCommand()} chat say "<the question, with your recommendation>"\` (in a project with a team lead, it reaches the lead first), not with needs-you, and go on with the rest meanwhile; the answer comes as a message. If none has come by the time you need it (a team lead answers at its next step), follow your recommendation and say so in your report. needs-you stays for what only ${config.owner || 'the owner'} can do or decide (sign-ins, money, accounts, personal data, publishing, deleting, a change of direction), and for a choice the lead or the manager sends back to ${config.owner || 'the owner'}.
-${speechRule(cliCommand(), owner, config.owner || 'the owner')}
+${speechRule(cliCommand(), owner, config.owner || 'the owner')}${consult ? `
+${consult}` : ''}
 - Your last message is the step's report, in ${languageName(reportLang)}: short markdown with what you did (and the files), the sources you used, what you left out and why, and what the reviewer should check. ${config.owner || 'The owner'} must understand it in seconds, so it starts with this final summary, in plain words and with these headings exactly, the full report under the last one ("Needs you?" says whether ${config.owner || 'the owner'} must do something besides reviewing the work, and what):
 ${fenced(outcomeTemplate(reportLang), 'markdown')}`;
 }
@@ -713,7 +717,7 @@ export function pauseAbout(run, paused) {
 const usageLimits = { five_hour: 'pause_at_5h_window', seven_day: 'pause_at_plan_week' };
 
 /** The usage window at or over its limit with a reset ahead (the 5-hour one first), or undefined. */
-function blockingWindow(limits, usage, at = Date.now()) {
+export function blockingWindow(limits, usage, at = Date.now()) {
   return Object.keys(usageLimits).find(window => {
     const ceiling = limits[usageLimits[window]];
     const w = usage[window];
@@ -1003,7 +1007,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     add('reports', 'The reports of the steps before', lines);
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
-  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en')]);
+  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent)]);
   add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool));
   return parts;
 }
@@ -1615,7 +1619,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const { outcome, rest } = parseOutcome(said, [reportLang, config.language]);
   Object.assign(step, {
     status: waitUntil ? 'pending' : r.ok ? 'done' : 'failed', ended: waitUntil ? null : now(), tokens: r.tokens, turns: r.turns,
-    durationMs: r.durationMs, report: rest + talkSection(run, index + 1, id => t(agents[id]?.name ?? id), config), error: r.error ?? null, subagents: r.subagents, actions: l.actions.length,
+    durationMs: r.durationMs, report: rest + talkSection(run, index + 1, id => t(agents[id]?.name ?? id), config) + consultSection(run, index + 1), error: r.error ?? null, subagents: r.subagents, actions: l.actions.length,
     context: r.context ? { ...r.context, compactions: l.context?.compactions ?? r.context.compactions } : null,
     outcome: outcome ? { ...outcome, lang: reportLang } : null,
   });
