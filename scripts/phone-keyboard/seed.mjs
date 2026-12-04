@@ -42,6 +42,8 @@ export const config = (port, scene = null, homes = '') => ({
   },
   missions: [],
   limits: {},
+  // two agents of the shop's crew, consulted in its live session "loja-consultas" (seedBase)
+  ...(consultScene(scene) ? { agents: CONSULTED } : {}),
   ...(needsParts(scene) ? needsConfig(needsParts(scene)) : {}),
   ...(scene === 'wide' ? wideConfig(clonesOf(homes), path.dirname(homes)) : {}),
   ...(scene === 'accounts' ? {
@@ -345,8 +347,38 @@ export function seedProjectRuns(data) {
   return { going, session: 'site-menu' };
 }
 
+/** The scenes on the base data (the runs' scenes), where the shop's live session consulted its crew. */
+export const consultScene = scene => !['projects', 'wide', 'accounts', 'deliveries', 'images'].includes(scene) && !needsParts(scene);
+
+/** The made-up agents of the shop's crew that its live session consults (config, in those scenes). */
+const CONSULTED = {
+  teresa: { name: 'Teresa', base: 'writer', projects: ['loja'], specialty: 'Finanças: preços, margens e frete' },
+  otto: { name: 'Otto', base: 'designer', projects: ['loja'], specialty: 'Vitrine e fotos dos produtos' },
+};
+
+/**
+ * A live session of the shop where members of the crew were consulted: by its agent (answered), by the owner with
+ * "@Name" (a long answer, folded), one that failed and one still going on.
+ */
+function consultHistory() {
+  const asked = (at, consult, who, by, question, end) => ({ at: ago(at), kind: 'consult', consult, agent: who, name: CONSULTED[who].name, specialty: CONSULTED[who].specialty, question, by, ...end });
+  return [
+    { at: ago(30), kind: 'owner', text: 'Vamos fechar o frete do checkout: R$ 24,90 fixo fora do Sul e Sudeste, grátis acima de R$ 299.', first: true },
+    { at: ago(29), kind: 'say', text: 'Antes de mudar o código, vou pedir à Teresa uma conta rápida da margem com esse frete.' },
+    asked(28, 'a1b2c3d4', 'teresa', 'agent', 'Com frete fixo de R$ 24,90 para Norte, Nordeste e Centro-Oeste e grátis acima de R$ 299, a margem média dos pedidos continua acima de 30%?', { status: 'done', answer: 'Continua: a margem média fica em **32%**. O frete grátis acima de R$ 299 custa cerca de 2 pontos, coberto pelo tíquete maior. Só o Norte fica abaixo, em 27%.' }),
+    { at: ago(27), kind: 'say', text: 'A Teresa diz que a margem média fica em 32%; só o Norte cai para 27%. Sigo com o valor fixo?' },
+    { at: ago(20), kind: 'owner', text: 'Sim, siga.' },
+    asked(12, 'e5f6a7b8', 'otto', 'owner', 'As fotos da coleção de verão servem para a faixa do frete grátis no topo da página?', {
+      status: 'done',
+      answer: 'Servem, com dois ajustes.\n\n1. **Recorte:** a faixa tem 1200 × 160 px; as fotos estão em 4:5, então use só o detalhe do tecido, não o corpo inteiro.\n2. **Contraste:** o texto "Frete grátis acima de R$ 299" precisa de fundo escuro por trás; nas fotos claras ele some.\n\nSugiro três versões:\n\n- linho cru com texto em grafite;\n- estampa azul com texto branco;\n- foto do provador, escurecida em 40%.\n\nPosso deixar as três prontas na pasta `vitrine/faixas` para você escolher. A do linho é a que melhor combina com o resto da página, porque repete o tom da logo e não briga com os botões de compra.',
+    }),
+    asked(6, 'c9d0e1f2', 'teresa', 'agent', 'O cupom de primeira compra soma com o frete grátis?', { status: 'failed', error: 'o Chiefmate reiniciou antes da resposta' }),
+    asked(1, 'a3b4c5d6', 'teresa', 'owner', 'Quanto custa manter o frete grátis em dezembro, com o volume do ano passado?', { status: 'running' }),
+  ];
+}
+
 /** What exists before the server starts: the manager's conversation and the live sessions. */
-export function seedBase(data, { charge = true } = {}) {
+export function seedBase(data, { charge = true, consult = false } = {}) {
   // The temporary owner's key, made now so the stand-in can carry it from the first command (src/owner.mjs).
   write(path.join(data, 'security', 'owner-key'), `${randomBytes(32).toString('base64url')}
 `);
@@ -370,6 +402,7 @@ export function seedBase(data, { charge = true } = {}) {
     { at: ago(35), kind: 'owner', text: 'Como está a fila da loja?', first: true },
     { at: ago(34), kind: 'say', text: 'Uma tarefa em andamento (frete no checkout) e duas na fila: fotos da coleção nova e o cupom de primeira compra.' },
   ]);
+  if (consult) session('loja-consultas', { name: 'Frete do checkout', project: 'loja', cwd: 'D:/loja', turns: 2 }, consultHistory());
 }
 
 /**

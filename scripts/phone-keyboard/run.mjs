@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
 import { seedWide, seedWideRuns, stretch, wideState } from './seed-wide.mjs';
-import { clonesOf, config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
+import { clonesOf, config, consultScene, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
 import { needsParts, needsState, seedNeeds, seedNeedsRuns } from './seed-needs.mjs';
 import { FLOWS } from './flows.mjs';
 
@@ -69,7 +69,7 @@ async function startServer(scene) {
   const port = await freePort();
   copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
-  seedBase(DATA, { charge: scene !== 'projects' && !needsParts(scene) });
+  seedBase(DATA, { charge: scene !== 'projects' && !needsParts(scene), consult: consultScene(scene) });
   if (scene === 'projects') seedProjects(DATA);
   if (needsParts(scene)) seedNeeds(DATA, needsParts(scene)); // the Needs you section, its matters as the scene asks
   rmSync(CLONES, { recursive: true, force: true });

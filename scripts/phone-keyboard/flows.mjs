@@ -110,8 +110,8 @@ async function openAs({ page, open }, hash, { folds = {}, focus = false, ...made
 }
 
 // The field and Send as the owner sees them: each one's height whole in the visible area, most of its width, and nothing
-// over it at five points of what shows.
-const inSight = (page, { field, send }) => page.eval(`(() => {
+// over it at five points of what shows. list: a list opened over the field too (the "@" list of a live session).
+const inSight = (page, { field, send, list = null }) => page.eval(`(() => {
   const vv = visualViewport;
   const box = { top: vv.offsetTop, bottom: vv.offsetTop + vv.height, left: vv.offsetLeft, right: vv.offsetLeft + vv.width };
   const name = x => (x ? x.id || String(x.className).trim().split(/\\s+/)[0] || x.tagName : 'nothing');
@@ -127,7 +127,7 @@ const inSight = (page, { field, send }) => page.eval(`(() => {
     }
     return { whole, over: [...over], top: Math.round(r.top - box.top), bottom: Math.round(r.bottom - box.top) };
   };
-  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look(${JSON.stringify(field)}), send: look(${JSON.stringify(send)}) };
+  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look(${JSON.stringify(field)}), send: look(${JSON.stringify(send)}), ...(${JSON.stringify(list)} ? { list: look(${JSON.stringify(list)}) } : {}) };
 })()`);
 // What a pinch with no keyboard must leave as it was.
 const layoutOf = page => page.eval(`JSON.stringify(['.app', '.titlebar', '.view.active', '#message', '#send', '.nav'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; }).concat([[document.documentElement.className]]))`);
@@ -137,6 +137,8 @@ const PLACES = {
   manager: { field: '#message', send: '#send', hash: '#manager' },
   live: { field: '#live-text', send: '#live-send', hash: '#session/pesquisa-embalagens' },
   'project live': { field: '#live-text', send: '#live-send', hash: '#project/loja/live/pesquisa-embalagens' },
+  // a live session of the shop where the crew was consulted (seed.mjs), "@" typed: the crew's list over the field
+  consult: { field: '#live-text', send: '#live-send', list: '#mention-list', hash: '#project/loja/live/loja-consultas', text: '@' },
   'needs call': { field: '.decision[data-kind="call"] textarea', send: '.decision[data-kind="call"] [data-reply-send]', hash: '#decisions', inList: true },
   'needs to do': { field: '.decision[data-kind="action"] textarea', send: '.decision[data-kind="action"] [data-reply-send]', hash: '#decisions', inList: true },
   'needs question': { field: '.decision[data-kind="question"] textarea', send: '.decision[data-kind="question"] [data-reply-send]', hash: '#decisions', inList: true },
@@ -169,6 +171,9 @@ const KEYBOARD_STATES = {
   'a live session, keyboard already there': { at: 'live', coarse: false, unseen: true },
   'a live session at work, its queue and the call bar open, keyboard already there': { at: 'live', coarse: false, unseen: true, work: true, folds: OPEN },
   "a project's live session, keyboard already there": { at: 'project live', project: 'loja', coarse: false, unseen: true },
+  'a live session, the @ list open': { at: 'consult', calls: false },
+  'a live session, the @ list open, keyboard not recognized': { at: 'consult', coarse: false },
+  'a live session, the @ list open, zoom 1.1': { at: 'consult', calls: false, zoom: 1.1 },
   "an agent's panel": { at: 'panel' },
   "an agent's panel, keyboard not recognized": { at: 'panel', coarse: false },
   "an agent's panel, keyboard already there": { at: 'panel', coarse: false, unseen: true },
@@ -205,7 +210,8 @@ async function keyboardStates(ctx, list) {
       if (hash !== '#manager') await page.eval(`${el}.scrollIntoView({ block: ${at === 'manager' ? "'center'" : "'nearest'"} })`); // the owner scrolls to it
       const were = await placeOf(page, field);
       await tap(field);
-      await type(['Pode adiantar a revisão?'], { fast: true });
+      out.expected = place.text ?? 'Pode adiantar a revisão?';
+      await type([out.expected], { fast: true });
       if (zoomTyping) await zoom(zoomTyping);
       await sleep(500);
       out.typing = await inSight(page, place);
@@ -218,7 +224,7 @@ async function keyboardStates(ctx, list) {
       out.moved = as.unseen ? [] : closed.moved.filter(x => !(place.inList && ['viewScroll', 'fieldTop'].includes(x)));
       await tap(field);
       await sleep(300);
-      out.again = await inSight(page, place);
+      out.again = await inSight(page, { ...place, list: null }); // the field empty again: no list
       await page.eval('document.activeElement.blur()');
       await sleep(300);
       await zoom(1);
@@ -560,6 +566,60 @@ export const FLOWS = {
       const typed = await measure({ field: '#live-text', send: '#live-send' });
       await capture('live-session');
       return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'live-session-closed' }) };
+    },
+  },
+  // A live session where members of the crew were consulted (seed.mjs "loja-consultas"): the cards as they open, the long
+  // answer unfolded, then "@" typed (the crew's list above the keyboard), a name picked by touch and a question.
+  consult: {
+    desktop: true,
+    async run(ctx) {
+      const { open, tap, type, capture, sleep, page } = ctx;
+      const field = '#live-text';
+      const send = '#live-send';
+      await open('#project/loja/live/loja-consultas');
+      await sleep(1200);
+      // the conversation in sight, from its first consultation (the agent's), then at its end (the owner's, one going on)
+      const feedAt = which => page.eval(`(() => {
+        document.querySelector('#live-form').scrollIntoView({ block: 'end' });
+        const f = document.querySelector('#live-feed');
+        const c = ${JSON.stringify(which)} === 'end' ? null : document.querySelector(${JSON.stringify(which)});
+        f.scrollTop = c ? f.scrollTop + c.getBoundingClientRect().top - f.getBoundingClientRect().top - 8 : f.scrollHeight;
+      })()`);
+      await feedAt('#live-feed .msg.consult, #live-feed .msg[data-state]');
+      await sleep(400);
+      const seen = await faults(ctx);
+      await capture('consult');
+      await feedAt('end');
+      await sleep(400);
+      await capture('consult-end');
+      await page.eval("document.querySelector('[data-consult-fold]')?.click()");
+      await sleep(400);
+      const unfolded = await page.eval("!!document.querySelector('.consult .consult-answer:not(.folded) ~ .consult-more[aria-expanded=true]')");
+      await feedAt('.consult:has(.consult-more[aria-expanded=true])');
+      await sleep(300);
+      await capture('consult-open');
+      await page.eval("document.querySelector('#live-form').scrollIntoView({ block: 'end' })"); // the field and its buttons
+      await sleep(300);
+      const before = await placeOf(page, field);
+      await tap(field);
+      await type(['@']);
+      await sleep(600);
+      const list = await inSight(page, { field, send, list: '#mention-list' });
+      const options = await page.eval("[...document.querySelectorAll('#mention-list .mention-option')].map(x => x.querySelector('.mention-name').textContent)");
+      await capture('consult-list');
+      await type(['te'], { fast: true });
+      await sleep(400);
+      const filtered = await page.eval("[...document.querySelectorAll('#mention-list .mention-option')].map(x => x.querySelector('.mention-name').textContent)");
+      await tap('#mention-list .mention-option');
+      await sleep(400);
+      const picked = await page.eval(`({ value: document.querySelector('${field}').value, focused: document.activeElement?.id, open: !document.querySelector('#mention-list').hidden })`);
+      await type(['o cupom soma com o frete grátis?']);
+      await sleep(400);
+      const asking = await page.eval(`document.querySelector('${send}').textContent`);
+      const typed = await inSight(page, { field, send });
+      await capture('consult-ask');
+      await page.eval(`const f = document.querySelector('${field}'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true }))`);
+      return { ...seen, unfolded, list, options, filtered, picked, asking, typed, closed: await closeKeyboard(ctx, { field, before, shot: 'consult-closed' }) };
     },
   },
   // The answer sent from the bar: the call closes, the undo band shows where it can be seen, the other call stays.

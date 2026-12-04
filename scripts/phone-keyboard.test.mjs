@@ -1,4 +1,4 @@
-// The on-screen keyboard never covers the field nor Send in the manager's conversation, a live session, an agent's
+// The on-screen keyboard never covers the field nor Send (nor a live session's "@" list) in the manager's conversation, a live session, an agent's
 // panel and the answers of Needs you: walked on simulated phones with the phone check (scripts/phone-keyboard/), the keyboard cutting the visible area,
 // in each state of the blocks, zoomed and with the keyboard not recognized. Headless Edge or Chrome needed (skipped
 // without one); about 9 minutes.
@@ -39,10 +39,10 @@ test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge 
       for (const [name, state] of Object.entries(result.states)) {
         await t.test(name, () => {
           assert.equal(state.error, undefined);
-          assert.equal(state.value, 'Pode adiantar a revisão?', 'the text typed is not in the field');
+          assert.equal(state.value, state.expected ?? 'Pode adiantar a revisão?', 'the text typed is not in the field');
           for (const [when, seen] of Object.entries({ 'while typing': state.typing, 'opened again': state.again })) {
             assert.ok(seen.keyboard, `${when}: the keyboard did not open`);
-            for (const what of ['field', 'send']) {
+            for (const what of ['field', 'send', ...(seen.list ? ['list'] : [])]) { // a live session's "@" list too
               assert.ok(seen[what].whole, `${when}: the ${what} is out of sight (${seen[what].top} to ${seen[what].bottom}, ${seen.visible} visible)`);
               assert.deepEqual(seen[what].over, [], `${when}: the ${what} is covered`);
             }
