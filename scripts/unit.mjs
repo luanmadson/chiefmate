@@ -9,7 +9,7 @@
 // quiet, or quiet for a day.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -20,6 +20,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
+import { askYield, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
@@ -1836,6 +1837,119 @@ test("the queue's controls: a held run keeps its place, \"Do now\" holds its pro
   q[2].onHold = { at, by: 'owner' };
   assert.throws(() => place('r3', { down: true }, 'manager'));
   assert.equal(place('r4', { top: true }), 1);
+});
+
+// ---------- A live session's browser kept open between its turns (src/browserhost.mjs) ----------
+
+test("a session's browser: the calls of each turn keep their own ids, the server is initialized once, a turn gone has its calls canceled", () => {
+  const toServer = [];
+  const wire = relay(m => toServer.push(m));
+  const [first, second] = [[], []];
+  const a = wire.connect(m => first.push(m));
+  a.receive({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
+  wire.fromServer({ jsonrpc: '2.0', id: toServer[0].id, result: { serverInfo: 'x' } });
+  a.receive({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  a.receive({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_wait_for' } });
+  wire.fromServer({ jsonrpc: '2.0', id: 'r', method: 'roots/list' }); // its own question, left unanswered
+  assert.deepEqual(first.map(m => m.id), [0, 'r']);
+  a.leave();
+  assert.deepEqual(toServer.slice(3).map(m => m.method ?? m.error?.code), ['notifications/cancelled', -32000]);
+  assert.equal(toServer[3].params.requestId, toServer[2].id);
+  const b = wire.connect(m => second.push(m));
+  b.receive({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
+  b.receive({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.equal(toServer.length, 5, 'a later turn initialized the server again');
+  assert.deepEqual(second, [{ jsonrpc: '2.0', id: 0, result: { serverInfo: 'x' } }]);
+  b.receive({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} });
+  wire.fromServer({ jsonrpc: '2.0', id: toServer[2].id, result: 'late' }); // the answer to the turn gone
+  wire.fromServer({ jsonrpc: '2.0', id: toServer[5].id, result: 'mine' });
+  assert.deepEqual(second.slice(1), [{ jsonrpc: '2.0', id: 1, result: 'mine' }]);
+  a.receive({ jsonrpc: '2.0', id: 9, method: 'tools/call' }); // gone: nothing more from it
+  assert.equal(toServer.length, 6);
+});
+
+test("a session's browser ends with the session, with no browser open, or long after the last turn; Windows starts npx through cmd.exe", () => {
+  assert.deepEqual([{ ended: true, open: true, idle: 0 }, { open: false, idle: 0 }, { open: true, idle: KEEP_MS }, { open: true, idle: KEEP_MS - 1 }].map(hostEnds), ['ended', 'empty', 'idle', null]);
+  const on = (command, args) => program(command, args, { windows: true, env: { PATH: 'C:\\n', comspec: 'cmd.exe' }, exists: f => f.toLowerCase() === 'c:\\n\\npx.cmd' || f.toLowerCase() === 'c:\\n\\node.exe' });
+  if (process.platform === 'win32') {
+    assert.deepEqual(on('npx', ['@x/mcp@latest', 'C:\\a b\\c.json']).args, ['/d', '/s', '/c', '"C:\\n\\npx.cmd ^"@x/mcp@latest^" ^"C:\\a^ b\\c.json^""']);
+    assert.equal(on('node', ['x']).options.windowsVerbatimArguments, undefined);
+  }
+  assert.deepEqual(program('npx', ['a b'], { windows: false }), { file: 'npx', args: ['a b'], options: {} });
+});
+
+test("a session's browser outlives the turn that opened it, goes to the next turn, gives way to another task and ends with its session", { timeout: 60_000 }, async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-host-'));
+  const profile = path.join(dir, 'profile');
+  mkdirSync(profile);
+  const session = path.join(dir, 's1.json');
+  writeFileSync(session, JSON.stringify({ status: 'open' }));
+  const record = path.join(dir, 'host-session-s1-pw.json');
+  // The stand-in of Playwright's server: its "browser" is the profile's lock, kept until its input ends.
+  const server = path.join(dir, 'server.mjs');
+  writeFileSync(server, [
+    "import { rmSync, symlinkSync, writeFileSync } from 'node:fs';",
+    "import path from 'node:path';",
+    "const lock = path.join(process.argv[2], process.platform === 'win32' ? 'lockfile' : 'SingletonLock');",
+    "let n = 0, rest = '';",
+    "process.stdin.on('data', d => { const p = (rest + d).split('\\n'); rest = p.pop(); for (const l of p) { const m = JSON.parse(l);",
+    "  if (m.method === 'tools/call') { if (!n) process.platform === 'win32' ? writeFileSync(lock, '', { mode: 0o444 }) : symlinkSync('x-' + process.pid, lock); n++; }",
+    "  if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { n, pid: process.pid, secret: process.env.CLAUDE_TEST ?? null } }) + '\\n'); } });",
+    "process.stdin.on('end', () => { rmSync(lock, { recursive: true, force: true }); process.exit(0); });",
+  ].join('\n'));
+  const env = { ...process.env, CHIEFMATE_BROWSER_TICK_MS: '300', CLAUDE_TEST: 'x' };
+  const turn = () => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'browserhost.mjs'), 'bridge', record, session, profile, '--', process.execPath, server, profile], { env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    const waits = new Map();
+    let rest = '';
+    child.stdout.on('data', d => {
+      const parts = (rest + d).split('\n');
+      rest = parts.pop();
+      for (const m of parts.map(l => JSON.parse(l))) waits.get(m.id)?.(m.result);
+    });
+    const call = (id, method) => new Promise(resolve => {
+      waits.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method })}\n`);
+    });
+    // As Claude Code's turn is stopped: the whole tree under it.
+    const stop = () => (process.platform === 'win32' ? spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }) : child.kill('SIGKILL'));
+    t.after(stop);
+    return { call, stop };
+  };
+  const until = async what => {
+    for (let i = 0; i < 100 && !what(); i++) await new Promise(r => setTimeout(r, 100));
+    return what();
+  };
+  t.after(async () => {
+    rmSync(session, { force: true });
+    await until(() => !existsSync(record));
+    await new Promise(r => setTimeout(r, 500));
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const one = turn();
+  await one.call(0, 'initialize');
+  const opened = await one.call(1, 'tools/call');
+  assert.deepEqual([opened.n, opened.secret], [1, null], "Claude Code's variables stayed in a process that outlives it");
+  one.stop();
+  await new Promise(r => setTimeout(r, 1500)); // some ticks with no turn
+  assert.ok(profileOpen(profile), 'the browser closed with the turn');
+  const two = turn();
+  await two.call(0, 'initialize');
+  const again = await two.call(1, 'tools/call');
+  assert.deepEqual([again.n, again.pid], [2, opened.pid], 'the next turn got another browser');
+  assert.equal(await askYield(record, 0), null, 'a browser in use gave way');
+  two.stop();
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(await askYield(record), null, 'a browser gave way right after the turn, the owner perhaps signing in');
+  assert.equal(await askYield(record, 0), 's1');
+  assert.ok(await until(() => !profileOpen(profile) && !existsSync(record)), 'the browser did not give way');
+  // Another turn: a new one, closed once the session ends.
+  const three = turn();
+  await three.call(0, 'initialize');
+  assert.notEqual((await three.call(1, 'tools/call')).pid, opened.pid);
+  three.stop();
+  writeFileSync(session, JSON.stringify({ status: 'ended' }));
+  assert.ok(await until(() => !profileOpen(profile) && !existsSync(record)), 'the browser outlived its session');
 });
 
 // ---------- What never goes to git: the crew's scratch folder and the pages Playwright saves ----------

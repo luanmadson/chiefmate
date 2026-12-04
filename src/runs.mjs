@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
-import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput } from './browsers.mjs';
+import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
@@ -1422,6 +1422,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     isHeld: () => Date.now() < l.heldUntil,
     log: path.join(runDir(run.id), `${name}.jsonl`),
     onEvent: event => {
+      takeBrowser(event, { project: run.project, owner: `run:${run.id}` });
       if (event.type === 'action') {
         seq++;
         if (event.file) writes.push({ file: path.resolve(dir, event.file), seq });
