@@ -1415,7 +1415,8 @@ function lastSaid(id) {
 /**
  * The sessions for the app: the profiles, and the sessions open or waiting, with their process (alive, memory, since
  * when) from the latest reading of this computer. A session in a window whose process is gone, in a reading taken
- * over a minute after it opened, is recorded as ended. A session in the app has a process only while a turn goes on.
+ * over a minute after it opened, is recorded as ended. A session in the app has a process only while a turn
+ * goes on, and the browser it keeps between them (src/browserhost.mjs): neither says it is open.
  */
 export function sessionsState(config = loadConfig(), machine = computer(config)) {
   const seen = new Map((machine.sessions ?? []).map(s => [s.id, s]));

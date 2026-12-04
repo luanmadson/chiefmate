@@ -94,6 +94,16 @@ const parse = line => {
   }
 };
 
+/**
+ * The session whose kept browser a process ({ name, cmd }) runs: the host, or the launch that starts it (Node itself, not
+ * a shell that mentions them), by the session file in its command line; else null.
+ */
+export function browserSessionOf(p) {
+  if (!/^node(\.exe)?$/i.test(String(p?.name ?? ''))) return null;
+  const m = String(p.cmd ?? '').match(/browserhost\.mjs["']?\s+(?:host|launch)\s+(?:"[^"]*"|\S+)\s+(?:"([^"]*)"|(\S+))/i);
+  return m ? (m[1] ?? m[2]).split(/[\\/]/).pop().replace(/\.json$/i, '') : null;
+}
+
 // ---------- The host ----------
 
 /**

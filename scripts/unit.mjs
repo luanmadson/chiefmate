@@ -20,7 +20,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
-import { askYield, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
+import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
@@ -93,7 +93,7 @@ import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { codexArgs, midTurnText, planSession, sessionAccess, sessionArgs, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { codexArgs, midTurnText, planSession, sessionAccess, sessionArgs, sessionsState, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
 import {
   attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
 } from '../src/attachments.mjs';
@@ -6245,6 +6245,54 @@ test("this computer's reading: a session in a window is its runner and what that
   assert.deepEqual(open.byProject.get('site').map(p => p.pid), [900005]);
   // Windows Terminal left behind, serving other windows: the session is no longer open.
   assert.deepEqual(group(config, list.filter(p => ![900002, 900003].includes(p.pid))).sessions, []);
+});
+
+test("this computer's reading: the browser a session keeps between its turns is the session's, guarded, never Chiefmate's nor another task's", t => {
+  const sessions = path.join(DATA, 'sessions');
+  mkdirSync(sessions, { recursive: true });
+  const records = { s1: 'alpha', s2: null };
+  const file = id => path.join(sessions, `${id}.json`);
+  t.after(() => Object.keys(records).forEach(id => rmSync(file(id), { force: true })));
+  for (const [id, project] of Object.entries(records)) writeFileSync(file(id), JSON.stringify({ id, name: `Session ${id}`, project, mode: 'app', tool: 'claude', status: 'open', started: '2026-01-01T10:00:00Z', turns: 1 }));
+  // Chiefmate's own clone holds the installation: its source and the browsers' profiles.
+  const clone = path.join(temp, 'chiefmate-clone');
+  const [src, browsers] = [path.join(clone, 'src', 'browserhost.mjs'), path.join(clone, 'data', 'browsers')];
+  const config = { projects: { chiefmate: { local_clone: clone }, alpha: { local_clone: path.join(temp, 'alpha-clone') } } };
+  const kept = (pid, id, project, parent, quote = '') => {
+    const profile = path.join(browsers, project, 'profile');
+    return [
+      { pid, parent, name: 'node.exe', exe: 'C:/n/node.exe', cmd: `"C:/n/node.exe" ${src} host ${quote}${path.join(browsers, project, 'host-session.json')}${quote} ${quote}${file(id)}${quote} ${profile} -- npx x`, ram: 1 },
+      { pid: pid + 1, parent: pid, name: 'node.exe', exe: 'C:/n/node.exe', cmd: `node playwright --config ${path.join(browsers, project, 'config.json')}`, ram: 10 },
+      { pid: pid + 2, parent: pid + 1, name: 'chrome.exe', exe: 'C:/chrome.exe', cmd: `chrome.exe --user-data-dir=${profile}`, ram: 100 },
+    ];
+  };
+  const seen = (list, id) => group(config, list).byProject.get(id)?.map(p => [p.pid, p.guarded, p.session, p.crew, p.dev]) ?? [];
+  const ofS1 = [[900102, true, 's1', false, false], [900101, true, 's1', false, false], [900100, true, 's1', false, false]];
+  const between = kept(900100, 's1', 'alpha', 900099);
+  assert.deepEqual(seen(between, 'chiefmate'), [], "the browser counts as Chiefmate's: Stop would close it");
+  assert.deepEqual(seen(between, 'alpha'), ofS1);
+  assert.deepEqual(seen(kept(900100, 's1', 'alpha', 900099, '"'), 'alpha'), ofS1);
+  // The session's row: its memory, and no process of a turn. Idle, it is neither at work nor over.
+  const row = group(config, between).sessions;
+  assert.deepEqual(row.map(s => [s.id, s.project, s.pid, s.ram, s.processes.length]), [['s1', 'alpha', null, 111, 3]]);
+  const idle = sessionsState(config, { supported: true, measured: new Date().toISOString(), sessions: row }).open.find(s => s.id === 's1');
+  assert.deepEqual([idle.status, idle.phase, idle.alive, idle.pid, idle.ram], ['open', 'waiting', false, null, 111]);
+  // A program of the project's own is still all it may stop.
+  const own = { pid: 900200, parent: 1, name: 'node.exe', exe: '', cmd: `node ${path.join(temp, 'alpha-clone')}/server.js`, ram: 7 };
+  assert.deepEqual(seen([...between, own], 'alpha').filter(p => !p[1]), [[900200, false, null, false, false]]);
+  // The id of its gone parent, reused by a development environment or by another session's window: still its own.
+  const reused = cmd => [{ pid: 900099, parent: 1, name: 'node.exe', exe: '', cmd: `node C:/x/cli.mjs ${cmd}`, ram: 5 }, ...between];
+  assert.deepEqual(seen(reused('dev-run alpha'), 'alpha').filter(p => p[0] !== 900099), ofS1);
+  assert.deepEqual(group(config, reused('dev-run alpha')).dev, [{ project: 'alpha', pids: [900099], ram: 5 }]);
+  assert.deepEqual(seen(reused('session-run s-9'), 'alpha'), ofS1);
+  // A session of no project: a row of its own, under no project.
+  const free = group(config, kept(900300, 's2', 'folder', 900099));
+  assert.deepEqual([[...free.byProject.keys()], free.sessions.map(s => [s.id, s.project, s.ram, s.processes.every(p => p.guarded)])], [[], [['s2', null, 111, true]]]);
+  // The launch too; not a shell that mentions the host, nor a host of no session of this Chiefmate.
+  assert.equal(browserSessionOf({ name: 'node.exe', cmd: `node ${src} launch r.json "C:\\a b\\s1.json" p -- npx` }), 's1');
+  assert.equal(browserSessionOf({ name: 'bash.exe', cmd: between[0].cmd }), null);
+  assert.equal(browserSessionOf({ name: 'node.exe', cmd: `node ${src} bridge r.json ${file('s1')} p -- npx` }), null);
+  assert.deepEqual(group(config, kept(900400, 'unknown', 'alpha', 900099)).sessions, []);
 });
 
 test('the free terminal opens only its own way: its profile is no session to open with "session", and it knows its project', () => {
