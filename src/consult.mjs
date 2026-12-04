@@ -301,6 +301,8 @@ export function holdReason(caller, { limits = null, out = accountOut, usageOf = 
  */
 export async function startConsult({ from, member, question, by = 'agent', config = loadConfig() }) {
   const caller = await callerOf(config, from);
+  // loaded before the checks below: from them to "going.set" nothing waits, so two calls of one caller never both pass
+  const limits = caller.kind === 'step' ? (await import('./spending.mjs')).effectiveLimits : null;
   const asked = clip(String(question ?? '').trim(), QUESTION_MAX);
   if (!asked) throw new Error(t('Write the question for {name}.', { name: String(member ?? '').trim() || t('the member') }));
   const { member: target, error } = resolveMember(config, caller.project, member, { self: by === 'owner' ? null : caller.self });
@@ -318,7 +320,7 @@ export async function startConsult({ from, member, question, by = 'agent', confi
   }
   if (going.size >= CONSULT_AT_ONCE) throw new Error(t('{count} consultations are going on already: ask again in a minute.', { count: going.size }));
   if (by !== 'owner' && recentConsults(caller) >= CONSULT_CAP) throw new Error(t('You already consulted the crew {count} times in the last hour: carry on with what you have, or ask {owner}.', { count: CONSULT_CAP, owner: config.owner || 'the owner' }));
-  const hold = holdReason(caller, { limits: caller.kind === 'step' ? (await import('./spending.mjs')).effectiveLimits : null });
+  const hold = holdReason(caller, { limits });
   if (hold) throw new Error(hold);
 
   const id = randomUUID().slice(0, 8);
