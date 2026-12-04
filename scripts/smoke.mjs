@@ -796,6 +796,32 @@ try {
     expect((await post('/api/undo', { id: cardAnswerBody.logged })).ok && (await cardsNow()).some(c => c.id === questionCard?.id), 'an answer undone through the API did not bring its card back');
     expect((await post('/api/undo', { id: cardAnswerBody.logged })).status !== 200 && (await post('/api/undo', { id: 'nope' })).status !== 200, 'a decision was undone twice, or an unknown one was');
     expect((await post('/api/decide', { card: questionCard?.id, action: 'answer', option: 'yes' })).ok, 'a question undone could not be answered again');
+    // The manager lists, edits and closes its open questions; a click on the card as it was before is refused, and a
+    // level 1 one still needs the owner. Never from a step or a live session.
+    cli(['ask-owner', 'Which color?', '--options', 'Blue|Green', '--recommend', 'Blue', '--level', '1'], { CHIEFMATE_RUN: '' });
+    const color = (await cardsNow()).find(c => c.title === 'Which color?');
+    const colorId = String(color?.question);
+    const asManager = { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '1' };
+    expect(color?.rev === 1 && color.approval === 1 && cli(['ask-owner', 'list'], asManager).includes('Which color?'), `the open question is not listed: ${JSON.stringify(color)}`);
+    const editedOut = cli(['ask-owner', 'edit', colorId, '--options', 'Blue|Red', '--recommend', 'Red'], asManager);
+    const staleClick = await post('/api/decide', { card: color?.id, action: 'answer', option: 'Blue', rev: color?.rev });
+    const colorNow = (await cardsNow()).find(c => c.id === color?.id);
+    expect(/changed/.test(editedOut) && !staleClick.ok && colorNow?.rev === 2 && colorNow.recommend === 'Red' && colorNow.changed.length === 2,
+      `an edited question's old card was answered, or the new one doesn't say what changed: ${editedOut} ${staleClick.status} ${JSON.stringify(colorNow)}`);
+    for (const agent of [{ CHIEFMATE_RUN: 'x' }, { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: 'smoke-session', CHIEFMATE_MANAGER: '' }]) {
+      let refused = false;
+      try {
+        cli(['ask-owner', 'close', colorId, '--reason', 'Not mine'], agent);
+      } catch {
+        refused = true;
+      }
+      expect(refused, `a question of the manager's was closed by another: ${JSON.stringify(agent)}`);
+    }
+    cli(['ask-owner', 'close', colorId, '--reason', 'Already painted'], asManager);
+    const closedLog = ((await (await fetch(`${base}/api/state`)).json()).decisionLog ?? []).find(e => e.ref === `question:${colorId}`);
+    const lateClick = await post('/api/decide', { card: color?.id, action: 'answer', option: 'Red', rev: 2 });
+    expect(!(await cardsNow()).some(c => c.id === color?.id) && closedLog?.to === 'closed' && closedLog.by === 'manager' && closedLog.answer === 'Already painted' && !lateClick.ok,
+      `a question the manager closed is not on record, or was still answered: ${JSON.stringify(closedLog)} ${lateClick.status}`);
     // The manager's approval level for a run (cli.mjs level, through the running Chiefmate): kept in the run's record.
     const runLevel = () => JSON.parse(readFileSync(path.join(data, 'runs', 'smoke-feed.json'), 'utf8')).level;
     const leveled = cli(['level', 'smoke-feed', '1']);

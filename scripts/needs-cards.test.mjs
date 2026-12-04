@@ -15,7 +15,7 @@ const temp = process.env.CHIEFMATE_DATA;
 const prs = await import('../src/openprs.mjs');
 const decisions = await import('../src/decisions.mjs');
 const { attentionArchive, attentionItems, checkPullRequests } = await import('../src/attention.mjs');
-const { addItem, archiveItem, planItem, planItems, updateItem } = await import('../src/planning.mjs');
+const { addItem, archiveItem, planItem, planItems, settleWaitingItems, updateItem } = await import('../src/planning.mjs');
 const { readDecisionLog, saveRun } = await import('../src/store.mjs');
 const charge = await import('../src/charge.mjs');
 const { projectPulse, managerSettles, countedCard } = await import('../src/pulse.mjs');
@@ -260,6 +260,9 @@ test('one card per pull request: a board item waiting with its address is that s
   h.list.find(p => p.number === closed).state = 'CLOSED';
   await read(h);
   assert.equal(planItem(b.id).status, 'done');
+  const back = addItem({ project: 'shop', title: 'Taken up again', status: 'todo', pr: url(m) }, { by: 'manager' });
+  assert.deepEqual(settleWaitingItems([back.id], 'merged'), [], 'only the items waiting for the owner settle');
+  archiveItem(back.id);
   assert.equal(planItem(c.id).status, 'triaged', "closed: the owner's to decide again");
   const d = add(url(kept));
   assert.equal((await click(kept, 'discard', h)).done, 'discarded');
@@ -269,11 +272,16 @@ test('one card per pull request: a board item waiting with its address is that s
   for (const i of [a, twin, b, c, d]) archiveItem(i.id);
 });
 
-test("a board item with a run's delivery waiting is never taken for the pull request's", () => {
+test("a board item with a run's delivery waiting is never taken for the pull request's", async () => {
   const n = next();
+  await read(hub([made(n)]));
   const run = { id: `cards-own-${n}`, project: 'shop', status: 'done', delivered: 'C:/made/up', branch: 'x', ended: new Date().toISOString() };
-  const items = [{ id: 1, project: 'shop', status: 'waiting_owner', pr: url(n), run: run.id, title: 'Own' }, { id: 2, project: 'other', status: 'waiting_owner', pr: `#${n}`, title: 'Other' }];
-  assert.deepEqual(prs.openPrs({ config, runs: [run], items }).filter(p => p.number === n), []);
+  const items = [
+    { id: 1, project: 'shop', status: 'waiting_owner', pr: url(n), run: run.id, title: 'Own' },
+    { id: 2, project: 'reviewed', status: 'waiting_owner', pr: `#${n}`, title: 'The same number in another project' },
+    { id: 3, project: 'shop', status: 'waiting_owner', pr: url(n), title: 'Its own' },
+  ];
+  assert.deepEqual(prs.openPrs({ config, runs: [run], items }).filter(p => p.number === n).map(p => p.items), [[3]]);
 });
 
 test('a board item whose pull request is not a card settles too when that is merged', async () => {
@@ -530,7 +538,9 @@ test('a question linked to an item waiting for the owner has no second notice of
 
 test("what changed since a question was asked: edits, what it is about and the project's deliveries, at most four lines", () => {
   const item = addItem({ project: 'shop', title: 'Photos', status: 'todo', agent: 'generalist' }, { by: 'manager' });
-  const q = ask({ plan: item.id });
+  const run = { id: `cards-task-${next()}`, project: 'shop', title: 'Photos', status: 'queued' };
+  saveRun(run);
+  const q = ask({ plan: item.id, run: run.id });
   const since = changes => decisions.questionChanges(decisions.openQuestions().find(x => x.id === q.id), { config, items: planItems(), runs: [], ...changes });
   assert.deepEqual(since(), []);
   updateItem(item.id, { status: 'in_progress' });
@@ -542,6 +552,11 @@ test("what changed since a question was asked: edits, what it is about and the p
   assert.equal(lines.length, 4);
   assert.match(lines[0], /recommendation went from "Yes" to "No"/);
   assert.match(lines[2], /in progress/);
+  // The task moved too: still four lines, the deliveries' last.
+  saveRun({ ...run, status: 'running' });
+  const all = since({ runs: [...runs, { ...run, status: 'running' }] });
+  assert.equal(all.length, 4);
+  assert.match(all[3], /Merged in Shop/);
   archiveItem(item.id);
 });
 
