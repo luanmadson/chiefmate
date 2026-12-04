@@ -114,6 +114,7 @@ export const SCREENS = [
   { name: 'connection lost', hash: '#manager', phone: {}, act: "window.fetch = () => Promise.reject(new Error('offline'))", has: '.statusbar.offline' },
   { name: 'sleep countdown', hash: '#operations', phone: {}, act: "const x = document.querySelector('#energy-notice'); x.hidden = false; x.textContent = LONG", has: '#energy-notice:not([hidden])' },
   { name: 'More menu', hash: '#operations', phone: {}, act: "document.querySelector('#nav-more').click()", has: '.nav.open' },
+  { name: "the other projects, the tabs' More", hash: '#operations', phone: {}, act: "document.querySelector('#pstrip-more-button').click()", has: '#pstrip-list:not([hidden]) .pmore-row' },
   { name: 'notices', hash: '#operations', phone: {}, has: '#alerts [data-attn-more], #alerts .attn' },
   { name: 'decisions', hash: '#decisions', has: '#view-decisions .decision' },
   { name: 'in progress', hash: '#operations', has: '#op-queue .queue-place' },

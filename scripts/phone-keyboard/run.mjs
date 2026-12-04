@@ -320,6 +320,14 @@ async function patchState(state) {
   if (server.scene !== 'projects') return;
   const live = (state.sessions?.open ?? []).find(s => s.id === server.runs.session);
   if (live) Object.assign(live, { phase: 'working', turn: { since: new Date(Date.now() - 60_000).toISOString(), last: { text: 'Editando o cabeçalho do site' } } });
+  // the same projects at another moment, as the flow asks (variant)
+  const old = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+  if (server.variant === 'calm') { // no one at work, the sessions idle for long
+    state.running = [];
+    state.queue = [];
+    for (const s of state.sessions?.open ?? []) Object.assign(s, { phase: 'waiting', turn: null, started: old, lastTurn: { at: old } });
+  }
+  if (server.variant === 'swap') for (const s of state.sessions?.open ?? []) if (['mobile', 'agenda'].includes(s.project)) s.lastTurn = { at: new Date().toISOString() }; // activity in two others
   pulseOf ??= await import(pathToFileURL(path.join(APP, 'src', 'pulse.mjs')).href).then(m => m.projectPulse, () => false);
   if (pulseOf) state.pulse = pulseOf(state);
 }
@@ -349,6 +357,15 @@ try {
       const page = await phonePage(browser.cdp, model, base);
       await browser.cdp.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'local_storage' }, page.sessionId); // no choice of the phone before
       const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: (hash, o) => open(page, hash, o), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), zoom: scale => zoom(page, scale), measure: o => measure(page, o), sleep };
+      // the projects scene at another moment: "calm" and "swap" (patchState), "urgent" (the shop's agent asks something)
+      ctx.variant = async name => {
+        server.variant = name;
+        const file = path.join(DATA, 'runs', `${server.runs.going}.json`);
+        const request = { id: 'foto01', step: 1, agent: 'designer', what: 'Escolha a foto da capa: a da praia ou a do estúdio?', url: null, wait: true, check: null, status: 'open', at: new Date(Date.now() - 120_000).toISOString() };
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), requests: name === 'urgent' ? [request] : [] }, null, 2));
+        await afterReading(page);
+        await afterReading(page);
+      };
       ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${names[model] ?? model}.png`));
       let result;
       try {

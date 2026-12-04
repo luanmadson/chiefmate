@@ -1173,16 +1173,18 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 [data-agent-run] { cursor: pointer; }
 .crew-card[data-agent-run]:hover, .team-member[data-agent-run]:hover { background: var(--hover); }
 
-/* The project tabs (drawProjectStrip in ui/app.js): one per project under the title bar, what is open first. Each says its
-   state in a word and a mark, colored by the state (never the color alone): the owner's turn and what waits for the owner
-   in brass, an agent or the crew at work in green with a soft pulse, the queue in blue, a pause in amber, idle in gray.
-   What waits for the owner is a steady brass top line and a solid count; the current project, a white line below. */
-.pstrip { display: flex; align-items: stretch; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+/* The project tabs (drawProjectStrip in ui/app.js), under the title bar: the projects in focus on a lighter ground, the name
+   bold; after a gap the queued ones, flat and quiet; the others in More's list. Each says its state in a word and a mark,
+   colored by the state (never the color alone): the owner's turn and what waits for the owner in brass, an agent or the crew
+   at work in green with a soft pulse, the queue in blue, a pause in amber, idle in gray. What needs the owner is a steady
+   brass top line and a solid count; what is urgent, in red with "Urgent" and a triangle; what waits with no hurry, an
+   outlined gray count; the current project, a white line below. */
+.pstrip { position: relative; display: flex; align-items: stretch; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
 .pstrip[hidden] { display: none; }
 .pstrip-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: stretch; overflow-x: auto; scrollbar-width: thin; scroll-snap-type: x proximity; overscroll-behavior-x: contain; }
 .pstrip-tabs::-webkit-scrollbar { height: 4px; }
 .ptab {
-  position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 4px 14px 4px 12px; scroll-snap-align: start;
+  position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-width: 136px; min-height: 42px; padding: 4px 14px 4px 12px; scroll-snap-align: start;
   color: var(--muted); border-right: 1px solid var(--line); border-top: 2px solid transparent; border-bottom: 2px solid transparent;
 }
 .ptab:hover { background: var(--hover); text-decoration: none; color: var(--text); }
@@ -1192,14 +1194,20 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .ptab-name { color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
 .ptab-state { font-size: 11px; white-space: nowrap; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .ptab-count { flex: none; min-width: 20px; padding: 0 5px; font: 700 11.5px/18px var(--mono); text-align: center; color: var(--on-accent); background: var(--accent); }
-.ptab-count[data-urgent] { background: var(--urgent); }
+.ptab-count[data-urgent] { display: inline-flex; align-items: center; justify-content: center; gap: 4px; background: var(--urgent); }
+.ptab-text + :is(.ptab-count, .ptab-quiet) { margin-left: auto; }
+.ptab-quiet { flex: none; min-width: 20px; padding: 0 5px; font: 400 11.5px/16px var(--mono); text-align: center; color: var(--muted); border: 1px solid var(--faint); }
 /* the states: the mark and the word */
 .ptab[data-mark="yours"] .ptab-mark, .ptab[data-state="owner_live"] .ptab-state { color: var(--accent); }
 .ptab[data-mark="working"] .ptab-mark, .ptab[data-state="agent_working"] .ptab-state { color: var(--ok); }
 .ptab[data-mark="needs"] .ptab-mark { color: var(--accent); }
 .ptab[data-state="queued"] .ptab-mark, .ptab[data-state="queued"] .ptab-state { color: var(--info); }
 .ptab[data-state="paused"] .ptab-mark, .ptab[data-state="paused"] .ptab-state { color: var(--warn); }
-.ptab[data-state="idle"] .ptab-name { color: var(--muted); font-weight: 400; }
+/* the groups: in focus, then the quiet ones */
+.ptab[data-group="focus"] { background: var(--raised); }
+.ptab[data-group="focus"] .ptab-name { color: var(--strong); }
+.ptab:not([data-group="focus"]) .ptab-name { color: var(--muted); font-weight: 400; }
+.ptab[data-state="cooled"] .ptab-mark, .pmore-row .ptab-mark { color: var(--muted); }
 /* something waits for the owner: a steady, strong highlight (no animation) */
 .ptab[data-state="needs_owner"] { background: var(--accent-bg); border-top-color: var(--accent); }
 .ptab[data-state="needs_owner"] .ptab-state { color: var(--accent); font-weight: 600; }
@@ -1210,11 +1218,33 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 @keyframes ptab-breathe { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .ptab[data-mark="working"] .ptab-mark { animation: none; } }
 /* the project on screen */
-.ptab[aria-current="page"] { background: var(--raised); border-bottom-color: var(--strong); }
-.ptab[aria-current="page"] .ptab-name { color: var(--strong); }
+.ptab[aria-current="page"] { background: var(--hover); border-bottom-color: var(--strong); }
+.ptab[aria-current="page"] .ptab-name { color: var(--strong); font-weight: 600; }
 .ptab[aria-current="page"][data-state="needs_owner"] { background: var(--accent-bg); }
-/* between what is open and the rest */
-.pstrip-sep { flex: none; width: 10px; border-right: 1px solid var(--line-strong); }
+/* nothing in focus */
+.pstrip-none { flex: none; align-self: center; padding: 0 14px 0 16px; line-height: 42px; font-size: 12.5px; color: var(--text); white-space: nowrap; }
+.pstrip-none-more { margin-left: 12px; font-size: 12px; color: var(--muted); }
+.pstrip-none:not(:only-child) .pstrip-none-more { display: none; }
+/* the projects with no tab: a button and its list, under the strip and over the page */
+.pstrip-more { flex: none; display: flex; }
+.pstrip-more[hidden], .pstrip-list[hidden] { display: none; }
+.pstrip-more-button { appearance: none; padding: 0 14px; font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; border-left: 1px solid var(--line-strong); white-space: nowrap; cursor: pointer; }
+.pstrip-more-button > span::after { content: " ▾"; }
+.pstrip-more-button:hover, .pstrip-more-button[aria-expanded="true"] { color: var(--text); background: var(--hover); }
+.pstrip-more-button:focus-visible, .pmore-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -3px; }
+.pstrip-list { position: absolute; z-index: 15; top: 100%; right: 0; width: min(380px, 100%); max-height: min(60vh, calc(var(--app-h, 100dvh) - 180px)); margin: 0; padding: 0; list-style: none; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--raised); border: 1px solid var(--line-strong); }
+.pmore-row { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 14px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.pstrip-list > li:last-child .pmore-row { border-bottom: 0; }
+.pmore-row:hover { background: var(--hover); text-decoration: none; }
+.pmore-row[data-state="paused"] .ptab-mark { color: var(--warn); }
+.pmore-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
+.pmore-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.pmore-state { display: flex; flex-wrap: wrap; gap: 1px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.pmore-when { flex: none; align-self: start; margin-top: 2px; font-size: 12px; white-space: nowrap; }
+.pmore-all { display: none; }
+/* between the groups */
+.pstrip-sep { flex: none; width: 14px; border-right: 1px solid var(--line-strong); }
+.ptab + .pstrip-sep { margin-left: -1px; }
 .pstrip-all { flex: none; display: flex; align-items: center; padding: 0 14px; font-size: 12px; color: var(--muted); border-left: 1px solid var(--line-strong); white-space: nowrap; }
 .pstrip-all:hover { color: var(--text); background: var(--hover); text-decoration: none; }
 .pstrip-all[aria-current="page"] { color: var(--strong); background: var(--raised); }
@@ -1224,14 +1254,24 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
      its neighbour; the count first, where a tab cut by the screen's edge still shows it whole */
   .pstrip { padding: 0 0 0 max(8px, env(safe-area-inset-left)); gap: 8px; }
   .pstrip-tabs { gap: 8px; padding: 4px 0; scrollbar-width: none; }
-  .ptab::after, .pstrip-all::after { content: ""; position: absolute; inset: -5px 0; }
+  .ptab::after, .pstrip-all::after, .pstrip-more-button::after { content: ""; position: absolute; inset: -5px 0; }
+  .pstrip-more-button { position: relative; align-self: center; min-height: 36px; min-width: 44px; padding: 0 9px; border: 1px solid var(--line); }
+  .pstrip-more { margin-right: max(8px, env(safe-area-inset-right)); }
+  /* the tabs take the room of "All projects": the bar below has Projects, and it is More's last row */
+  .pstrip.with-more .pstrip-all { display: none; }
+  .pmore-all { display: list-item; position: sticky; bottom: 0; background: var(--raised); border-top: 1px solid var(--line-strong); } /* in sight however long the list */
+  .pmore-all .pmore-row { color: var(--accent); }
+  .pstrip-none { padding: 0 4px; line-height: 36px; }
+  .pstrip-none-more { display: none; }
+  .pstrip-list { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); width: auto; }
   .ptab-count { order: -1; }
   .ptab[data-mark="needs"]:has(.ptab-count) .ptab-mark { display: none; } /* the count says the same */
   .pstrip-tabs::-webkit-scrollbar { display: none; }
-  .ptab { min-height: 36px; min-width: 88px; padding: 1px 10px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
+  .ptab { min-height: 36px; min-width: 112px; padding: 1px 9px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
   .ptab[data-state="needs_owner"] { border-top-color: var(--accent); }
   .ptab[data-state="needs_owner"][data-urgent] { border-top-color: var(--urgent); }
   .ptab[aria-current="page"] { border-bottom-color: var(--strong); }
+  .ptab-text + .ptab-quiet { margin-left: auto; }
   .ptab-name { max-width: 16ch; }
   .ptab-state { max-width: 18ch; }
   .pstrip-sep { display: none; }
@@ -2221,6 +2261,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .nav > a > span[data-short]::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 11.5px; line-height: 22px; vertical-align: middle; }
 }
 .steer-needs { justify-self: start; font-size: 12.5px; font-weight: 600; }
+.steer-needs.quiet { font-weight: 400; color: var(--muted); }
 @media (pointer: coarse) { .steer-needs { display: inline-flex; align-items: center; min-height: 44px; } }
 
 /* Each project's share of the plan in the period chosen: a bar per project, largest first; touch one for its detail */

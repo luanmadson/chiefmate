@@ -12,6 +12,7 @@ import {
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
+import { discreet, heldGroups, moreRow, noneHtml, REACH_MS, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
@@ -1044,18 +1045,7 @@ phoneQuery.addEventListener('change', () => {
 const projectLink = (id, label = projectName(id)) =>
   state?.projects.some(p => p.id === id) ? `<a class="project-link" href="#project/${encodeURIComponent(id)}" title="${esc(t("Open the project's page"))}">${esc(label)}</a>` : esc(label);
 
-// ---------- The project tabs: one per project under the title bar, each with its pulse (src/pulse.mjs) ----------
-
-// Each state's mark, in line art on a 12 px grid; never the color alone: the tab also says it in words.
-const TAB_MARKS = {
-  needs: '<rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/><path d="M6 3.4v3.6M6 8.2v.6" stroke="var(--on-accent)" stroke-width="1.5"/>',
-  yours: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
-  working: '<circle cx="6" cy="6" r="3.6" fill="currentColor"/>',
-  queued: '<path d="M1.5 3.2h9M1.5 6h9M1.5 8.8h5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
-  paused: '<path d="M4 2.2v7.6M8 2.2v7.6" fill="none" stroke="currentColor" stroke-width="1.7"/>',
-  idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
-};
-const OPEN_STATES = ['needs_owner', 'owner_live', 'agent_working'];
+// ---------- The project tabs under the title bar: what is in focus, each with its pulse (src/pulse.mjs) ----------
 
 /**
  * A project's tab in words: [the mark, the short word on the tab, the whole sentence for its label and title]. The mark
@@ -1063,8 +1053,10 @@ const OPEN_STATES = ['needs_owner', 'owner_live', 'agent_working'];
  * count the tab shows apart.
  */
 function tabLook(p) {
-  const working = p.live.filter(agentsTurn);
-  const yours = p.live.filter(s => !agentsTurn(s));
+  const warm = p.live.filter(s => !s.cooled);
+  const working = warm.filter(agentsTurn);
+  const yours = warm.filter(s => !agentsTurn(s));
+  const cooled = p.live.length - warm.length;
   const crew = p.crew.map(r => (r.agent ? agentName(r.agent, p.id) : t('preparing')));
   const doing = [
     ...yours.map(liveLine),
@@ -1073,54 +1065,117 @@ function tabLook(p) {
   ];
   const waits = p.queued ? t('In the queue: {count}', { count: p.queued }) : '';
   const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
-  const needs = p.needs.count ? t('Needs you: {count}', { count: p.needs.count }) : '';
-  const word = p.needs.count ? t('Needs you')
+  const needs = p.needs.count ? (p.needs.urgent ? t('Needs you, urgent: {count}', { count: p.needs.count }) : t('Needs you: {count}', { count: p.needs.count })) : '';
+  const word = p.needs.count ? (p.needs.urgent ? t('Urgent') : t('Needs you'))
     : yours.some(s => s.turn === 'owner') ? t('Your turn')
       // a session in its own window (turn null): Chiefmate can't see whose turn it is
       : yours.length ? t('Live session')
       : working.length ? t("Agent's turn")
         : crew.length ? t('Crew: {who}', { who: crew.join(', ') })
-          : p.queued ? waits
+          : p.group === 'queued' ? waits
             : p.hold ? held
-              : t('Idle');
-  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.queued ? 'queued' : p.hold ? 'paused' : 'idle';
-  const sentence = [needs, ...doing, doing.length ? '' : waits, held].filter(Boolean).join('; ') || t('Idle');
+              : p.queued ? t('Queue on hold')
+                : cooled ? t('Session idle')
+                  : t('Idle');
+  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.group === 'queued' ? 'queued' : p.hold || p.queued ? 'paused' : cooled ? 'cooled' : 'idle';
+  const sentence = [needs, ...doing, cooled ? t('Session open, idle for a long time: {count}', { count: cooled }) : '', doing.length ? '' : waits, p.queued && p.queued === p.queuedHeld ? t('Queue on hold') : '', held, ...discreet(p, t).map(([text]) => text)].filter(Boolean).join('; ') || t('Idle');
   return [mark, word, `${p.name}: ${sentence}`];
 }
 
-function tabHtml(p) {
-  const [mark, word, sentence] = tabLook(p);
-  const current = pageProject() === p.id;
-  const count = p.needs.count ? `<span class="ptab-count"${p.needs.urgent ? ' data-urgent' : ''} aria-hidden="true">${p.needs.count}</span>` : '';
-  return `<a class="ptab" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-mark="${mark}"${p.needs.urgent ? ' data-urgent' : ''}${current ? ' aria-current="page"' : ''} aria-label="${esc(sentence)}" title="${esc(sentence)}">
-      <svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>
-      <span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(p.name)}</span><span class="ptab-state">${esc(word)}</span></span>${count}
-    </a>`;
+/** What the strip drew last (the places of each project, the project on screen) and when the owner last reached for it. */
+const tabStrip = { places: null, here: null, touched: 0 };
+
+/** Draws a list of projects again, the keyboard's focus kept on the same project (else on "after"). */
+function drawTabs(selector, html, after) {
+  const held = $(selector).contains(document.activeElement) ? document.activeElement.dataset.tabProject : null;
+  const drawn = draw(selector, html, html);
+  if (drawn && held) ([...$(selector).querySelectorAll('[data-tab-project]')].find(x => x.dataset.tabProject === held) ?? after).focus({ preventScroll: true });
+  return drawn;
 }
 
 /**
- * The tabs: what is open (something waits for you, your live session, an agent or the crew at work) first, the latest
- * activity first (the pulse's order); then the others; "All projects" at the end opens the Projects section.
+ * The strip (tabGroups in ui/tabs.js): the projects in focus, the urgent first, then the queued ones and the one on
+ * screen; the others under "More (N)", a list of its own; "All projects" opens the Projects section (on a phone, the
+ * last row of More's list: the bar below has Projects). Each part is drawn apart, so a reading of the app never closes
+ * the list nor takes the focus off its button; while the owner reaches for a tab or a row, none moves (heldGroups).
  */
 function drawProjectStrip() {
   const pulse = online ? state.pulse : null;
   const strip = $('#project-strip');
   strip.hidden = !pulse?.projects.length;
-  if (strip.hidden) return;
-  const open = pulse.projects.filter(p => OPEN_STATES.includes(p.state));
-  const rest = pulse.projects.filter(p => !OPEN_STATES.includes(p.state));
-  const html = `<div class="pstrip-tabs">${open.map(tabHtml).join('')}${open.length && rest.length ? '<span class="pstrip-sep" aria-hidden="true"></span>' : ''}${rest.map(tabHtml).join('')}</div>
-    <a class="pstrip-all" href="#projects"${currentView() === 'projects' ? ' aria-current="page"' : ''}><span class="long">${esc(t('All projects'))}</span><span class="short">${esc(t('All'))}</span></a>`;
-  if (draw('#project-strip', JSON.stringify([pulse.projects, pageProject(), currentView(), language()]), html)) showCurrentTab();
+  if (strip.hidden) return setTabList(false);
+  const here = pageProject();
+  const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
+  const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
+  const tabs = list => list.map(p => tabHtml(p, tabLook(p), { current: p.id === here, esc })).join('');
+  const first = focus.length ? tabs(focus) : noneHtml(t, esc);
+  const then = [queued, current].filter(list => list.length).map(list => `<span class="pstrip-sep" aria-hidden="true"></span>${tabs(list)}`).join('');
+  const button = $('#pstrip-more-button');
+  // the button first: its width is the tabs' room
+  const label = t('More ({count})', { count: more.length });
+  if (draw('#pstrip-more-button', label, `<span aria-hidden="true">${esc(label)}</span>`)) {
+    const said = `${label}: ${t('projects with nothing active now')}`;
+    button.setAttribute('aria-label', said);
+    button.title = said;
+  }
+  $('#pstrip-more').hidden = !more.length;
+  strip.classList.toggle('with-more', !!more.length);
+  if (currentView() === 'projects') $('#pstrip-all').setAttribute('aria-current', 'page');
+  else $('#pstrip-all').removeAttribute('aria-current');
+  const moved = tabStrip.here !== here;
+  const seen = moved || currentTabSeen();
+  if (drawTabs('#pstrip-tabs', first + then, $('#pstrip-all')) && seen) showCurrentTab();
+  const all = `<li class="pmore-all"><a class="pmore-row" href="#projects">${esc(t('All projects'))}</a></li>`;
+  drawTabs('#pstrip-list', more.map(p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc })).join('') + all, more.length ? button : $('#pstrip-all'));
+  if (!more.length) setTabList(false);
+  const ids = list => list.map(p => p.id);
+  Object.assign(tabStrip, { here, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
 }
 
-/** The current project's tab in view, when the strip scrolls sideways (a phone, many projects). */
-function showCurrentTab() {
-  const tab = $(`#project-strip .ptab[aria-current="page"]`);
+/** More's list, opened and closed; "back": the focus returns to its button. */
+function setTabList(open, { back = false } = {}) {
+  const list = $('#pstrip-list');
+  if (list.hidden === !open) return;
+  if (back) $('#pstrip-more-button').focus({ preventScroll: true });
+  list.hidden = !open;
+  $('#pstrip-more-button').setAttribute('aria-expanded', String(open));
+  if (open) list.scrollTop = 0;
+}
+$('#pstrip-more-button').addEventListener('click', () => setTabList($('#pstrip-list').hidden));
+$('#pstrip-list').addEventListener('click', event => event.target.closest('a') && setTabList(false));
+document.addEventListener('pointerdown', event => event.target.closest?.('#pstrip-more') || setTabList(false));
+$('#pstrip-more').addEventListener('focusout', event => event.relatedTarget && !$('#pstrip-more').contains(event.relatedTarget) && setTabList(false));
+// before the other Esc (focus mode, an agent's panel): it closes only the list
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('#pstrip-list').hidden) return;
+  event.stopPropagation();
+  event.preventDefault();
+  setTabList(false, { back: true });
+}, { capture: true });
+window.addEventListener('hashchange', () => setTabList(false));
+// the owner reaches for a tab: a move of the pointer, a finger, a slide or the keyboard on the strip
+for (const type of ['pointermove', 'pointerdown', 'touchmove', 'wheel', 'keydown', 'focusin']) $('#project-strip').addEventListener(type, () => (tabStrip.touched = Date.now()), { passive: true });
+window.addEventListener('resize', () => showCurrentTab());
+
+/** The current project's tab, its strip, and where it is in it. */
+function currentTab() {
+  const tab = $('#pstrip-tabs .ptab[aria-current="page"]');
   const box = tab?.parentElement;
-  if (!tab || !box) return;
+  if (!box) return null;
   const left = tab.offsetLeft - box.offsetLeft;
-  if (left < box.scrollLeft || left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
+  return { box, left, right: left + tab.offsetWidth };
+}
+/** Whether it is whole in view (or there is none): the owner may have slid the strip away from it. */
+const currentTabSeen = () => {
+  const c = currentTab();
+  return !c || (c.left >= c.box.scrollLeft - 1 && c.right <= c.box.scrollLeft + c.box.clientWidth + 1);
+};
+/** Brings it into view, when the strip scrolls sideways (a phone, many projects), as little as it takes. */
+function showCurrentTab() {
+  const c = currentTab();
+  if (!c || currentTabSeen()) return;
+  const { box, left, right } = c;
+  box.scrollLeft = Math.max(0, left < box.scrollLeft || right - left > box.clientWidth ? left - 24 : Math.min(left - 8, right - box.clientWidth + 24));
 }
 
 // ---------- Fixed parts: presence, counters and the status bar ----------
@@ -1415,8 +1470,11 @@ function steerState(p, act) {
 function steerCard(p) {
   const act = steerActivity(p.id);
   const [label, level, kind] = steerState(p, act);
-  // what waits for you there, as its tab says: a way to Needs you
-  const needs = pulseOf(p.id)?.needs.count ?? 0;
+  // what waits for you there, as its tab says: a way to Needs you, and to Planning for the board's items
+  const pulse = pulseOf(p.id);
+  const needs = pulse?.needs.count ?? 0;
+  const quiet = pulse?.needs.quiet ? `<a class="steer-needs quiet" href="#needs-you">${esc(t('In Needs you, no hurry: {count}', { count: pulse.needs.quiet }))}</a>` : '';
+  const board = pulse?.board ? `<a class="steer-needs quiet" href="#planning">${esc(t('On the board, waiting for you: {count}', { count: pulse.board }))}</a>` : '';
   const who = act.runs.map(a => {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
@@ -1439,7 +1497,7 @@ function steerCard(p) {
   return `<article class="steer-card" data-state="${kind}">
     <div class="steer-card-head"><span class="steer-name">${projectLink(p.id)}</span><span class="state state-${level}">${esc(label)}</span></div>
     ${who}
-    ${needs ? `<a class="steer-needs" href="#needs-you">${esc(t('Needs you: {count}', { count: needs }))}</a>` : ''}
+    ${needs ? `<a class="steer-needs" href="#needs-you">${esc(t('Needs you: {count}', { count: needs }))}</a>` : ''}${quiet}${board}
     <div class="steer-meta hint">${meta.map(esc).join(' · ')}</div>
     <div class="steer-options" role="group" aria-label="${esc(t('{project}: active, paused or in focus', { project: projectName(p.id) }))}">${buttons}</div>
   </article>`;
@@ -1481,7 +1539,7 @@ function drawSteer() {
   const folded = projectsLine({ projects: s.projects.length, working: s.projects.filter(p => busy.has(p.id)).length, paused: s.projects.filter(p => p.control === 'paused').length }, { t, esc });
   if (draw('#steer-line', folded, folded)) applyFolds();
   const cards = s.projects.map(steerCard).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count, p.needs.quiet, p.board]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -2035,15 +2093,17 @@ function bandItems(view = currentView()) {
   const phone = phoneQuery.matches;
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
-  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && ownerNeed(i)) || (view === 'project' && ofProject(pageProject())(i)));
+  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && (ownerNeed(i) || boardWait(i))) || (view === 'project' && ofProject(pageProject())(i)));
   return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i));
 }
 
 /**
- * A notice listed in Needs you with no card: a call or a live session's request (not left for later), or a board item
- * waiting for your action. In Progress and Planning leave them there; the call bar still shows the calls everywhere.
+ * A notice listed in Needs you with no card: a call or a live session's request (not left for later). In Progress leaves
+ * them there; the call bar still shows the calls everywhere.
  */
-const ownerNeed = i => (i.kind === 'needs' && !(i.request?.run && i.request.deferred)) || (i.view === 'planning' && i.kind !== 'decision');
+const ownerNeed = i => i.kind === 'needs' && !(i.request?.run && i.request.deferred);
+/** A board item waiting for you with no card: Planning counts it; Needs you lists it, not counted. */
+const boardWait = i => i.view === 'planning' && i.kind !== 'decision';
 
 /** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
@@ -2056,8 +2116,8 @@ function navSections() {
     const view = a.dataset.view;
     const name = a.firstElementChild?.textContent ?? '';
     // Needs you counts everything that waits for you, as the projects' tabs do (the pulse's needs, src/pulse.mjs): the
-    // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls,
-    // a live session's requests and the board's items waiting for your action. Planning's own notices are there.
+    // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls
+    // and a live session's requests, discreet or not. The board's items waiting for your action count in Planning.
     const items = view === 'decisions' ? needsItems() : list.filter(i => i.view === view && !ownerNeed(i));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
@@ -2067,7 +2127,7 @@ function navSections() {
 function needsItems() {
   const pulse = online ? state?.pulse : null;
   if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
-  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items].map(n => ({ ...n, level: n.urgent ? 'urgent' : 'important' }));
+  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items];
 }
 
 /** A mark beside each section in the menu: the color of its most urgent notice and how many there are (urgent pulses). */
@@ -2249,10 +2309,11 @@ function drawDecisions() {
   const rest = fold('later', t('Left for later ({count})', { count: later.length }), later)
     + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
   const log = decisionLogNow();
-  // With no card: a live session's request (urgent, on top), the board's items waiting for your action (under the cards);
+  // With no card: a live session's request (urgent, on top), the board's items waiting for your action (under the cards, not counted);
   // the crew's calls are in the call bar above, said in one line.
   const carded = cardedIds();
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i));
+  const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
   const calls = attnItems().filter(inCallBar).length;
   const urgent = others.filter(i => i.level === 'urgent');
   const after = others.filter(i => i.level !== 'urgent');
@@ -2261,12 +2322,12 @@ function drawDecisions() {
   const html = callLine + attnList(urgent, t('Requests')) + (cards.length
     ? `${nothing ? `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>` : ''}${fresh.map(decisionCardHtml).join('')}`
     : nothing ? `<div class="panel empty">${esc(t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>` : '')
-    + attnList(after, t('Also waiting for you')) + (cards.length ? rest : '')
+    + attnList(after, t('Also waiting for you')) + attnList(board, t('On the board, waiting for your action')) + (cards.length ? rest : '')
     + decisionHistoryHtml(log);
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
   const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project))];
-  if (draw('#decisions', JSON.stringify([cards, others, calls, log, language(), chips]), html)) {
+  if (draw('#decisions', JSON.stringify([cards, others, board, calls, log, language(), chips]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
   }
 }
@@ -6359,8 +6420,10 @@ function drawPlanning(force = false) {
   const items = planItemsNow();
   const deciding = decisionItems();
   const approved = approvedItems();
-  // The board's items waiting for you, counted as Needs you counts them (the pulse: not level 1, "not now" or on hold).
+  // The board's items waiting for you: with a card, counted as Needs you counts them (the pulse: not level 1, "not now"
+  // or on hold); with none, here.
   const needs = (online ? state.pulse?.board : null) ?? needsItems().filter(n => n.item != null).length;
+  const here = (online ? state.pulse?.boardWaiting : null) ?? 0;
 
   // The proposals in your order, which you can drag; each is decided by its card in Needs you.
   const decision = i => `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
@@ -6383,7 +6446,10 @@ function drawPlanning(force = false) {
   const line = needs
     ? `<p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
     : '';
-  const decisions = line || order ? `<div class="panel plan-decisions">${line}${order}</div>` : '';
+  const hereLine = here
+    ? `<p class="plan-needs plan-here">${esc(t('{count} item(s) wait for your action here, on the board.', { count: here }))} <button type="button" class="button secondary small" data-plan-quick="waiting_owner">${esc(t('Show them'))}</button></p>`
+    : '';
+  const decisions = line || hereLine || order ? `<div class="panel plan-decisions">${line}${hereLine}${order}</div>` : '';
   const turn = approved.length
     ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">#${i.id}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';
@@ -6438,13 +6504,16 @@ $('#planning-filters').addEventListener('change', event => {
   drawPlanning(true);
 });
 
-$('#planning-quick').addEventListener('click', event => {
-  const button = event.target.closest('[data-plan-quick]');
-  if (!button) return;
-  planFilter.status = button.dataset.planQuick;
-  delete signatures['#planning-filters'];
-  drawPlanning(true);
-});
+for (const box of ['#planning-quick', '#planning-waiting']) {
+  $(box).addEventListener('click', event => {
+    const button = event.target.closest('[data-plan-quick]');
+    if (!button) return;
+    planFilter.status = button.dataset.planQuick;
+    if (box === '#planning-waiting') planFilter.project = planFilter.priority = ''; // every project's, as the line counts
+    delete signatures['#planning-filters'];
+    drawPlanning(true);
+  });
+}
 
 $('#planning-waiting').addEventListener('dragstart', event => {
   const row = event.target.closest('.plan-decision[draggable]');

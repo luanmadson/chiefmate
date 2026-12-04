@@ -287,14 +287,18 @@ const PROJECTS = {
   site: project('Site da empresa', 'Site institucional.'), // a live session, the agent's turn (the proxy shows it at work)
   mobile: project('App do celular', 'Aplicativo dos clientes.'), // a live session, the owner's turn
   shop: project('Loja virtual', 'Loja de roupas.'), // a crew run going on (the proxy shows it at work)
-  docs: project('Central de ajuda', 'Ajuda ao cliente.'), // a board item waiting for the owner's decision
+  docs: project('Central de ajuda', 'Ajuda ao cliente.'), // a proposal of Planning waiting for the owner's decision (discreet)
   notes: project('Notas de campo', 'Caderno de visitas.'), // a run in the queue
   blog: project('Blog de receitas', 'Receitas da semana.'), // paused by the owner
   lab: project('Laboratório de dados', 'Painéis internos.'), // idle
+  portal: project('Portal do cliente', 'Área de pedidos.'), // only a board item waiting for the owner's action
+  agenda: project('Agenda da equipe', 'Escala e folgas.'), // a live session idle for two days
+  convite: project('Convite da festa', 'Página de um evento.'), // finished: its work merged days ago
 };
 
-/** The projects scene before the server starts: two live sessions, the board's item to decide and the pause. */
+/** The projects scene before the server starts: three live sessions (one idle for two days), the board's items, finished work and the pause. */
 export function seedProjects(data) {
+  const DAY = 24 * 60;
   const session = (id, record, history) => {
     write(path.join(data, 'sessions', `${id}.json`), { id, tool: 'claude', mode: 'app', status: 'open', created: ago(30), started: ago(30), turns: history.filter(h => h.kind === 'owner').length, toolSession: '00000000-0000-4000-8000-000000000001', lastTurn: { at: history.at(-1).at }, ...record });
     write(path.join(data, 'sessions', `${id}.jsonl`), history.map(h => JSON.stringify(h)).join('\n') + '\n');
@@ -306,9 +310,18 @@ export function seedProjects(data) {
     { at: ago(12), kind: 'owner', text: 'Por que a tela de entrada pisca ao abrir?', first: true },
     { at: ago(10), kind: 'say', text: 'A tela pisca porque o tema é lido depois do primeiro desenho. Posso ler o tema antes: quer que eu faça?' },
   ]);
+  session('agenda-folgas', { name: 'Folgas de dezembro', project: 'agenda', cwd: 'D:/agenda', created: ago(2 * DAY + 20), started: ago(2 * DAY + 20) }, [
+    { at: ago(2 * DAY + 12), kind: 'owner', text: 'Monte a escala de folgas de dezembro.', first: true },
+    { at: ago(2 * DAY), kind: 'say', text: 'A escala está pronta. Quer trocar algum dia?' },
+  ]);
+  write(path.join(data, 'runs', '2026-11-26-1000-generalist.json'), {
+    id: '2026-11-26-1000-generalist', kind: 'task', project: 'convite', title: 'Página do convite', summary: 'Página do convite', created: ago(6 * DAY), started: ago(6 * DAY - 2), ended: ago(6 * DAY - 40), status: 'done', origin: 'app',
+    branch: 'chiefmate/convite', pullRequest: 'https://example.com/convite-da-festa/pull/1', merged: { at: ago(5 * DAY), by: 'owner' }, steps: [{ agent: 'generalist', status: 'done', instruction: 'Página do convite' }], requests: [], talk: [],
+  });
   write(path.join(data, 'plan.json'), {
-    next: 3,
+    next: 4,
     items: [
+      { id: 3, project: 'portal', title: 'Enviar o logotipo novo', description: 'O time precisa do arquivo do logotipo.', priority: 'medium', status: 'waiting_owner', agent: null, created: ago(9 * DAY), updated: ago(90) },
       { id: 1, project: 'docs', title: 'Busca nas perguntas frequentes', description: 'Uma caixa de busca no topo da central de ajuda.', priority: 'high', status: 'triaged', agent: 'generalist', level: 2, recommend: 'now', recommend_note: 'É o pedido mais comum dos clientes.', created: ago(300), updated: ago(40), triaged_at: ago(40) },
       { id: 2, project: 'lab', title: 'Painel de vendas por região', description: 'Um painel novo para o time comercial.', priority: 'low', status: 'todo', agent: 'generalist', created: ago(2000), updated: ago(2000) },
     ],

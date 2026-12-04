@@ -1,0 +1,89 @@
+// The project tabs at the top and More's list (drawProjectStrip in ui/app.js): which projects have a tab, in what order,
+// and their HTML. Who is in focus is the server's reading (focusGroup in src/pulse.mjs, each project's "group"); here
+// only the order and the look. Tested in scripts/unit.mjs.
+
+// Each state's mark, in line art on a 12 px grid; never the color alone: the tab also says it in words.
+export const TAB_MARKS = {
+  needs: '<rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/><path d="M6 3.4v3.6M6 8.2v.6" stroke="var(--on-accent)" stroke-width="1.5"/>',
+  yours: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
+  working: '<circle cx="6" cy="6" r="3.6" fill="currentColor"/>',
+  queued: '<path d="M1.5 3.2h9M1.5 6h9M1.5 8.8h5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
+  paused: '<path d="M4 2.2v7.6M8 2.2v7.6" fill="none" stroke="currentColor" stroke-width="1.7"/>',
+  cooled: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+  idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
+};
+/** In an urgent count: a triangle, so it is not told from a brass one by the color alone. */
+const URGENT_MARK = '<svg viewBox="0 0 12 12" width="10" height="10"><path d="M6 1 11.4 10.8H.6Z" fill="currentColor"/><path d="M6 4.4v3.1M6 8.5v1" stroke="var(--urgent)" stroke-width="1.3"/></svg>';
+
+/** How long the tabs keep their places after the owner's last move over them. */
+export const REACH_MS = 4000;
+
+/**
+ * The pulse's projects (the latest activity first) as the strip shows them: "focus", the urgent first; "queued";
+ * "current", the project on screen when it has no tab otherwise; "more", the rest, with no tab.
+ */
+export function tabGroups(projects, current = null) {
+  const of = group => projects.filter(p => p.group === group);
+  const focus = of('focus');
+  return {
+    focus: [...focus.filter(p => p.needs.urgent), ...focus.filter(p => !p.needs.urgent)],
+    queued: of('queued'),
+    current: of('rest').filter(p => p.id === current),
+    more: of('rest').filter(p => p.id !== current),
+  };
+}
+
+/**
+ * The same groups while the owner reaches for one, so nothing moves under the pointer. "places": what was drawn, each
+ * group's ids. With "tabs" held, each tab keeps its place and the new ones come last; with "list" held (More is open),
+ * so do its rows, even of a project that has a tab meanwhile. What each one says is always of now.
+ */
+export function heldGroups(projects, groups, places, { tabs = false, list = false } = {}) {
+  if (!places || !(tabs || list)) return groups;
+  const by = new Map(projects.map(p => [p.id, p]));
+  const same = ids => ids.map(id => by.get(id)).filter(Boolean);
+  const out = { ...groups };
+  if (tabs) {
+    const there = new Set([...places.focus, ...places.queued, ...places.current]);
+    const fresh = [...groups.focus, ...groups.queued, ...groups.current].filter(p => !there.has(p.id));
+    Object.assign(out, { focus: same(places.focus), queued: same(places.queued), current: [...same(places.current), ...fresh] });
+    const shown = new Set([...out.focus, ...out.queued, ...out.current]);
+    out.more = groups.more.filter(p => !shown.has(p));
+  }
+  if (list) out.more = [...same(places.more), ...out.more.filter(p => !places.more.includes(p.id))];
+  return out;
+}
+
+/** What waits with no hurry, in words: the discreet needs (counted in Needs you) and the board's items waiting for you. */
+export const discreet = (p, t) => [
+  p.needs.quiet ? [t('In Needs you, no hurry: {count}', { count: p.needs.quiet }), p.needs.quiet] : null,
+  p.board ? [t('On the board, waiting for you: {count}', { count: p.board }), p.board] : null,
+].filter(Boolean);
+
+const markSvg = mark => `<svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>`;
+
+/** A tab. look: [its mark, its short word, the whole sentence]; what needs you is a solid count, what has no hurry an outlined one. */
+export function tabHtml(p, [mark, word, sentence], { current = false, esc }) {
+  const { count, quiet, urgent } = p.needs;
+  const solid = count ? `<span class="ptab-count"${urgent ? ' data-urgent' : ''} aria-hidden="true">${urgent ? URGENT_MARK : ''}${count}</span>` : '';
+  return `<a class="ptab" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-group="${p.group}" data-mark="${mark}"${urgent ? ' data-urgent' : ''}${current ? ' aria-current="page"' : ''} aria-label="${esc(sentence)}" title="${esc(sentence)}">
+      ${markSvg(mark)}
+      <span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(p.name)}</span><span class="ptab-state">${esc(word)}</span></span>${solid}${quiet ? `<span class="ptab-quiet" aria-hidden="true">${quiet}</span>` : ''}
+    </a>`;
+}
+
+/** A project in More's list: its name, its state in words, what waits with no hurry (the number outlined) and its latest activity ("when"). */
+export function moreRow(p, [mark, word, sentence], { when = '', t, esc }) {
+  const label = when ? `${sentence}; ${t('last activity {when}', { when })}` : sentence;
+  const quiet = discreet(p, t).map(([text, count]) => {
+    const at = text.lastIndexOf(String(count)); // the number is the text's last one
+    return `<span class="pmore-quiet">${esc(text.slice(0, at))}<span class="ptab-quiet">${count}</span>${esc(text.slice(at + String(count).length))}</span>`;
+  }).join('');
+  return `<li><a class="pmore-row" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-mark="${mark}" aria-label="${esc(label)}" title="${esc(label)}">
+      ${markSvg(mark)}
+      <span class="pmore-text" aria-hidden="true"><span class="pmore-name">${esc(p.name)}</span><span class="pmore-state"><span class="pmore-word">${esc(word)}</span>${quiet}</span></span>${when ? `<span class="pmore-when" aria-hidden="true">${esc(when)}</span>` : ''}
+    </a></li>`;
+}
+
+/** Nothing in focus: a calm line where the tabs would be (its second part gives way on a phone). */
+export const noneHtml = (t, esc) => `<span class="pstrip-none">${esc(t('Nothing active now'))}<span class="pstrip-none-more">${esc(t('A project shows up here when you or the crew work on it.'))}</span></span>`;
