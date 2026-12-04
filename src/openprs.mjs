@@ -11,6 +11,7 @@ import { ghLogin, ghRun, onMergedOnGitHub, ownPr, prProject, prRef, viewPr } fro
 import { reportEvent } from './news.mjs';
 import { planItems, settleWaitingItems } from './planning.mjs';
 import { repoOf } from './pushes.mjs';
+import { prSettled } from './sessionnews.mjs';
 import { listSessions, onSessionRest, sessionHistory } from './sessions.mjs';
 import { listRuns } from './store.mjs';
 import { clip, DATA, now, parseLevel, readJson, writeJson } from './util.mjs';
@@ -104,12 +105,16 @@ export const mergedPrs = (project, since) => Object.values(read().prs)
 /** A pull request merged or closed: its card leaves, and the board items waiting with it settle. Returns whether it changed. */
 export function settlePr(text, outcome, config = loadConfig()) {
   const key = prKey(text);
+  let settled = null;
   const changed = change(data => {
     const p = data.prs[key];
     if (!p || p.status === outcome || p.status === 'merged') return false;
     Object.assign(p, { status: outcome, settled: now() });
+    settled = { ...p };
     return true;
   });
+  // The project's open sessions hear of it (src/sessionnews.mjs).
+  if (settled) prSettled(settled.project, settled, outcome);
   settleWaitingItems(itemsOf(key, config, planItems(), listRuns()).map(i => i.id), outcome);
   return changed;
 }

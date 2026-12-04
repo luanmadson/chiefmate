@@ -18,6 +18,7 @@ import { reportEvent } from './news.mjs';
 import { deliveryPlace, pendingDeliveries } from './attention.mjs';
 import { planItems } from './planning.mjs';
 import { githubFacts } from './prcheck.mjs';
+import { requestAnswered } from './sessionnews.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, parseLevel, readJson, WORKSPACES, writeJson } from './util.mjs';
 
@@ -209,6 +210,8 @@ export async function answerRequest(id, action, { note = '', by = 'manager', rec
   Object.assign(r, { status, note: why, answered_at: now(), by, level: approval });
   r.history = [...(r.history ?? []), { at: now(), action, by, note: why }];
   saveRequests(list);
+  // The project's other open sessions hear of it too (src/sessionnews.mjs).
+  requestAnswered(r.project, r.id, answerLine(r, owner));
   if (r.session) {
     const target = run ?? linkedRun;
     noteSession(r.session, answerLine(r, owner), {
@@ -499,7 +502,8 @@ const CHANGES_MAX = 6000;
 
 /**
  * What changed for projectId since "seen": { text (empty when nothing did), seen (the state now, for the next turn) }.
- * notices: Chiefmate's notes in the session's history since the previous turn. resumed: the conversation goes on
+ * notices: Chiefmate's notes in the session's history since the previous turn (one of the project's changes,
+ * src/sessionnews.mjs, names its "runs": their own lines here are left out). resumed: the conversation goes on
  * (without "seen", it then gets the whole current state once: a session opened before Chiefmate kept it).
  */
 export function turnChanges(config, projectId, seen, { notices = [], resumed = true, runs = listRuns(), items = planItems(), sessions = [] } = {}) {
@@ -521,20 +525,22 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
     return { text, seen: next };
   }
   const lines = [];
+  // The runs a notice of the project's changes already tells of (src/sessionnews.mjs): their lines here would repeat it.
+  const told = new Set(notices.flatMap(n => n.runs ?? []));
   // Your own new request, still with the manager, you already know of.
   for (const r of requests.filter(x => next.requests[x.id] !== seen.requests?.[x.id] && (x.id in (seen.requests ?? {}) || x.status !== 'pending')).reverse()) {
     lines.push(requestLine(r, owner).replace(/^- /, '- Request '));
   }
-  for (const d of m.deliveries.filter(x => !seen.deliveries?.includes(x.run))) lines.push(`- New delivery waiting for ${owner}: ${d.title} [run ${d.run}], ${d.place}.${d.summary ? ` ${d.summary}` : ''}`);
-  for (const id of (seen.deliveries ?? []).filter(x => !next.deliveries.includes(x))) {
+  for (const d of m.deliveries.filter(x => !seen.deliveries?.includes(x.run) && !told.has(x.run))) lines.push(`- New delivery waiting for ${owner}: ${d.title} [run ${d.run}], ${d.place}.${d.summary ? ` ${d.summary}` : ''}`);
+  for (const id of (seen.deliveries ?? []).filter(x => !next.deliveries.includes(x) && !told.has(x))) {
     const r = runs.find(x => x.id === id);
     lines.push(`- No longer waiting for ${owner}: ${r?.title ?? id} [run ${id}]${r ? `, ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}` : ''}.`);
   }
-  for (const r of m.recent.filter(x => !seen.recent?.includes(x.run) && !next.deliveries.includes(x.run)).reverse()) {
+  for (const r of m.recent.filter(x => !seen.recent?.includes(x.run) && !next.deliveries.includes(x.run) && !told.has(x.run)).reverse()) {
     lines.push(`- Run ended: ${r.title} [run ${r.run}], ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`);
   }
   // The runs going on: a new one, a step or a hold that moved (one that ended is told above, among the runs ended).
-  for (const r of m.going.filter(x => seen.going?.[x.run] !== next.going[x.run])) {
+  for (const r of m.going.filter(x => seen.going?.[x.run] !== next.going[x.run] && !told.has(x.run))) {
     lines.push(`${seen.going?.[r.run] ? '- Run now: ' : '- Run in the queue or going on: '}${goingLine(r).slice(2)}`);
   }
   for (const i of m.plan.filter(x => seen.plan?.[x.id] !== x.status || (x.stale && !seen.stale?.includes(x.id)))) {
@@ -545,7 +551,7 @@ export function turnChanges(config, projectId, seen, { notices = [], resumed = t
     const i = items.find(x => String(x.id) === String(id));
     lines.push(`- Board #${id}${i ? ` ${i.title}` : ''}: off the open items${i ? ` (${i.archived ? 'archived' : i.status})` : ''}.`);
   }
-  for (const n of notices) lines.push(`- Chiefmate's notice, ${formatDateTime(n.at)}: ${clip(n.text, 400)}`);
+  for (const n of notices) lines.push(`- Chiefmate's notice, ${formatDateTime(n.at)}: ${clip(n.text, n.news ? 1500 : 400)}`);
   if (next.memory !== seen.memory) lines.push(memory ? `- The project's memory changed; now:\n${clip(memory, 3000)}` : "- The project's memory is now empty.");
   if (!lines.length) return { text: '', seen: next };
   const text = `## What changed since your previous turn (the latest state: it replaces what you read before)\n\n${lines.join('\n')}`;

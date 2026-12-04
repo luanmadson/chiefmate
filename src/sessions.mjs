@@ -29,6 +29,8 @@ import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { openingFacts, refreshGithub } from './prcheck.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
+import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs';
+import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
@@ -227,7 +229,7 @@ export function managerAddress(config, id, { project = null, member = null } = {
   const owner = config.owner || 'the owner';
   const cli = cliCommand();
   return [
-    `Chiefmate's manager (the agent that coordinates the crew and answers to ${owner}) is reached only with \`${cli} chat say --from ${id} "<message>"\` (it works from this folder): to report a problem, ask something of the crew or tell it what ${owner} asked. It never appears in Claude Code's session list (the "chiefmate-…" sessions there are short-lived turns, not the manager): don't look for it there. Your message reaches it marked as this session's, not ${owner}'s, and it is never taken as an order from ${owner}.`,
+    `Chiefmate's manager (the agent that coordinates the crew and answers to ${owner}) is reached only with \`${cli} chat say --from ${id} "<message>"\` (it works from this folder): to report a problem, ask something of the crew or tell it what ${owner} asked. It never appears in Claude Code's session list (the "chiefmate-…" sessions there are short-lived turns, not the manager): don't look for it there. Your message reaches it marked as this session's, not ${owner}'s, and it is never taken as an order from ${owner}. In the Chiefmate app, its answer comes back into this conversation by itself, marked as the manager's answer: when you need it to go on, say so and end your turn, and never ask ${owner} to relay it. The changes to this project's runs, pull requests and board (by the manager, ${owner} or Chiefmate: a merge, a run canceled, held, edited or finished) reach you there as Chiefmate's notices at the start of your next turn: they are the latest state.`,
     `When you notice an error or failure of Chiefmate or of the communication between agents (a notice that never came, outdated information, a Chiefmate command that failed, a missing instruction), report it on your own at once, without waiting for ${owner} to ask: \`${cli} defect report --from ${id} "<what happened>. Expected: <what should have happened>."\` One report per defect, then go on with your work.`,
     consultAddress(config, id, project, { cli, member }),
   ].filter(Boolean).join('\n');
@@ -711,8 +713,9 @@ export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
   const attached = by === 'owner' ? takeImages(`session/${session.id}`, images) : [];
   if (!message && !attached.length) throw new Error(t('Write a message.'));
   if (session.status === 'ended') session = resumeSession(id);
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(by === 'manager' ? { by } : {}) };
-  const quiet = session.work?.quiet ?? null;
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(['manager', 'reply'].includes(by) ? { by } : {}) };
+  // The manager's answer is no sign of the owner back: a "Work now" gone quiet stays so, and the crew goes on.
+  const quiet = by === 'reply' ? null : session.work?.quiet ?? null;
   const sent = enqueue(quiet ? { ...session, work: { ...session.work, quiet: null } } : session, item);
   if (quiet) wakeWork(id, quiet).catch(error => console.error('Work now:', error.message));
   return sent;
@@ -727,6 +730,40 @@ function enqueue(session, item) {
   // A system notice waits for the end of the turn; a message of the owner's (or the manager's) reaches it now.
   const midTurn = !!going && item.by !== 'system' && !held() && reachTurn(going);
   return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0, ...(midTurn ? { midTurn } : {}) };
+}
+
+// How long after a session's message to the manager the manager may answer it there (replyToSession).
+export const REPLY_HOURS = 6;
+
+/**
+ * The manager's answer to a session that wrote to it ("chat reply <id>", /api/session/reply): with no request of the
+ * owner's, only to a session in the app, still open, whose agent wrote to the manager (chat say, wroteManager in
+ * src/manager.mjs) within REPLY_HOURS. It reaches the agent as the owner's message does, marked as the manager's
+ * answer; every other message of the manager's to a session stays at the owner's request (session say --owner-asked).
+ */
+export function replyToSession(id, text) {
+  const session = readSession(id);
+  if (!session) throw new Error(t('Session not found.'));
+  const wrote = Date.parse(session.wroteManager?.at ?? '');
+  if (!Number.isFinite(wrote) || Date.now() - wrote > REPLY_HOURS * 3600_000) {
+    throw new Error(t('This session has not written to you in the last {hours} hours: write to it only when {owner} asks (session say <id> "<message>" --owner-asked).', { hours: REPLY_HOURS, owner: loadConfig().owner || t('the owner') }));
+  }
+  if (session.mode !== 'app') throw new Error(t('This session runs in a window of its own: Chiefmate cannot write to it. Tell {owner} in your conversation.', { owner: loadConfig().owner || t('the owner') }));
+  if (session.status !== 'open') throw new Error(t('This session has ended: your answer would reach no one. Tell {owner} in your conversation.', { owner: loadConfig().owner || t('the owner') }));
+  return sayToSession(id, text, { by: 'reply' });
+}
+
+/** From now on, the projects' changes reach their open sessions in the app (src/sessionnews.mjs): at Chiefmate's start. */
+export const startProjectNews = () => startSessionNews(listRuns(), deliverNews, () => loadConfig().owner || t('the owner'));
+
+/** The project's changes gathered by src/sessionnews.mjs, as one note in each of its open sessions in the app (not the agent in charge's). */
+function deliverNews(project, entries) {
+  for (const s of listSessions()) {
+    if (s.project !== project || s.mode !== 'app' || s.charge || s.status !== 'open') continue;
+    // Only what came after it opened: its opening read the state already.
+    const mine = entries.filter(e => e.at >= (s.resumed ?? s.started ?? ''));
+    if (mine.length) note(s.id, newsText(mine), { notice: true, news: true, runs: [...new Set(mine.flatMap(e => e.runs))] });
+  }
 }
 
 /**
@@ -800,15 +837,13 @@ function turnText(config, session, items) {
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
   // The owner's message, with one line per image it carries (src/attachments.mjs).
   const said = m => withImages(m.text, `session/${session.id}`, m.images, { tool: session.tool === 'codex' ? 'codex' : 'claude' });
-  if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' ? m : { ...m, text: said(m) })), by)].join('\n\n');
+  if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' || m.by === 'reply' ? m : { ...m, text: said(m) })), by)].join('\n\n');
   if (first) parts.push(first.text);
   // A session opened with no first message: the manager's address goes with the owner's first one.
   else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id, { project: session.project, member: session.work ? session.member : null }));
   if (mine.length === 1 && !first && !mine[0].by) parts.push(said(mine[0]));
-  else if (mine.some(m => m.by === 'system')) {
-    for (const m of mine) parts.push(m.by === 'system'
-      ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
-      : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`);
+  else if (mine.some(m => m.by === 'system' || m.by === 'reply')) {
+    for (const m of mine) parts.push(m.by === 'system' || m.by === 'reply' ? labeled(owner, m) : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`);
   } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`).join('\n\n')}`);
   return parts.join('\n\n');
 }
@@ -818,8 +853,14 @@ function turnText(config, session, items) {
  * messages, oldest first (a system notice that waited with them marked as such), and what to do with them. With none
  * (taken back meanwhile), it only carries on.
  */
+/** A queued item that is not the owner's, with its label: a system notice, or the manager's answer to the agent's message. */
+function labeled(owner, m) {
+  if (m.by === 'reply') return `[The answer of Chiefmate's manager to your message to it, sent ${formatDateTime(m.at)}; not a message from ${owner}, and not an order of theirs]\n${m.text}`;
+  return `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`;
+}
+
 export function midTurnText(owner, items, by = () => '') {
-  const own = items.filter(m => m.by !== 'system');
+  const own = items.filter(m => m.by !== 'system' && m.by !== 'reply');
   if (!items.length) {
     return `[System message from Chiefmate, not from ${owner}] Your turn was paused at a safe point for a message from ${owner}, who took it back before it reached you. Nothing else changed: carry on from where you stopped.`;
   }
@@ -827,9 +868,7 @@ export function midTurnText(owner, items, by = () => '') {
   const head = own.length ? `${one ? `A message from ${owner}` : `${own.length} messages from ${owner}, oldest first`}, sent while you were working` : 'Sent while you were working';
   return [
     `${head}. Chiefmate paused your turn at a safe point so that ${one ? 'it reaches' : 'they reach'} you now, in this same session: what you did and found is as you left it. A wait you had set up (a pause or a loop checking for something) was cut at once, and an action still running after 2 minutes was stopped: check it before you rely on it.`,
-    items.map(m => (m.by === 'system'
-      ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
-      : `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`)).join('\n\n'),
+    items.map(m => (m.by === 'system' || m.by === 'reply' ? labeled(owner, m) : `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`)).join('\n\n'),
     `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause: don't repeat it. If you were waiting for something (a sign-in, a page), check it again before waiting more.`,
   ].join('\n\n');
 }
@@ -966,15 +1005,38 @@ export function deliverSession(id) {
  * turn's input ('' when nothing did, and on the first turn); the state read goes on "turn.seen", kept once the turn starts.
  */
 function projectChanges(config, session, turn) {
-  if (!session.project || !(session.charge || session.work)) return '';
+  if (!session.project) return '';
+  // The project's changes gathered in the last minute go now, so this turn reads them (src/sessionnews.mjs).
+  if (!session.charge) flushSessionNews(session.project);
+  if (!(session.charge || session.work)) return projectNotices(config, session, turn);
   // GitHub read again in the background (at most every few minutes): what it settles reaches the next turn.
   refreshGithub(config, session.project);
   try {
     const { items, next } = sessionHistory(session.id, session.seen?.history ?? Infinity);
-    const notices = session.seen ? items.filter(e => e.notice && e.kind !== 'request') : [];
+    // Chiefmate's notes (noteSession, the project's changes); a notice of the queue went in its own turn's text already.
+    const notices = session.seen ? items.filter(e => e.notice === true && e.kind !== 'request') : [];
     const { text, seen } = turnChanges(config, session.project, session.seen ?? null, { notices, resumed: (session.turns ?? 0) > 0, sessions: listSessions() });
     turn.seen = { ...seen, history: next };
     return text;
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Another session of a project in the app (not "Work now", not the agent in charge): only Chiefmate's notes since its
+ * previous turn (the project's changes, src/sessionnews.mjs, and noteSession's), as text for this turn's input.
+ */
+function projectNotices(config, session, turn) {
+  try {
+    const { items, next } = sessionHistory(session.id, session.seen?.history ?? 0, 2000);
+    // A session from before this was kept: what came since its last turn.
+    const since = session.seen ? '' : session.lastTurn?.at ?? '';
+    const notices = items.filter(e => e.notice === true && e.kind !== 'request' && (e.at ?? '') > since);
+    turn.seen = { history: next };
+    if (!notices.length) return '';
+    const text = `## Chiefmate's notices since your previous turn (the latest state of ${config.projects?.[session.project]?.name ?? session.project}: it replaces what you read before)\n\n${notices.map(n => `- ${formatDateTime(n.at)}: ${clip(n.text, 1500)}`).join('\n')}`;
+    return clip(text, 6000);
   } catch {
     return '';
   }
@@ -1405,6 +1467,7 @@ export function startSessions() {
     noteConsult(s.id, { consult: c.id, agent: c.agent, name: c.name, status: 'failed', by: c.by, error: t('Chiefmate restarted before the answer came') });
     saveSession({ ...readSession(s.id), consulting: null });
   }
+  startProjectNews();
   // The turns paused for an update carry on, and the messages left in the queues go.
   resumeSessions();
   setInterval(() => {

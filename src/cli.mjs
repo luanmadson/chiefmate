@@ -207,6 +207,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 can't wait for the lead's next step
   node src/cli.mjs chat edit <id> "<message>"   changes a message still in the queue (chat remove <id> takes it out)
   node src/cli.mjs chat interrupt               ends the current answer (the conversation goes on); the queue goes next
+  node src/cli.mjs chat reply <session> "<answer>"
+                                                the manager's answer to a live session in the app that wrote to it
+                                                (chat say) in the last 6 hours, while it is open: it lands there
   node src/cli.mjs session [<profile>] [--window] [--dry-run]
                                                 opens a live session (the profiles are in "sessions" in the settings):
                                                 a conversation in the app with Claude Code or Codex (--window: in a
@@ -680,6 +683,18 @@ async function chatCommand() {
       else if (m.midAnswer) console.log(`Sent (id ${m.id}): it reaches the manager at its next safe point, in the answer going on. Until then you can still edit or remove it.`);
       else console.log(m.queued ? `Queued (${m.position} waiting, id ${m.id}): it goes when the manager finishes its answer.` : 'Sent. The manager is answering: node src/cli.mjs chat');
       if (from) console.log("Marked as an agent's message, not the owner's.");
+      // A live session in the app: the manager answers it there (chat reply), with no one relaying it.
+      if (from?.session && !m.lead) console.log("In the app, the manager's answer comes back into this session by itself: when you need it to go on, end your turn.");
+      return;
+    }
+    case 'reply': {
+      // The manager's answer to a live session that wrote to it (src/sessions.mjs, replyToSession): no request of the
+      // owner's needed, only to that session, while it is open and for a few hours after its message.
+      if (!process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager answers a session with chat reply. To write to a session yourself, do it in the app or with: node src/cli.mjs session say <id> "<message>"');
+      const [id, ...text] = words().slice(1);
+      if (!id || !text.join(' ').trim()) throw new Error('Use: node src/cli.mjs chat reply <session id> "<your answer>"');
+      const m = await api('/api/session/reply', { id, text: text.join(' '), by: 'manager' });
+      console.log(m.midTurn ? `Your answer reaches session ${id} at its next safe point, in the turn going on.` : m.queued ? `Queued in session ${id} (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent to session ${id}: the agent reads it now. Follow it with: node src/cli.mjs session log ${id}`);
       return;
     }
     case 'edit':
@@ -694,7 +709,7 @@ async function chatCommand() {
       console.log((await api('/api/manager/interrupt', {})).interrupted ? 'Interrupted. The messages in the queue go next.' : 'The manager was not answering.');
       return;
     default: {
-      if (action && !/^\d+$/.test(action)) throw new Error('Use: chat [n] | say "<message>" | edit <id> "<message>" | remove <id> | interrupt');
+      if (action && !/^\d+$/.test(action)) throw new Error('Use: chat [n] | say "<message>" | reply <session> "<answer>" | edit <id> "<message>" | remove <id> | interrupt');
       const g = (await api('/api/state')).manager;
       const who = { you: 'You', manager: 'Manager', system: 'Chiefmate' };
       const { senderLabel } = await import('./defects.mjs');
