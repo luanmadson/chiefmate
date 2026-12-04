@@ -994,6 +994,20 @@ export function resumeSessions() {
   for (const s of listSessions().filter(x => x.mode === 'app' && x.status === 'open')) deliverSession(s.id);
 }
 
+// Called when a live session's turn ends or the session does, with the session (src/openprs.mjs: it may have opened a
+// pull request).
+const restListeners = [];
+export const onSessionRest = listener => restListeners.push(listener);
+function rested(session) {
+  for (const listener of restListeners) {
+    try {
+      listener(session);
+    } catch (error) {
+      console.error("After a session's turn:", error.message);
+    }
+  }
+}
+
 function finishTurn(id, turn, r) {
   live.delete(id);
   const session = readSession(id);
@@ -1033,6 +1047,7 @@ function finishTurn(id, turn, r) {
     notify(t('Needs you: {title}', { title: session.name }), t('The agent asks to: {what}', { what: request.explain?.summary ?? request.what }), 'chiefmate:operations', { urgent: true });
   }
   saveSession(session);
+  rested(session);
   // "Work now": the crew's runs pause once the session answered, never when it couldn't (src/worknow.mjs)
   if (session.work?.pauseAfter?.length) pauseCrew(id, r).catch(error => console.error('Work now:', error.message));
   deliverSession(id);
@@ -1340,6 +1355,8 @@ let seenOpen = null;
 export function watchEnded(records = listSessions()) {
   // The owner's free terminal tells its own end, with its summary (src/terminal.mjs).
   const ended = seenOpen ? records.filter(s => seenOpen.has(s.id) && s.status === 'ended' && s.endedBy !== 'owner' && !s.terminal) : [];
+  // Its window closed by itself or ended by the owner: either way its work is at rest.
+  for (const s of seenOpen ? records.filter(x => seenOpen.has(x.id) && x.status === 'ended') : []) rested(s);
   for (const s of ended) {
     const exit = s.exitCode != null && s.exitCode !== 0 ? `, the tool exited with code ${s.exitCode}` : '';
     reportEvent('session_ended', `The live session "${s.name}" (${s.tool}${s.project ? `, project ${s.project}` : ''}, session ${s.id}) ended at ${formatDateTime(s.ended ?? now())}${exit}.`);

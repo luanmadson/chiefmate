@@ -24,7 +24,7 @@ import { effortHistory, effortSource, runEffortChanges, setEffort } from './effo
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
 import { projectPulse } from './pulse.mjs';
-import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -44,6 +44,7 @@ import { quarantineList, releaseQuarantine } from './quarantine.mjs';
 import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
+import { describePr, openPrs, settlePr } from './openprs.mjs';
 import { changePlan, parseStatus, planItem, planItems, PRIORITIES, STATUSES } from './planning.mjs';
 import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './radar.mjs';
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
@@ -575,6 +576,10 @@ function buildState() {
   const machine = computer(config, queue);
   const needs = [...openRequests(runs), ...sessionRequests()].sort((a, b) => b.at.localeCompare(a.at));
   const items = planItems();
+  // The owner's open pull requests that are no run's, from their last reading (src/openprs.mjs).
+  const prs = openPrs({ config, runs, items });
+  // A question whose item, run or pull request was settled closes by itself.
+  closeLinkedQuestions({ config, items, runs });
   const questions = openQuestions();
   const pushes = openPushes();
   const cleanups = openCleanups();
@@ -585,7 +590,7 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, prs, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   const state = {
     now: now(),
@@ -664,7 +669,7 @@ function buildState() {
     // What needs the owner, in three levels (src/attention.mjs): the band at the top, the sections, the title and the icon.
     attention: { items: attention, ...attentionSummary(attention), archived: attentionArchive().length },
     // The owner's decisions as cards (src/decisions.mjs): pull requests and branches to merge, proposals, the manager's questions.
-    decisions: decisionCards({ config, attention, items, questions, pushes, cleanups, runs }),
+    decisions: decisionCards({ config, attention, items, questions, prs, pushes, cleanups, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
     // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.
@@ -860,7 +865,8 @@ const KEYLESS = {
   '/api/inbox': b => b.by === 'manager',
   '/api/manager': b => !!b.from && typeof b.from === 'object', // an agent's message, marked as the agent's
   '/api/request': true,
-  '/api/ask-owner': true,
+  // A question may be asked and the open ones read; edited or closed, only by the manager (src/decisions.mjs).
+  '/api/ask-owner': b => !b.action || b.action === 'list' || b.by === 'manager',
   '/api/task': true,
   '/api/ask': true,
   '/api/mission': true,
@@ -1133,7 +1139,7 @@ export function startServer() {
           return reply(res, 200, { holds: quarantineList() });
         case '/api/decide': {
           // The owner's click on a decision card: approve (a merge goes through src/merge.mjs), later, discard or answer.
-          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, via: remote ? 'remote' : 'app' }, buildState().decisions);
+          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, rev: body.rev, head: body.head, via: remote ? 'remote' : 'app' }, buildState().decisions);
           // A request of an agent in charge, authorized on its card, has its run queued: the queue looks at once.
           if (decided.run) nudgeQueue();
           return reply(res, 200, decided);
@@ -1144,9 +1150,25 @@ export function startServer() {
           if (answered.run) nudgeQueue();
           return reply(res, 200, answered);
         }
-        case '/api/ask-owner':
-          // The manager's question for the owner, shown as a card with one button per option and a field to write.
-          return reply(res, 200, { question: addQuestion(body) });
+        case '/api/ask-owner': {
+          // The manager's question for the owner, shown as a card with one button per option and a field to write; its
+          // open ones listed, edited or closed (cli.mjs ask-owner list, edit, close).
+          const { question, context, options, recommend, project, level } = body;
+          switch (body.action ?? 'ask') {
+            case 'ask':
+              return reply(res, 200, { question: addQuestion({ question, context, options, recommend, project, level, plan: body.plan, run: body.run, pr: body.pr }) });
+            case 'list': {
+              const [items, runs] = [planItems(), listRuns()];
+              return reply(res, 200, { questions: openQuestions().map(q => ({ ...q, changed: questionChanges(q, { items, runs }) })) });
+            }
+            case 'edit':
+              return reply(res, 200, editQuestion(body.id, { question, context, options, recommend, project, level }));
+            case 'close':
+              return reply(res, 200, await closeOwnQuestion(body.id, { reason: body.reason }));
+            default:
+              return reply(res, 400, { error: t('Unknown action: {action}', { action: String(body.action) }) });
+          }
+        }
         case '/api/attention/seen':
           // Marks notices as seen: they fade (an info notice goes to the archive).
           return reply(res, 200, { seen: markSeen(Array.isArray(body.ids) ? body.ids : [body.id]) });
@@ -1330,11 +1352,14 @@ export function startServer() {
         }
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization
-          // (src/merge.mjs): "preview" only shows it.
+          // (src/merge.mjs): "preview" only shows it. "describe": what the card of such a pull request says
+          // (src/openprs.mjs), in the manager's words; it merges nothing.
+          if (body.describe && !body.preview) return reply(res, 200, describePr(body.pr, { summary: body.summary, recommend: body.recommend, level: body.level }));
           if (body.preview) return reply(res, 200, body.pr ? await previewPr(body.pr) : await previewMerge(body.run));
           const by = body.by === 'manager' ? 'manager' : 'owner';
           if (body.pr) {
             const done = await mergePr(body.pr, { by, head: body.head });
+            settlePr(done.url, 'merged');
             recordPrMerge(done, { by, via: remote ? 'remote' : 'cli' });
             return reply(res, 200, done);
           }

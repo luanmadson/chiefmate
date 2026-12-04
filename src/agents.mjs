@@ -451,12 +451,12 @@ export function rankProposal(a, to, why, { stats = null, by = 'manager', open = 
 
 /**
  * The owner's answer to a rank proposal (a question card with "rank"): its first option applies it; another option, a
- * discard or words alone keep the rank. Returns { applied, agent, name, from, to }.
+ * discard or words alone keep the rank, and so does the manager closing it ("by"). Returns { applied, agent, name, from, to }.
  */
-export function settleRank(q, { config = loadConfig(), save = saveConfig, file = historyFile() } = {}) {
+export function settleRank(q, { config = loadConfig(), save = saveConfig, file = historyFile(), by = 'owner' } = {}) {
   const p = q.rank;
   if (q.status !== 'answered' || q.answer !== q.options?.[0]) {
-    record({ by: 'owner', agent: p.agent, action: 'rank-kept', changes: { rank: { from: p.from, to: p.from } }, proposal: q.id, ...(q.note ? { note: q.note } : {}) }, file);
+    record({ by, agent: p.agent, action: 'rank-kept', changes: { rank: { from: p.from, to: p.from } }, proposal: q.id, ...(q.note ? { note: q.note } : {}) }, file);
     return { applied: false, ...p };
   }
   const a = findAgent(config, p.agent);
@@ -494,7 +494,7 @@ export function agentsView({ config = loadConfig(), runs = listRuns(), agents = 
         // Instructions of its own, besides its base's (the agent's, the project crew's or the installation's).
         own: (m.instructionParts ?? []).some(p => ['agent-own', 'project-member', 'installation'].includes(p.key)),
         record: perf, advice: a.status === 'active' ? rankAdvice(a.rank, perf.recent) : null,
-        proposal: open ? { question: open.id, card: `question:${open.id}`, from: open.rank.from, to: open.rank.to, why: open.rank.why, at: open.at, options: open.options } : null,
+        proposal: open ? { question: open.id, card: `question:${open.id}`, rev: open.rev ?? 1, from: open.rank.from, to: open.rank.to, why: open.rank.why, at: open.at, options: open.options } : null,
         memory: Object.fromEntries(a.projects.map(p => [p, agentMemoryInfo(a.key, p)])),
       };
     }),

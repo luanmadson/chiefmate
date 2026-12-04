@@ -158,6 +158,8 @@ export async function answerRequest(id, action, { note = '', by = 'manager', rec
   if (FINAL.includes(r.status)) throw new Error(t('Request {id} was already answered: {status}.', { id: r.id, status: r.status }));
   // Taken to the owner: their card decides it, not another answer of the manager's.
   if (r.status === 'owner' && by !== 'owner') throw new Error(t('Request {id} waits for the owner in Needs you.', { id: r.id }));
+  // The owner was asked and the manager closed the question without an answer: an approval is still the owner's.
+  if (r.askedOwner && action === 'approve' && by !== 'owner') throw new Error(t('{owner} was asked about request {id}: only their answer approves it. Ask again with ask-owner, or hold or reject it.', { owner: config.owner || 'the owner', id: r.id }));
   const why = clip(note, 600);
   const approval = level == null || level === '' ? r.level ?? null : parseLevel(level);
   if (!why && by === 'manager' && action !== 'approve') throw new Error(t('Say why, with --note "<one line>".'));
@@ -239,6 +241,24 @@ export async function ownerAnswered(q) {
   // What the owner wrote goes with it; written without an option, the request waits on hold with those words.
   const note = q.note || (q.answer == null ? t('closed the question without answering') : '');
   return answerRequest(q.request, action, { by: 'owner', note });
+}
+
+/**
+ * The manager closed the owner's question about a request (ask-owner close): the request waits for the manager's answer
+ * again, but not for its approval (answerRequest). Returns the request, or null when it no longer waited for the owner.
+ */
+export async function requestBack(id, reason) {
+  const { noteSession } = await import('./sessions.mjs');
+  const list = readRequests();
+  const r = list.find(x => x.id === Number(id));
+  if (r?.status !== 'owner') return null;
+  Object.assign(r, { status: 'pending', question: null, askedOwner: true, note: clip(reason, 600), answered_at: null, by: 'manager' });
+  r.history = [...(r.history ?? []), { at: now(), action: 'question-closed', by: 'manager', note: r.note }];
+  saveRequests(list);
+  if (r.session) {
+    noteSession(r.session, t('The manager closed its question to you about request #{id}: {reason} It answers the request another way.', { id: r.id, reason: r.note }), { kind: 'request', request: r.id, status: 'pending', by: 'manager' });
+  }
+  return r;
 }
 
 /** The manager's line: the requests waiting for its answer, and the ones on hold. */

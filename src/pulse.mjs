@@ -39,8 +39,8 @@
 // }
 //
 // needs' kinds and how the counts relate to the app's counters: "merge", "decision", "question", "push" and "cleanup"
-// are the decision cards the Decisions counter counts (not "not now", not level 1 or an approved fix the manager
-// settles, not on hold); "call" the crew's calls the call bar shows (callsOf in ui/calls.js: not left for later);
+// are the decision cards the Decisions counter counts (not "not now", not one the manager settles (managerSettles:
+// a level 1 delivery or proposal, or an approved fix), not on hold); "call" the crew's calls the call bar shows (callsOf in ui/calls.js: not left for later);
 // "permission" a live session's open request (a permission, or a sign-in to Codex). So total = Decisions counter +
 // calls + permission, and it is the mark of Needs you in the menu: the tabs' counts, lit and discreet, plus other's. A
 // board item waiting for the owner with no card is in none of them. urgent: a call, a session's request or an urgent
@@ -83,8 +83,15 @@ export function sessionTurn(s) {
   return ['working', 'paused'].includes(s.phase) ? 'agent' : 'owner';
 }
 
+/**
+ * A card the manager settles (folded apart, never counted): a delivery or proposal of level 1, or the fix of a conflict
+ * whose work the owner approved already. A question asked to the owner, or a pull request that is no run's (only the
+ * owner merges it), never is, whatever its level. The app has the same rule (managerSettles in ui/app.js).
+ */
+export const managerSettles = c => (c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore;
+
 /** A decision card the Decisions counter counts (navSections in ui/app.js). */
-export const countedCard = c => !c.seen && !(c.approval === 1 || !!c.approvedBefore) && !c.hold;
+export const countedCard = c => !c.seen && !managerSettles(c) && !c.hold;
 
 /** The app's state → every project's pulse (see above), at a given time. */
 export function projectPulse(state, now = Date.now()) {

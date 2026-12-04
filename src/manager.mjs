@@ -23,6 +23,7 @@ import { energyLine } from './energy.mjs';
 import { awayInfo, awayLine, takeNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { backupLine, computerLine, planLine } from './plan.mjs';
+import { openPrsLine } from './openprs.mjs';
 import { openQuestions, pushesLine, questionsLine } from './decisions.mjs';
 import { gapsLine } from './gaps.mjs';
 import { requestsLine } from './charge.mjs';
@@ -277,6 +278,8 @@ export function situation(libraries = []) {
   lines.push(radarLine(config.owner || 'the owner'));
   const questions = questionsLine();
   if (questions) lines.push(questions);
+  const sessionPrs = openPrsLine();
+  if (sessionPrs) lines.push(sessionPrs);
   const pushes = pushesLine();
   if (pushes) lines.push(pushes);
   const cleanups = cleanupLine();

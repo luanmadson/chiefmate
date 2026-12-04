@@ -195,7 +195,7 @@ const UNDO_MS = 10_000;
 const decisionWord = code => ({
   pending: t('pending'), open: t('open'), later: t('left for later'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
   answered: t('answered'), done: t('done'), allowed: t('allowed'), refused: t('refused'), merged: t('merged'), future: t('later'),
-  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'),
+  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'),
 }[code] ?? code);
 
 /**
@@ -2218,14 +2218,15 @@ const decisionKind = c => ({
 // A main-branch push or a cleanup the manager asks is allowed (once) or refused: no "Not now".
 const allowOrRefuse = c => ['push', 'cleanup'].includes(c.kind);
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
-// fix of a conflict whose work you already approved is the manager's to merge too.
-const managerSettles = c => c.approval === 1 || !!c.approvedBefore;
+// fix of a conflict whose work you already approved is the manager's to merge too. A question asked to you, or a pull
+// request that is no task's, is yours whatever its level (the same rule as managerSettles in src/pulse.mjs).
+const managerSettles = c => (c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore;
 const approvalBadge = c => {
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
   // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
   const text = c.hold ? t('Level {level} · on hold', { level: c.approval ?? '?' })
-    : { 1: t('Level 1 · the manager settles it'), 2: t('Level 2 · needs you'), 3: t('Level 3 · only you') }[c.approval] ?? t('Level ?');
-  return `<span class="decision-approval" data-approval="${esc(c.approval ?? 'none')}">${esc(text)}</span>`;
+    : { 1: managerSettles(c) ? t('Level 1 · the manager settles it') : t('Level 1 · needs you'), 2: t('Level 2 · needs you'), 3: t('Level 3 · only you') }[c.approval] ?? t('Level ?');
+  return `<span class="decision-approval" data-approval="${esc(c.approval ?? 'none')}"${c.approval === 1 && !managerSettles(c) && !c.hold ? ' data-yours' : ''}>${esc(text)}</span>`;
 };
 
 // A merge card with no Approve (its "hold": an Approve that failed, or a conflict found first): where the fix of its
@@ -2233,11 +2234,15 @@ const approvalBadge = c => {
 function fixProgress(h) {
   const label = {
     queued: t('Fix queued'), running: t('Fix in progress'), ready: t('Fix ready'), merged: t('Fix merged'),
-    stopped: t('Fix stopped; waiting for the manager'),
+    stopped: t('Fix stopped; waiting for the manager'), session: t('Waiting for its session'),
   }[h.progress] ?? t('Waiting for the manager');
   const link = h.fix ? `: <a href="#log" data-select="${esc(h.fix.run)}">${esc(h.fix.title)}</a>` : '';
   return `<span class="decision-progress" data-state="${esc(h.progress)}"><span>${esc(label)}${link}</span></span>`;
 }
+
+/** A question's card: what changed since it was asked; nothing when nothing did. */
+const changedHtml = c => (c.changed?.length
+  ? `<div class="decision-changed"><span>${esc(t('Since it was asked'))}</span><ul>${c.changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
 
 function decisionCardHtml(c) {
   const facts = [
@@ -2252,7 +2257,9 @@ function decisionCardHtml(c) {
   ].filter(Boolean);
   // A label with a short form, shown on phones instead: "Not now" becomes "Later".
   const label = (long, short = long) => (short === long ? esc(long) : `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`);
-  const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${extra}>${text}</button>`;
+  // The click carries what the card showed (a question's revision, a pull request's commit): an old one is refused.
+  const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
+  const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
   const choices = c.kind === 'question'
     ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
     : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
@@ -2266,12 +2273,12 @@ function decisionCardHtml(c) {
     button('talk', label(t('Talk about this'), t('Talk')), ' secondary'),
   ].join('');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
-  const reply = c.kind === 'question' ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"`) : '';
-  const about = [esc(c.label), c.at ? esc(relative(c.at)) : ''].filter(Boolean).join(' · ');
+  const reply = c.kind === 'question' ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
+  const about = [esc(c.label), c.created ? esc(t('asked {when}', { when: relative(c.created) })) : c.at ? esc(relative(c.at)) : ''].filter(Boolean).join(' · ');
   // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details.
   const verdict = c.recommendShort || c.recommend;
   const detail = [
-    c.what && c.what !== c.title ? `<p class="decision-what">${esc(c.what)}</p>` : '',
+    c.what && c.what !== c.title && !c.sessionPr ? `<p class="decision-what">${esc(c.what)}</p>` : '',
     facts.length ? `<dl class="decision-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '',
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
@@ -2282,7 +2289,10 @@ function decisionCardHtml(c) {
   return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''}>
       <div class="decision-head">${mark}${faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true })}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
       <div class="decision-title">${esc(c.title)}</div>
+      ${c.sessionPr && c.what !== c.title ? `<p class="decision-what">${esc(c.what)}</p>` : ''}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
+      ${c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
       ${verdict ? `<div class="decision-verdict">${esc(t('Recommends: {what}', { what: verdict }))}</div>` : ''}
       ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
@@ -2336,8 +2346,8 @@ function drawDecisions() {
 // what, who and where), with Undo or Change answer while it has had no effect, else why not.
 
 const decisionLogNow = () => (online ? state?.decisionLog ?? [] : []);
-const decisionBy = e => ({ owner: t('you'), manager: t('the manager'), autopilot: t('the autopilot') })[e.by] ?? e.by;
-const decisionVia = e => ({ app: t('in the app'), remote: t('through the remote access'), cli: t('from the command line') })[e.via] ?? e.via;
+const decisionBy = e => ({ owner: t('you'), manager: t('the manager'), autopilot: t('the autopilot'), chiefmate: t('Chiefmate, by itself') })[e.by] ?? e.by;
+const decisionVia = e => ({ app: t('in the app'), remote: t('through the remote access'), cli: t('from the command line'), auto: t('automatically') })[e.via] ?? e.via;
 const undoBlockWord = block => ({
   final: t("can't be undone"), undone: t('undone'), read: t('already read'), started: t('its task started'), used: t('permission used'),
   expired: t('expired'), ended: t('the run ended'), changed: t('changed since'), gone: t('no longer exists'),
@@ -2394,9 +2404,10 @@ $('#decisions').addEventListener('click', async event => {
   if (action === 'talk') return talkAbout(c);
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
-  if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), `${c.label}: ${c.title}. ${how}`, t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
+  if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), [`${c.label}: ${c.title}. ${how}`, c.sessionPr ? t('Nobody of the crew reviewed it.') : ''].filter(Boolean).join(' '), t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
-  const closes = c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
+  const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
+    : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
   if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
   // Allowing a main-branch push is confirmed too: it lets the manager send that branch to GitHub once, with its risk.
   // The permission can be taken back until it is used; what is sent stays sent.
@@ -2420,7 +2431,7 @@ $('#decisions').addEventListener('click', async event => {
   const card = button.closest('.decision');
   for (const b of card.querySelectorAll('button')) b.disabled = true;
   try {
-    const r = await api('/api/decide', { card: c.id, action, option: button.dataset.option, note });
+    const r = await api('/api/decide', { card: c.id, action, option: button.dataset.option, note, rev: button.dataset.rev, head: button.dataset.head });
     if (r.done === 'answered') replyDrafts.delete(`card:${c.id}`);
     // What can be undone gets the band ("Done: … Undo"); the rest (a merge, a discard, a restart) only the toast.
     const answer = [r.answer, r.note].filter(Boolean).join(' — ');
@@ -2429,8 +2440,9 @@ $('#decisions').addEventListener('click', async event => {
     else {
       toast({
         merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: t('Discarded.'),
-        already_merged: t('Branch already merged'), branch_deleted: t('Local branch deleted'),
-        waiting_fix: t('Already approved: nothing was merged again. The card shows how its fix goes.'),
+        already_merged: c.sessionPr ? t('It was already merged.') : t('Branch already merged'), branch_deleted: t('Local branch deleted'),
+        already_closed: t('It was already closed on GitHub.'), changed: t('It changed since it was shown: nothing was merged. Look at it again.'),
+        waiting_fix: c.sessionPr ? t('Nothing was merged: see why on the card.') : t('Already approved: nothing was merged again. The card shows how its fix goes.'),
         approved: t('Approved: it becomes a task for its agent, in its turn.'),
         allowed: t('Allowed: the manager may send it once now.'),
         refused: t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
@@ -2454,7 +2466,7 @@ const newsEvent = kind => ({
   away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
-  conflict: t('pull request in conflict'),
+  conflict: t('pull request in conflict'), question_closed: t('question closed by itself'),
   lead_forward: t('passed on by a team lead'), window_reset: t('window reset'),
 }[kind] ?? kind);
 
@@ -3822,8 +3834,8 @@ function proposalHtml(a) {
       <div class="label">${esc(t("The manager's proposal"))}</div>
       <p>${esc(ranks.indexOf(p.to) > ranks.indexOf(p.from) ? t('Promote {name} from {from} to {to}.', values) : t('Move {name} down from {from} to {to}.', values))} <span class="hint">${esc(p.why)}</span></p>
       <div class="actions left">
-        <button type="button" class="button small" data-agent-decide="${esc(p.card)}" data-option="${esc(p.options?.[0] ?? '')}">${esc(t('Approve'))}</button>
-        <button type="button" class="button secondary small" data-agent-decide="${esc(p.card)}" data-option="${esc(p.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button>
+        <button type="button" class="button small" data-agent-decide="${esc(p.card)}" data-rev="${esc(p.rev ?? 1)}" data-option="${esc(p.options?.[0] ?? '')}">${esc(t('Approve'))}</button>
+        <button type="button" class="button secondary small" data-agent-decide="${esc(p.card)}" data-rev="${esc(p.rev ?? 1)}" data-option="${esc(p.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button>
       </div>
     </div>`;
 }
@@ -3976,7 +3988,7 @@ function drawTeamSummary() {
   const html = `<div class="panel team-summary">
       <div class="team-counts">${esc(counts)}</div>
       ${waiting.map(a => `<div class="team-proposal"><strong>${esc(t(a.name))}</strong> ${rankMark(a.proposal.from)} → ${rankMark(a.proposal.to)} <span class="hint">${esc(a.proposal.why)}</span>
-        <span class="actions"><button type="button" class="button small" data-agent-decide="${esc(a.proposal.card)}" data-option="${esc(a.proposal.options?.[0] ?? '')}">${esc(t('Approve'))}</button><button type="button" class="button secondary small" data-agent-decide="${esc(a.proposal.card)}" data-option="${esc(a.proposal.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button></span></div>`).join('')}
+        <span class="actions"><button type="button" class="button small" data-agent-decide="${esc(a.proposal.card)}" data-rev="${esc(a.proposal.rev ?? 1)}" data-option="${esc(a.proposal.options?.[0] ?? '')}">${esc(t('Approve'))}</button><button type="button" class="button secondary small" data-agent-decide="${esc(a.proposal.card)}" data-rev="${esc(a.proposal.rev ?? 1)}" data-option="${esc(a.proposal.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button></span></div>`).join('')}
       ${advised.length ? `<p class="hint">${esc(t('The records suggest (the manager proposes, you decide): {list}.', { list: advised.map(a => `${t(a.name)} → ${rankLabel(a.advice.to)}`).join('; ') }))}</p>` : ''}
       <details class="rank-rules" data-keep-open="rank-rules"><summary>${esc(t('How the ranks work'))}</summary>${rankRulesHtml(v)}</details>
       <div class="actions left"><button type="button" class="button small" data-agent-hire>${esc(t('Hire an agent'))}</button></div>
@@ -4104,7 +4116,7 @@ document.addEventListener('click', async event => {
     if (b.dataset.agentHire !== undefined) return await openAgentDialog();
     if (b.dataset.agentAdjust) return await openAgentDialog(b.dataset.agentAdjust);
     if (b.dataset.agentDecide) {
-      await api('/api/decide', { card: b.dataset.agentDecide, action: 'answer', option: b.dataset.option });
+      await api('/api/decide', { card: b.dataset.agentDecide, action: 'answer', option: b.dataset.option, rev: b.dataset.rev });
       toast(t('Answered: the manager hears of it.'));
       return await refresh();
     }

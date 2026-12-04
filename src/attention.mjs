@@ -12,6 +12,7 @@ import { backupProblems } from './config.mjs';
 import { identityNotices, twinNotices } from './identity.mjs';
 import { switchNotices } from './switch.mjs';
 import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
+import { settleWaitingItems } from './planning.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { offMainOwnerText } from './update.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
@@ -52,7 +53,7 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], cleanups = [], login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], prs = [], pushes = [], cleanups = [], login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent, until an answer goes through: the manager's answers keep failing (src/manager.mjs), with the error in one
@@ -209,12 +210,18 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   // The board's items waiting for the owner. Important: a delivery to approve (a pull request, or a branch with its card)
   // and a crew proposal the manager triaged ("decision": decided by its card). Info: an item that only waits for their
   // action, with no card; Planning shows it, and it never lights "Needs you" (src/pulse.mjs).
+  // One whose pull request has a card of its own (src/openprs.mjs), or only waits with an open question linked to it
+  // (its card says so), has no notice besides that card's.
+  const ownCard = new Set(prs.flatMap(p => p.items ?? []));
+  const asked = new Set(questions.map(q => q.link?.plan).filter(Boolean));
   const waiting = items.filter(i => !i.archived && i.status === 'waiting_owner');
   for (const i of waiting) {
     const delivery = runs.find(r => r.id === i.run && r.delivered && !r.pullRequest);
     const url = delivery ? null : i.pr ?? null;
     const run = runs.find(r => r.id === i.run);
+    if (ownCard.has(i.id)) continue;
     const toApprove = !!url || (run?.status === 'done' && !run.merged && !run.discarded && !!(run.pullRequest || run.delivered));
+    if (!toApprove && asked.has(i.id)) continue;
     add({
       id: `plan:${i.id}:${delivery?.id ?? url ?? ''}`, level: 'important', kind: url ? 'pr' : 'proposal', title: url ? t('Pull request waiting for your approval') : t('Waiting for your action'),
       text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
@@ -241,6 +248,11 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       id: `stale:${r.id}`, level: byOther(r.project) ? 'info' : 'important', kind: 'stale', lasting: true, title: t('Delivery stalled for over 12 hours'),
       text: t('{title}: waiting since {when}, neither merged nor discarded.', { title: r.title, when: formatDateTime(r.ended) }), view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null,
     });
+  }
+  // Important: an open pull request of the owner's that is no run's, opened by a live session (src/openprs.mjs): its card
+  // merges or closes it. Its own reading settles it, so it isn't asked about again below.
+  for (const p of prs) {
+    add({ id: `session-pr:${p.key}`, level: 'important', kind: 'pr', title: t('Pull request waiting for your approval'), text: p.title, view: 'manager', project: p.project ?? null, at: p.opened ?? null, url: p.url });
   }
   // Important: a question the manager asked the owner (cli.mjs ask-owner), answered with one click on its card.
   for (const q of questions) {
@@ -293,8 +305,12 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       changed = true;
     } else if (kept) continue;
     const settled = resolution(i, runs, items);
-    if (settled) toArchive(i, settled);
-    else if (i.level === 'info' && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
+    if (settled) {
+      toArchive(i, settled);
+      // A board item with a pull request that is no run's and has no card: its item settles too.
+      const item = i.id.startsWith('plan:') && i.url && !noticeRun(i, runs, items) && items.find(x => i.id.startsWith(`plan:${x.id}:`));
+      if (item) settleWaitingItems([item.id], settled, item.pr);
+    } else if (i.level === 'info' && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
     else if (!held.includes(i)) active.push(i);
   }
   for (const i of list) {
