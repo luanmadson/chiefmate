@@ -3080,6 +3080,170 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
   failures.push(`direct talk checks: ${error.message}`);
 }
 
+// The live conversation with a task's agent (src/talk.mjs): the owner talks with the agent of the step at work, in its
+// own session; it answers, then waits (its process alive, its clock stopped) until the next message, or until the
+// conversation ends and it goes back to its part. Made-up runs in this process; a stand-in for Claude Code at the end.
+try {
+  const src = file => pathToFileURL(path.join(root, 'src', file)).href;
+  const { live, liveTurn, pauseLive, updatedTurn } = await import(src('runs.mjs'));
+  const talk = await import(src('talk.mjs'));
+  const { saveRun, readRun } = await import(src('store.mjs'));
+  const { taskConversation } = await import(src('worknow.mjs'));
+  const { runClaude } = await import(src('claude.mjs'));
+  const config = { owner: 'Owner', language: 'en', projects: { alpha: { name: 'Alpha' }, beta: { name: 'Beta' } } };
+  const at = new Date().toISOString();
+  const step = (agent, more = {}) => ({ agent, status: 'running', tool: 'claude', ...more });
+  // Which steps hold one: Claude Code only, and never a team lead's (planning, review) nor the manager's.
+  const sample = { id: 'x', project: 'alpha', steps: [step('writer'), step('generalist', { tool: 'codex' }), step('lead', { role: 'plan' })], review: step('manager') };
+  expect(talk.talkFallback(sample, 1, config) === null && talk.talkFallback(sample, 2, config) === 'tool' && talk.talkFallback(sample, 3, config) === 'lead' && talk.talkFallback(sample, 4, config) === 'lead',
+    `a Codex step or a team lead's took a live conversation: ${[1, 2, 3, 4].map(n => talk.talkFallback(sample, n, config))}`);
+
+  // The tasks to talk with in a project: the one at work first, then one parked; another project's and a queued one
+  // are not among them (the queued one only gives a line).
+  const going = { id: 'smoke-live-going', title: 'Rewrite the guide', project: 'alpha', status: 'running', created: at, steps: [step('writer')], talk: [], requests: [] };
+  const parked = { id: 'smoke-live-parked', title: 'Fix the footer', project: 'alpha', status: 'paused', created: at, steps: [step('generalist', { status: 'pending', paused: { session: 'sess-parked', why: 'park', spentMs: 1000 } })], talk: [], requests: [] };
+  const queued = { id: 'smoke-live-queued', title: 'New page', project: 'alpha', status: 'queued', created: at, steps: [{ agent: 'designer', status: 'pending' }] };
+  const other = { id: 'smoke-live-other', title: 'Elsewhere', project: 'beta', status: 'running', created: at, steps: [step('writer')], talk: [] };
+  for (const r of [going, parked, queued, other]) saveRun(r);
+  const l = { run: going.id, memory: going, project: 'alpha', title: going.title, agent: 'writer', step: 1, talking: true, heldUntil: 0, actions: [], since: at };
+  const lo = { run: other.id, memory: other, project: 'beta', title: other.title, agent: 'writer', step: 1, talking: true, heldUntil: 0, actions: [], since: at };
+  live.set(going.id, l);
+  live.set(other.id, lo);
+  const found = talk.talkTargets('alpha', { config });
+  expect(found.targets.map(x => `${x.run}:${x.state}`).join() === 'smoke-live-going:working,smoke-live-parked:parked' && found.queued.map(q => q.run).join() === 'smoke-live-queued',
+    `the tasks to talk with in a project are wrong: ${JSON.stringify(found)}`);
+  expect(talk.talkTargets('beta', { config }).targets.every(x => x.project !== 'alpha' && x.run === other.id), "another project's task showed among this one's");
+
+  // "Work now": one task → its conversation; several → a choice; none but a queued one or a Codex step → the separate
+  // session, with one plain line why.
+  const one = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [found.targets[0]], queued: [] } });
+  const several = await taskConversation('alpha', { dryRun: true, config, targets: found });
+  const chosen = await taskConversation('alpha', { dryRun: true, config, run: parked.id, targets: found });
+  const onlyQueued = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [], queued: [{ run: queued.id, title: queued.title }] } });
+  const onCodex = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [{ ...found.targets[0], fallback: 'tool' }], queued: [] } });
+  const nothing = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [], queued: [] } });
+  expect(one.talk?.run === going.id && several.choose?.length === 2 && chosen.talk?.run === parked.id
+    && onlyQueued.notes?.[0]?.includes('"New page"') && onCodex.notes?.[0]?.includes('Codex') && !nothing.talk && !nothing.choose && !nothing.notes.length,
+  `"Work now" did not route to the task's agent as it should: ${JSON.stringify({ one, several: several.choose?.length, chosen: chosen.talk?.run, onlyQueued, onCodex, nothing })}`);
+
+  // Opened: nothing stops yet; the owner's message goes at a safe point; once it is delivered the agent answers, and
+  // then waits for the next message (a promise), its clock stopped; a message wakes it with that message.
+  const opened = talk.openTalk(going.id, { from: 'work-now', config });
+  expect(opened.state === 'working' && talk.talkOn(going, 1) && going.talk.some(m => m.kind === 'talk-open'), `the live conversation did not open: ${JSON.stringify(opened)}`);
+  let delivered = 0;
+  l.process = { deliver: () => ++delivered, interrupt: () => {} };
+  talk.talkTo(going.id, 'Keep the intro short');
+  expect(delivered === 1 && talk.talkState(going, l) === 'pending', `the owner's message did not wait for a safe point: ${talk.talkState(going, l)}`);
+  const first = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(typeof first === 'string' && first.includes('Keep the intro short') && first.includes("don't go back to your part yet") && l.talkTurn,
+    `the turn of a live conversation does not tell the agent to answer and wait: ${first}`);
+  const waiting = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(typeof waiting?.then === 'function' && l.waiting && talk.talkState(going, l) === 'waiting', 'after its answer the agent did not wait for the owner');
+  talk.talkTo(going.id, 'Now the summary');
+  const second = await waiting;
+  expect(typeof second === 'string' && second.includes('Now the summary') && !l.waiting && delivered === 1, `the next message did not reach the waiting agent at once: ${second}`);
+  // Ending it: the agent waiting goes back to its part, told so; afterwards no more waiting.
+  const again = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  talk.endTalk(going.id, 'owner', { config });
+  const back = await again;
+  expect(typeof back === 'string' && back.includes('Go back to your part now') && !talk.talkOn(going, 1) && !l.talkTurn && liveTurn(going, 1, l, {}, { config, save: () => {} }) === null,
+    `the end of the conversation did not send the agent back to its part: ${back}`);
+  // A pause (an update, standby) while it waits: no next turn, the step keeps its session.
+  talk.openTalk(going.id, { config });
+  talk.talkTo(going.id, 'One more thing');
+  liveTurn(going, 1, l, {}, { config, save: () => {} });
+  const pausing = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(pauseLive(going.id, 'update') && (await pausing) === null && !l.waiting, 'a pause did not stop the wait of a live conversation');
+  // The step's report and the manager's situation say it.
+  const section = talk.talkSection(going, 1, id => id, config);
+  const situation = talk.talkSituation([going], 'Owner');
+  const { t } = await import(src('i18n.mjs'));
+  expect(section.includes(t('{owner} opened a live conversation with {agent}, which waited between messages', { owner: 'Owner', agent: 'writer' })) && section.includes(t('{owner} let the task go on', { owner: 'Owner' })) && situation.includes('NOW: Owner is in a live conversation with writer'),
+    `the report or the manager's situation miss the live conversation: ${section} / ${situation}`);
+  live.delete(going.id);
+  live.delete(other.id);
+
+  // A parked task: the owner's message opens the conversation, waits for the step and resumes the run.
+  let resumed = null;
+  const sent = talk.talkTo(parked.id, 'Use the blue one', { resume: id => (resumed = id) });
+  const parkedNow = readRun(parked.id);
+  expect(sent.status === 'pending' && resumed === parked.id && talk.talkOn(parkedNow, 1) && parkedNow.talk.some(m => m.text === 'Use the blue one' && m.status === 'pending'),
+    `a message to a parked task did not open the conversation and resume it: ${JSON.stringify(parkedNow.liveTalk)} ${resumed}`);
+  const resumedTurn = updatedTurn([sent], config, 'park', '', '', [], { live: true });
+  const quietTurn = updatedTurn([], config, 'update', '', '', [], { live: true });
+  expect(resumedTurn.includes('Use the blue one') && resumedTurn.includes("don't go back to your part yet") && quietTurn.includes('still has a live conversation open'),
+    `a task resumed in a live conversation is not told to answer and wait: ${quietTurn}`);
+  // A codex step paused is refused with the plain line; a run that ended is not talked to.
+  saveRun({ ...parked, id: 'smoke-live-codex', liveTalk: undefined, steps: [step('generalist', { status: 'pending', tool: 'codex', paused: { session: 's', why: 'update' } })], talk: [] });
+  let refused = '';
+  try {
+    talk.talkTo('smoke-live-codex', 'Hello', { resume: () => {} });
+  } catch (error) {
+    refused = error.message;
+  }
+  expect(refused.includes('Codex'), `a message to a paused Codex step did not say why there is no live conversation: ${refused}`);
+
+  // Quiet for 30 minutes, or its task stopped: the conversation ends by itself (every minute, talkSweep).
+  const old = new Date(Date.now() - 31 * 60_000).toISOString();
+  saveRun({ ...readRun(parked.id), liveTalk: { step: 1, agent: 'generalist', since: old }, talk: [] });
+  saveRun({ ...readRun(queued.id), status: 'done', liveTalk: { step: 1, agent: 'designer', since: at } });
+  const ended = talk.talkSweep({ config });
+  const parkedEnd = readRun(parked.id).talk.find(m => m.kind === 'talk-end');
+  const doneEnd = readRun(queued.id).talk.find(m => m.kind === 'talk-end');
+  expect(ended.includes(parked.id) && parkedEnd?.why === 'idle' && doneEnd?.why === 'ended' && !readRun(parked.id).liveTalk,
+    `a quiet conversation, or one whose task ended, did not end: ${JSON.stringify(ended)}`);
+  expect(talk.talkSweep({ config }).length === 0, 'the sweep ended the same conversations twice');
+
+  // runClaude: a next turn given as a promise keeps the process alive and its input open; while the step is held, the
+  // clock stops (3 s allowed, 6 s waited); an interruption while it waits stops it at once, interrupted.
+  const waitFake = path.join(data, 'fake-claude-wait.mjs');
+  writeFileSync(waitFake, `const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+let raw = '';
+let turn = 0;
+process.stdin.on('data', d => {
+  raw += d;
+  for (let at = raw.indexOf('\\n'); at >= 0; at = raw.indexOf('\\n')) {
+    const line = raw.slice(0, at);
+    raw = raw.slice(at + 1);
+    if (!line.trim()) continue;
+    const e = JSON.parse(line);
+    if (e.type !== 'user') continue;
+    turn++;
+    if (turn === 1) say({ type: 'system', subtype: 'init', session_id: 'smoke-wait', model: 'm' });
+    const text = e.message.content.map(b => b.text).join('');
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Answer ' + turn }] } });
+    say({ type: 'result', subtype: 'success', result: 'Turn ' + turn + ': ' + text, session_id: 'smoke-wait', num_turns: 1 });
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`);
+  process.env.CHIEFMATE_CLAUDE = waitFake;
+  let held = false;
+  let calls = 0;
+  const waited = runClaude({
+    dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), maxMinutes: 0.05, isHeld: () => held,
+    nextTurn: () => {
+      calls++;
+      if (calls > 1) return null;
+      held = true;
+      return delay(6500).then(() => {
+        held = false;
+        return 'After the wait';
+      });
+    },
+  });
+  const waitedResult = await waited.promise;
+  expect(waitedResult.ok && !waitedResult.canceled && waitedResult.text === 'Turn 2: After the wait',
+    `a step waiting for the owner was cut by its time limit, or lost its process: ${waitedResult.text || waitedResult.error}`);
+  const idle = runClaude({ dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), nextTurn: () => new Promise(() => {}) });
+  setTimeout(() => idle.interrupt(), 1500);
+  const idleResult = await idle.promise;
+  expect(idleResult.interrupted && !idleResult.ok && !idleResult.error, `a step waiting in a live conversation did not stop at once when paused: ${JSON.stringify({ ...idleResult, context: undefined })}`);
+  process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
+} catch (error) {
+  failures.push(`live conversation checks: ${error.stack}`);
+}
+
 // The owner's messages reaching the manager in the middle of an answer (src/manager.mjs), in a copy with a stand-in
 // for Claude (nothing real runs): during a long action, the answer stops once the action finishes and goes on in the
 // same session, on the manager's account, with the owner's two messages together; what it wrote before them stays, in
