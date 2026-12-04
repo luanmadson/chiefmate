@@ -3085,11 +3085,13 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
 // conversation ends and it goes back to its part. Made-up runs in this process; a stand-in for Claude Code at the end.
 try {
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
-  const { live, liveTurn, pauseLive, updatedTurn } = await import(src('runs.mjs'));
+  const { cancelLive, live, liveTurn, pauseLive, updatedTurn } = await import(src('runs.mjs'));
   const talk = await import(src('talk.mjs'));
   const { saveRun, readRun } = await import(src('store.mjs'));
   const { taskConversation } = await import(src('worknow.mjs'));
   const { runClaude } = await import(src('claude.mjs'));
+  // a wait that never ends fails the check instead of holding the smoke test
+  const within = (promise, ms = 5000) => Promise.race([promise, delay(ms).then(() => 'timed out')]);
   const config = { owner: 'Owner', language: 'en', projects: { alpha: { name: 'Alpha' }, beta: { name: 'Beta' } } };
   const at = new Date().toISOString();
   const step = (agent, more = {}) => ({ agent, status: 'running', tool: 'claude', ...more });
@@ -3140,12 +3142,12 @@ try {
   const waiting = liveTurn(going, 1, l, {}, { config, save: () => {} });
   expect(typeof waiting?.then === 'function' && l.waiting && talk.talkState(going, l) === 'waiting', 'after its answer the agent did not wait for the owner');
   talk.talkTo(going.id, 'Now the summary');
-  const second = await waiting;
+  const second = await within(waiting);
   expect(typeof second === 'string' && second.includes('Now the summary') && !l.waiting && delivered === 1, `the next message did not reach the waiting agent at once: ${second}`);
   // Ending it: the agent waiting goes back to its part, told so; afterwards no more waiting.
   const again = liveTurn(going, 1, l, {}, { config, save: () => {} });
   talk.endTalk(going.id, 'owner', { config });
-  const back = await again;
+  const back = await within(again);
   expect(typeof back === 'string' && back.includes('Go back to your part now') && !talk.talkOn(going, 1) && !l.talkTurn && liveTurn(going, 1, l, {}, { config, save: () => {} }) === null,
     `the end of the conversation did not send the agent back to its part: ${back}`);
   // A pause (an update, standby) while it waits: no next turn, the step keeps its session.
@@ -3153,7 +3155,15 @@ try {
   talk.talkTo(going.id, 'One more thing');
   liveTurn(going, 1, l, {}, { config, save: () => {} });
   const pausing = liveTurn(going, 1, l, {}, { config, save: () => {} });
-  expect(pauseLive(going.id, 'update') && (await pausing) === null && !l.waiting, 'a pause did not stop the wait of a live conversation');
+  expect(pauseLive(going.id, 'update') && (await within(pausing)) === null && !l.waiting, 'a pause did not stop the wait of a live conversation');
+  // Canceled while it waits: the wait ends too, with no next turn, and nothing hangs.
+  l.pauseRequest = null;
+  let canceled = 0;
+  l.process = { deliver: () => 1, interrupt: () => {}, cancel: () => canceled++ };
+  talk.talkTo(going.id, 'And the title');
+  liveTurn(going, 1, l, {}, { config, save: () => {} });
+  const cancelling = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(cancelLive(going.id, 'canceled by you') && (await within(cancelling)) === null && canceled === 1 && !l.waiting, 'a cancel did not stop the wait of a live conversation');
   // The step's report and the manager's situation say it.
   const section = talk.talkSection(going, 1, id => id, config);
   const situation = talk.talkSituation([going], 'Owner');
@@ -3232,13 +3242,15 @@ process.stdin.on('end', () => process.exit(0));
       });
     },
   });
-  const waitedResult = await waited.promise;
-  expect(waitedResult.ok && !waitedResult.canceled && waitedResult.text === 'Turn 2: After the wait',
+  const waitedResult = await within(waited.promise, 30_000);
+  waited.cancel();
+  expect(waitedResult?.ok && !waitedResult.canceled && waitedResult.text === 'Turn 2: After the wait',
     `a step waiting for the owner was cut by its time limit, or lost its process: ${waitedResult.text || waitedResult.error}`);
   const idle = runClaude({ dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), nextTurn: () => new Promise(() => {}) });
   setTimeout(() => idle.interrupt(), 1500);
-  const idleResult = await idle.promise;
-  expect(idleResult.interrupted && !idleResult.ok && !idleResult.error, `a step waiting in a live conversation did not stop at once when paused: ${JSON.stringify({ ...idleResult, context: undefined })}`);
+  const idleResult = await within(idle.promise, 20_000);
+  idle.cancel();
+  expect(idleResult?.interrupted && !idleResult.ok && !idleResult.error, `a step waiting in a live conversation did not stop at once when paused: ${JSON.stringify({ ...idleResult, context: undefined })}`);
   process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
 } catch (error) {
   failures.push(`live conversation checks: ${error.stack}`);
