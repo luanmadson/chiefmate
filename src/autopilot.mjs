@@ -173,6 +173,16 @@ export function changeAutopilot(body, { config = loadConfig(), dryRun = false, b
   return config.autopilot ?? {};
 }
 
+/** The app's Undo of an autopilot change (src/modeundo.mjs): the settings before it ("before"; null: none) come back exactly. */
+export function restoreAutopilot(before, { config = loadConfig(), by = 'owner', save = saveConfig } = {}) {
+  const was = config.autopilot ?? {};
+  if (before) config.autopilot = before;
+  else delete config.autopilot;
+  save(config);
+  recordChange(was, before ?? {}, by);
+  return config.autopilot ?? {};
+}
+
 // Who changed what and when: { at, by, changes: { key: [before, after] } }, the latest last.
 function recordChange(before, after, by) {
   const changes = Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(after)])]

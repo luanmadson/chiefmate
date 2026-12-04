@@ -14,6 +14,7 @@ import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, heldGroups, moreRow, noneHtml, REACH_MS, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
 import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
+import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
@@ -194,7 +195,7 @@ const UNDO_MS = 10_000;
 
 /** A decision's state in words, for the undo band and the history. */
 const decisionWord = code => ({
-  pending: t('pending'), open: t('open'), later: t('left for later'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
+  pending: t('pending'), open: t('open'), later: t('left for later'), postponed: t('back to Planning, as Future'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
   answered: t('answered'), done: t('done'), allowed: t('allowed'), refused: t('refused'), merged: t('merged'), future: t('later'),
   triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'),
 }[code] ?? code);
@@ -234,6 +235,15 @@ function undoLater(ms) {
   });
 }
 
+/**
+ * After a switch in the app (away mode, the focus, the usage modes, the autopilot, a hold): the band with its Undo,
+ * which puts back the state before it (src/modeundo.mjs); with no Undo (nothing changed), the toast.
+ */
+function doneUndo(r, what, fallback = what) {
+  if (r?.undo) showUndo(r.undo, what);
+  else toast(fallback);
+}
+
 document.addEventListener('click', async event => {
   const button = event.target.closest('[data-undo]');
   if (!button) return;
@@ -242,7 +252,7 @@ document.addEventListener('click', async event => {
   let back = null;
   try {
     back = await api('/api/undo', { id: button.dataset.undo });
-    toast({ request: t('Undone: the call is open again, at the top of the page.'), plan: t('Undone: the item is back on the board as it was.') }[back.kind] ?? t('Undone: it is back for your decision.'));
+    toast({ request: t('Undone: the call is open again, at the top of the page.'), plan: t('Undone: the item is back on the board as it was.'), mode: t('Undone: back to how it was before.') }[back.kind] ?? t('Undone: it is back for your decision.'));
   } catch (error) {
     toast(error.message);
   }
@@ -1239,10 +1249,10 @@ $('#away').addEventListener('click', async () => {
   const button = $('#away');
   button.disabled = true;
   try {
-    await api('/api/away', { on });
-    if (on) toast(t('You are away. The team keeps working as configured, and the manager holds notices for your return.'));
+    const r = await api('/api/away', { on });
+    if (on) doneUndo(r, t('Away mode on'), t('You are away. The team keeps working as configured, and the manager holds notices for your return.'));
     else {
-      toast(t('Welcome back: the manager is writing the summary of the time away.'));
+      doneUndo(r, t("Away mode off: you're back"), t('Welcome back: the manager is writing the summary of the time away.'));
       location.hash = '#manager';
     }
     await refresh();
@@ -1260,6 +1270,7 @@ $('#away-pace').addEventListener('change', async event => {
   }
   pendingAwayPace = event.target.value;
   try {
+    // "Spend all" asks first; refused, the list shows the pace in force again (drawAway)
     await setAutopilotMode(pendingAwayPace);
     await refresh();
   } catch (error) {
@@ -1557,7 +1568,9 @@ async function changeSteer(body) {
       full.running = choice;
     }
     const r = await api('/api/steer', full);
-    toast(r.paused.length ? t('{line}. The work going on pauses at a safe point.', { line: r.steer.line }) : r.steer.line);
+    const line = r.paused.length ? t('{line}. The work going on pauses at a safe point.', { line: r.steer.line }) : r.steer.line;
+    // the band says the new state in a few words (the latest change first, src/steer.mjs steerView)
+    doneUndo(r, r.steer.changes[0]?.text ?? r.steer.line, line);
     steerPick.open = false;
     refresh();
   } catch (error) {
@@ -2214,15 +2227,14 @@ function drawClock() {
 // ---------- Decisions: what waits for your decision, as cards ----------
 // Built by the server (src/decisions.mjs) from the notices: a pull request or branch to merge, a proposal the manager
 // triaged, a question the manager asked, something only you can do. They have a tab of their own (Decisions), as compact cards: what it is, where,
-// the recommendation's verdict and the buttons; what changes, the risk and the rest folded under Details. "Not now"
-// fades a card to the end, under "Left for later".
+// the recommendation's verdict and one button per outcome, each with its line of what happens (ui/outcomes.js); what
+// changes, the risk and the rest folded under Details. "Not now" fades a card to the end, under "Left for later"; a
+// proposal's "Later" sends its item back to Planning as later.
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
 const decisionKind = c => (c.kind === 'cleanup'
   ? { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action] ?? ''
   : c.sessionPr && !c.bySession ? t('Pull request with no task') : kindWord(kindOf(c), t));
-// A main-branch push or a cleanup the manager asks is allowed (once) or refused: no "Not now".
-const allowOrRefuse = c => ['push', 'cleanup'].includes(c.kind);
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
 // fix of a conflict whose work you already approved is the manager's to merge too. A question asked to you, or a pull
 // request that is no task's, is yours whatever its level (the same rule as managerSettles in src/pulse.mjs).
@@ -2253,8 +2265,8 @@ function fixProgress(h) {
 const changedHtml = c => (c.changed?.length
   ? `<div class="decision-changed"><span>${esc(t('Since it was asked'))}</span><ul>${c.changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
 
-/** An action card's buttons: the app's own for it (src/actions.mjs, "acts"), the first one the main. */
-function actButtons(c) {
+/** An action card's button ("act", src/actions.mjs): the app's own for it, with its confirmation; '' when it has none here. */
+function actButton(c, act, kind) {
   const account = c.account ? ` data-account="${esc(c.account)}"` : '';
   const button = (attributes, text, kind) => `<button type="button" class="button${kind}" ${attributes}>${esc(text)}</button>`;
   const make = {
@@ -2269,13 +2281,32 @@ function actButtons(c) {
     engineering: kind => (c.project ? button(`data-call-engineering="${esc(c.project)}"`, t('Call engineering'), kind) : ''),
     'pull-request': kind => (c.url ? `<a class="button${kind}" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : ''),
     open: kind => (c.view ? `<a class="button${kind}" href="#${esc(c.view)}">${esc(c.action === 'account' ? t('See the account') : t('Open'))}</a>` : ''),
+    'spare-later': kind => button(`data-spending-dismiss${account}`, t('Not now'), kind),
   };
-  const made = [];
-  for (const act of c.acts ?? []) {
-    const html = make[act]?.(made.length ? ' secondary' : '');
-    if (html) made.push(html);
-  }
-  return made.join('');
+  return make[act]?.(kind) ?? '';
+}
+
+/**
+ * A card's outcomes (ui/outcomes.js): one row per button, with its line of what happens beside it; the recommended one
+ * in brass with its tag. "button(row, kind)" draws a row's button; a question's free options share one row and line.
+ */
+function outcomesHtml(rows, button, top = '') {
+  const tag = `<span class="need-choice-tag">${esc(t('Recommended'))}</span>`;
+  const kindOfStyle = style => ({ primary: '', danger: ' danger' })[style] ?? ' secondary';
+  // An action card's main button the app can't draw here (a sign-in not offered) hands its brass to the next one.
+  let carry = false;
+  const html = rows.map(r => {
+    if (r.options) {
+      const options = r.options.map(o => `<span class="need-choice-pick">${button({ option: o.option, label: o.option, recommended: o.recommended }, o.recommended ? '' : ' secondary')}${o.recommended ? tag : ''}</span>`).join('');
+      return `<div class="need-choice need-choice-options"><span class="need-choice-picks">${options}</span><span class="need-choice-line">${esc(r.line)}</span></div>`;
+    }
+    const style = carry && r.act ? 'primary' : r.style;
+    const made = button(r, kindOfStyle(style));
+    if (r.act) carry = !made && style === 'primary';
+    if (!made) return '';
+    return `<div class="need-choice"${r.recommended ? ' data-recommended' : ''}>${made}${r.line || r.recommended ? `<span class="need-choice-line">${r.recommended ? tag : ''}${esc(r.line ?? '')}</span>` : ''}</div>`;
+  }).join('');
+  return html || top ? `<div class="need-choices">${top}${html}</div>` : '';
 }
 
 /** When a card came, brought up to date without drawing it again (agesNow). */
@@ -2296,16 +2327,19 @@ function callCardHtml(c) {
   const question = !!c.options?.length;
   const who = c.agent ? memberLabel(c.agent, c.project) : t('A step');
   const address = c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
-  const buttons = [
-    requestButtons(c.run, c),
-    `<button type="button" class="button secondary" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Needs you for later; the agent stops waiting and goes on with what it can.'))}"><span class="long">${esc(t('Not now'))}</span><span class="short">${esc(t('Later'))}</span></button>`,
-    `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`,
-  ].join('');
+  // One row per outcome, with what it does: the agent's options (its recommended one tagged) or I did it, and Not now.
+  const on = `data-request="${esc(c.id)}"`;
+  const outcomes = outcomesHtml(callOutcomes(c, t), (r, kind) => (r.option != null
+    ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on} data-answer="${esc(r.option)}"${r.recommended ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : ''}>${esc(r.option)}</button>`
+    : r.act === 'done' ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on}>${esc(r.label)}</button>`
+      : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`));
+  const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
   return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
       ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 24), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
       <div class="decision-title call-text">${longText(`call:${key}`, esc(c.what))}</div>
       ${question ? requestWhy(c) : ''}
       <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
+      ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${replyField(`req:${c.id}`, `data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}"`, '', question ? undefined : t('Your answer to the agent'))}
     </article>`;
@@ -2337,24 +2371,20 @@ function decisionCardHtml(c) {
     c.run ? `<a href="#log" data-select="${esc(c.run)}">${esc(t('See the run'))}</a>` : '',
     c.item ? `<a href="#planning">${esc(t('See on the board'))}</a>` : '',
   ].filter(Boolean);
-  // A label with a short form, shown on phones instead: "Not now" becomes "Later".
+  // A label with a short form, shown on phones instead ("Talk about this" becomes "Talk").
   const label = (long, short = long) => (short === long ? esc(long) : `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`);
   // The click carries what the card showed (a question's revision, a pull request's commit): an old one is refused.
   const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
   const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
-  const choices = c.kind === 'question'
-    ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}" aria-label="${esc(t('{option} (recommended)', { option: o }))}"` : ''}`)).join('')
-    : c.kind === 'action' ? (c.question ? button('answer', esc(t('I did it')), '', ` data-option="${esc(c.options[0])}"`) : actButtons(c))
-    : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
-      : c.approve ? button('approve', label({ push: t('Allow push'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
-  const buttons = [
-    choices,
-    // Someone else's review only informs: "Hide" sends it to the archive. A main-branch push or a cleanup the manager
-    // asks is allowed or refused.
-    c.seen || allowOrRefuse(c) || (c.kind === 'action' && !c.later && c.action !== 'spare') ? '' : c.action === 'spare' ? `<button type="button" class="button secondary" data-spending-dismiss${c.account ? ` data-account="${esc(c.account)}"` : ''}>${label(t('Not now'), t('Later'))}</button>` : button('later', c.thirdParty ? label(t('Hide')) : label(t('Not now'), t('Later')), ' secondary'),
-    c.thirdParty || (c.kind === 'action' && !c.question) ? '' : button('discard', label(allowOrRefuse(c) ? t('Refuse') : t('Discard')), ' danger'),
-    button('talk', label(t('Talk about this'), t('Talk')), ' secondary'),
-  ].join('');
+  // One row per outcome (ui/outcomes.js), each with its line of what happens; the recommended one in brass, tagged.
+  // A merge card with no Approve shows where its fix stands first, in the place of the button.
+  const outcomes = outcomesHtml(cardOutcomes(c, t), (r, kind) => {
+    if (r.act) return actButton(c, r.act, kind);
+    const option = r.option != null ? ` data-option="${esc(r.option)}"` : '';
+    const marked = r.recommended && r.option != null ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : '';
+    return button(r.action ?? 'answer', esc(r.label), kind, option + marked);
+  }, c.hold ? `<div class="need-choice">${fixProgress(c.hold)}</div>` : '');
+  const buttons = button('talk', label(t('Talk about this'), t('Talk')), ' secondary');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
   // Where: the project and the number (with neither, what the server calls it), and when it came.
@@ -2363,7 +2393,8 @@ function decisionCardHtml(c) {
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // What it is in one sentence, under the title; a long one is cut there and whole under Details.
   const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) ? c.what : '';
-  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details.
+  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
+  // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
   const detail = [
     c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
@@ -2383,8 +2414,9 @@ function decisionCardHtml(c) {
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(t('Recommends: {what}', { what: verdict }))}</div>` : ''}
+      ${verdict ? `<div class="decision-verdict">${esc(c.hold && !(c.approve && !c.hold.retry) ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
       ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
+      ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${reply}
       ${detail ? `<details class="decision-detail" data-detail="${esc(c.id)}"><summary>${esc(t('Details'))}</summary>${detail}</details>` : ''}
@@ -2580,7 +2612,7 @@ $('#decisions').addEventListener('click', async event => {
         already_merged: c.sessionPr ? t('It was already merged.') : t('Branch already merged'), branch_deleted: t('Local branch deleted'),
         already_closed: t('It was already closed on GitHub.'), changed: t('It changed since it was shown: nothing was merged. Look at it again.'),
         waiting_fix: c.sessionPr ? t('Nothing was merged: see why on the card.') : t('Already approved: nothing was merged again. The card shows how its fix goes.'),
-        approved: t('Approved: it becomes a task for its agent, in its turn.'),
+        approved: t('Approved: it becomes a task for its agent, in its turn.'), postponed: t('Back to Planning, as Future: nothing was lost.'),
         allowed: t('Allowed: the manager may send it once now.'),
         refused: t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
       }[r.done] ?? word);
@@ -3258,9 +3290,11 @@ document.addEventListener('keydown', event => {
 });
 
 /** Sends a change to the queue (the owner's key goes with it) and shows the queue as it is now. */
-async function changeQueue(body, done) {
-  await api('/api/queue', body);
-  if (done) toast(done);
+async function changeQueue(body, done, band = null) {
+  const r = await api('/api/queue', body);
+  // a hold or a release: the band with its Undo ("band": the action and the run's title)
+  if (band && r?.undo) showUndo(r.undo, ...band);
+  else if (done) toast(done);
   await refresh();
 }
 
@@ -3275,11 +3309,11 @@ document.addEventListener('click', async event => {
       if (where !== 'top') queueFocus = { id, where, at: Date.now() };
       await changeQueue(body, where === 'top' ? t('“{title}” is now at the top of the queue.', { title: r?.title ?? '' }) : '');
     } else if (action === 'release') {
-      await changeQueue({ action: 'release', id }, t('Released: “{title}” waits for its turn again.', { title: r?.title ?? '' }));
+      await changeQueue({ action: 'release', id }, t('Released: “{title}” waits for its turn again.', { title: r?.title ?? '' }), [t('released'), r?.title ?? '']);
     } else if (action === 'hold' && r) {
       const reason = await holdChoice(r);
       if (reason === null) return;
-      await changeQueue({ action: 'hold', id, reason }, t('Held: “{title}” keeps its place until you release it.', { title: r.title }));
+      await changeQueue({ action: 'hold', id, reason }, t('Held: “{title}” keeps its place until you release it.', { title: r.title }), [t('held'), r.title]);
     } else if (action === 'do-now' && r) {
       const scope = await doNowChoice(r);
       if (!scope) return;
@@ -4787,8 +4821,7 @@ function drawSpending() {
 
 async function setSession(body, message) {
   try {
-    await api('/api/spending', body);
-    toast(message);
+    doneUndo(await api('/api/spending', body), message);
     refresh();
   } catch (error) {
     toast(error.message);
@@ -4838,9 +4871,18 @@ const AUTOPILOT_MODES = () => [
   ['all', t('Spend all'), t("No week's pace: only the 5-hour window and a used-up week stop it.")],
 ];
 
+/**
+ * "Spend all" asks first, for the week or the session: it starts more work and may use the plan up (false: refused).
+ * The other modes go at once, with an Undo.
+ */
+function confirmSpendAll(which, about) {
+  return confirmDialog(which === 'week' ? t('Spend all this week') : t('Spend all in this session'), `${about} ${t('You can go back to Save usage or Normal at any time.')}`, t('Spend all'));
+}
+
 async function setAutopilotMode(mode) {
-  await api('/api/autopilot', { mode });
-  toast(t('Spending mode: {mode}.', { mode: AUTOPILOT_MODES().find(m => m[0] === mode)?.[1] ?? mode }));
+  if (mode === 'all' && !(await confirmSpendAll('week', AUTOPILOT_MODES()[2][2]))) return;
+  const name = AUTOPILOT_MODES().find(m => m[0] === mode)?.[1] ?? mode;
+  doneUndo(await api('/api/autopilot', { mode }), t('Spending mode for the week: {mode}', { mode: name }), t('Spending mode: {mode}.', { mode: name }));
 }
 
 /** Who changed the autopilot ("by" in src/autopilot.mjs, recordChange). */
@@ -6584,7 +6626,7 @@ function drawPlanning(force = false) {
           <span class="primary">#${i.id} ${esc(i.title)}</span>
           ${i.description ? `<span class="secondary">${esc(firstLine(i.description))}</span>` : ''}
           <span class="hint">${projectLink(i.project)} · ${esc(t('for {agent}', { agent: agentName(i.agent, i.project) }))} · ${esc(priorityLabel(i.priority))}</span>
-          <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('Manager: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
+          <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('The manager recommends: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
         </div>
       </li>`;
   // What waits for you on the board is decided in Needs you: here one line that leads there and, with two proposals or
@@ -7890,6 +7932,8 @@ document.addEventListener('click', async event => {
       toast([message, done.copiesNote].filter(Boolean).join(' '));
       if (selectedRun === target.dataset.merge) await refreshDetail(true);
     } else if (target.dataset.resume) {
+      // past the limit spends what the owner's limits keep: it asks first
+      if (target.hasAttribute('data-ignore') && !(await confirmDialog(t('Resume past the limit'), t('The run goes back to the queue and runs even though the usage limit you set was reached: it uses the plan beyond that limit.'), t('Resume past the limit')))) return;
       await api('/api/resume', { id: target.dataset.resume, ignoreLimits: target.hasAttribute('data-ignore') });
       toast(t('Back in the queue.'));
     } else if (target.dataset.suggestion) {
@@ -8006,8 +8050,7 @@ document.addEventListener('click', async event => {
       toast(status.ok ? (library ? t('Document updated from the library.') : t('Prompt builder copied.')) : status.error);
     } else if (target.dataset.autopilot) {
       const on = target.dataset.autopilot === 'on';
-      await api('/api/autopilot', { enabled: on });
-      toast(on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
+      doneUndo(await api('/api/autopilot', { enabled: on }), on ? t('Autopilot on') : t('Autopilot off'), on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
     } else if (target.dataset.autopilotMode) {
       await setAutopilotMode(target.dataset.autopilotMode);
     } else if (target.dataset.accountAssist) {
@@ -8018,12 +8061,15 @@ document.addEventListener('click', async event => {
       toast(t('A sign-in window opened on this computer: sign in with the account of {account} in the private window and click Authorize. Chiefmate checks it by itself.', { account: (state.accounts ?? []).find(a => a.id === id)?.name ?? id }));
     } else if (target.dataset.sessionMode) {
       // the session's shortcuts fill both settings (src/spending.mjs), of one account when the button names it
-      await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
-      toast(t('Session mode: {mode}.', { mode: SESSION_MODES().find(m => m[0] === target.dataset.sessionMode)?.[1] ?? target.dataset.sessionMode }));
+      const mode = SESSION_MODES().find(m => m[0] === target.dataset.sessionMode);
+      if (target.dataset.sessionMode === 'all' && !(await confirmSpendAll('session', mode?.[2] ?? ''))) return;
+      const r = await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
+      doneUndo(r, t('Session mode: {mode}', { mode: mode?.[1] ?? target.dataset.sessionMode }), t('Session mode: {mode}.', { mode: mode?.[1] ?? target.dataset.sessionMode }));
     } else if (target.dataset.sessionBoost) {
       const on = target.dataset.sessionBoost === 'on';
-      await api('/api/spending', { boost: on, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
-      toast(on ? t('Spending all until the session renews; then your mode holds again.') : t('Back to your mode now.'));
+      if (on && !(await confirmDialog(target.textContent.trim(), t('Until the session renews, {about} Then your mode holds again by itself.', { about: SESSION_MODES()[2][2] }), t('Spend all')))) return;
+      const r = await api('/api/spending', { boost: on, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
+      doneUndo(r, on ? t('Spending all until the session renews') : t('Back to your mode'), on ? t('Spending all until the session renews; then your mode holds again.') : t('Back to your mode now.'));
     } else if (target.hasAttribute('data-spending-dismiss')) {
       await api('/api/spending', { dismiss: true, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
       toast(t('Not now: no more offers until the session renews.'));
