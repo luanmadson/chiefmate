@@ -807,6 +807,12 @@ function passText(p) {
   return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
 }
 /** A run going past the limits this once: its tag, the facts in its title. */
+/** A run whose agent is in a live conversation with you (src/talk.mjs), in a line of its own: brass while it waits for your message. */
+function liveTalkLine(r) {
+  if (!r?.liveTalk) return '';
+  const [words, level] = liveTalkLook(r.liveTalk.state) ?? [t('Working on the task'), 'info'];
+  return `<div class="live-talk-line">${stateHtml([`${t('Live conversation')} · ${words}`, level])}</div>`;
+}
 const passTag = r => (r?.pastLimits ? `<span class="tag past-limits" title="${esc(passText(r.pastLimits))}">${esc(t('Past the limits'))}</span>` : '');
 /** The same facts in a line of their own, for where a title can't be read (a phone). */
 const passLine = (r, tag = 'span') => (r?.pastLimits ? `<${tag} class="past-limits-why">${esc(passText(r.pastLimits))}</${tag}>` : '');
@@ -3407,6 +3413,7 @@ function liveCard(a, key) {
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
         ${passLine(a, 'div')}
+        ${liveTalkLine(a)}
       </div>
       <div class="live-clock"><span class="label">${esc(t('Elapsed'))}</span><strong>${ticking(a.started)}</strong></div>
       <div class="live-speech" id="${key}-speech"></div>
@@ -3457,7 +3464,7 @@ function drawRun(a) {
   if (block && block.dataset.level !== (a.needsYou ? 'urgent' : '')) block.dataset.level = a.needsYou ? 'urgent' : '';
   const statuses = a.steps.map(s => s.status);
   const working = a.agent ? member(a.agent, a.project) : null;
-  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits]), liveCard(a, k))) {
+  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits, a.liveTalk?.state]), liveCard(a, k))) {
     delete signatures[`#${k}-last`];
     delete signatures[`#${k}-speech`];
   }
@@ -5409,7 +5416,7 @@ function drawProjectActions(id, info) {
   const taskTitle = x => `<span class="action-task">"${esc(x.title)}"</span>`;
   const talkNow = !ready.length ? ''
     : ready.length === 1
-      ? `<button type="button" class="action-big primary" data-task-talk="${esc(ready[0].run)}"><span class="action-title">${esc(t('Talk with {agent}', { agent: agentName(ready[0].agent, id) }))}</span><span class="action-hint">${esc(talkHint(ready[0]))} ${taskTitle(ready[0])}</span></button>`
+      ? `<button type="button" class="action-big primary" data-task-talk="${esc(ready[0].run)}" title="${esc(`"${ready[0].title}" · ${talkHint(ready[0])}`)}"><span class="action-title">${faceChip(ready[0].agent, id)}${esc(t('Talk with {agent}', { agent: agentName(ready[0].agent, id) }))}</span><span class="action-hint">${taskTitle(ready[0])} · ${esc(talkHint(ready[0]))}</span></button>`
       : big('data-task-talk=""', t('Talk with an agent at work'), t('{count} tasks going on here: choose one; its agent knows what it did', { count: ready.length }), ' primary');
   const apart = ready.length ? t('{name} in your clone, apart from the task; the manager is told', { name: agent }) : null;
   // no agent to talk with: one plain line why the session is separate (a task on Codex or Grok, at its team lead's step, or queued)
@@ -5435,13 +5442,13 @@ function drawProjectActions(id, info) {
   draw('#project-actions', html, html);
 }
 
-/** The line under "Talk with <agent>": where the task is, in plain words. */
+/** The line under "Talk with <agent>", after the task's title: where the task is, in plain words. */
 function talkHint(x) {
-  if (x.on) return t('Your live conversation is open, in the task:');
-  if (x.state === 'parked') return t('Paused waiting for you; your message resumes it, in the task:');
-  if (x.state === 'waiting') return t('Paused at its account\'s usage limit; it answers once it can go on, in the task:');
-  if (x.state === 'paused') return t('Paused; your message resumes it in the same session, in the task:');
-  return t('It knows everything it did; it answers, waits, and the task goes on after. In the task:');
+  if (x.on) return t('Your live conversation is open');
+  if (x.state === 'parked') return t('Paused waiting for you; your message resumes it');
+  if (x.state === 'waiting') return t("Paused at its account's limit; the answer comes once it can go on");
+  if (x.state === 'paused') return t('Paused; your message resumes it in the same session');
+  return t('Knows what the task did; answers you and waits, then the task goes on');
 }
 
 // ---------- The project's agent in charge: the conversation and its requests to the manager ----------
@@ -6257,7 +6264,8 @@ async function workNow(id, tool, button, extra = {}) {
     // A task going on: the live conversation with its own agent, in its panel.
     if (r.talk) {
       openAgentPanel(r.talk.run);
-      toast(t('{agent} answers you here, in the task\'s own session, then waits for your next message. Tap "Let the task go on" when you are done.', { agent: agentName(r.talk.agent, id) }));
+      // short: on a phone the toast sits over the panel's top while it shows; the strip says the rest
+      toast(t('Live conversation with {agent}: write below.', { agent: agentName(r.talk.agent, id) }));
       refresh();
       return;
     }
@@ -6291,7 +6299,7 @@ function inTime(request, ms = 15_000) {
 /** "Work now" with several tasks going on: the run chosen, "separate" (the separate session) or '' (cancel). */
 function chooseTask(tasks, project) {
   const dialog = $('#task-dialog');
-  $('#task-dialog-list').innerHTML = tasks.map(x => `<button type="button" class="action-big" data-choose-task="${esc(x.run)}"><span class="action-title">${faceChip(x.agent, project)}${esc(t('Talk with {agent}', { agent: agentName(x.agent, project) }))}</span><span class="action-hint">${esc(talkHint(x))} "${esc(x.title)}"</span></button>`).join('');
+  $('#task-dialog-list').innerHTML = tasks.map(x => `<button type="button" class="action-big" data-choose-task="${esc(x.run)}"><span class="action-title">${faceChip(x.agent, project)}${esc(t('Talk with {agent}', { agent: agentName(x.agent, project) }))}</span><span class="action-hint"><span class="action-task">"${esc(x.title)}"</span> · ${esc(talkHint(x))}</span></button>`).join('');
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => {
@@ -7204,8 +7212,10 @@ function appendFeed(f, first) {
 
 function drawAgentHead(f) {
   const who = f.agent ? member(f.agent, f.project) : member('manager');
-  const look = online ? stepFace({ status: f.stepStatus, review: f.review }) : 'offline';
-  const status = f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status);
+  // a live conversation open: its state (waiting for your message, answering…) in the face and the tag
+  const talking = f.liveTalk?.on ? liveTalkLook(f.liveTalk.state) : null;
+  const look = !online ? 'offline' : talking ? talking[2] : stepFace({ status: f.stepStatus, review: f.review });
+  const status = talking ?? (f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status));
   const where = [projectName(f.project), t('Step {n} of {total}', { n: f.step, total: f.total })].join(' · ');
   const html = `${face(who, look, 64)}<div style="min-width:0">
       <div class="name">${esc(f.agent ? agentName(f.agent, f.project) : t('Chiefmate, preparing the working copy'))}</div>
@@ -7214,52 +7224,71 @@ function drawAgentHead(f) {
       <div class="hint">${esc(where)}${f.live && f.stepStatus === 'running' && f.stepStarted ? ` · ${ticking(f.stepStarted)}` : ''}</div>
       ${stateHtml(status)}
     </div>`;
-  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, face(who, look, 64)]), html);
+  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, status, face(who, look, 64)]), html);
   // A task paused in the middle of its step can be written to as well: the message resumes it (src/talk.mjs).
   const lt = f.liveTalk;
   const resumable = !!lt && !lt.fallback && lt.paused;
   $('#agent-form').querySelector('button').disabled = !f.talking && !resumable;
-  $('#agent-form-hint').textContent = lt?.on
-    ? t('Live conversation: the agent answers here, then waits for your next message.')
+  // a live conversation open: its strip above says what happens next
+  $('#agent-form-hint').textContent = lt?.on ? ''
     : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
       : resumable ? t('The task is paused: your message resumes it in the same session, and the agent answers you.')
         : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
 }
 
 /**
+ * A live conversation's state (src/talk.mjs) at a glance: [words, level, face]. Waiting for your message is the one
+ * that needs you, in brass; the rest are the agent's.
+ */
+const liveTalkLook = state => ({
+  starting: [t('Resuming the task'), 'info', 'working'],
+  pending: [t('Waiting for a safe point'), 'info', 'working'],
+  answering: [t('Answering you'), 'info', 'thinking'],
+  waiting: [t('Waiting for your message'), 'accent', 'waiting'],
+  working: [t('Working on the task'), 'info', 'working'],
+})[state] ?? null;
+
+/**
  * The live conversation's strip (src/talk.mjs): its state at a glance (the task resuming, your message waiting for a
- * safe point, the agent answering, the agent waiting for you, the task going on) and its one button: "Talk live" to
- * open it, "Let the task go on" to end it. Why there is none (a Codex or Grok step, a team lead's) in one line.
+ * safe point, the agent answering, the agent waiting for you, the task going on), one line of what happens next and
+ * its one button: "Talk live" to open it, "Let the task go on" to end it. Why there is none (a Codex or Grok step, a
+ * team lead's) in one line. Send stays the panel's one brass button: these are secondary.
  */
 function drawAgentLive(f) {
   const lt = f.liveTalk;
   const box = $('#agent-convo');
   const name = lt?.agent ? agentName(lt.agent, f.project) : t('The agent');
-  let state = '';
+  let state = null;
   let text = '';
   let button = '';
   if (!lt) {
     const ended = [...(f.talk ?? [])].reverse().find(m => m.kind === 'talk-end');
-    if (ended && ['done', 'failed', 'canceled'].includes(f.status)) [state, text] = [t('Ended'), t('The task stopped ({status}): the live conversation is over.', { status: runState(f.status)[0] })];
+    const why = { done: t('The run finished: the live conversation is over.'), failed: t('The run failed: the live conversation is over.'), canceled: t('The run was canceled: the live conversation is over.') }[f.status];
+    if (ended && why) [state, text] = [[t('Conversation over'), 'neutral'], why];
   } else if (lt.fallback) {
+    state = [t('No live conversation'), 'neutral'];
     text = lt.fallback === 'tool' ? t('This step runs on Codex or Grok, with no live session to talk in: your message goes at a safe point, and the agent goes on.')
       : t("This is a team lead's step (planning or review), which only reads: your message goes at a safe point, and it goes on.");
   } else if (!lt.on) {
-    text = lt.paused ? t('The task is paused. Talk live: your message resumes it in the same session; {agent} answers and waits for you.', { agent: name })
-      : t('Talk live with {agent}: it stops at a safe point, answers you and waits for your next message; the task goes on when you are done.', { agent: name });
-    button = `<button type="button" class="button small" data-live-open>${esc(t('Talk live'))}</button>`;
+    state = lt.paused ? [t('Task paused'), 'warn'] : [t('Live conversation'), 'neutral'];
+    text = lt.paused ? t('Your message resumes the task in the same session; {agent} answers and waits for you.', { agent: name })
+      : t('{agent} stops at a safe point, answers you and waits for your next message; the task goes on when you are done.', { agent: name });
+    button = `<button type="button" class="button secondary small" data-live-open>${esc(t('Talk live'))}</button>`;
   } else {
-    [state, text] = {
-      starting: [t('Resuming the task'), f.note ? t('Your message goes as soon as the task resumes. {note}', { note: f.note }) : t('Your message goes as soon as the task resumes, in the same session.')],
-      pending: [t('Waiting for a safe point'), t('{agent} reads your message once the action under way finishes.', { agent: name })],
-      answering: [t('Answering you'), t('{agent} is answering, and may act on what you asked.', { agent: name })],
-      waiting: [t('Waiting for your message'), t('{agent} waits for you; the task goes on when you tap the button, close this, or after 30 minutes with no message.', { agent: name })],
-      working: [t('Working on the task'), t('Write: {agent} stops at a safe point, answers you and waits.', { agent: name })],
-    }[lt.state] ?? ['', ''];
-    button = `<button type="button" class="button small" data-live-end>${esc(t('Let the task go on'))}</button>`;
+    state = liveTalkLook(lt.state);
+    text = {
+      starting: f.note ? t('Your message goes as soon as the task resumes. {note}', { note: f.note }) : t('Your message goes as soon as the task resumes, in the same session.'),
+      pending: t('{agent} reads your message once the action under way finishes.', { agent: name }),
+      answering: t('{agent} is answering, and may act on what you asked.', { agent: name }),
+      waiting: t('Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.'),
+      working: t('Write: {agent} stops at a safe point, answers you and waits.', { agent: name }),
+    }[lt.state] ?? '';
+    button = `<button type="button" class="button secondary small" data-live-end>${esc(t('Let the task go on'))}</button>`;
   }
-  const html = text ? `${state ? `<span class="agent-convo-state" data-state="${esc(lt?.state ?? 'ended')}">${esc(state)}</span>` : ''}<span class="hint agent-convo-text">${esc(text)}</span>${button}` : '';
+  const html = text ? `<div class="agent-convo-top">${state ? stateHtml(state) : ''}${button}</div><div class="hint agent-convo-text">${esc(text)}</div>` : '';
   box.hidden = !html;
+  box.dataset.level = state?.[1] ?? 'neutral';
+  box.toggleAttribute('data-on', !!lt?.on);
   draw('#agent-convo', html, html);
 }
 
@@ -7291,8 +7320,10 @@ function drawAgentTalk(f) {
     // Chiefmate's lines: the live conversation opened, and why it ended
     if (m.who === 'system') {
       const said = m.kind === 'talk-open' ? t('Live conversation opened: {agent} answers, then waits for you.', { agent: agentName(m.agent, f.project) })
-        : t('Live conversation ended ({why}): the task goes on.', { why: liveEndWords(m.why) });
-      return `<div class="talk system"><div class="talk-head">${esc(meta.join(' · '))}</div><div class="talk-text">${esc(said)}</div></div>`;
+        : m.why === 'ended' ? t('Live conversation ended: the task stopped.')
+          : t('Live conversation ended ({why}): the task goes on.', { why: liveEndWords(m.why) });
+      // one line between the messages, its time first: Chiefmate's, not the agent's nor yours
+      return `<div class="talk system"><time>${esc(clockTime(m.at))}</time><span class="talk-text">${esc(said)}</span></div>`;
     }
     if (m.who === 'owner' || m.who === 'manager') {
       const status = { pending: t('waiting for a safe point'), delivered: m.via === 'request' ? t('delivered as the answer to the request') : t('delivered'), undelivered: t('not delivered') }[m.status];
@@ -7313,7 +7344,7 @@ function drawAgentTalk(f) {
 }
 
 /** Why a live conversation ended, in words (as endWords in src/talk.mjs). */
-const liveEndWords = why => (why === 'idle' ? t('30 minutes with no message') : why === 'closed' ? t('you closed it') : why === 'ended' ? t('the task stopped') : t('you let the task go on'));
+const liveEndWords = why => (why === 'idle' ? t('30 minutes with no message') : why === 'closed' ? t('you closed it') : t('you let the task go on'));
 
 async function pollAgent() {
   const id = agentPanel.run;
