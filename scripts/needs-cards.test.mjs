@@ -107,8 +107,8 @@ test("only the owner's own ready pull requests of a project they merge on GitHub
   assert.equal(c.what, 'Fixes the cart total.', 'the first plain line of the description');
   assert.equal(c.head, sha(mine));
   assert.ok(c.approve && !c.hold && !c.run);
-  const glance = c.facts.join(' ');
-  for (const piece of [`Branch fix-${mine} into main: 3 file(s), +12 −4.`, 'The 1 check(s) on GitHub passed.', 'Opened outside the tasks of the crew.', 'Nobody of the crew reviewed it.']) assert.ok(glance.includes(piece), `${piece} in ${glance}`);
+  const glance = [...c.signs.map(s => `${s.state}: ${s.text}`), ...c.facts].join(' ');
+  for (const piece of [`Branch fix-${mine} into main: 3 file(s), +12 −4.`, 'good: The 1 check(s) on GitHub passed.', 'Opened outside the tasks of the crew.', 'warn: Nobody of the crew reviewed it.']) assert.ok(glance.includes(piece), `${piece} in ${glance}`);
 
   // A project changed to another's review, or to a local delivery, has no card; nor the one of a run known later.
   const changed = { ...config, projects: { shop: { ...config.projects.shop, merge_by_owner: false } } };
@@ -172,7 +172,7 @@ test("Approve merges the commit the card showed; a pull request that moved is no
   h.list[0].headRefOid = sha(next());
   assert.equal((await click(n, 'approve', h, { head: old })).done, 'changed');
   assert.deepEqual(h.changed(), []);
-  assert.match(cardOf(n).facts[0], /It changed at .*nothing was merged/);
+  assert.match(cardOf(n).moved, /It changed at .*nothing was merged/);
   assert.equal(cardOf(n).head, h.list[0].headRefOid, 'the card is fresh');
   // The old card clicked after the refresh, or a click that carries no commit: the same.
   assert.equal((await click(n, 'approve', h, { head: old })).done, 'changed');

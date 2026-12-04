@@ -7268,3 +7268,40 @@ test("each project's pulse: whose turn it is in a live session", async () => {
   assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: false }), 'opening');
   assert.equal(sessionTurn({ mode: 'window', status: 'login' }), 'owner');
 });
+
+test('Needs you: one list, its line and the place kept (ui/needs.js)', async () => {
+  const { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } = await import('../ui/needs.js');
+  const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);
+  const esc = x => String(x).replace(/</g, '&lt;');
+  const merge = (id, more = {}) => ({ id, kind: 'merge', level: 'important', ...more });
+  assert.deepEqual([merge('a'), merge('a', { sessionPr: true }), merge('a', { thirdParty: true }), { kind: 'decision' }, { kind: 'push' }].map(kindOf), ['delivery', 'session-pr', 'third-party', 'proposal', 'push']);
+  // The urgent first, then by kind; a run's and a session's deliveries together, as they came; what is on hold apart.
+  const { now, held } = needsOrder([
+    { id: 'proposal', kind: 'decision', level: 'important' }, { id: 'question', kind: 'question', level: 'important' }, merge('run'), merge('session', { sessionPr: true }),
+    merge('conflict', { hold: { kind: 'conflict' } }), { id: 'todo', kind: 'action', level: 'important' }, { id: 'push', kind: 'push', level: 'urgent' }, { id: 'paused', kind: 'action', level: 'urgent' },
+  ]);
+  assert.deepEqual(now.map(c => c.id), ['paused', 'push', 'todo', 'run', 'session', 'question', 'proposal']);
+  assert.deepEqual(held.map(c => c.id), ['conflict']);
+  for (const kind of ['call', 'permission', 'action', 'push', 'session-pr', 'delivery', 'question', 'proposal', 'third-party']) {
+    assert.ok(kindWord(kind, t), `${kind} has its word`);
+    assert.match(kindIcon(kind), /aria-hidden="true".*<path d="M/);
+  }
+  assert.equal(new Set(['call', 'action', 'session-pr', 'delivery', 'question', 'proposal'].map(k => kindIcon(k))).size, 6, 'each its own icon');
+  assert.equal(kindIcon('delivery', true), kindIcon('session-pr', true), 'on hold, one mark');
+  assert.equal(refOf({ kind: 'merge', url: 'https://github.com/a/b/pull/34' }), 'PR #34');
+  assert.equal(refOf({ kind: 'decision', item: 7 }), '#7');
+  assert.equal(refOf({ kind: 'question', item: 7 }), '');
+  assert.equal(signsHtml([], esc), '');
+  assert.equal(signsHtml([{ state: 'warn', text: 'Nobody <b>' }], esc), '<ul class="need-signs"><li data-state="warn">Nobody &lt;b></li></ul>');
+  // The line: how many, how many urgent, and of each kind, in the list's order.
+  assert.equal(needsLine([], { t, esc }), '');
+  assert.match(needsLine([{ kind: 'question' }], { t, esc }), /^<strong>1 matter waits for you<\/strong>\s+<span class="needs-kinds">1 question</);
+  const line = needsLine([{ kind: 'question' }, { kind: 'call', urgent: true }, { kind: 'call', urgent: true }, { kind: 'cleanup' }], { t, esc });
+  assert.match(line, /4 matters wait for you.*2 of them urgent[\s\S]*2 calls · 1 cleanup · 1 question/);
+  // A card that left: the next one takes its place, or the last when it was the last.
+  assert.deepEqual(nextPlace({ card: 'b', before: ['a', 'b', 'c'], after: ['a', 'b'] }), { keep: 'b' });
+  assert.deepEqual(nextPlace({ card: 'b', before: ['a', 'b', 'c'], after: ['a', 'c'] }), { next: 'c' });
+  assert.deepEqual(nextPlace({ card: 'c', before: ['a', 'b', 'c'], after: ['a', 'b'] }), { next: 'b' });
+  assert.deepEqual(nextPlace({ card: 'a', before: ['a'], after: [] }), { next: null });
+  assert.deepEqual(closedMeanwhile(['question:1', 'question:2', 'question:3'], ['question:1'], new Set(['question:2'])), ['question:3']);
+});

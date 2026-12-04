@@ -133,12 +133,12 @@ try {
     expect(state.crew?.some(a => a.id === 'manager'), 'the crew has no manager');
     const context = state.manager?.context;
     expect(typeof context?.renewAt === 'number' && typeof context.renewing === 'boolean', "/api/state has no context for the manager's conversation");
-    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/tabs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
+    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
     // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded (but
-    // the one sentence of Needs you, In progress and Planning),
+    // the one sentence of In progress and Planning),
     // and the band at the top kept for what needs the owner (no info notices there).
     const styles = await (await fetch(`${base}/style.css`)).text();
     const phoneCss = [];

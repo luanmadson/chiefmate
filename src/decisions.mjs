@@ -681,6 +681,8 @@ function checksWords({ total, failed, pending } = {}) {
   return pending ? t('{pending} of the {total} check(s) on GitHub still going on.', { pending, total }) : t('The {total} check(s) on GitHub passed.', { total });
 }
 
+const checksState = ({ total, failed, pending } = {}) => (failed ? 'bad' : !total ? 'none' : pending ? 'wait' : 'good');
+
 /** The card of an open pull request that is no run's (src/openprs.mjs): merged or closed by the owner's click, as this card shows it. */
 function sessionPrCard(notice, p, config) {
   const refused = p.failed ? t('GitHub refused it: {why}', { why: clip(p.failed.why, 160) }) : '';
@@ -694,14 +696,15 @@ function sessionPrCard(notice, p, config) {
     id: notice.id, kind: 'merge', sessionPr: true, level: notice.level, seen: !!notice.seen, at: notice.at, project: p.project,
     label: t('PR #{number} of {project}', { number: p.number, project: projectName(config, p.project) }),
     title: p.title, what: note.summary || p.what || p.title,
-    // At a glance, under the title: from where to where, how much, the checks, who opened it and who reviewed it.
-    facts: [
-      p.moved ? t('It changed at {time}, after it was shown to you: nothing was merged. Look at it again.', { time: cardTime(p.moved.at) }) : '',
-      t('Branch {branch} into {base}: {files} file(s), +{additions} −{deletions}.', { branch: p.branch, base: p.base, files: p.files, additions: p.additions, deletions: p.deletions }),
-      checksWords(p.checks),
-      p.session ? t('Opened by the live session {name}.', { name: p.session.name ?? p.session.id }) : t('Opened outside the tasks of the crew.'),
-      t('Nobody of the crew reviewed it.'),
-    ].filter(Boolean),
+    moved: p.moved ? t('It changed at {time}, after it was shown to you: nothing was merged. Look at it again.', { time: cardTime(p.moved.at) }) : '',
+    // At a glance, under the title: who reviewed it, the checks and who opened it; under Details, from where to where and how much.
+    signs: [
+      { state: 'warn', text: t('Nobody of the crew reviewed it.') },
+      { state: checksState(p.checks), text: checksWords(p.checks) },
+      { state: 'none', text: p.session ? t('Opened by the live session {name}.', { name: p.session.name ?? p.session.id }) : t('Opened outside the tasks of the crew.') },
+    ],
+    facts: [t('Branch {branch} into {base}: {files} file(s), +{additions} −{deletions}.', { branch: p.branch, base: p.base, files: p.files, additions: p.additions, deletions: p.deletions })],
+    checksFailed: !!p.checks?.failed, bySession: !!p.session,
     change: t('Chiefmate merges the pull request on GitHub.'),
     risk: p.checks?.failed ? t('{count} check(s) failed: look at them before approving.', { count: p.checks.failed }) : '',
     recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: note.recommend ? verdictRecommendation(`Recommendation: ${note.recommend}`).short : '',
@@ -742,6 +745,10 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
       review ? `${byLead ? t("Team lead's verdict") : t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
     ].filter(Boolean).join('\n\n'),
     reviewedBy: byLead ? 'lead' : review ? 'manager' : null,
+    signs: [
+      { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
+      failed ? { state: 'bad', text: t('{count} check(s) failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
+    ].filter(Boolean),
     url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone && !hold, thirdParty: !byOwner,
     approval: run.level ?? item?.level ?? null, hold,
     // The fix of a conflict whose work the owner approved already: the manager merges it after its review.

@@ -148,7 +148,7 @@ Chiefmate can be one of the projects in the settings (usually with the id `chief
   - **1, you settle it**: low-risk work inside what {{owner}} already approved or told you to handle alone (improvements to a tool of their own, documentation, a fix to something approved). Its card is folded under "The manager will settle it" and doesn't count as needing {{owner}}. Settling it still follows the rules above: merge it only with {{owner}}'s authorization, which may be a standing one they gave you for level 1 work (keep it in your notes).
   - **2, {{owner}} approves**: what changes things for others or carries risk: new features that go live, money, personal data, security, new accounts, a change of direction, a new project.
   - **3, only {{owner}}**: what you never do without them, even with a standing authorization: publishing where others depend on it, deleting things, decisions that belong to their work.
-  - When in doubt, take the higher level. A card with no level shows "Level ?" and counts as needing {{owner}}.
+  - When in doubt, take the higher level. A card with no level shows no badge and counts as needing {{owner}}.
 - Never read, list or copy `data/browser-profile`: it holds the browser sign-in Chiefmate uses to read the account's usage page.
 - **Notes:** keep {{owner}}'s preferences and decisions that matter for the future in `data/manager/notes.md`, as short bullet points. Read that file when you need to remember something.
 

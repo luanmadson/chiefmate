@@ -13,6 +13,7 @@ import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './t
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, heldGroups, moreRow, noneHtml, REACH_MS, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
+import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
@@ -1734,6 +1735,8 @@ document.addEventListener('input', event => {
   const key = event.target.dataset?.reply;
   if (!key) return;
   replyDrafts.set(key, event.target.value);
+  // the same answer's field in another place (the call bar, Needs you) shows it too
+  for (const x of document.querySelectorAll('[data-reply]')) if (x !== event.target && x.dataset.reply === key) x.value = event.target.value;
   fitField(event.target); // phones: it grows with the text, up to five lines
 });
 
@@ -1757,9 +1760,11 @@ const requestWhy = q => (q?.options?.length && (q.recommend || q.why)
   : '');
 
 /** A request's buttons: a step's (requestButtons), "I did it" (Codex to sign in), or Allow and See (a session's permission). */
-function needsButtons(n, size) {
+function needsButtons(n, size, card = false) {
   if (n.kind === 'permission') {
-    return `<span class="compose-buttons"><a class="button secondary${size}" href="${esc(sessionHash({ id: n.session, project: n.project }))}">${esc(t('See'))}</a><button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('Allow'))}</button></span>`;
+    const see = `<a class="button secondary${size}" href="${esc(sessionHash({ id: n.session, project: n.project }))}">${esc(card ? t('Open the session') : t('See'))}</a>`;
+    const allow = `<button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('Allow'))}</button>`;
+    return card ? allow + see : `<span class="compose-buttons">${see}${allow}</span>`;
   }
   if (n.session) return `<button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('I did it'))}</button>`;
   return requestButtons(n.run, n, size);
@@ -1909,13 +1914,10 @@ const callsWhole = new Set(); // the calls whose text is shown whole ("See more"
 const callsNow = () => (online ? callsOf(state?.needs) : []);
 const callerName = c => (c.agent ? agentName(c.agent, c.project) : t('A step'));
 
-/**
- * A call in the bar: its mark, the agent, the project and task, what it needs, its step's wait and the buttons. In the
- * Needs you section ("listed") its text shows whole and "Answer here" opens the answer in the bar.
- */
-function callHtml(c, count, listed = false) {
+/** A call in the bar: its mark, the agent, the project and task, what it needs, its step's wait and the buttons. */
+function callHtml(c, count) {
   const key = callKey(c);
-  const answering = !listed && callAnswer === key;
+  const answering = callAnswer === key;
   const question = !!c.options?.length;
   const where = [c.project ? projectName(c.project) : '', c.title].filter(Boolean).join(' · ');
   const meta = esc([waitLine(c, { t, clockTime }), t('called at {time}', { time: clockTime(c.at) })].join(' · '));
@@ -1931,14 +1933,14 @@ function callHtml(c, count, listed = false) {
     `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Needs you for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
   ].join('');
   // A long text shows its first lines; "See more" (shown by markLongCalls when the text is cut) opens it whole.
-  const whole = listed || callsWhole.has(key);
+  const whole = callsWhole.has(key);
   return `<div class="call">
       <span class="call-level"><span class="attn-mark" data-level="urgent" aria-hidden="true">${count > 1 ? count : ''}</span>${esc(t('Calling you'))}</span>
       <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'queued', 30)}</span>
       <div class="call-body">
         <div class="call-head"><span class="call-who">${esc(c.agent ? memberLabel(c.agent, c.project) : t('A step'))}</span>${where ? `<span class="call-where">${esc(where)}</span>` : ''}</div>
         <div class="call-what${whole ? ' whole' : ''}">${esc(c.what)}</div>
-        ${listed ? '' : `<button type="button" class="call-more" data-call-more="${esc(key)}" aria-expanded="${whole}" hidden>${esc(whole ? t('See less') : t('See more'))}</button>`}
+        <button type="button" class="call-more" data-call-more="${esc(key)}" aria-expanded="${whole}" hidden>${esc(whole ? t('See less') : t('See more'))}</button>
         <div class="call-meta">${meta}${address}</div>
         ${answer}
       </div>
@@ -1949,10 +1951,14 @@ function callHtml(c, count, listed = false) {
 /** Phones: the call bar in one line, unless opened: by the fold, by a call to answer or by "See all". */
 const callsFolded = () => phoneQuery.matches && folds.calls && !callAnswer && !callsOpen;
 
+/** The page that lists the calls itself (drawDecisions), in view: not while the conversation alone is (focus mode). */
+const callsListed = () => currentView() === 'decisions' && !focusMode();
+
 /** The call bar, or '' with no call: the first call in full, then how many more (who and where), opening into all. */
 function callsBar() {
   const calls = callsNow();
-  if (!calls.length) return '';
+  // Needs you lists them whole, with their buttons and answer: never twice on one screen.
+  if (!calls.length || callsListed()) return '';
   const { shown, more, count } = callsLayout(calls, callsOpen, callAnswer);
   const who = c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ');
   const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 22) });
@@ -2012,6 +2018,9 @@ function openCall(key) {
   else [callsOpen, callAnswer] = [false, key];
   if (agentPanel.run) closeAgentPanel(); // the bar would stay under it
   if (state) drawAlerts(true);
+  if (!state || !callsListed()) return;
+  drawDecisions(); // the call just read may not be in the list yet
+  showCard(key === 'all' ? null : `call:${key}`);
 }
 navigator.serviceWorker?.addEventListener('message', event => event.data?.type === 'chiefmate-call' && openCall(event.data.call));
 
@@ -2209,10 +2218,9 @@ function drawClock() {
 // fades a card to the end, under "Left for later".
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
-const decisionKind = c => ({
-  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), action: t('To do'), push: t('Push'),
-  cleanup: { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action],
-})[c.kind] ?? '';
+const decisionKind = c => (c.kind === 'cleanup'
+  ? { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action] ?? ''
+  : c.sessionPr && !c.bySession ? t('Pull request with no task') : kindWord(kindOf(c), t));
 // A main-branch push or a cleanup the manager asks is allowed (once) or refused: no "Not now".
 const allowOrRefuse = c => ['push', 'cleanup'].includes(c.kind);
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
@@ -2223,9 +2231,11 @@ const approvalBadge = c => {
   if (c.kind === 'action') return ''; // not an approval: nothing to settle
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
   // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
+  // With no level given it says nothing: being in this section is already what it means.
   const text = c.hold ? t('Level {level} · on hold', { level: c.approval ?? '?' })
-    : { 1: managerSettles(c) ? t('Level 1 · the manager settles it') : t('Level 1 · needs you'), 2: t('Level 2 · needs you'), 3: t('Level 3 · only you') }[c.approval] ?? t('Level ?');
-  return `<span class="decision-approval" data-approval="${esc(c.approval ?? 'none')}"${c.approval === 1 && !managerSettles(c) && !c.hold ? ' data-yours' : ''}>${esc(text)}</span>`;
+    : { 1: managerSettles(c) ? t('Level 1 · the manager settles it') : t('Level 1'), 2: t('Level 2'), 3: t('Level 3 · only you') }[c.approval] ?? '';
+  if (!text || (c.hold && !c.approval)) return '';
+  return `<span class="decision-approval" data-approval="${esc(c.approval)}"${c.approval === 1 && !managerSettles(c) && !c.hold ? ' data-yours' : ''}>${esc(text)}</span>`;
 };
 
 // A merge card with no Approve (its "hold": an Approve that failed, or a conflict found first): where the fix of its
@@ -2268,6 +2278,54 @@ function actButtons(c) {
   return made.join('');
 }
 
+/** When a card came, brought up to date without drawing it again (agesNow). */
+const ageHtml = (at, asked = false) => (at ? `<time data-age="${esc(at)}"${asked ? ' data-asked' : ''} title="${esc(shortDate(at))}">${esc(asked ? t('asked {when}', { when: relative(at) }) : relative(at))}</time>` : '');
+function agesNow(box) {
+  for (const x of box.querySelectorAll('[data-age]')) {
+    const text = 'asked' in x.dataset ? t('asked {when}', { when: relative(x.dataset.age) }) : relative(x.dataset.age);
+    if (x.textContent !== text) x.textContent = text;
+  }
+}
+
+/** A card's head: its kind at a glance (icon and word), whose it is, its project and what it is about, when it came. */
+const needHead = ({ kind, word, hold = false, face: chip = '', about = [], age = '', badge = '', tag = '' }) => `<div class="decision-head">${kindIcon(kind, hold)}${chip}<span class="decision-kind">${esc(word)}</span>${badge}${tag}<span class="decision-about">${[...about.filter(Boolean).map((x, i) => (i ? esc(x) : `<strong>${esc(x)}</strong>`)), age].filter(Boolean).join(' · ')}</span></div>`;
+
+/** A crew's call in Needs you, with the call bar's buttons and the field to answer. */
+function callCardHtml(c) {
+  const key = callKey(c);
+  const question = !!c.options?.length;
+  const who = c.agent ? memberLabel(c.agent, c.project) : t('A step');
+  const address = c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  const buttons = [
+    requestButtons(c.run, c),
+    `<button type="button" class="button secondary" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Needs you for later; the agent stops waiting and goes on with what it can.'))}"><span class="long">${esc(t('Not now'))}</span><span class="short">${esc(t('Later'))}</span></button>`,
+    `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`,
+  ].join('');
+  return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
+      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 24), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
+      <div class="decision-title call-text">${longText(`call:${key}`, esc(c.what))}</div>
+      ${question ? requestWhy(c) : ''}
+      <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
+      <div class="decision-buttons">${buttons}</div>
+      ${replyField(`req:${c.id}`, `data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}"`, '', question ? undefined : t('Your answer to the agent'))}
+    </article>`;
+}
+
+/** A live session's request in Needs you: a permission with its facts, never allowed unread, or a sign-in. */
+function requestCardHtml(i) {
+  const r = i.request;
+  const permission = r.kind === 'permission';
+  const word = permission ? t('Permission') : t('To do');
+  const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  return `<article class="decision" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}">
+      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 24), about: [i.project ? projectName(i.project) : t('Live session')], age: ageHtml(i.at) })}
+      <div class="decision-title">${esc(i.text)}</div>
+      ${permissionFacts(r.explain, r.id)}
+      ${address || r.openError ? `<div class="need-meta">${[address, esc(r.openError ?? '')].filter(Boolean).join(' · ')}</div>` : ''}
+      <div class="decision-buttons">${needsButtons({ ...r, project: i.project }, '', true)}</div>
+    </article>`;
+}
+
 function decisionCardHtml(c) {
   const facts = [
     [t('If you approve'), c.change],
@@ -2285,7 +2343,7 @@ function decisionCardHtml(c) {
   const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
   const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
   const choices = c.kind === 'question'
-    ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
+    ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}" aria-label="${esc(t('{option} (recommended)', { option: o }))}"` : ''}`)).join('')
     : c.kind === 'action' ? (c.question ? button('answer', esc(t('I did it')), '', ` data-option="${esc(c.options[0])}"`) : actButtons(c))
     : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
       : c.approve ? button('approve', label({ push: t('Allow push'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
@@ -2299,24 +2357,30 @@ function decisionCardHtml(c) {
   ].join('');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
-  const about = [esc(c.label), c.created ? esc(t('asked {when}', { when: relative(c.created) })) : c.at ? esc(relative(c.at)) : ''].filter(Boolean).join(' · ');
+  // Where: the project and the number (with neither, what the server calls it), and when it came.
+  const ref = refOf(c);
+  const about = c.project && (ref || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ref] : [c.label];
+  const age = ageHtml(c.created ?? c.at, c.kind === 'question');
+  // What it is in one sentence, under the title; a long one is cut there and whole under Details.
+  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) ? c.what : '';
   // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details.
   const verdict = c.recommendShort || c.recommend;
   const detail = [
-    c.what && c.what !== c.title && !c.sessionPr && c.kind !== 'action' ? `<p class="decision-what">${esc(c.what)}</p>` : '',
+    c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
+    c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
     facts.length ? `<dl class="decision-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '',
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
   // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
-  const mark = c.hold ? '<span class="decision-hold-mark" aria-hidden="true">!</span>' : `<span class="attn-mark" data-level="${esc(c.level)}" aria-hidden="true"></span>`;
-  const kind = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
-  return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''}>
-      <div class="decision-head">${mark}${faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true })}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
+  const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
+  return `<article class="decision" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kindOf(c))}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}">
+      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
-      ${(c.sessionPr || c.kind === 'action') && c.what && c.what !== c.title ? `<p class="decision-what">${esc(c.what)}</p>` : ''}
+      ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
-      ${c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
+      ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
       ${verdict ? `<div class="decision-verdict">${esc(t('Recommends: {what}', { what: verdict }))}</div>` : ''}
@@ -2327,17 +2391,58 @@ function decisionCardHtml(c) {
     </article>`;
 }
 
+// The owner's place in the section: the button focused, kept when the cards are drawn again (its card gone, the next
+// card takes it). Never a field: focusing one by script would bring a phone's keyboard up. The cards decided here.
+let needsPlace = null; // { card, index, text }
+const needsMine = new Set();
+const needsButtonsOf = card => [...card.querySelectorAll('button, a[href], summary')];
+// The cards in sight: one moved into a closed fold (left for later) has left the list.
+const inSight = card => !card.closest('details:not([open])');
+const cardIds = box => [...box.querySelectorAll('.decision')].filter(inSight).map(x => x.dataset.card);
+$('#decisions').addEventListener('focusin', ({ target }) => {
+  const card = target.closest('.decision');
+  needsPlace = !card || target.matches('textarea, input') ? null : { card: card.dataset.card, index: needsButtonsOf(card).indexOf(target), text: target.textContent };
+});
+for (const type of ['focusin', 'pointerdown']) document.addEventListener(type, ({ target }) => { if (!target.closest?.('#decisions, dialog')) needsPlace = null; });
+
+/** A card brought into view with the focus on it, or the section's top. */
+function showCard(id) {
+  const card = id && [...document.querySelectorAll('#decisions .decision')].find(x => x.dataset.card === id);
+  card?.focus({ preventScroll: true });
+  (card ?? $('#view-decisions .view-header')).scrollIntoView({ block: 'start' });
+}
+
+/** The focus back where it was before the cards were drawn again. */
+function keepPlace(box, before) {
+  const away = document.activeElement;
+  if (!needsPlace || currentView() !== 'decisions' || document.querySelector('dialog[open]') || (away !== document.body && !box.contains(away))) return;
+  const { keep, next } = nextPlace({ card: needsPlace.card, before, after: cardIds(box) });
+  const card = [...box.querySelectorAll('.decision')].find(x => x.dataset.card === (keep ?? next) && inSight(x));
+  const button = keep && card && needsButtonsOf(card)[needsPlace.index];
+  const to = button && button.textContent === needsPlace.text ? button : card ?? $('#needs-line');
+  to.focus({ preventScroll: true });
+}
+
+/** A question closed by the manager, or by itself, with your answer half written: said with its reason, not lost in silence. */
+function tellClosed(cards) {
+  const drafts = [...replyDrafts].filter(([key, text]) => key.startsWith('card:') && text.trim()).map(([key]) => key.slice(5));
+  for (const id of closedMeanwhile(drafts, cards.map(c => c.id), needsMine)) {
+    const closed = decisionLogNow().find(e => e.kind === 'question' && e.ref === id && e.to === 'closed');
+    replyDrafts.delete(`card:${id}`);
+    if (closed) toast(t('The question you were answering was closed: {reason}', { reason: closed.answer ?? '' }));
+  }
+}
+
 /**
- * The Decisions tab: the crew's calls and the live sessions' requests, the cards that need you not decided yet, the ones
- * left for later (folded, the calls too), then the ones of level 1, the manager's to settle (folded).
+ * The Needs you section: one list, the most urgent first (the crew's calls, the live sessions' requests, then the cards,
+ * needsOrder in ui/needs.js), what waits for a fix, then the folds: left for later (the calls too), the level 1 ones,
+ * the manager's to settle, and the board's items waiting for your action (not counted).
  */
 function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
   const yours = cards.filter(c => !managerSettles(c));
-  // What you can decide first, the urgent ones on top; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
-  const now = yours.filter(c => !c.seen && !c.hold);
-  const fresh = [...now.filter(c => c.level === 'urgent'), ...now.filter(c => c.level !== 'urgent'), ...yours.filter(c => !c.seen && c.hold)];
+  const { now: fresh, held } = needsOrder(yours.filter(c => !c.seen));
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const laterCalls = attnItems().filter(callLater);
@@ -2345,27 +2450,32 @@ function drawDecisions() {
   const rest = fold('later', t('Left for later ({count})', { count: later.length + laterCalls.length }), later, laterCalls)
     + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
   const log = decisionLogNow();
-  // With no card of this kind: the crew's calls (also in the call bar above, with the same buttons), a live session's
-  // request (urgent, on top), the board's items waiting for your action (under the cards, not counted).
   const carded = cardedIds();
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
   const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
   const calls = callsNow();
-  const urgent = others.filter(i => i.level === 'urgent');
-  const after = others.filter(i => i.level !== 'urgent');
-  const callList = calls.length ? `<section class="needs-calls" aria-label="${esc(t('Calls from the crew ({count})', { count: calls.length }))}">${calls.map(c => callHtml(c, 1, true)).join('')}</section>` : '';
-  const nothing = !fresh.some(c => !c.hold) && !others.length && !calls.length;
-  const html = callList + attnList(urgent, t('Requests')) + (cards.length
-    ? `${nothing ? `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>` : ''}${fresh.map(decisionCardHtml).join('')}`
-    : nothing ? `<div class="panel empty">${esc(t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>` : '')
-    + attnList(after, t('Also waiting for you')) + attnList(board, t('On the board, waiting for your action')) + rest
+  const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('');
+  const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || board.length
+    ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
+  const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
+  const html = (online ? list + empty + waits : '') + rest
+    + fold('board', t('On the board, waiting for your action ({count})', { count: board.length }), [], board)
     + decisionHistoryHtml(log);
+  // How many wait, above: read out when it changes.
+  const line = needsLine(needsItems().map(n => {
+    const c = cards.find(x => x.id === n.id);
+    return { kind: c ? kindOf(c) : n.kind, urgent: n.urgent ?? n.level === 'urgent' };
+  }), { t, esc });
+  draw('#needs-line', line, line);
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
-  const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project))];
-  if (draw('#decisions', JSON.stringify([cards, others, board, calls, laterCalls, callList, log, language(), chips]), html)) {
+  const before = cardIds(box);
+  if (online) tellClosed(cards);
+  const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project)), ...calls.map(c => faceChip(c.agent ?? 'manager', c.project))];
+  if (draw('#decisions', JSON.stringify([online, cards, others, board, calls, laterCalls, log, language(), chips]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
-  }
+    keepPlace(box, before);
+  } else agesNow(box);
 }
 
 // Your recent decisions (src/decisions.mjs, recentDecisions), under the cards: each on record (when, what, from what to
@@ -2430,7 +2540,7 @@ $('#decisions').addEventListener('click', async event => {
   if (action === 'talk') return talkAbout(c);
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
-  if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), [`${c.label}: ${c.title}. ${how}`, c.sessionPr ? t('Nobody of the crew reviewed it.') : ''].filter(Boolean).join(' '), t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
+  if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), [`${c.label}: ${c.title}. ${how}`, c.sessionPr ? t('Nobody of the crew reviewed it.') : '', c.checksFailed ? c.risk : ''].filter(Boolean).join(' '), t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
     : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
@@ -2454,6 +2564,7 @@ $('#decisions').addEventListener('click', async event => {
   // What the owner wrote goes with the answer; "Send" needs something written.
   const note = action === 'answer' ? replyText(`card:${c.id}`) : '';
   if (button.hasAttribute('data-reply-send') && !note) return toast(t('Write your answer first.'));
+  needsMine.add(c.id);
   const card = button.closest('.decision');
   for (const b of card.querySelectorAll('button')) b.disabled = true;
   try {

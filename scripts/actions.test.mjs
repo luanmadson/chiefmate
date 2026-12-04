@@ -378,9 +378,13 @@ test('the app shows each matter once: the band, the pages and the section', () =
   assert.match(band, /!carded\.has\(i\.id\) && !inCallBar\(i\) && !callLater\(i\)/);
   // A project's page doesn't list again what is in Needs you.
   assert.match(/function drawProjectNeeds[\s\S]+?\n\}\n/.exec(appJs)[0], /!carded\.has\(i\.id\) && !ownerNeed\(i\)/);
-  // The section lists the calls with the bar's own buttons, and the ones left for later in their fold.
+  // The section lists the calls as cards with their answer field, and the ones left for later in their fold; there, the
+  // bar doesn't repeat them.
   const section = /function drawDecisions[\s\S]+?\n\}\n/.exec(appJs)[0];
-  assert.match(section, /calls\.map\(c => callHtml\(c, 1, true\)\)/);
+  assert.match(section, /calls\.map\(callCardHtml\)/);
+  assert.match(/function callsBar[\s\S]+?\n\}\n/.exec(appJs)[0], /callsListed\(\)/);
+  const card = /function callCardHtml[\s\S]+?\n\}\n/.exec(appJs)[0];
+  for (const part of ['data-call-open', 'data-needs-done', 'data-call-later', 'requestButtons(', 'replyField(']) assert.ok(card.includes(part), part);
   assert.match(section, /fold\('later', .+, later, laterCalls\)/);
   const call = /function callHtml[\s\S]+?\n\}\n/.exec(appJs)[0];
   for (const button of ['data-call-open', 'data-needs-done', 'data-call-answer', 'data-call-later']) assert.ok(call.includes(button), button);
