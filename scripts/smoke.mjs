@@ -3231,12 +3231,13 @@ process.stdin.on('end', () => process.exit(0));
   let held = false;
   let calls = 0;
   const waited = runClaude({
-    dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), maxMinutes: 0.05, isHeld: () => held,
+    dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), maxMinutes: 0.15, isHeld: () => held,
     nextTurn: () => {
       calls++;
       if (calls > 1) return null;
       held = true;
-      return delay(6500).then(() => {
+      // longer than the 9 s limit, with room for a slow start and the 5 s clock ticks on a busy machine
+      return delay(12_000).then(() => {
         held = false;
         return 'After the wait';
       });
@@ -3246,8 +3247,14 @@ process.stdin.on('end', () => process.exit(0));
   waited.cancel();
   expect(waitedResult?.ok && !waitedResult.canceled && waitedResult.text === 'Turn 2: After the wait',
     `a step waiting for the owner was cut by its time limit, or lost its process: ${waitedResult.text || waitedResult.error}`);
-  const idle = runClaude({ dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), nextTurn: () => new Promise(() => {}) });
-  setTimeout(() => idle.interrupt(), 1500);
+  // interrupted once it waits between turns (not after a fixed time, which a slow start could beat)
+  const idle = runClaude({
+    dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'),
+    nextTurn: () => {
+      setTimeout(() => idle.interrupt(), 50);
+      return new Promise(() => {});
+    },
+  });
   const idleResult = await within(idle.promise, 20_000);
   idle.cancel();
   expect(idleResult?.interrupted && !idleResult.ok && !idleResult.error, `a step waiting in a live conversation did not stop at once when paused: ${JSON.stringify({ ...idleResult, context: undefined })}`);

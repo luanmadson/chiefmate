@@ -806,13 +806,13 @@ function passText(p) {
   const what = p.step ? t('only step {n} runs past the limits', { n: p.step }) : t('only the step it resumes runs past the limits');
   return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
 }
-/** A run going past the limits this once: its tag, the facts in its title. */
 /** A run whose agent is in a live conversation with you (src/talk.mjs), in a line of its own: brass while it waits for your message. */
 function liveTalkLine(r) {
   if (!r?.liveTalk) return '';
   const [words, level] = liveTalkLook(r.liveTalk.state) ?? [t('Working on the task'), 'info'];
   return `<div class="live-talk-line">${stateHtml([`${t('Live conversation')} · ${words}`, level])}</div>`;
 }
+/** A run going past the limits this once: its tag, the facts in its title. */
 const passTag = r => (r?.pastLimits ? `<span class="tag past-limits" title="${esc(passText(r.pastLimits))}">${esc(t('Past the limits'))}</span>` : '');
 /** The same facts in a line of their own, for where a title can't be read (a phone). */
 const passLine = (r, tag = 'span') => (r?.pastLimits ? `<${tag} class="past-limits-why">${esc(passText(r.pastLimits))}</${tag}>` : '');
