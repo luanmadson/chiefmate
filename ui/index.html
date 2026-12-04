@@ -555,9 +555,12 @@
   <dialog id="energy-dialog" class="confirm energy-dialog" aria-labelledby="energy-title">
     <form method="dialog">
       <h2 class="label" id="energy-title" data-t="Energy saving">Energy saving</h2>
-      <div id="energy-now" class="energy-now" role="status" aria-live="polite"></div>
-      <label class="energy-row energy-main"><span><strong data-t="Let the computer sleep when there is nothing to do">Let the computer sleep when there is nothing to do</strong></span><input type="checkbox" role="switch" id="energy-on" class="energy-switch"></label>
+      <div class="energy-main">
+        <button type="button" class="button energy-power" id="energy-on" aria-describedby="energy-on-what" data-t="Turn on energy saving">Turn on energy saving</button>
+        <p id="energy-on-what" class="energy-what"></p>
+      </div>
       <p id="energy-said" class="energy-said" role="status" aria-live="polite"></p>
+      <div id="energy-now" class="energy-now" role="status" aria-live="polite"></div>
       <p id="energy-afar" class="energy-afar" hidden data-t="You are on another device: while the computer sleeps, Chiefmate does not open here.">You are on another device: while the computer sleeps, Chiefmate does not open here.</p>
       <dl id="energy-next" class="energy-next" hidden></dl>
       <div class="energy-set">

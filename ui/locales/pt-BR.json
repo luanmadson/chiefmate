@@ -3046,7 +3046,6 @@
   "messages to the manager": "mensagens ao gerente",
   "Energy saving": "Economia de energia",
   "Save energy": "Economia",
-  "Let the computer sleep when there is nothing to do": "Deixar o PC dormir quando não há nada a fazer",
   "You are on another device: while the computer sleeps, Chiefmate does not open here.": "Você está em outro aparelho: enquanto o PC dorme, o Chiefmate não abre aqui.",
   "At any time of the day": "O dia todo",
   "Uncheck it to choose the hours it may sleep": "Desmarque para escolher em que horário ele pode dormir",
@@ -3308,5 +3307,11 @@
   "Back to your mode": "De volta ao seu modo",
   "The run goes back to the queue and runs even though the usage limit you set was reached: it uses the plan beyond that limit.": "A execução volta para a fila e roda mesmo com o limite de uso que você definiu já atingido: ela usa o plano além desse limite.",
   "This change can no longer be undone: change it back by hand.": "Esta mudança já não pode ser desfeita: volte-a à mão.",
-  "It changed again since: change it back by hand.": "Isso mudou de novo depois: volte à mão."
+  "It changed again since: change it back by hand.": "Isso mudou de novo depois: volte à mão.",
+  "Saving…": "Salvando…",
+  "Turn off energy saving": "Desligar a economia de energia",
+  "Turn on energy saving": "Ligar a economia de energia",
+  "It is on. Turned off, the computer stays on.": "Está ligada. Ao desligar, o PC fica acordado.",
+  "It is off. Turned on, the computer sleeps when there is nothing to do.": "Está desligada. Ao ligar, o PC dorme quando não há nada a fazer.",
+  "Chiefmate did not answer. See whether it is on or off and try again.": "O Chiefmate não respondeu. Veja se está ligada ou desligada e tente de novo."
 }
