@@ -562,6 +562,19 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .decision-buttons .button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; font-size: 13px; }
 .decision-buttons .short { display: none; }
+/* One row per outcome: the button, then its line of what happens; the recommended one in brass with its tag */
+.need-choices { display: grid; gap: 6px; margin-top: 10px; }
+.need-choice { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.need-choice > .button, .need-choice-pick > .button { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; font-size: 13px; }
+.need-choice > .button { min-width: 112px; }
+.need-choice-line { min-width: 0; font-size: 12.5px; line-height: 1.35; color: var(--muted); }
+.need-choice[data-recommended] .need-choice-line { color: var(--text); }
+.need-choice-tag { display: inline-block; margin-right: 6px; padding: 0 5px; font: 10px/1.6 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); border: 1px solid rgba(201, 164, 93, 0.5); vertical-align: 1px; }
+.need-choice-options { flex-wrap: wrap; }
+.need-choice-picks { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.need-choice-pick { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.need-choice-pick .need-choice-tag { margin: 0; }
+.need-choice-options .need-choice-line { flex-basis: 100%; }
 /* A merge card with no Approve now (a failed Approve, a conflict): the alert color, a square "!" mark, what happened and,
    in the place of the button, where the fix stands (its state's color in the small square). */
 .decision[data-hold] { --attn: var(--error); --attn-bg: rgba(224, 112, 106, 0.08); }
@@ -2475,7 +2488,8 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .button, .state, .label, .tag, .tab, .num, .model, .effort-mark, .tool-mark, .rank-mark, .tone-badge, .decision-approval, .counter, .nav > a, .nav-more, time, dt, th { overflow-wrap: break-word; }
   .doc-table, .viewer-table { overscroll-behavior-x: contain; }
   /* Buttons whose label is the agent's or the owner's text (an option, a ready choice), and lines made of facts */
-  :is(.request-options, .decision-buttons, .builder-combos) .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  :is(.request-options, .decision-buttons, .need-choices, .builder-combos) .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .need-choice > .button { min-width: 96px; max-width: 45%; padding: 0 10px; }
   .hint.num { white-space: normal; }
   .hold-label { min-width: 0; }
   .project-status-run .state { overflow-wrap: anywhere; }

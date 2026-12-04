@@ -163,7 +163,7 @@ export const SCREENS = [
   { name: 'hire an agent', hash: '#crew', act: "document.querySelector('[data-agent-hire]').click()", has: '#agent-dialog[open] #agent-fields label' },
   { name: 'queue, do now', hash: '#operations', act: "document.querySelector('[data-queue=do-now]').click()", has: '#do-now-dialog[open]' },
   { name: 'queue, hold', hash: '#operations', act: "document.querySelector('[data-queue=hold]').click()", has: '#hold-dialog[open]' },
-  { name: 'undo', hash: '#decisions', phone: {}, act: "[...document.querySelectorAll('#decisions .decision-buttons button')].find(b => /Depois|Later/.test(b.textContent)).click()", has: '#undo-bar:not([hidden])' },
+  { name: 'undo', hash: '#decisions', phone: {}, act: "document.querySelector('#decisions [data-decide=later]').click()", has: '#undo-bar:not([hidden])' },
   ...['confirm', 'steer-dialog', 'work-dialog', 'strong-confirm', 'voice-notice', 'context-dialog', 'archive-dialog', 'path-dialog'].map(id => ({ name: `dialog ${id}`, hash: '#operations', dialog: id, has: `#${id}[open]` })),
 ];
 

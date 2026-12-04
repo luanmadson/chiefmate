@@ -19,6 +19,7 @@ const { projectPulse, countedCard, managerSettles } = await import('../src/pulse
 const { newsMessage } = await import('../src/manager.mjs');
 const { waitingLine } = await import('../src/news.mjs');
 const { ownerOnly } = await import('../src/server.mjs');
+const { cardOutcomes } = await import('../ui/outcomes.js');
 const { readState, saveRun, saveState } = await import('../src/store.mjs');
 const appJs = readFileSync(new URL('../ui/app.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 const prompt = readFileSync(new URL('../agents/manager.md', import.meta.url), 'utf8');
@@ -47,9 +48,12 @@ function now(facts = {}) {
 const card = (facts, match) => now(facts).cards.find(c => c.id.startsWith(match));
 const click = (c, action, facts) => decisions.decide({ card: c.id, action }, now(facts).cards);
 
-// The app's own buttons of an action card (actButtons in ui/app.js), with stand-ins for what it uses of the page.
-const buttonsOf = new Function('esc', 't', 'offered', 'assistButton', 'clockTime', `${/function actButtons\(c\) \{[\s\S]+?\n\}\n/.exec(appJs)[0]}; return actButtons;`)(
-  String, (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]), () => true, c => `<button data-account-assist="${c.account}">`, String);
+// The app's own buttons of an action card (its outcomes' rows, ui/outcomes.js, each drawn by actButton in ui/app.js),
+// with stand-ins for what it uses of the page.
+const say = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);
+const actButton = new Function('esc', 't', 'offered', 'assistButton', 'clockTime', `${/function actButton\(c, act, kind\) \{[\s\S]+?\n\}\n/.exec(appJs)[0]}; return actButton;`)(
+  String, say, () => true, c => `<button data-account-assist="${c.account}">`, String);
+const buttonsOf = c => cardOutcomes(c, say).filter(r => r.act).map(r => actButton(c, r.act, r.style === 'primary' ? '' : ' secondary')).join('');
 const clicked = /const target = event\.target\.closest\('(\[data-run\].+?)'\);/.exec(appJs)[1];
 
 const saved = run => { saveRun(run); return run; }; // a delivery's card reads its run
@@ -384,7 +388,8 @@ test('the app shows each matter once: the band, the pages and the section', () =
   assert.match(section, /calls\.map\(callCardHtml\)/);
   assert.match(/function callsBar[\s\S]+?\n\}\n/.exec(appJs)[0], /callsListed\(\)/);
   const card = /function callCardHtml[\s\S]+?\n\}\n/.exec(appJs)[0];
-  for (const part of ['data-call-open', 'data-needs-done', 'data-call-later', 'requestButtons(', 'replyField(']) assert.ok(card.includes(part), part);
+  // Its outcomes (ui/outcomes.js): the agent's options or I did it, and Not now, each with its line.
+  for (const part of ['data-call-open', 'data-needs-done', 'data-answer', 'data-call-later', 'callOutcomes(', 'replyField(']) assert.ok(card.includes(part), part);
   assert.match(section, /fold\('later', .+, later, laterCalls\)/);
   const call = /function callHtml[\s\S]+?\n\}\n/.exec(appJs)[0];
   for (const button of ['data-call-open', 'data-needs-done', 'data-call-answer', 'data-call-later']) assert.ok(call.includes(button), button);

@@ -337,7 +337,7 @@ export const FLOWS = {
       }
       // The Undo band, after a proposal put off; then the message it leaves once undone.
       await open('#decisions');
-      const later = "[...document.querySelectorAll('#view-decisions .decision-buttons button')].find(b => /Depois|Later/.test(b.textContent))";
+      const later = "document.querySelector('#view-decisions [data-decide=later]')";
       if (await page.eval(`(() => { const b = ${later}; if (b) b.id = 'audit-later'; return Boolean(b); })()`)) {
         await tap('#audit-later');
         await sleep(600);
