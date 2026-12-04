@@ -3658,7 +3658,10 @@ function liveFeedHtml(x) {
     if (actions.length) html += `<div class="live-actions">${actions.join('')}</div>`;
     actions = [];
   };
+  // A consultation of a crew member has an entry as it starts and one as it ends: once ended, only the second shows.
+  const ended = new Set(liveChat.items.filter(e => e.kind === 'consult' && e.status !== 'running').map(e => e.consult));
   for (const e of liveChat.items) {
+    if (e.kind === 'consult' && e.status === 'running' && ended.has(e.consult)) continue;
     if (e.kind === 'action') {
       actions.push(`<div class="live-action${e.failed ? ' failed' : ''}"><time>${esc(clockTime(e.at))}</time><span>${esc(e.text)}</span></div>`);
       continue;
@@ -3670,6 +3673,8 @@ function liveFeedHtml(x) {
       html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+    } else if (e.kind === 'consult') {
+      html += consultHtml(e, agent);
     } else if (e.kind === 'request') {
       html += e.status && e.status !== 'pending' ? requestAnswerHtml(e, x.project) : `<div class="msg system ask">${esc(e.text)}</div>`;
     } else if (e.kind === 'permission') {
@@ -3689,6 +3694,20 @@ function liveFeedHtml(x) {
     html += `<div class="msg manager typing"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
   }
   return html;
+}
+
+/**
+ * A consultation of a crew member in a session (src/consult.mjs): who asked whom and what, then the member's answer under
+ * its name, "thinking" while it goes on, or why it failed. agent: the session's agent, by name.
+ */
+function consultHtml(e, agent) {
+  const asker = e.by === 'owner' ? t('You') : agent;
+  const asked = `<div class="hint">${esc(t('{who} asked {name}: {question}', { who: asker, name: e.name, question: e.question ?? '' }))}</div>`;
+  if (e.status === 'running') {
+    return `<div class="msg manager typing consult"><div class="msg-head"><span class="msg-author">${esc(e.name)}</span><span class="msg-meta">${esc(t('{name} is thinking…', { name: e.name }))} · ${ticking(e.at)}</span></div>${asked}</div>`;
+  }
+  if (e.status !== 'done') return `<div class="msg system error">${esc(t('{name} could not answer: {error}', { name: e.name, error: e.error ?? '' }))}</div>`;
+  return `<div class="msg manager consult"><div class="msg-head"><span class="msg-author">${esc(e.name)}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('consulted')}`)}</span></div>${asked}<div class="msg-body">${md(e.answer ?? '')}</div></div>`;
 }
 
 // The folds of the band of what the session asks (ui/asks.js), kept while its conversation is shown.
@@ -3817,7 +3836,9 @@ async function sendLive() {
       location.hash = sessionHash(m.session);
       return;
     }
-    if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
+    // "@Name ...": a member of the crew was asked, with no turn of the agent (src/consult.mjs).
+    if (m.consult) toast(t('Asked {name}: the answer shows here, and the agent gets it with your next message.', { name: m.consult.name }));
+    else if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
     else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
     refresh();
