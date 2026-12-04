@@ -95,7 +95,8 @@ ${where.chiefmate ? `Chiefmate's installation folder, the copy of Chiefmate that
     "Chiefmate's owner key, its secrets folder and the browser profile of its claude.ai reading are out of reach of your file tools: leave them alone.",
   ];
   parts.push(`## The rules that always hold\n${rules.map(r => `- ${r}`).join('\n')}`);
-  if (project) parts.push(...projectSections(config, projectId, { cloneOf, sessions }));
+  // A window of its own: Chiefmate's notices don't reach it, so its state is said to be the opening's only.
+  if (project) parts.push(...projectSections(config, projectId, { cloneOf, sessions, live: false }));
   parts.push(`## When the window closes
 Chiefmate reads this conversation and gives its manager a summary: what was done, the commits and files, what ${owner} decided and what is left open. You don't need to report the end yourself.`);
   parts.push(`## Now
@@ -357,7 +358,8 @@ export async function closeTerminal(id, { ask = null, config = loadConfig(), hom
   const summary = talk ? await terminalSummary(config, session, talk, quick) : null;
   if (summary) {
     sessions.updateTerminal(id, { summary: { ...summary, commits: talk.commits, files: talk.files } });
-    if (session.project) saveWorkNote(session.project, { session: id, tool: 'claude', kind: 'terminal', ...summary });
+    // Read after the window closed: "at" is still the session's end, as for "Work now".
+    if (session.project) saveWorkNote(session.project, { session: id, tool: 'claude', kind: 'terminal', started: session.started ?? session.created ?? null, ...(session.ended ? { at: session.ended } : {}), ...summary });
   }
   const paused = (session.terminal.held ?? []).filter(run => readRun(run)?.status === 'paused');
   let resumed = [];

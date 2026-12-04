@@ -27,6 +27,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { computer, formatBytes, processes, refreshProcesses } from './machine.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
+import { openingFacts, refreshGithub } from './prcheck.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
 import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
@@ -417,6 +418,10 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // owner's free terminal only through openTerminal (src/terminal.mjs), in a window.
   if (found?.work && (!work || window || written)) throw new Error(t('"Work now" opens only from the button on the project\'s page.'));
   if (found?.terminal && (!terminal || written)) throw new Error(t('The free terminal opens only from its button, its desktop shortcut or its command, run by the owner.'));
+  // A project's session opens with its real state: its pull requests read on GitHub now, at most a few seconds
+  // (src/prcheck.mjs); one already open in the app is given back at once.
+  const already = !window && !terminal && listSessions().some(s => s.profile === found?.id && s.mode === 'app' && OPEN.includes(s.status));
+  if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project);
   const { profile, folder, prompt } = terminal ? planTerminal(config, profileId, terminal) : work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
   if (profile.charge && (window || written)) throw new Error(t('The conversation with the agent in charge happens only here in the app.'));
   const mode = window || terminal ? 'window' : 'app';
@@ -962,6 +967,8 @@ export function deliverSession(id) {
  */
 function projectChanges(config, session, turn) {
   if (!session.project || !(session.charge || session.work)) return '';
+  // GitHub read again in the background (at most every few minutes): what it settles reaches the next turn.
+  refreshGithub(config, session.project);
   try {
     const { items, next } = sessionHistory(session.id, session.seen?.history ?? Infinity);
     const notices = session.seen ? items.filter(e => e.notice && e.kind !== 'request') : [];
