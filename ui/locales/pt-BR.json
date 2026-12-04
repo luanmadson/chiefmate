@@ -1687,6 +1687,7 @@
   "Close the browser": "Fechar o navegador",
   "The task of this browser is still running: the agent loses the pages it has open. The sign-ins stay in the project's profile.": "A tarefa deste navegador ainda está em andamento: o agente perde as páginas abertas. Os logins ficam no perfil do projeto.",
   "Browser closing.": "Fechando o navegador.",
+  "The browser this session kept open was closed: another task of the project needed it. The sign-ins saved in it stay.": "O navegador que esta sessão mantinha aberto foi fechado: outra tarefa do projeto precisou dele. Os logins salvos nele continuam.",
   "The browsers are listed on Windows only.": "Os navegadores são listados só no Windows.",
   "This browser is no longer open.": "Este navegador já não está aberto.",
   "This browser has no window to show.": "Este navegador não tem janela para mostrar.",

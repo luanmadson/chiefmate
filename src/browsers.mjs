@@ -1,16 +1,19 @@
 // The crew's browsers (Playwright's MCP server, in a step or a live session): each project has a profile of its own in
 // data/browsers/<project> (its sign-ins stay there, never in the owner's browser), the window is named after the project
 // and the task, and the browser's frame takes the project's color. The app lists the ones open (src/server.mjs) and
-// Chiefmate closes the crew's browsers when their tasks end.
+// Chiefmate closes the crew's browsers when their tasks end. A live session's in the app stays open between its turns
+// (src/browserhost.mjs).
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { askYield } from './browserhost.mjs';
 import { loadConfig } from './config.mjs';
 import { t } from './i18n.mjs';
 import { processes, SUPPORTED } from './machine.mjs';
 import { activeRun, liveOf } from './runs.mjs';
-import { readSession } from './sessions.mjs';
+import { noteSession, readSession } from './sessions.mjs';
 import { readRun } from './store.mjs';
 import { clip, DATA, ensureDir, readJson, writeJson } from './util.mjs';
 
@@ -133,6 +136,8 @@ export function dropBrowserOutput(runId, { olderThan = null, root = OUTPUTS } = 
   }
 }
 
+const browserDir = project => path.join(BROWSERS, safeName(project ?? 'other'));
+
 /**
  * Prepares a project's browser for a step or a session: its profile, its theme and the configuration Playwright's MCP
  * server reads (--config). who: { project, owner: "run:<id>" or "session:<id>", task, name (without a project), output
@@ -140,7 +145,7 @@ export function dropBrowserOutput(runId, { olderThan = null, root = OUTPUTS } = 
  */
 export function prepareBrowser(config, who) {
   const look = projectLook(config, who.project, who.name);
-  const dir = path.join(BROWSERS, safeName(who.project ?? 'other'));
+  const dir = browserDir(who.project);
   const profile = path.join(dir, 'profile');
   const theme = path.join(dir, 'theme');
   ensureDir(profile);
@@ -166,11 +171,17 @@ const PLAYWRIGHT = /@playwright\/mcp\b|(^|[\s\\/])mcp-server-playwright\b/i;
 // Arguments with which the settings already chose the browser: those are left alone.
 const OWN_CHOICE = /^--(config|user-data-dir|isolated|cdp-endpoint|extension|storage-state)\b/;
 
+// A session's browser kept open between its turns: the program between Claude Code and it, and its record's name.
+const BRIDGE = fileURLToPath(new URL('./browserhost.mjs', import.meta.url));
+const HOST = 'host-';
+
 export const isPlaywright = server => PLAYWRIGHT.test([server?.command, ...(server?.args ?? [])].join(' '));
 
 /**
  * The MCP servers of a step or a session, with Playwright's pointed at the project's browser (see prepareBrowser).
  * A server whose arguments already choose a profile or a browser is kept as the settings have it.
+ * who.keep (the file of a live session in the app): the browser stays open between the session's turns, behind a bridge
+ * (src/browserhost.mjs).
  */
 export function browserServers(config, servers, who) {
   let file = null;
@@ -183,8 +194,46 @@ export function browserServers(config, servers, who) {
       console.error('Browser profile:', error.message);
       return [name, server];
     }
-    return [name, { ...server, args: [...args, '--config', file] }];
+    const whole = [...args, '--config', file];
+    if (!who.keep) return [name, { ...server, args: whole }];
+    const dir = browserDir(who.project);
+    const record = path.join(dir, `${HOST}${safeName(who.owner)}-${safeName(name)}.json`);
+    return [name, { ...server, command: process.execPath, args: [BRIDGE, 'bridge', record, who.keep, path.join(dir, 'profile'), '--', server.command, ...whole] }];
   }));
+}
+
+const usesBrowser = event => event?.type === 'action' && /^mcp__.+__browser_/.test(event.tool ?? '');
+const yielding = new Set();
+
+/**
+ * A step or a session is about to use its project's browser (event: an action of its agent): one kept open between the
+ * turns of another session of the project closes, once that session has had it for itself long enough (YIELD_MS in
+ * src/browserhost.mjs), so the profile is free. Playwright tries the profile for about 5 seconds, so it finds it free.
+ * Never throws. Returns the ids of the sessions whose browser closed.
+ */
+export async function takeBrowser(event, { project, owner }) {
+  if (!usesBrowser(event)) return [];
+  const closed = [];
+  try {
+    const dir = browserDir(project);
+    if (!existsSync(dir)) return [];
+    for (const f of readdirSync(dir).filter(x => x.startsWith(HOST) && x.endsWith('.json') && !x.startsWith(`${HOST}${safeName(owner)}-`))) {
+      const record = path.join(dir, f);
+      if (yielding.has(record)) continue;
+      yielding.add(record);
+      try {
+        const id = await askYield(record);
+        if (!id) continue;
+        closed.push(id);
+        noteSession(id, t('The browser this session kept open was closed: another task of the project needed it. The sign-ins saved in it stay.'));
+      } finally {
+        yielding.delete(record);
+      }
+    }
+  } catch (error) {
+    console.error('Browsers:', error.message);
+  }
+  return closed;
 }
 
 // ---------- The browsers open ----------

@@ -3820,6 +3820,27 @@ try {
   expect(withOutput.outputDir === outputDir && withOutput.filePaths === 'absolute' && existsSync(outputDir) && !('outputDir' in launch),
     "Playwright's files don't go to the run's folder outside the working copy, or go there without one");
 
+  // A live session in the app: Playwright's server behind the bridge that keeps its browser open between the turns.
+  const kept = browserServers(config, servers, { project: 'alpha', owner: 'session:smoke-4', task: 'x', keep: path.join(outputDir, 's.json') });
+  expect(kept.playwright.command === process.execPath && kept.playwright.args[1] === 'bridge' && kept.playwright.args.join(' ').includes('-- npx @playwright/mcp@latest --config') && kept.playwright.args[2].startsWith(path.join(BROWSERS, 'alpha', 'host-session-smoke-4'))
+    && kept.chosen === servers.chosen && browserTask.playwright.command === 'npx', "a live session's browser is not kept open between its turns, or a step's is");
+  // Another task's first action in the browser asks it to give way (here a stand-in of its host); the session itself, or another action, doesn't.
+  const { takeBrowser } = await import(src('browsers.mjs'));
+  const asks = [];
+  const standIn = (await import('node:net')).createServer(socket => socket.on('data', d => (asks.push(JSON.parse(d)), socket.end('{"closing":true}\n'))));
+  await new Promise(resolve => standIn.listen(0, '127.0.0.1', resolve));
+  writeFileSync(kept.playwright.args[2], JSON.stringify({ pipe: standIn.address().port, key: 'k', session: 'smoke-4' }));
+  const action = tool => ({ type: 'action', tool });
+  const gaveWay = [
+    await takeBrowser(action('mcp__playwright__browser_navigate'), { project: 'alpha', owner: 'session:smoke-4' }),
+    await takeBrowser(action('Bash'), { project: 'alpha', owner: 'run:smoke-5' }),
+    await takeBrowser(action('mcp__playwright__browser_navigate'), { project: 'beta', owner: 'run:smoke-5' }),
+    await takeBrowser(action('mcp__playwright__browser_navigate'), { project: 'alpha', owner: 'run:smoke-5' }),
+  ];
+  standIn.close();
+  rmSync(kept.playwright.args[2], { force: true });
+  expect(gaveWay.map(x => x.join()).join('|') === '|||smoke-4' && asks.length === 1 && asks[0].key === 'k' && asks[0].yield === true, `a kept browser gives way to the wrong task, or to none: ${JSON.stringify({ gaveWay, asks })}`);
+
   const args = claudeArgs({ model: 'm', attribution: false, mcpServers: mcp.servers, disallowed: ['Read(//x/**)'], tools: ['Bash'] });
   const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
   const userFolder = `${path.join(os.homedir(), '.claude').replaceAll('\\', '/')}/**`;
