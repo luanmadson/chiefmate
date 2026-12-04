@@ -139,6 +139,8 @@ export const SCREENS = [
   { name: 'project, live, its sessions open', hash: '#project/loja/live/loja-frete', phone: { folds: { lives: false } }, has: '.live-list .live-card' },
   { name: 'in progress, its projects open', hash: '#operations', phone: { folds: { steer: false } }, has: '#steer-cards .steer-card' },
   { name: 'project, live', hash: '#project/loja/live/loja-frete', has: '#live-feed .live-action' },
+  { name: 'project, live, its consultations unfolded', hash: '#project/loja/live/loja-frete', act: "for (const b of document.querySelectorAll('[data-consult-fold][aria-expanded=\"false\"]')) b.click()", has: '#live-feed .consult[data-state="done"] .consult-answer:not(.folded)' },
+  { name: 'project, live, the @ list', hash: '#project/loja/live/loja-frete', act: "const f = document.querySelector('#live-text'); f.focus(); f.value = '@'; f.dispatchEvent(new Event('input', { bubbles: true }))", has: '#mention-list:not([hidden]) .mention-option' },
   { name: 'project, manager', hash: '#project/loja/manager', has: '#chat .msg' },
   { name: 'project, in charge', hash: '#project/loja/charge', has: '#project-charge-top .charge-request' },
   { name: 'project, crew', hash: '#project/loja/crew', has: '#project-team > *' },

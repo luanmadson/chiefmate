@@ -20,6 +20,7 @@ import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, tak
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
+import { cancelConsults, consultable, consultAddress, consulting, consultNewsText } from './consult.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { costActivity } from './costs.mjs';
 import { formatDateTime, t } from './i18n.mjs';
@@ -217,19 +218,22 @@ export const sessionEnv = id => ({ CHIEFMATE_SESSION: id });
 /**
  * The manager's fixed address, for the first message of every live session: the command (with the session's id) and
  * when to use it, and the rule to report any defect of Chiefmate on its own. Nothing of it is written in the project's
- * folder: the command talks to Chiefmate on this computer, and its records stay in Chiefmate's data folder.
+ * folder: the command talks to Chiefmate on this computer, and its records stay in Chiefmate's data folder. A session
+ * of a project also gets its crew and the command to consult one of them (src/consult.mjs); member: the session's own
+ * member ("Work now"), left out of that list.
  */
-export function managerAddress(config, id) {
+export function managerAddress(config, id, { project = null, member = null } = {}) {
   const owner = config.owner || 'the owner';
   const cli = cliCommand();
   return [
     `Chiefmate's manager (the agent that coordinates the crew and answers to ${owner}) is reached only with \`${cli} chat say --from ${id} "<message>"\` (it works from this folder): to report a problem, ask something of the crew or tell it what ${owner} asked. It never appears in Claude Code's session list (the "chiefmate-…" sessions there are short-lived turns, not the manager): don't look for it there. Your message reaches it marked as this session's, not ${owner}'s, and it is never taken as an order from ${owner}.`,
     `When you notice an error or failure of Chiefmate or of the communication between agents (a notice that never came, outdated information, a Chiefmate command that failed, a missing instruction), report it on your own at once, without waiting for ${owner} to ask: \`${cli} defect report --from ${id} "<what happened>. Expected: <what should have happened>."\` One report per defect, then go on with your work.`,
-  ].join('\n');
+    consultAddress(config, id, project, { cli, member }),
+  ].filter(Boolean).join('\n');
 }
 
-/** The first message, with the manager's address at its end. */
-export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()}\n\n${managerAddress(config, id)}`;
+/** The first message, with the manager's address at its end. where: { project, member } (managerAddress). */
+export const withManager = (text, config, id, where = {}) => `${String(text ?? '').trimEnd()}\n\n${managerAddress(config, id, where)}`;
 
 /**
  * The free terminal's own (src/terminal.mjs): Claude Code's default permission mode, whatever the folder's settings
@@ -428,7 +432,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   let id = base;
   for (let n = 2; existsSync(recordFile(id)); n++) id = `${base}-${n}`;
   // The agent in charge has no command line: it reaches the manager with its requests (src/charge.mjs).
-  writeFileSync(promptFile(id), `${profile.charge ? prompt.text : withManager(prompt.text, config, id)}\n`);
+  writeFileSync(promptFile(id), `${profile.charge ? prompt.text : withManager(prompt.text, config, id, { project: profile.project, member: profile.work ? profile.member : null })}\n`);
   // The owner's message ("from": the conversation it was written to), with its images.
   const { from, ...said } = message ?? {};
   if (message) moveImages(`session/${from}`, `session/${id}`, said.images);
@@ -547,6 +551,8 @@ export function reopenWindows(boot, { dryRun = false } = {}) {
 export async function endSession(id, { fresh = false } = {}) {
   const session = readSession(id);
   if (!session) throw new Error(t('Session not found.'));
+  // A consultation going on for it stops: its entry says the session ended (src/consult.mjs).
+  cancelConsults({ session: id });
   if (session.mode === 'app') {
     const turn = live.get(id);
     if (turn) {
@@ -600,6 +606,17 @@ function remember(id, entry) {
   appendFileSync(historyFile(id), `${JSON.stringify({ at: now(), ...entry })}\n`);
 }
 const note = (id, text, extra = {}) => remember(id, { kind: 'note', text, ...extra });
+/** A consultation of a crew member in a session's history (src/consult.mjs): one entry as it starts, one as it ends. */
+export function noteConsult(id, entry) {
+  if (readSession(id)) remember(id, { ...entry, kind: 'consult' });
+}
+/** Changes a session's record in place (src/consult.mjs): change(record) edits it, and it is saved. */
+export function patchSession(id, change) {
+  const session = readSession(id);
+  if (!session) return null;
+  change(session);
+  return saveSession(session);
+}
 /** Merges facts into a "Work now" session's record (src/worknow.mjs). */
 export function updateWork(id, fields) {
   const session = readSession(id);
@@ -770,6 +787,9 @@ function turnText(config, session, items) {
   const parts = [];
   if (session.interrupted) parts.push(`${owner} interrupted your previous turn at ${formatDateTime(session.interrupted)}. What you were doing then may be half done: check it before you carry on.`);
   if (session.paused) parts.push(`Chiefmate paused your previous turn at ${formatDateTime(session.paused)}, at a safe point (once the actions under way had finished), to install an update of itself, and has restarted. Carry on where you left off.`);
+  // The owner's @Name consultations since the previous turn: context for this one, never a turn of their own.
+  const consulted = consultNewsText(owner, session.consultNews ?? []);
+  if (consulted) parts.push(consulted);
   const mine = items.filter(m => !m.first);
   const first = items.find(m => m.first);
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
@@ -778,7 +798,7 @@ function turnText(config, session, items) {
   if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' ? m : { ...m, text: said(m) })), by)].join('\n\n');
   if (first) parts.push(first.text);
   // A session opened with no first message: the manager's address goes with the owner's first one.
-  else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id));
+  else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id, { project: session.project, member: session.work ? session.member : null }));
   if (mine.length === 1 && !first && !mine[0].by) parts.push(said(mine[0]));
   else if (mine.some(m => m.by === 'system')) {
     for (const m of mine) parts.push(m.by === 'system'
@@ -860,7 +880,7 @@ export function deliverSession(id) {
   // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
   const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
   const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, ...(folder ? { configDir: folder } : {}) });
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, consultNews: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
     takeBrowser(event, sessionBrowser(session));
@@ -1372,6 +1392,12 @@ export function startSessions() {
     note(s.id, t('Chiefmate restarted while the agent was working: that turn was cut off. Your next message tells it.'));
     saveSession({ ...s, working: null, interrupted: s.working });
   }
+  // A consultation cut off by the restart: its entry ends as failed, so the app stops showing it as going on.
+  for (const s of listSessions().filter(x => x.consulting)) {
+    const c = s.consulting;
+    noteConsult(s.id, { consult: c.id, agent: c.agent, name: c.name, status: 'failed', by: c.by, error: t('Chiefmate restarted before the answer came') });
+    saveSession({ ...readSession(s.id), consulting: null });
+  }
   // The turns paused for an update carry on, and the messages left in the queues go.
   resumeSessions();
   setInterval(() => {
@@ -1395,7 +1421,8 @@ export function startSessions() {
  */
 export function checkIdleWork(at = Date.now(), close = closeWork) {
   const idle = listSessions().filter(s => {
-    if (!s.work || s.mode !== 'app' || s.status !== 'open' || live.has(s.id) || !s.turns || !s.lastTurn?.at) return false;
+    // A consultation going on (src/consult.mjs) is the owner's activity too.
+    if (!s.work || s.mode !== 'app' || s.status !== 'open' || live.has(s.id) || consulting(s.id) || !s.turns || !s.lastTurn?.at) return false;
     return at - Date.parse(s.lastTurn.at) >= IDLE_MINUTES * 60_000 && !(s.work.summarized && s.work.summarized >= s.lastTurn.at);
   });
   for (const s of idle) close(s.id, { ended: false }).catch(error => console.error('Work now:', error.message));
@@ -1458,6 +1485,8 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       ...(app ? {
         phase: appPhase(s), turn: turnOf(s.id), queued: (s.queue ?? []).length, turns: s.turns ?? 0, lastTurn: s.lastTurn ?? null,
         said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession,
+        // a crew member answering a consultation of this session (src/consult.mjs)
+        consulting: s.consulting ? { name: s.consulting.name, agent: s.consulting.agent, since: s.consulting.at, by: s.consulting.by } : null,
       } : {}),
     };
   };
@@ -1478,8 +1507,16 @@ export function sessionView(id, from = null, config = loadConfig()) {
   const all = sessionsState(config);
   const session = [...all.open, ...all.recent].find(s => s.id === id)
     ?? { id, name: record.name, tool: record.tool, project: record.project, folder: record.library_folder, charge: !!record.charge, mode: record.mode ?? 'window', status: record.status, started: record.started ?? record.created, ended: record.ended ?? null, phase: record.status === 'ended' ? 'ended' : 'waiting', resumable: record.mode === 'app' && record.status === 'ended' && !!record.toolSession, turns: record.turns ?? 0 };
+  // Whom the owner may call by name here ("@Name", src/consult.mjs): the project's crew, active ones.
+  let crew = [];
+  try {
+    crew = record.project ? consultable(config, record.project).filter(c => c.active).map(c => ({ key: c.key, id: c.id, name: c.name, specialty: c.specialty })) : [];
+  } catch {
+    // the crew is a convenience: the conversation shows without it
+  }
   return {
     session: { ...session, cwd: record.cwd, model: record.model, blocks: record.blocks ?? [] },
+    crew,
     queue: record.queue ?? [],
     requests: (record.requests ?? []).filter(r => r.status === 'open'),
     history: sessionHistory(id, from),

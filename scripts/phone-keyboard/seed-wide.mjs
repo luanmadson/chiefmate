@@ -95,6 +95,10 @@ export function seedWide(data, clones) {
     { at: ago(35), kind: 'say', text: REPORT },
     { at: ago(34), kind: 'owner', text: WORD },
     { at: ago(33), kind: 'permission', text: `Bash(${COMMAND})`, status: 'allowed' },
+    // members of the crew consulted (src/consult.mjs): answered at length, failed, and still going on
+    { at: ago(32), kind: 'consult', consult: 'c1', agent: 'writer', name: `Teresa ${WORD}`, specialty: SAID, question: `${SAID} ${COMMAND}`, by: 'agent', status: 'done', answer: REPORT },
+    { at: ago(31), kind: 'consult', consult: 'c2', agent: 'designer', name: WORD, specialty: WORD, question: LINK, by: 'owner', status: 'failed', error: SAID },
+    { at: ago(1), kind: 'consult', consult: 'c3', agent: 'designer', name: WORD, specialty: SAID, question: WORD, by: 'owner', status: 'running' },
   ];
   session('loja-frete', {
     name: `Pesquisa de frete ${WORD}`, project: 'loja', cwd: path.join(clones, 'loja'), branch: BRANCH,

@@ -6,7 +6,7 @@
 // the session's spending modes, the queue's fair turn and the session's spare; the manager's answer cut off by the plan's
 // usage limit; the team leads' delegated review and the crew writing to its lead first; what a step that comes back to
 // its work knows of it (its work, its log, its conversation, carried to another account); a "Work now" session gone
-// quiet, or quiet for a day.
+// quiet, or quiet for a day; a crew member consulted in real time.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -78,6 +78,7 @@ import './energy-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
+import { consultCardHtml, crewMatches, isLong, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from '../ui/consults.js';
 import {
   announce, blinkTitle, callKey, callLink, callLine, callOfLink, callsLayout, callsOf, callStack, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
@@ -94,7 +95,8 @@ import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { codexArgs, midTurnText, planSession, sessionAccess, sessionArgs, sessionsState, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { codexArgs, managerAddress, midTurnText, planSession, sessionAccess, sessionArgs, sessionsState, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { consultable, consultNewsText, consultOptions, consultRule, consultSection, consultSystem, holdReason, mentionOf, resolveMember } from '../src/consult.mjs';
 import {
   attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
 } from '../src/attachments.mjs';
@@ -2726,6 +2728,97 @@ test("a request's text keeps its lines, cut only past its limit", () => {
 test("the away summary keeps a long call to 500 characters on one line", () => {
   const call = { id: 'a', status: 'open', wait: true, what: 'A line of a long request.\n'.repeat(200).slice(0, 4000) };
   assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. Don't list them/)?.[1].length, 500);
+});
+
+// ---------- A crew member consulted in a live session (ui/consults.js): its card and the "@" list ----------
+
+const consultUi = {
+  t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]),
+  esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+  md: s => `<p>${s}</p>`,
+};
+const madeCrew = [
+  { key: 'nadia', id: 'nadia', name: 'Nádia', specialty: 'Finanças e preços' },
+  { key: 'writer@shop', id: 'writer', name: 'Writer (Stories)', specialty: 'Textos da loja' },
+  { key: 'jo', id: 'jo', name: 'Jo Lima', specialty: null },
+  { key: 'jo2', id: 'jo2', name: 'Jo Prado', specialty: 'Fotos' },
+];
+
+test('Consult picker: "@" only at the start of the message, the crew by name, key or specialty', () => {
+  assert.equal(mentionQuery('@'), '');
+  assert.equal(mentionQuery('  @Na'), 'Na');
+  assert.equal(mentionQuery('@Nádia o preço', 6), 'Nádia');
+  assert.equal(mentionQuery('@Nádia o preço'), null); // past the name: the list closes
+  assert.equal(mentionQuery('ask @Na'), null); // further on, "@" is plain text for the server
+  assert.equal(mentionQuery(''), null);
+  assert.deepEqual(crewMatches(madeCrew, '').map(c => c.key), ['nadia', 'writer@shop', 'jo', 'jo2']);
+  assert.deepEqual(crewMatches(madeCrew, 'nad').map(c => c.key), ['nadia'], 'accents and case do not matter');
+  assert.deepEqual(crewMatches(madeCrew, 'lim').map(c => c.key), ['jo'], 'any word of the name');
+  assert.deepEqual(crewMatches(madeCrew, 'fot').map(c => c.key), ['jo2'], 'the specialty, after the names');
+  assert.deepEqual(crewMatches(madeCrew, 'zz'), []);
+  assert.deepEqual(crewMatches(madeCrew, 'red', 8, x => (x === 'Writer (Stories)' ? 'Redator' : x)).map(c => c.key), ['writer@shop'], 'the name as shown, translated');
+  assert.equal(crewMatches(madeCrew, '', 2).length, 2);
+  assert.equal(mentionLabel(madeCrew, madeCrew[0]), 'Nádia');
+  assert.equal(mentionLabel(madeCrew, madeCrew[1]), 'Writer', 'the name before " ("');
+  assert.equal(mentionLabel([...madeCrew, { key: 'nadia@x', id: 'n2', name: 'Nádia' }], madeCrew[0]), 'nadia', 'a shared name: the key');
+});
+
+test('Consult picker: Send says whom a message calls, as the server reads it', () => {
+  assert.equal(mentionTarget(madeCrew, '@Nadia o frete cobre o custo?')?.key, 'nadia');
+  assert.equal(mentionTarget(madeCrew, '@nádia, o frete?')?.key, 'nadia');
+  assert.equal(mentionTarget(madeCrew, '@Writer: um título?')?.key, 'writer@shop');
+  assert.equal(mentionTarget(madeCrew, '@writer@shop um título?')?.key, 'writer@shop');
+  assert.equal(mentionTarget(madeCrew, '@Jo Prado as fotos?')?.key, 'jo2', 'the longest name that fits');
+  assert.equal(mentionTarget(madeCrew, '@Jo as fotos?')?.key, 'jo', 'a first name two members share: only a key fits');
+  assert.equal(mentionTarget(madeCrew.filter(c => c.key !== 'jo').concat({ key: 'j1', id: 'j1', name: 'Jo Lima' }), '@Jo as fotos?'), null, 'a first name two members share');
+  assert.equal(mentionTarget(madeCrew, '@Nádia'), null, 'nothing asked: a message');
+  assert.equal(mentionTarget(madeCrew, '@Nadiane oi'), null, 'a longer word is another name');
+  assert.equal(mentionTarget(madeCrew, 'oi @Nádia o frete?'), null);
+});
+
+test('Consult picker: the list marks the one under the keys, says when no one fits', () => {
+  const html = mentionListHtml(madeCrew.slice(0, 2), 1, { portrait: c => `<svg data-face="${c.key}"></svg>` }, consultUi);
+  assert.match(html, /role="listbox"/);
+  assert.equal([...html.matchAll(/role="option"/g)].length, 2);
+  assert.match(html, /id="mention-1" data-mention="1" aria-selected="true"/);
+  assert.match(html, /id="mention-0" data-mention="0" aria-selected="false"/);
+  assert.match(html, /data-face="nadia"[^]*Nádia[^]*Finanças e preços/);
+  const none = mentionListHtml([], 0, { portrait: () => '' }, consultUi);
+  assert.doesNotMatch(none, /role="option"/);
+  assert.match(none, /No one in the crew has that name: the message goes to the agent\./);
+});
+
+test('Consult card: thinking, answered, failed, a long answer folded, the owner\'s still to reach the agent', () => {
+  const base = { consult: 'c1', agent: 'nadia', name: 'Nádia', specialty: 'Finanças', question: 'O frete cobre o custo?', by: 'owner', at: '2026-12-04T10:00:00Z' };
+  const card = (e, o = {}) => consultCardHtml({ ...base, ...e }, { asker: 'You', agent: 'Claude Code', portrait: s => `<svg data-state="${s}"></svg>`, when: '10:00', since: '<span data-since></span>', ...o }, consultUi);
+  const running = card({ status: 'running' });
+  assert.match(running, /data-state="running"[^]*data-state="thinking"/);
+  assert.match(running, /Nádia is thinking…/);
+  assert.match(running, /You asked<\/span> O frete cobre o custo\?/);
+  assert.match(running, /data-since/);
+  assert.doesNotMatch(running, /data-consult-fold/);
+  const done = card({ status: 'done', answer: 'Cobre: margem de 32%.' });
+  assert.match(done, /data-state="done"[^]*data-state="still"[^]*Cobre: margem de 32%\./);
+  assert.doesNotMatch(done, /data-consult-fold|folded/, 'a short answer shows whole');
+  assert.match(done, /10:00/);
+  const failed = card({ status: 'failed', error: 'Chiefmate restarted' });
+  assert.match(failed, /data-state="failed"[^]*data-state="failed"[^]*Nádia could not answer: Chiefmate restarted/);
+  assert.match(card({ status: 'failed' }), /could not answer: no answer came/);
+  const long = 'Uma linha.\n'.repeat(12);
+  assert.ok(isLong(long) && !isLong('curta'));
+  const shut = card({ status: 'done', answer: long });
+  assert.match(shut, /consult-answer folded/);
+  assert.match(shut, /data-consult-fold="c1" aria-expanded="false"[^>]*>Show all</);
+  assert.match(shut, /consult-ask one-line/);
+  const open = card({ status: 'done', answer: long }, { open: true });
+  assert.doesNotMatch(open, /consult-answer folded|one-line/);
+  assert.match(open, /aria-expanded="true"[^>]*>Show less</);
+  assert.match(card({ status: 'done', answer: 'ok', question: 'q'.repeat(300) }), /data-consult-fold/, 'a long question folds too');
+  assert.match(card({ status: 'done', answer: 'ok', question: 'q'.repeat(120) }), /consult-ask" title/, 'a short answer: its question whole');
+  assert.match(card({ status: 'done', answer: 'ok' }, { waits: true }), /Claude Code gets this answer with your next message\./);
+  assert.doesNotMatch(card({ status: 'running' }, { waits: true }), /gets this answer/);
+  assert.match(card({ status: 'done', answer: 'ok', by: 'agent' }, { asker: 'Claude Code' }), /Claude Code asked/);
+  assert.doesNotMatch(card({ status: 'done', answer: '<b>x</b>', name: 'N<i>' }), /N<i>/, 'names escaped');
 });
 
 // ---------- What a live session asks (ui/asks.js): the compact band, its group and its folds ----------
@@ -7385,4 +7478,312 @@ test('Needs you: one list, its line and the place kept (ui/needs.js)', async () 
   assert.deepEqual(nextPlace({ card: 'c', before: ['a', 'b', 'c'], after: ['a', 'b'] }), { next: 'b' });
   assert.deepEqual(nextPlace({ card: 'a', before: ['a'], after: [] }), { next: null });
   assert.deepEqual(closedMeanwhile(['question:1', 'question:2', 'question:3'], ['question:1'], new Set(['question:2'])), ['question:3']);
+});
+
+// ---------- Consulting a crew member in real time (src/consult.mjs) ----------
+
+// A made-up installation: a project with a crew of its own (two "Ana"s, the shorter name first; an inactive member), another project.
+const consultConfig = () => ({
+  owner: 'Lia', language: 'en', agent_memory: false,
+  projects: {
+    acme: {
+      name: 'Acme', about: 'A made-up shop.', notes: 'Prices in BRL.', lead: { name: 'Bruna (Lead)' },
+      crew: {
+        analyst: { agent: 'generalist', name: 'Sérgio', specialty: 'personal finance', model: 'claude-sonnet-5-5', effort: 'low', extra_instructions: 'Think in cash flow.' },
+        ana: { agent: 'generalist', name: 'Ana' }, writer: { name: 'Ana Lúcia' }, idle: { agent: 'generalist', name: 'Otto', status: 'inactive' },
+      },
+    },
+    other: { name: 'Other', crew: { rui: { agent: 'writer', name: 'Rui' } } },
+  },
+});
+
+test('consulting the crew: who can be consulted, by name or key, and who is refused', () => {
+  const config = consultConfig();
+  const keyOf = asked => resolveMember(config, 'acme', asked).member?.key ?? null;
+  const errorOf = (asked, self = null) => resolveMember(config, 'acme', asked, { self }).error ?? '';
+  // by key, name, name without accents or case, first name when it is the only one, the general crew's roles
+  assert.deepEqual(['analyst@acme', 'Sérgio', 'SERGIO', '@sergio', 'Ana Lúcia', 'ana lucia', 'Ana', 'lead@acme', 'Bruna', 'designer'].map(keyOf),
+    ['analyst@acme', 'analyst@acme', 'analyst@acme', 'analyst@acme', 'writer@acme', 'writer@acme', 'ana@acme', 'lead@acme', 'lead@acme', 'designer']);
+  assert.ok(resolveMember(config, 'acme', 'designer').member.general && !resolveMember(config, 'acme', 'Sérgio').member.general);
+  // another project's member, the manager, someone unknown, the caller itself, an inactive member, no one
+  assert.match(errorOf('rui@other'), /not in the crew of Acme/);
+  assert.match(errorOf('Rui'), /No one in the crew of Acme is called "Rui"\. The crew: .*Sérgio \[analyst@acme\]/);
+  assert.ok(!/Otto/.test(errorOf('Rui')), 'an inactive member offered');
+  assert.match(errorOf('manager'), /No one in the crew/);
+  assert.match(errorOf('Ana Lúcia', 'writer@acme'), /Ana Lúcia is you/);
+  assert.match(errorOf('Otto'), /Otto is inactive/);
+  assert.match(errorOf('  '), /Whom do you want to consult/);
+  assert.ok(!consultable(config, 'acme').some(c => c.id === 'manager'));
+  assert.deepEqual(consultable(config, 'nowhere'), []);
+});
+
+test("consulting the crew: the owner's \"@Name\" in a session, the longest name first, accents and case ignored", () => {
+  const config = consultConfig();
+  const of = text => {
+    const m = mentionOf(config, 'acme', text);
+    return m ? [m.member.key, m.question] : null;
+  };
+  assert.deepEqual(of('@Sérgio, is the price right?'), ['analyst@acme', 'is the price right?']);
+  assert.deepEqual(of('  @sergio: and the rent?'), ['analyst@acme', 'and the rent?']);
+  assert.deepEqual(of('@Ana Lúcia can you check the title?'), ['writer@acme', 'can you check the title?']);
+  assert.deepEqual(of('@ANA LUCIA - hi'), ['writer@acme', 'hi']);
+  assert.deepEqual(of('@Ana what now?'), ['ana@acme', 'what now?']);
+  assert.deepEqual(of('@analyst@acme why?'), ['analyst@acme', 'why?']);
+  // an unknown name, a name glued to more letters, nothing asked, no "@" first: a message like any other
+  for (const text of ['@Nobody hello', '@Sérgiox hello', '@Sérgio', '@Sérgio  ,', 'hello @Sérgio, there', '', null]) assert.equal(of(text), null, String(text));
+  assert.equal(mentionOf(config, 'nowhere', '@Sérgio hi'), null);
+  // the app's Send reads a message the same way (ui/consults.js), from the crew the session gives it
+  const crew = consultable(config, 'acme').map(c => ({ key: c.key, id: c.id, name: c.name, specialty: c.specialty }));
+  for (const text of ['@Sérgio, is the price right?', '  @sergio: and the rent?', '@Ana Lúcia can you check the title?', '@ANA LUCIA - hi', '@Ana what now?', '@analyst@acme why?', '@Nobody hello', '@Sérgiox hello', '@Sérgio', 'hello @Sérgio, there']) {
+    assert.equal(mentionTarget(crew, text)?.key ?? null, of(text)?.[0] ?? null, text);
+  }
+});
+
+test("consulting the crew: what a live session's agent and a step are told, rendered whole", async () => {
+  const config = consultConfig();
+  const text = managerAddress(config, 's-unit', { project: 'acme', member: 'writer' });
+  const consult = text.slice(text.indexOf('You can consult'));
+  const cli = text.match(/`(\S+ \S+) chat say/)[1];
+  const crew = consult.split('\n').slice(2);
+  assert.equal(consult, [
+    `You can consult another member of Acme's crew in real time: \`${cli} consult --from s-unit <member> "<question>"\` (it works from this folder), with your command tool's timeout at 600000 ms. It waits for the answer, usually a minute or two, and prints it. The member answers in one short turn, reading only (this folder, the project's documentation and the web), with its own instructions, memory and notes, and remembers what it already told you in this session. Use it for a view you lack (a specialist's judgment, a second opinion on a choice), not for routine questions you can settle by reading; one at a time, at most 10 an hour. Relay the answer to Lia naming who gave it ("Ana says: ..."). Lia may also call a member by name, starting a message with @ and its name: the answer shows in the app, and you get it with Lia's next message.`,
+    'The crew you can consult (name [key]: specialty):',
+    ...crew,
+  ].join('\n'));
+  assert.deepEqual(crew.map(l => /^- [^\n[]+ \[([^\]]+)\](?:: .+)?$/.exec(l)?.[1]), consultable(config, 'acme').filter(c => c.active && c.key !== 'writer@acme').map(c => c.key));
+  assert.ok(consult.includes('- Sérgio [analyst@acme]: personal finance') && consult.includes('- Bruna (Lead) [lead@acme]') && !consult.includes('[writer@acme]') && !consult.includes('Otto'));
+  // a session with no project is told nothing of it
+  assert.ok(!/consult/.test(managerAddress(config, 's-unit')));
+  // a step's crew rules: one line, without the step's own member; none in the final review
+  const run = { id: 'r-unit', kind: 'task', project: 'acme', title: 'Price page', branch: 'b', steps: [{ agent: 'writer', part: 'Write it', status: 'pending' }], review: { agent: 'manager', part: 'Review', status: 'pending' } };
+  const { promptParts } = await import('../src/runs.mjs');
+  const prompt = args => promptParts({ run, previous: [], changes: '', traces: [], config, libraries: [], base: 'main', access: { addDirs: [], denied: [], docs: null }, built: null, agents: {}, project: config.projects.acme, ...args }).flatMap(p => p.lines).join('\n');
+  const rule = prompt({ step: run.steps[0], finalReview: false }).split('\n').filter(l => l.includes(' consult <member> '));
+  assert.equal(rule.length, 1);
+  assert.match(rule[0], /^- To get a specialist's view from another member of this project's crew \(Bruna \(Lead\) \[lead@acme\], Sérgio \[analyst@acme\], Ana \[ana@acme\], Generalist \[generalist\].*\), run `\S+ \S+ consult <member> "<question>"` with the Bash tool's timeout at 600000 ms: .* at most 10 an hour\. Name who answered when you use it in your work or report\.$/);
+  assert.ok(!rule[0].includes('[writer@acme]') && !rule[0].includes('Otto'));
+  assert.ok(!prompt({ step: run.review, finalReview: true }).includes(' consult <member> '));
+  assert.equal(consultRule(config, 'acme', 'cli', 'writer@acme'), rule[0].replace(/`\S+ \S+ consult/, '`cli consult'));
+});
+
+test("consulting the crew: the member's instructions and what its turn may do", async () => {
+  const { claudeArgs } = await import('../src/claude.mjs');
+  const config = consultConfig();
+  const sergio = resolveMember(config, 'acme', 'Sérgio').member;
+  const system = consultSystem(config, 'acme', sergio, { label: 'Ana Lúcia', kind: 'session' });
+  assert.ok(system.startsWith(sergio.member.instructionParts[0].text.trim().slice(0, 40)), 'not its own instructions first');
+  for (const part of ['Think in cash flow.', '## Your role here: consulted by another agent of Acme', 'Ana Lúcia is working with Lia on Acme and consults you, Sérgio (personal finance)',
+    'in English', "the current folder (Lia's session folder)", 'You never edit, write, commit, run commands, queue work, propose board items, call Lia or consult anyone else',
+    "other projects' files are out of reach", '## The project: Acme', 'A made-up shop.', '### Notes for the crew\n\nPrices in BRL.']) assert.ok(system.includes(part), part);
+  assert.ok(consultSystem(config, 'acme', sergio, { label: 'X', kind: 'step' }).includes("the current folder (the run's working copy)"));
+  // the team lead answers as itself, never with its lead's role
+  const lead = resolveMember(config, 'acme', 'lead@acme').member;
+  assert.ok(!consultSystem(config, 'acme', lead, { label: 'X', kind: 'session' }).includes('## Your role here: team lead of'));
+  assert.ok(lead.member.instructionParts.some(p => p.key === 'lead-role'), 'the test lost its point: the lead has no lead-role part');
+
+  const cwd = path.join(temp, 'consult-session');
+  const otherClone = path.join(temp, 'other-clone');
+  const caller = { kind: 'session', cwd };
+  const cloneOf = p => (p === config.projects.other ? otherClone : null);
+  const o = consultOptions(config, 'acme', sergio, caller, { account: { id: 'max' }, cloneOf });
+  assert.deepEqual(o.tools, ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch']);
+  for (const tool of ['Edit', 'Write', 'Bash', 'Agent', 'Task', 'NotebookEdit']) assert.ok(o.disallowed.includes(tool), tool);
+  assert.ok(o.disallowed.some(r => r.includes('other-clone')), 'another project\'s clone not refused');
+  assert.deepEqual([o.dir, o.model, o.effort, o.maxMinutes, o.mcpServers, o.session.resume], [cwd, 'claude-sonnet-5-5', 'low', 5, {}, false]);
+  const general = consultOptions(config, 'acme', resolveMember(config, 'acme', 'generalist').member, caller, { cloneOf });
+  assert.deepEqual([general.model, general.effort], ['claude-opus-5-5', 'high']);
+  // the conversation is resumed when the caller has one with this member, on the same account
+  const resumed = c => consultOptions(config, 'acme', sergio, caller, { conversation: c, account: { id: 'max' }, cloneOf }).session;
+  assert.deepEqual(resumed({ toolSession: 'conv-1', turns: 2, account: 'max' }), { id: 'conv-1', resume: true });
+  for (const c of [{ toolSession: 'conv-1', turns: 0, account: 'max' }, { toolSession: 'conv-1', turns: 2, account: 'other' }, null]) {
+    const s = resumed(c);
+    assert.ok(!s.resume && s.id !== 'conv-1' && /^[0-9a-f-]{36}$/.test(s.id), JSON.stringify(c));
+  }
+  const args = claudeArgs({ ...o, session: resumed({ toolSession: 'conv-1', turns: 1, account: 'max' }) });
+  const rest = flag => args.slice(args.indexOf(flag) + 1);
+  assert.deepEqual([args[args.indexOf('--model') + 1], args[args.indexOf('--effort') + 1], args[args.indexOf('--resume') + 1]], ['claude-sonnet-5-5', 'low', 'conv-1']);
+  assert.deepEqual(rest('--allowedTools'), o.tools);
+  assert.ok(rest('--disallowedTools').includes('Bash') && rest('--disallowedTools').includes('Edit'));
+});
+
+test('consulting the crew: none while Chiefmate holds new work or the account cannot answer', () => {
+  const account = { id: 'max', name: 'Max' };
+  const session = { kind: 'session', account };
+  const free = { pausing: () => false, out: () => null };
+  assert.equal(holdReason(session, free), null);
+  assert.match(holdReason(session, { ...free, pausing: () => true }), /Chiefmate is pausing/);
+  assert.match(holdReason({ kind: 'session', account: null }, free), /No Claude account/);
+  assert.match(holdReason({ kind: 'session', account: { id: 'x', name: 'x', missing: true } }, free), /No Claude account/);
+  assert.match(holdReason(session, { ...free, out: () => ({ why: 'signed_out' }) }), /The Claude account Max has no one signed in/);
+  assert.match(holdReason({ kind: 'session', account: { id: 'api', name: 'Api', api: {} } }, free), /API account/);
+  // a step: the pause set in Usage, as its next step would wait for it
+  const step = blocked => ({ kind: 'step', account, limitsConfig: {}, blocking: () => blocked });
+  const limits = () => ({});
+  assert.match(holdReason(step(true), { ...free, limits, usageOf: () => ({}) }), /at the pause set in Usage/);
+  assert.equal(holdReason(step(false), { ...free, limits, usageOf: () => ({}) }), null);
+});
+
+test("consulting the crew: what the session's agent hears of the owner's, and a step's report", async () => {
+  const at = '2026-12-04T10:00:00.000Z';
+  const news = consultNewsText('Lia', [
+    { at, agent: 'analyst@acme', name: 'Sérgio', question: 'Is it cheap?', status: 'done', answer: 'Yes, by 10%.' },
+    { at, agent: 'ana@acme', name: 'Ana', question: 'A title?', status: 'failed', error: 'the session ended' },
+  ]);
+  assert.match(news, /^Since your previous turn, Lia consulted members of the crew directly, by name in the app \(Chiefmate ran it; you did not; Lia already read the answers\):\n- Lia asked Sérgio \[analyst@acme\] \([^)]+\): "Is it cheap\?"\n {2}Sérgio answered: "Yes, by 10%\."\n- Lia asked Ana \[ana@acme\]: "A title\?"; it could not answer \(the session ended\)\.$/);
+  assert.equal(consultNewsText('Lia', []), '');
+  const run = { consults: [{ step: 1, name: 'Sérgio', question: 'Q1', status: 'done', answer: 'A1' }, { step: 2, name: 'Ana', question: 'Q2', status: 'failed', error: 'timed out' }, { step: 1, name: 'Ana', question: 'Q3', status: 'running' }] };
+  assert.equal(consultSection(run, 1), '\n\n---\n**Consultations of the crew during this step**\n- Sérgio was consulted: "Q1". Answer: "A1"\n- Ana was consulted: "Q3" (no answer: it did not end)');
+  assert.equal(consultSection(run, 3), '');
+  const c = await import('../src/consumption.mjs');
+  assert.ok(c.PURPOSES.includes('consult'));
+  assert.deepEqual((({ purpose, project, agent, caller }) => ({ purpose, project, agent, caller }))(c.spendEntry({ spend: { purpose: 'consult', project: 'acme', agent: 'analyst@acme', caller: 'writer@acme' }, result: {} })),
+    { purpose: 'consult', project: 'acme', agent: 'analyst@acme', caller: 'writer@acme' });
+});
+
+test('consulting the crew, end to end with a made-up Claude Code: recorded, resumed, one at a time, capped, and the owner\'s "@Name"', () => {
+  const data = path.join(temp, 'consult-data');
+  const fake = path.join(temp, 'fake-consult-claude.mjs');
+  const slow = path.join(temp, 'consult-slow');
+  // It answers with what it was started with; while the "slow" file is there, it takes its time.
+  writeFileSync(fake, [
+    "import { existsSync } from 'node:fs';",
+    "let input = '';",
+    "process.stdin.on('data', d => (input += d)).on('end', () => {",
+    '  const a = process.argv.slice(2);',
+    "  const v = f => (a.includes(f) ? a[a.indexOf(f) + 1] : null);",
+    "  const say = o => console.log(JSON.stringify(o));",
+    "  const id = v('--resume') ?? v('--session-id');",
+    "  const text = JSON.stringify({ model: v('--model'), effort: v('--effort'), resume: v('--resume'), args: a.join(' '), consult: process.env.CHIEFMATE_CONSULT ?? null, prompt: input });",
+    "  const answer = () => {",
+    "    say({ type: 'system', subtype: 'init', model: v('--model'), session_id: id });",
+    "    say({ type: 'assistant', message: { id: 'm1', model: v('--model'), usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text }] } });",
+    "    say({ type: 'result', subtype: 'success', num_turns: 1, result: text, total_cost_usd: 0, session_id: id, usage: { input_tokens: 10, output_tokens: 5 } });",
+    '  };',
+    `  if (existsSync(${JSON.stringify(slow)})) setTimeout(answer, 60_000); else answer();`,
+    '});',
+  ].join('\n'));
+  const config = { ...consultConfig(), accounts: [{ id: 'max', name: 'Max', config_dir: path.join(temp, 'consult-account') }] };
+  const mod = name => JSON.stringify(pathToFileURL(path.join(ROOT, 'src', name)).href);
+  const code = `
+    import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+    import path from 'node:path';
+    import { cancelConsults, consulting, consultNow, consultSection, ownerMention, recordConsult, startConsult, waitConsult } from ${mod('consult.mjs')};
+    import { readRun, saveRun } from ${mod('store.mjs')};
+    import { readSession, sessionHistory, sessionTurnText } from ${mod('sessions.mjs')};
+    import { readSpend } from ${mod('consumption.mjs')};
+    import { DATA } from ${mod('util.mjs')};
+    const config = ${JSON.stringify(config)};
+    const out = {};
+    const sessions = path.join(DATA, 'sessions');
+    mkdirSync(sessions, { recursive: true });
+    const open = (id, more = {}, history = []) => {
+      const cwd = path.join(DATA, 'cwd-' + id);
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(path.join(sessions, id + '.json'), JSON.stringify({ id, name: 'Prices', project: 'acme', cwd, tool: 'claude', mode: 'app', account: 'max', ...more }));
+      writeFileSync(path.join(sessions, id + '.jsonl'), history.map(e => JSON.stringify(e) + '\\n').join(''));
+    };
+    const error = async f => { try { await f(); return null; } catch (e) { return e.message; } };
+    const from = session => ({ session });
+
+    // Two questions to the same member: the second resumes the first's conversation.
+    open('s-one', { member: 'writer', memberName: 'Ana Lúcia' });
+    out.first = await consultNow({ from: from('s-one'), member: 'sergio', question: 'Is the price right?', config });
+    out.kept1 = readSession('s-one').consults;
+    out.second = await consultNow({ from: from('s-one'), member: 'Sérgio', question: 'And the rent?', config });
+    out.kept2 = readSession('s-one').consults;
+    out.history = sessionHistory('s-one').items.filter(e => e.kind === 'consult').map(e => [e.agent, e.status, e.by, e.question]);
+    out.self = await error(() => consultNow({ from: from('s-one'), member: 'Ana Lúcia', question: 'Me?', config }));
+    out.empty = await error(() => consultNow({ from: from('s-one'), member: 'Sérgio', question: '  ', config }));
+    out.other = await error(() => consultNow({ from: from('s-one'), member: 'rui@other', question: 'Hi', config }));
+
+    // The owner's "@Name": no turn of the agent; its next message carries the answer.
+    out.notOne = await ownerMention('s-one', '@Nobody hello', { config });
+    out.mention = (await ownerMention('s-one', '@sergio what about taxes?', { config })).consult;
+    out.mentionEnd = await waitConsult(from('s-one'), out.mention.consult, 20000, config);
+    out.news = readSession('s-one').consultNews?.length ?? 0;
+    out.turn = sessionTurnText(config, readSession('s-one'), [{ id: 'm', text: 'Go on', at: new Date().toISOString() }]);
+
+    // One at a time: the same question attaches, another waits; the session's end stops it.
+    open('s-two');
+    writeFileSync(${JSON.stringify(slow)}, '');
+    const going = await startConsult({ from: from('s-two'), member: 'Ana', question: 'A title?', config });
+    out.consulting = consulting('s-two');
+    out.attached = (await startConsult({ from: from('s-two'), member: 'ana', question: 'A title?', config })).attached;
+    out.busy = await error(() => startConsult({ from: from('s-two'), member: 'Sérgio', question: 'Other?', config }));
+    out.running = readSession('s-two').consulting?.agent ?? null;
+    out.cancelled = cancelConsults({ session: 's-two' });
+    out.cancelledEnd = await going.promise;
+    out.afterCancel = [consulting('s-two'), readSession('s-two').consulting ?? null];
+    rmSync(${JSON.stringify(slow)});
+
+    // At most 10 of the agent's own an hour; the owner's are not counted.
+    const at = new Date().toISOString();
+    const earlier = (n, by) => Array.from({ length: n }, (_, i) => ({ kind: 'consult', consult: by + i, agent: 'analyst@acme', status: 'running', by, at }));
+    open('s-three', {}, [...earlier(9, 'agent'), ...earlier(5, 'owner'), { kind: 'consult', status: 'running', by: 'agent', at: '2020-01-01T00:00:00.000Z' }]);
+    out.ninth = (await consultNow({ from: from('s-three'), member: 'Sérgio', question: 'Q', config })).status;
+    out.capped = await error(() => consultNow({ from: from('s-three'), member: 'Sérgio', question: 'Q again', config }));
+    out.ownerPasses = (await ownerMention('s-three', '@Sérgio still?', { config })) ? true : false;
+    out.noProject = await error(() => consultNow({ from: from('s-none'), member: 'Sérgio', question: 'Q', config }));
+
+    // A step's consultation: one row in the run, its conversation kept; ended after its run did, the run as saved since.
+    const run = { id: 'r-unit', project: 'acme', title: 'Prices', status: 'running', steps: [{ agent: 'writer', status: 'running' }] };
+    saveRun(run);
+    const step = { kind: 'step', id: 'r-unit', step: 1, record: run, current: () => null };
+    const asked = { consult: 'c-unit', at, agent: 'analyst@acme', name: 'Sérgio', question: 'Cheap?', status: 'running', by: 'agent' };
+    recordConsult(step, asked, 'start');
+    saveRun({ ...readRun('r-unit'), status: 'done' });
+    recordConsult(step, { ...asked, at: new Date(Date.now() + 1000).toISOString(), status: 'done', answer: 'Yes.' }, 'end', { key: 'analyst@acme', conversation: { toolSession: 't-unit', turns: 1 } });
+    const saved = readRun('r-unit');
+    out.run = { status: saved.status, consults: saved.consults.map(c => [c.step, c.status, c.at === at, !!c.ended, c.answer]), kept: saved.consultSessions['analyst@acme'].toolSession, section: consultSection(saved, 1) };
+
+    out.ledger = readSpend({ since: 0 }).filter(e => e.purpose === 'consult').map(e => [e.project, e.agent, e.caller]);
+    console.log(JSON.stringify(out));
+    process.exit();`;
+  const env = { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake };
+  const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8', windowsHide: true, timeout: 120_000 }).trim().split('\n').at(-1));
+  const said = entry => JSON.parse(entry.answer);
+
+  // the member's own model and effort, read-only tools, Chiefmate's mark, and the question as it reads it
+  const first = said(out.first);
+  assert.equal(out.first.status, 'done');
+  assert.deepEqual([first.model, first.effort, first.resume, first.consult], ['claude-sonnet-5-5', 'low', null, '1']);
+  assert.match(first.args, /--allowedTools Read Glob Grep WebSearch WebFetch$/);
+  assert.match(first.args, /--disallowedTools Edit MultiEdit Write NotebookEdit Bash Agent Task TodoWrite /);
+  assert.match(first.prompt, /^\[Ana Lúcia asks you, [^\]]+\]\n\nIs the price right\?$/);
+  assert.equal(existsSync(path.join(data, 'consults', 'session_s-one--analyst@acme.jsonl.instructions.md')), true, 'its instructions file');
+  assert.match(readFileSync(path.join(data, 'consults', 'session_s-one--analyst@acme.jsonl.instructions.md'), 'utf8'), /Think in cash flow\.[\s\S]*## Your role here: consulted by another agent of Acme/);
+  // the conversation is kept and resumed
+  assert.deepEqual([out.kept1['analyst@acme'].turns, out.kept1['analyst@acme'].account], [1, 'max']);
+  assert.equal(said(out.second).resume, out.kept1['analyst@acme'].toolSession);
+  assert.deepEqual([out.kept2['analyst@acme'].turns, out.kept2['analyst@acme'].toolSession], [2, out.kept1['analyst@acme'].toolSession]);
+  assert.deepEqual(out.history.slice(0, 4), [
+    ['analyst@acme', 'running', 'agent', 'Is the price right?'], ['analyst@acme', 'done', 'agent', 'Is the price right?'],
+    ['analyst@acme', 'running', 'agent', 'And the rent?'], ['analyst@acme', 'done', 'agent', 'And the rent?'],
+  ]);
+  assert.match(out.self, /Ana Lúcia is you/);
+  assert.match(out.empty, /Write the question for Sérgio/);
+  assert.match(out.other, /not in the crew of Acme/);
+  // the owner's "@Name"
+  assert.equal(out.notOne, null);
+  assert.deepEqual([out.mention.status, out.mention.by, out.mention.agent, out.mention.question], ['running', 'owner', 'analyst@acme', 'what about taxes?']);
+  assert.equal(out.mentionEnd.status, 'done');
+  assert.match(said(out.mentionEnd).prompt, /^\[Lia asks you directly, from the app \(in their session with Ana Lúcia\)/);
+  assert.equal(out.news, 1);
+  assert.match(out.turn, /Lia consulted members of the crew directly[\s\S]*Lia asked Sérgio \[analyst@acme\][^\n]*"what about taxes\?"\n {2}Sérgio answered: [\s\S]*Go on/);
+  // one at a time, and the session's end
+  assert.deepEqual([out.consulting, out.attached, out.running], [true, true, 'ana@acme']);
+  assert.match(out.busy, /Ana is still answering a question of this conversation/);
+  assert.equal(out.cancelled, true);
+  assert.deepEqual([out.cancelledEnd.status, /session ended/.test(out.cancelledEnd.error)], ['failed', true]);
+  assert.deepEqual(out.afterCancel, [false, null]);
+  // the cap
+  assert.equal(out.ninth, 'done');
+  assert.match(out.capped, /You already consulted the crew 10 times in the last hour/);
+  assert.equal(out.ownerPasses, true);
+  assert.match(out.noProject, /Session not found/);
+  // the ledger: each turn under "consult", with its project, member and caller
+  assert.ok(out.ledger.length >= 4, JSON.stringify(out.ledger));
+  assert.deepEqual(out.ledger[0], ['acme', 'analyst@acme', 'writer@acme']);
+  // a step's, in its run and its report
+  assert.deepEqual(out.run, { status: 'done', consults: [[1, 'done', true, true, 'Yes.']], kept: 't-unit', section: '\n\n---\n**Consultations of the crew during this step**\n- Sérgio was consulted: "Cheap?". Answer: "Yes."' });
 });

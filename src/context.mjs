@@ -152,7 +152,7 @@ function sessionsContext(config, id) {
       // As openSession writes it: the manager's address at its end, or alone when the profile names no blocks (it then
       // goes with the owner's first message); the agent in charge gets none.
       const text = profile.charge ? (prompt.blocksGiven ? prompt.text : null)
-        : prompt.blocksGiven ? withManager(prompt.text, config, '<session id>') : managerAddress(config, '<session id>');
+        : prompt.blocksGiven ? withManager(prompt.text, config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null }) : managerAddress(config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null });
       return {
         ...base, cwd: folder.dir, text, tokens: text == null ? 0 : tokens(text),
         blocks: (prompt.details ?? []).map(d => ({ ...d, tokens: tokens(d.text) })), missing: prompt.missing, unresolved: prompt.unresolved, repository,

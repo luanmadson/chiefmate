@@ -181,6 +181,13 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 for the manager to turn it into a project; "later" leaves it in study
   node src/cli.mjs chat [n]                     the conversation with the manager: the last n messages (10), what it is
                                                 doing now and the messages waiting in the queue
+  node src/cli.mjs consult <member> "<question>" [--from <session id>]
+                                                for a live session's agent (CHIEFMATE_SESSION or --from) or a step of a
+                                                run (CHIEFMATE_RUN and CHIEFMATE_STEP): asks a member of the project's
+                                                crew (name or key; the general crew too), who answers in one short
+                                                turn that only reads, with its own model, effort, instructions and
+                                                memory; it waits and prints the answer. One at a time, at most 10 an
+                                                hour; the same member remembers what it told this caller
   node src/cli.mjs chat say "<message>"         writes to the manager; while it answers, yours reaches it at its next
                                                 safe point, in the same answer. From a live session or a step, it goes
                                                 as that agent's message (CHIEFMATE_SESSION, --from <session id>, or the
@@ -626,6 +633,34 @@ async function inboxCommand() {
   if (!shown) console.log(has('--all') ? 'Nothing written to the team leads.' : 'Nothing open with the team leads.');
 }
 
+/**
+ * "consult": an agent (a live session's, or a step's) asks a member of its project's crew, who answers in one short turn
+ * that only reads (src/consult.mjs). Through the running Chiefmate, asking again until the answer comes; with Chiefmate
+ * off, here (a session only: a step runs only while Chiefmate does). Exit code 3 when it is still answering.
+ */
+async function consultCommand() {
+  // A consulted member has no shell; were one to come through anyway, it consults no one.
+  if (process.env.CHIEFMATE_CONSULT) throw new Error('A consulted member never consults anyone: answer with what you know.');
+  const [member, ...words_] = words();
+  const question = words_.join(' ');
+  const from = agentFrom();
+  if (!from) throw new Error('consult is for a live session\'s agent (CHIEFMATE_SESSION or --from <session id>) or a step of a run. In the app, call a member by writing @<name> in the session.');
+  if (!member || !question.trim()) throw new Error('Use: node src/cli.mjs consult <member> "<question>"');
+  let entry = await apiOr('/api/consult', { from, member, question }, async () => (await import('./consult.mjs')).consultNow({ from, member, question }).then(consult => ({ consult })))
+    .then(r => r.consult);
+  // Asked again until it ends (each wait is short), for at most the turn's time and a minute.
+  const { CONSULT_MINUTES } = await import('./consult.mjs');
+  const until = Date.now() + (CONSULT_MINUTES + 1) * 60_000;
+  while (entry.status === 'running' && Date.now() < until) entry = (await api('/api/consult', { from, action: 'wait', id: entry.consult })).consult;
+  if (entry.status === 'running') {
+    console.log(`${entry.name} is still answering. Run the same command again to get the answer: it is not asked twice.`);
+    process.exitCode = 3;
+    return;
+  }
+  if (entry.status !== 'done') throw new Error(`${entry.name} could not answer: ${entry.error ?? 'no answer came'}`);
+  console.log(`${entry.name} [${entry.agent}] answers:\n\n${entry.answer}\n\n(When you pass it on, say it is ${entry.name}'s view.)`);
+}
+
 /** "chat": the conversation with the manager, through the running Chiefmate. */
 async function chatCommand() {
   const [action, ...args] = rest;
@@ -970,8 +1005,8 @@ async function sessionCommand() {
     console.log(`Command: ${command} ${args.map(a => (/[\s"{}]/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
     if (prompt.missing.length) console.log(`Not found in the prompt builder: ${prompt.missing.join(', ')}`);
     if (prompt.unresolved?.length) console.log(`Variables left unfilled (no value in the prompt builder): ${prompt.unresolved.map(v => `{${v}}`).join(', ')}`);
-    const text = profile.charge ? prompt.text : sessions.withManager(prompt.text, config, '<session id>');
-    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's address goes with your first message:\n\n${sessions.managerAddress(config, '<session id>')}`);
+    const text = profile.charge ? prompt.text : sessions.withManager(prompt.text, config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null });
+    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's address goes with your first message:\n\n${sessions.managerAddress(config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null })}`);
     return;
   }
   const window = has('--window');
@@ -1661,6 +1696,9 @@ async function main() {
     }
     case 'chat':
       await chatCommand();
+      return;
+    case 'consult':
+      await consultCommand();
       return;
     case 'defect':
       await defectCommand();

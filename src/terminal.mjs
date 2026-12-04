@@ -158,7 +158,7 @@ export async function openTerminal(projectId = null, { by = 'app', dryRun = fals
   if (dryRun) {
     const { profile, prompt } = sessions.planTerminal(config, profileId, where);
     const args = sessions.sessionArgs({ ...profile, cwd: where.dir }, config, '<first message>');
-    return { dryRun: true, profile: profile.id, cwd: where.dir, crew: where.crew, prompt: sessions.withManager(prompt.text, config, '<session id>'), args };
+    return { dryRun: true, profile: profile.id, cwd: where.dir, crew: where.crew, prompt: sessions.withManager(prompt.text, config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null }), args };
   }
   const session = await sessions.openSession(profileId, { origin: by, window: true, terminal: where, config });
   let paused = [];

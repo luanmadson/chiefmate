@@ -68,6 +68,7 @@ import {
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
 import { talkTo } from './talk.mjs';
+import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
@@ -869,6 +870,8 @@ const KEYLESS = {
   '/api/defect/close': b => b.by === 'manager',
   '/api/inbox': b => b.by === 'manager',
   '/api/manager': b => !!b.from && typeof b.from === 'object', // an agent's message, marked as the agent's
+  // An agent consults a member of its project's crew (src/consult.mjs): its own question, and waiting for its answer.
+  '/api/consult': b => !!b.from && typeof b.from === 'object',
   '/api/request': true,
   // A question may be asked and the open ones read; edited or closed, only by the manager (src/decisions.mjs).
   '/api/ask-owner': b => !b.action || b.action === 'list' || b.by === 'manager',
@@ -1204,7 +1207,7 @@ export function startServer() {
           if (body.dryRun) {
             const config = loadConfig();
             const { profile, folder, prompt } = planSession(config, String(body.profile ?? ''));
-            const text = profile.charge ? prompt.text : withManager(prompt.text, config, '<session id>');
+            const text = profile.charge ? prompt.text : withManager(prompt.text, config, '<session id>', { project: profile.project });
             return reply(res, 200, { dryRun: true, profile: profile.id, tool: profile.tool, cwd: folder.dir, blocks: prompt.blocks, missing: prompt.missing, prompt: prompt.blocksGiven ? text : null });
           }
           // "window": in a window of its own (Windows Terminal), instead of the conversation in the app.
@@ -1229,10 +1232,25 @@ export function startServer() {
         case '/api/terminal/release':
           // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
           return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });
-        case '/api/session/say':
+        case '/api/session/say': {
+          // The owner's "@Name ..." calls a member of the project's crew (src/consult.mjs): it goes to that member, with no
+          // turn of the session's agent, which gets the answer with the owner's next message. An unknown name: a message.
+          if (body.by !== 'manager') {
+            const called = await ownerMention(String(body.id ?? ''), body.text, { images: body.images });
+            if (called) return reply(res, 200, called);
+          }
           // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's. A "Work now"
           // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
           return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
+        }
+        case '/api/consult': {
+          // An agent's consultation (cli.mjs consult): "member" and "question" start it and answer at once with its entry;
+          // "wait" with its "id" waits a little for its end (the command asks again until it ends). Only its caller collects it.
+          const from = { session: body.from.session ? String(body.from.session) : undefined, run: body.from.run ? String(body.from.run) : undefined, step: body.from.step };
+          if (body.action === 'wait') return reply(res, 200, { consult: await waitConsult(from, String(body.id ?? '')) });
+          const { entry, attached } = await startConsult({ from, member: body.member, question: body.question, by: 'agent' });
+          return reply(res, 200, { consult: entry, attached });
+        }
         case '/api/returns':
           // The files the owner returns (src/returns.mjs): sent with the message ("ids"), or one taken out before ("remove").
           try {
@@ -1294,7 +1312,7 @@ export function startServer() {
           if (!String(body.prompt ?? '').trim()) return reply(res, 400, { error: t('The prompt is empty.') });
           if (body.dryRun) {
             const { folder, prompt } = planSession(config, profile, { prompt: String(body.prompt) });
-            return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>') });
+            return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>', { project: String(body.project ?? '') }) });
           }
           return reply(res, 200, await openSession(profile, { origin: 'app', prompt: String(body.prompt), window: !!body.window }));
         }
