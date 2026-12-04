@@ -223,7 +223,8 @@ export function waitingLine(runs = listRuns()) {
 }
 
 /**
- * Turns the away mode on or off (the app's button) and tells the manager at once. Turning it off hands the manager
+ * Turns the away mode on or off (the app's button) and tells the manager: within a minute when turning it on (the
+ * window of an Undo), at once when turning it off. Turning it off hands the manager
  * the events held meanwhile, with "back", for its summary. Returns awayInfo().
  */
 export function setAway(on, config = loadConfig()) {
@@ -231,8 +232,11 @@ export function setAway(on, config = loadConfig()) {
   if (!!on === !!state.away) return awayInfo(state);
   const owner = config.owner || 'the owner';
   if (on) {
-    saveState({ ...state, away: { since: now(), held: [] } });
-    reportEvent('away', `${owner} turned on away mode in the app.`, { config });
+    const since = now();
+    saveState({ ...state, away: { since, held: [] } });
+    // gathered for a minute (not flushed at once): an Undo right after takes it back before the manager reads it
+    reportEvent('away', `${owner} turned on away mode in the app.`, { config, ref: awayRef(since) });
+    return awayInfo(readState());
   } else {
     const { away, ...rest } = state;
     saveState(rest);
@@ -244,5 +248,26 @@ export function setAway(on, config = loadConfig()) {
   }
   // The smoke test's server never wakes the manager.
   if (!process.env.CHIEFMATE_SMOKE) flushNews().catch(error => console.error('News:', error.message));
+  return awayInfo(readState());
+}
+
+const awayRef = since => `away:${since}`;
+
+/**
+ * The app's Undo of the away button (src/modeundo.mjs): "before" is the away state before the click (null: here).
+ * Undoing "away" takes its news back when the manager has not read it yet; undoing "I'm back" turns away mode on again
+ * since the same time (the notices already handed over for the summary are not held again).
+ */
+export function restoreAway(before, config = loadConfig()) {
+  const state = readState();
+  const owner = config.owner || 'the owner';
+  if (before) {
+    saveState({ ...state, away: { ...before, held: [] } });
+    reportEvent('owner_decided', `${owner} undid "I'm back" in the app a moment later: away mode is on again, since ${formatDateTime(before.since)}. Keep what is not urgent for when they are really back.`, { config });
+  } else {
+    const { away, ...rest } = state;
+    saveState(rest);
+    if (away && !withdrawNews(awayRef(away.since))) reportEvent('owner_decided', `${owner} undid away mode in the app a moment after turning it on: they are here, no summary needed.`, { config });
+  }
   return awayInfo(readState());
 }
