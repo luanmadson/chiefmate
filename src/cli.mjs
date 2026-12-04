@@ -19,7 +19,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -246,10 +246,22 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
                                                 it becomes a proposal on the planning board. gap list; gap close <n>
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
-                            [--level 1|2|3]
+                            [--level 1|2|3] [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
                                                 per option and a field to write; the answer (the option, what the owner
-                                                wrote, or both) comes back as "owner_decided" news
+                                                wrote, or both) comes back as "owner_decided" news. --plan, --run, --pr:
+                                                what it is about; once that is settled, it closes by itself
+  node src/cli.mjs ask-owner "<what to do>" --todo [--context "..."] [--project <id>] [--plan <n>] [--run <id>] [--pr <...>]
+                                                something only the owner can do, outside the app: a card with "I did it"
+                                                and a field to write; linked, it closes by itself as a question does
+  node src/cli.mjs ask-owner list               the questions still open, with what changed since each was asked
+  node src/cli.mjs ask-owner edit <id> [--question "..."] [--context "..."] [--options "A|B"] [--recommend <option>|none]
+                            [--level 1|2|3] [--project <id>|none]
+                                                for the manager: changes an open question; a click on the card as it was
+                                                is refused, and the card shows what changed
+  node src/cli.mjs ask-owner close <id> --reason "<why>"
+                                                for the manager: closes an open question that no longer needs the owner,
+                                                on record in the recent decisions
   node src/cli.mjs request [list] [--project <id>] [--all]
                                                 the requests the agents in charge of the projects sent from their talk
                                                 with the owner (--all: answered ones too)
@@ -272,7 +284,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the same for a pull request that is no run's (one a live session opened;
                                                 its address works too): shows it and the --head to use; with --yes, and
                                                 only as it was shown, Chiefmate merges it. Only the owner's own, in a
-                                                project's repository
+                                                project's repository. It has its own card in Needs you too
+  node src/cli.mjs merge --pr <account>/<repository>#<n> [--summary "..."] [--recommend "..."] [--level 1|2|3]
+                                                for the manager: what its card says, in plain words; merges nothing
   node src/cli.mjs calls                        for the manager: the owner's open calls (needs-you) of the runs, oldest
                                                 first, with the parked runs
   node src/cli.mjs calls done <run> <request> --owner-said "<the owner's words>"
@@ -1470,6 +1484,8 @@ async function main() {
         const { startSpending } = await import('./spending.mjs');
         const { startWindowResets } = await import('./windowreset.mjs');
         const { startMergeChecks } = await import('./merge.mjs');
+        const { startOpenPrs } = await import('./openprs.mjs');
+        const { closeLinkedQuestions, linkedPrs } = await import('./decisions.mjs');
         const { powerOffCommand, startPower } = await import('./power.mjs');
         const { updating } = await import('./update.mjs');
         // In "pause" mode (and on "update now") the update pauses the runs and the live sessions' turns going on and
@@ -1525,6 +1541,15 @@ async function main() {
         startSpending();
         startWindowResets();
         startMergeChecks();
+        startOpenPrs({ watch: linkedPrs });
+        // The questions whose item, run or pull request was settled close even with the app closed.
+        setInterval(() => {
+          try {
+            closeLinkedQuestions();
+          } catch (error) {
+            console.error('Questions:', error.message);
+          }
+        }, 60_000).unref();
         startSessions();
         startUpdates({
           ...pausing,
@@ -1646,11 +1671,38 @@ async function main() {
     case 'ask-owner': {
       // The manager's (or the owner's) question; a step of a run asks with needs-you instead.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step of a run asks the owner with needs-you.');
-      const question = rest.find((x, i) => !x.startsWith('--') && !['--context', '--options', '--recommend', '--project', '--level'].includes(rest[i - 1]));
+      const choices = q => (q.todo ? '[to do: "I did it"]' : `[${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
+      const told = { context: option('--context'), options: option('--options'), recommend: option('--recommend'), project: option('--project'), level: option('--level') };
+      if (rest[0] === 'list') {
+        const { questions } = await api('/api/ask-owner', { action: 'list' });
+        if (!questions.length) console.log('No question waits for the owner.');
+        for (const q of questions) {
+          const link = q.link ? [q.link.plan ? `item #${q.link.plan}` : '', q.link.run ? `run ${q.link.run}` : '', q.link.pr ?? ''].filter(Boolean).join(', ') : '';
+          console.log(`#${q.id}  ${q.at.slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}: ${q.question} ${choices(q)}${link ? `; about ${link}` : ''}`);
+          for (const line of q.changed) console.log(`    since it was asked: ${line}`);
+        }
+        return;
+      }
+      if (['edit', 'close'].includes(rest[0])) {
+        // Its own questions: never another agent's to change. The owner answers or discards them on their cards.
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error("Only the manager edits or closes its questions: tell it with \"chat say\".");
+        const id = words()[1];
+        if (!id) throw new Error(`Which question? node src/cli.mjs ask-owner ${rest[0]} <id> (ask-owner list shows them)`);
+        if (rest[0] === 'close') {
+          const done = await api('/api/ask-owner', { action: 'close', id, reason: option('--reason'), by: 'manager' });
+          console.log(`Question #${done.question.id} closed, on record: ${done.question.closed.reason}`);
+          if (done.request) console.log(`Request #${done.request.id} waits for your answer again (node src/cli.mjs request ${done.request.id} hold|ask-owner|forward|in-progress|reject): only the owner's answer approves it.`);
+          return;
+        }
+        const { question: q, changed } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, by: 'manager' });
+        console.log(`Question #${q.id} changed (${changed.join(', ')}): ${q.question} ${choices(q)}`);
+        return;
+      }
+      const question = words()[0];
       if (!question) throw new Error('Which question? node src/cli.mjs ask-owner "<question>" --context "<explanation>" --options "Yes|No|Wait"');
-      const q = (await api('/api/ask-owner', { question, context: option('--context'), options: option('--options'), recommend: option('--recommend'), project: option('--project'), level: option('--level') })).question;
-      console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} [${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
-      console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation.');
+      const q = (await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr'), todo: has('--todo') })).question;
+      console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} ${choices(q)}`);
+      console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation: one line pointing to the card.');
       return;
     }
     case 'plan':
@@ -1871,6 +1923,13 @@ async function main() {
         if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never merges its pull request: the owner does, or the manager on their yes.');
         const pr = option('--pr');
         if (!pr || pr.startsWith('--')) throw new Error('Which pull request? node src/cli.mjs merge --pr <account>/<repository>#<n> [--yes --head <commit>]');
+        // What its card says, in the manager's words: nothing is merged.
+        if (['--recommend', '--summary', '--level'].some(has)) {
+          if (has('--yes')) throw new Error('Write what its card says (--recommend, --summary, --level) or merge it (--yes), not both at once.');
+          const p = await api('/api/merge', { pr, describe: true, summary: option('--summary'), recommend: option('--recommend'), level: option('--level'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+          console.log(`Its card in Needs you now says it: ${p.url}\n${[p.note.summary, p.note.recommend ? `Recommendation: ${p.note.recommend}` : '', `Level ${p.note.level ?? '?'}`].filter(Boolean).join('\n')}\nNothing was merged.`);
+          return;
+        }
         if (!has('--yes')) {
           const m = await api('/api/merge', { pr, preview: true });
           console.log(`${m.title}, project ${m.project}\nPull request: ${m.url}\nBranch ${m.branch} into ${m.base}: ${m.files} file(s), +${m.additions} -${m.deletions}`);

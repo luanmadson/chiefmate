@@ -78,6 +78,12 @@ const MADE_UP = `(() => {
     if (!r.ok || !(state || session)) return r;
     const d = await r.json();
     if (state && asked.calls === false) d.needs = [];
+    // A question closed by the manager while the owner writes an answer (the needs-use screen), read at each answer.
+    const closing = JSON.parse(localStorage.getItem('phone-check') ?? '{}').closeQuestion;
+    if (state && closing) {
+      d.decisions = d.decisions.filter(c => c.id !== closing);
+      d.decisionLog = [{ at, kind: 'question', ref: closing, title: 'Pergunta', from: 'pending', to: 'closed', answer: 'O PR foi fechado: a pergunta perdeu o sentido.', by: 'manager' }, ...(d.decisionLog ?? [])];
+    }
     if (asked.project) for (const x of [...(d.sessions?.open ?? []), d.session]) if (x) x.project = asked.project;
     if (asked.work) {
       const turn = { since: at, last: { text: 'Comparando os fretes' } };
@@ -131,6 +137,9 @@ const PLACES = {
   manager: { field: '#message', send: '#send', hash: '#manager' },
   live: { field: '#live-text', send: '#live-send', hash: '#session/pesquisa-embalagens' },
   'project live': { field: '#live-text', send: '#live-send', hash: '#project/loja/live/pesquisa-embalagens' },
+  'needs call': { field: '.decision[data-kind="call"] textarea', send: '.decision[data-kind="call"] [data-reply-send]', hash: '#decisions', inList: true },
+  'needs to do': { field: '.decision[data-kind="action"] textarea', send: '.decision[data-kind="action"] [data-reply-send]', hash: '#decisions', inList: true },
+  'needs question': { field: '.decision[data-kind="question"] textarea', send: '.decision[data-kind="question"] [data-reply-send]', hash: '#decisions', inList: true },
   panel: { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#operations', bar: true, tap: '.call-bar [data-call-open]' },
 };
 /** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded, then a live
@@ -165,6 +174,61 @@ const KEYBOARD_STATES = {
   "an agent's panel, keyboard already there": { at: 'panel', coarse: false, unseen: true },
 };
 
+/** The same over Needs you's answer fields: a call's, a thing to do's and a question's, near the end of the list. */
+const NEEDS_STATES = Object.fromEntries(['needs call', 'needs to do', 'needs question'].flatMap(at => [
+  [at, { at, shot: `keyboard-${at.replace(/ /g, '-')}` }], [`${at}, keyboard not recognized`, { at, coarse: false }], [`${at}, keyboard already there`, { at, coarse: false, unseen: true }], [`${at}, zoom 1.1`, { at, zoom: 1.1 }],
+]));
+
+// The keyboard opened, closed and opened again over a field in each state of a list.
+async function keyboardStates(ctx, list) {
+  const { tap, type, sleep, page, zoom } = ctx;
+  const states = {};
+  const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
+  for (const [name, { at = 'manager', hash = PLACES[at].hash, zoom: before, zoomTyping, shot, ...as }] of Object.entries(list)) {
+    if (!only.test(name)) continue;
+    const out = (states[name] = {});
+    const place = PLACES[at];
+    const { field } = place;
+    try {
+      await openAs(ctx, hash, as);
+      await page.eval('document.activeElement?.blur()'); // the field focused at the opening, as on a computer
+      await sleep(500);
+      if (before) await zoom(before);
+      if (place.bar) await openBar(page);
+      if (place.tap) await tap(place.tap);
+      if (place.tap) {
+        await sleep(800);
+        if (!as.unseen) await page.eval('document.activeElement?.blur()'); // the panel's field focused as it opens
+        await sleep(500);
+      }
+      const el = `document.querySelector(${JSON.stringify(field)})`;
+      if (hash !== '#manager') await page.eval(`${el}.scrollIntoView({ block: ${at === 'manager' ? "'center'" : "'nearest'"} })`); // the owner scrolls to it
+      const were = await placeOf(page, field);
+      await tap(field);
+      await type(['Pode adiantar a revisão?'], { fast: true });
+      if (zoomTyping) await zoom(zoomTyping);
+      await sleep(500);
+      out.typing = await inSight(page, place);
+      if (shot) await ctx.capture(shot); // as the owner sees it, typing
+      out.value = await page.eval(`${el}.value`);
+      if (zoomTyping) await zoom(1);
+      await page.eval(`${el}.value = ''; ${el}.dispatchEvent(new Event('input', { bubbles: true }))`);
+      const closed = await closeKeyboard(ctx, { field, before: were });
+      // opened shorter, its place before says nothing; a field in a list stays where the list was scrolled to show it
+      out.moved = as.unseen ? [] : closed.moved.filter(x => !(place.inList && ['viewScroll', 'fieldTop'].includes(x)));
+      await tap(field);
+      await sleep(300);
+      out.again = await inSight(page, place);
+      await page.eval('document.activeElement.blur()');
+      await sleep(300);
+      await zoom(1);
+    } catch (error) {
+      out.error = error.message;
+    }
+  }
+  return states;
+}
+
 // What the owner would stumble on in a screen: scrolling sideways (width.mjs), text cut without saying so, taps under 44 px.
 const faults = async ({ page, measure }) => page.eval(`(() => {
   const name = x => (x.id ? '#' + x.id : x.tagName.toLowerCase() + (typeof x.className === 'string' && x.className.trim() ? '.' + x.className.trim().split(/\\s+/).join('.') : ''));
@@ -178,7 +242,33 @@ const faults = async ({ page, measure }) => page.eval(`(() => {
   return { cut: [...new Set(cut)].slice(0, 12) };
 })()`).then(async x => ({ sideways: (await sideways(page)).map(f => `${f.block}: ${f.what}${f.by ? ` (${f.by})` : ''}`), ...x, small: (await measure({})).small }));
 
+// The Needs you section in a scene of seed-needs.mjs: as it opens, then whole (the screen made as tall as it needs), with
+// what the owner would stumble on.
+const needsFlow = name => ({
+  scene: `needs-${name}`,
+  desktop: true,
+  async run(ctx) {
+    const { page, sleep, capture, afterReading } = ctx;
+    const { width, height } = page.phone;
+    await openAs(ctx, '#decisions');
+    await page.eval("fetch('/api/attention/seen', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1' }, body: JSON.stringify({ ids: ['question:44'] }) }).then(r => r.status)"); // left for later
+    await afterReading();
+    await afterReading();
+    await capture(`needs-${name}`);
+    const seen = await faults(ctx);
+    const more = await page.eval("(() => { const v = document.querySelector('.view.active'); return v.scrollHeight - v.clientHeight; })()");
+    if (more > 4) {
+      page.phone = { ...page.phone, height: Math.min(height + more, 7000) };
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height: page.phone.height, deviceScaleFactor: 1, mobile: !page.phone.desktop, screenWidth: width, screenHeight: page.phone.height });
+      await sleep(500);
+      await capture(`needs-${name}-whole`);
+    }
+    return { ...seen, ...(await faults(ctx)), screens: Math.round((10 * (height + more)) / height) / 10 };
+  },
+});
+
 export const FLOWS = {
+  ...Object.fromEntries(['few', 'each', 'states', 'many', 'long', 'empty'].map(name => [`needs-${name}`, needsFlow(name)])),
   // Every screen with long paths, links, words, tables and code: what scrolls sideways (width.mjs, scripts/phone-width.test.mjs).
   width: { ...width, run: ctx => width.run(ctx, { openAs }) },
   // Every screen of the width check, captured whole: to look at them one by one.
@@ -266,49 +356,8 @@ export const FLOWS = {
   'keyboard-states': {
     scene: 'action',
     async run(ctx) {
-      const { tap, type, sleep, page, zoom } = ctx;
-      const states = {};
-      const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
-      for (const [name, { at = 'manager', hash = PLACES[at].hash, zoom: before, zoomTyping, ...as }] of Object.entries(KEYBOARD_STATES)) {
-        if (!only.test(name)) continue;
-        const out = (states[name] = {});
-        const place = PLACES[at];
-        const { field } = place;
-        try {
-          await openAs(ctx, hash, as);
-          await page.eval('document.activeElement?.blur()'); // the field focused at the opening, as on a computer
-          await sleep(500);
-          if (before) await zoom(before);
-          if (place.bar) await openBar(page);
-          if (place.tap) await tap(place.tap);
-          if (place.tap) {
-            await sleep(800);
-            if (!as.unseen) await page.eval('document.activeElement?.blur()'); // the panel's field focused as it opens
-            await sleep(500);
-          }
-          const el = `document.querySelector(${JSON.stringify(field)})`;
-          if (hash !== '#manager') await page.eval(`${el}.scrollIntoView({ block: ${at === 'manager' ? "'center'" : "'nearest'"} })`); // the owner scrolls to it
-          const were = await placeOf(page, field);
-          await tap(field);
-          await type(['Pode adiantar a revisão?'], { fast: true });
-          if (zoomTyping) await zoom(zoomTyping);
-          await sleep(500);
-          out.typing = await inSight(page, place);
-          out.value = await page.eval(`${el}.value`);
-          if (zoomTyping) await zoom(1);
-          await page.eval(`${el}.value = ''; ${el}.dispatchEvent(new Event('input', { bubbles: true }))`);
-          const closed = await closeKeyboard(ctx, { field, before: were });
-          out.moved = as.unseen ? [] : closed.moved; // opened shorter: its place before says nothing
-          await tap(field);
-          await sleep(300);
-          out.again = await inSight(page, place);
-          await page.eval('document.activeElement.blur()');
-          await sleep(300);
-          await zoom(1);
-        } catch (error) {
-          out.error = error.message;
-        }
-      }
+      const { sleep, page, zoom } = ctx;
+      const states = await keyboardStates(ctx, KEYBOARD_STATES);
       const pinch = {};
       for (const [name, as] of Object.entries({ folded: { work: true }, open: { work: true, folds: OPEN } })) {
         await openAs(ctx, '#manager', as);
@@ -326,6 +375,48 @@ export const FLOWS = {
         pinch[`${name}, back`] = (await layoutOf(page)) === before;
       }
       return { states, pinch };
+    },
+  },
+  // The keyboard over the answer fields of Needs you, one card of each kind in it.
+  'keyboard-needs': { scene: 'needs-each', desktop: false, run: async ctx => ({ states: await keyboardStates(ctx, NEEDS_STATES) }) },
+  // Needs you in use: Later pressed with the keyboard (the focus goes to the next card), a question closed by the manager
+  // while its answer is half written (said in a toast), and a call's notification tapped there (its card shown).
+  'needs-use': {
+    scene: 'needs-each',
+    desktop: true,
+    async run(ctx) {
+      const { page, sleep, capture } = ctx;
+      const key = code => ['keyDown', 'keyUp'].map(type => page.send('Input.dispatchKeyEvent', { type, key: code, code, windowsVirtualKeyCode: { Enter: 13, Tab: 9 }[code], ...(type === 'keyDown' && code === 'Enter' ? { text: '\r' } : {}) }));
+      const focused = () => page.eval(`(() => { const x = document.activeElement, c = x?.closest('.decision'); return { card: c?.dataset.card ?? null, kind: c?.dataset.kind ?? null, tag: x?.tagName, text: x?.textContent.trim().slice(0, 40) }; })()`);
+      await openAs(ctx, '#decisions');
+      await sleep(800);
+      const out = {};
+      out.left = await page.eval(`(() => { const c = document.querySelector('.decision[data-kind="delivery"]'); c.querySelector('[data-decide="later"]').focus(); return c.dataset.card; })()`);
+      for (const step of key('Enter')) await step;
+      await sleep(300);
+      await sleep(2500);
+      out.after = await focused();
+      out.leftShown = await page.eval(`!![...document.querySelectorAll('.decision')].find(x => x.dataset.card === ${JSON.stringify(out.left)} && !x.closest('details:not([open])'))`);
+      for (const step of key('Tab')) await step;
+      out.tabbed = await focused();
+      await capture('needs-use-focus');
+      const question = await page.eval(`(() => { const c = document.querySelector('.decision[data-kind="question"]'), f = c.querySelector('textarea'); f.value = 'Prefiro esperar o fim do mês'; f.dispatchEvent(new Event('input', { bubbles: true })); f.blur(); return c.dataset.card; })()`);
+      await page.eval(`localStorage.setItem('phone-check', JSON.stringify({ ...JSON.parse(localStorage.getItem('phone-check') ?? '{}'), closeQuestion: ${JSON.stringify(question)} }))`);
+      for (let i = 0; i < 20 && !out.toast; i++) {
+        await sleep(500);
+        out.toast = await page.eval(`(() => { const x = document.querySelector('#toast'); return x.classList.contains('visible') ? x.textContent : ''; })()`);
+      }
+      await capture('needs-use-closed');
+      await page.eval(`localStorage.setItem('phone-check', '{}')`);
+      // A call's notification tapped (the app opened by its address, as ui/sw.js does): its card in view, focused.
+      const call = await page.eval(`[...document.querySelectorAll('.decision[data-kind="call"]')].at(-1).dataset.card`);
+      await page.eval(`location.href = '/?call=' + encodeURIComponent(${JSON.stringify(call.replace(/^call:/, ''))}) + '#decisions'`);
+      await sleep(3000);
+      out.call = call;
+      out.opened = await focused();
+      out.inView = await page.eval(`(() => { const r = document.activeElement.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; })()`);
+      out.bar = await page.eval(`!!document.querySelector('.call-bar .call')`);
+      return out;
     },
   },
   // The call bar: "Answer here" on a request to act, three lines typed, then a reading of Chiefmate.

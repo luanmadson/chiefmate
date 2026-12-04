@@ -133,12 +133,12 @@ try {
     expect(state.crew?.some(a => a.id === 'manager'), 'the crew has no manager');
     const context = state.manager?.context;
     expect(typeof context?.renewAt === 'number' && typeof context.renewing === 'boolean', "/api/state has no context for the manager's conversation");
-    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/tabs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
+    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
     // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded (but
-    // the one sentence of Needs you, In progress and Planning),
+    // the one sentence of In progress and Planning),
     // and the band at the top kept for what needs the owner (no info notices there).
     const styles = await (await fetch(`${base}/style.css`)).text();
     const phoneCss = [];
@@ -796,6 +796,32 @@ try {
     expect((await post('/api/undo', { id: cardAnswerBody.logged })).ok && (await cardsNow()).some(c => c.id === questionCard?.id), 'an answer undone through the API did not bring its card back');
     expect((await post('/api/undo', { id: cardAnswerBody.logged })).status !== 200 && (await post('/api/undo', { id: 'nope' })).status !== 200, 'a decision was undone twice, or an unknown one was');
     expect((await post('/api/decide', { card: questionCard?.id, action: 'answer', option: 'yes' })).ok, 'a question undone could not be answered again');
+    // The manager lists, edits and closes its open questions; a click on the card as it was before is refused, and a
+    // level 1 one still needs the owner. Never from a step or a live session.
+    cli(['ask-owner', 'Which color?', '--options', 'Blue|Green', '--recommend', 'Blue', '--level', '1'], { CHIEFMATE_RUN: '' });
+    const color = (await cardsNow()).find(c => c.title === 'Which color?');
+    const colorId = String(color?.question);
+    const asManager = { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '1' };
+    expect(color?.rev === 1 && color.approval === 1 && cli(['ask-owner', 'list'], asManager).includes('Which color?'), `the open question is not listed: ${JSON.stringify(color)}`);
+    const editedOut = cli(['ask-owner', 'edit', colorId, '--options', 'Blue|Red', '--recommend', 'Red'], asManager);
+    const staleClick = await post('/api/decide', { card: color?.id, action: 'answer', option: 'Blue', rev: color?.rev });
+    const colorNow = (await cardsNow()).find(c => c.id === color?.id);
+    expect(/changed/.test(editedOut) && !staleClick.ok && colorNow?.rev === 2 && colorNow.recommend === 'Red' && colorNow.changed.length === 2,
+      `an edited question's old card was answered, or the new one doesn't say what changed: ${editedOut} ${staleClick.status} ${JSON.stringify(colorNow)}`);
+    for (const agent of [{ CHIEFMATE_RUN: 'x' }, { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: 'smoke-session', CHIEFMATE_MANAGER: '' }]) {
+      let refused = false;
+      try {
+        cli(['ask-owner', 'close', colorId, '--reason', 'Not mine'], agent);
+      } catch {
+        refused = true;
+      }
+      expect(refused, `a question of the manager's was closed by another: ${JSON.stringify(agent)}`);
+    }
+    cli(['ask-owner', 'close', colorId, '--reason', 'Already painted'], asManager);
+    const closedLog = ((await (await fetch(`${base}/api/state`)).json()).decisionLog ?? []).find(e => e.ref === `question:${colorId}`);
+    const lateClick = await post('/api/decide', { card: color?.id, action: 'answer', option: 'Red', rev: 2 });
+    expect(!(await cardsNow()).some(c => c.id === color?.id) && closedLog?.to === 'closed' && closedLog.by === 'manager' && closedLog.answer === 'Already painted' && !lateClick.ok,
+      `a question the manager closed is not on record, or was still answered: ${JSON.stringify(closedLog)} ${lateClick.status}`);
     // The manager's approval level for a run (cli.mjs level, through the running Chiefmate): kept in the run's record.
     const runLevel = () => JSON.parse(readFileSync(path.join(data, 'runs', 'smoke-feed.json'), 'utf8')).level;
     const leveled = cli(['level', 'smoke-feed', '1']);
@@ -4282,7 +4308,7 @@ try {
   expect(pullRequestTargets(staleList, staleRuns, []).some(x => x.run?.id === 's-local'), "a stalled branch is not checked for a merge outside Chiefmate");
   // "Not now" (or "Mark as seen") on the delivery holds its stalled alert for a day, not the others'; undone, or past
   // the day, it is back, never archived meanwhile. Also by its board item's notice, as an info notice (archived once
-  // seen) and for a delivery over a week old, whose own notice is gone.
+  // seen) and for a delivery over a week old.
   const heldItem = { id: 99, project: 'q', title: 'Branch on the board', status: 'waiting_owner', run: 's-local' };
   const old = new Date(Date.now() - 8 * 24 * 3600_000).toISOString();
   const heldRuns = [...staleRuns, { id: 's-old', project: 'p', title: 'Old PR', status: 'done', created: old, ended: old, pullRequest: 'https://github.com/o/r/pull/13' }];

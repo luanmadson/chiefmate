@@ -227,12 +227,31 @@ function follow(item, run) {
   // nothing waits for the owner's approval; the item is theirs to decide again (to do, without an agent to do it).
   // A "now" becomes "later": the autopilot does not redo work the owner turned down.
   if (run.discarded && item.status === 'waiting_owner') {
-    Object.assign(item, { status: item.agent ? 'triaged' : 'todo', rank: null, recommend: item.recommend === 'now' ? 'later' : item.recommend });
+    Object.assign(item, turnedDown(item));
     changed = true;
   }
   if (changed) item.updated = now();
   return changed;
 }
+
+/**
+ * The items waiting for the owner with a pull request that is no run's (src/openprs.mjs), once it was merged (done) or
+ * closed (the owner's decision again, as with a run's work discarded). With "pr", only the ones still with that address.
+ * Returns the items changed.
+ */
+export function settleWaitingItems(ids, outcome, pr = null) {
+  const board = readBoard();
+  const items = board.items.filter(i => ids.includes(i.id) && !i.archived && i.status === 'waiting_owner' && (!pr || i.pr === pr));
+  for (const item of items) {
+    Object.assign(item, outcome === 'merged' ? { status: 'done' } : turnedDown(item), { updated: now() });
+    if (item.status === 'triaged') placeAt(board, item, Number.MAX_SAFE_INTEGER);
+  }
+  if (items.length) saveBoard(board);
+  return items;
+}
+
+/** An item whose work was turned down: the owner's to decide again (to do, without an agent to do it). */
+const turnedDown = item => ({ status: item.agent ? 'triaged' : 'todo', rank: null, recommend: item.recommend === 'now' ? 'later' : item.recommend });
 
 /** Called on every save of a run: links the item it was queued for, and moves the items linked to it. */
 function syncRun(run) {

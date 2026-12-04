@@ -2,6 +2,12 @@
 // triaged, and a question the manager asked (cli.mjs ask-owner), answered with an option, in the owner's own words, or
 // both. Each card says what it is, what changes if approved, the risk and the manager's recommendation, with the
 // project beside its number ("PR #34 of Chiefmate").
+// An open pull request of the owner's that is no run's has its card too (src/openprs.mjs): Approve merges the commit the
+// card showed, Discard closes it. The manager can list, edit and close its open questions (cli.mjs ask-owner list, edit,
+// close); one linked to a board item, a run or a pull request closes by itself once that is settled. A question's card
+// says what changed since it was asked; a click on one drawn before an edit is refused (its revision, "rev").
+// What only the owner can do (resume a paused run, sign in, use a reset...) is a card too, with the app's own buttons for
+// it (src/actions.mjs); what the manager asks them to do outside the app is a question with "I did it" (--todo).
 // Cards are built from the attention notices (src/attention.mjs), so a card leaves when its notice does. "Not now"
 // marks the notice as seen (the card fades to the end of the list); every decision reaches the manager as news
 // ("owner_decided"; a merge is "merged" news, src/merge.mjs). A project whose work someone else reviews
@@ -13,23 +19,25 @@
 // Every click is on record (recordDecision in src/store.mjs): who, when, from where, from what to what. What has had
 // no effect yet can be undone (undoDecision): the card comes back for another answer. A merge or a discard can't.
 // Each card carries the approval level the manager gave its run, item or question ("approval": 1, the manager
-// decides and does it; 2, the owner approves; 3, never without the owner; null, not given). The app folds the level 1
-// cards apart and counts only the others as needing the owner.
+// decides and does it; 2, the owner approves; 3, never without the owner; null, not given). The app folds apart the level
+// 1 deliveries and proposals and counts only the others as needing the owner (managerSettles in src/pulse.mjs).
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { actionCard, isAction } from './actions.mjs';
 import { settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attention.mjs';
-import { ownerAnswered } from './charge.mjs';
+import { ownerAnswered, requestBack } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
-import { discardRun, fixFor, fixState, mergeRun, prNumber, verdictOf } from './merge.mjs';
+import { closePr, discardRun, fixFor, fixState, mergePr, mergeRun, prNumber, prRef, verdictOf } from './merge.mjs';
 import { reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
 import { newsPending, reportEvent, withdrawNews } from './news.mjs';
 import { notify } from './notify.mjs';
-import { decideItem, itemUndoBlock, undoItemDecision } from './planning.mjs';
-import { GRANT_MINUTES, logPush, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, samePath, takeGrant } from './pushes.mjs';
+import { mergedPrs, notePr, prKey, prState, rereadPr, settlePr } from './openprs.mjs';
+import { decideItem, itemUndoBlock, planItems, undoItemDecision } from './planning.mjs';
+import { GRANT_MINUTES, logPush, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, repoOf, samePath, takeGrant } from './pushes.mjs';
 import { listRuns, readDecisionLog, readRun, readState, recordDecision, saveDecisionLog, UNDO_GRACE_MS } from './store.mjs';
 import { localDeliveryClone } from './workspace.mjs';
 import { clip, DATA, ensureDir, now, parseLevel, readJson, writeJson } from './util.mjs';
@@ -39,6 +47,7 @@ export const OPTIONS_MAX = 6;
 const questionsFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'questions.json');
 const readQuestions = () => readJson(questionsFile(), []);
 const saveQuestions = list => writeJson(questionsFile(), list.slice(-QUESTIONS_MAX));
+const given = v => v != null && v !== false && String(v).trim() !== '';
 const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
 
 /** Whether the owner merges the project's work (the default) or someone else reviews it ("merge_by_owner": false). */
@@ -48,25 +57,25 @@ export const mergedByOwner = (config, project) => config?.projects?.[project]?.m
 
 /**
  * A question for the owner, with the options they answer with: { question, context, options ("A|B|C" or a list),
- * recommend (one of the options), project, level (the approval level, 1 to 3) }. It waits as a card until answered or
- * discarded.
+ * recommend (one of the options), project, level (the approval level, 1 to 3), plan, run, pr (what it is about: once any
+ * of them is settled, it closes by itself), todo (an action of the owner's, outside the app: no options, only "I did
+ * it") }. It waits as a card until answered, discarded or closed.
  */
-export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null } = {}, config = loadConfig()) {
+export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null, plan = null, run = null, pr = null, todo = false } = {}, config = loadConfig()) {
   const text = clip(question, 300);
   if (!text) throw new Error('The question is missing.');
-  const list = (Array.isArray(options) ? options : String(options ?? '').split('|')).map(o => clip(o, 60)).filter(Boolean);
-  const choices = list.filter((o, i) => list.findIndex(x => same(x, o)) === i);
-  if (!choices.length) choices.push(t('Yes'), t('No'));
-  if (choices.length < 2 || choices.length > OPTIONS_MAX) throw new Error(`Give 2 to ${OPTIONS_MAX} options, separated by "|".`);
-  const recommended = recommend ? choices.find(o => same(o, recommend)) : null;
-  if (recommend && !recommended) throw new Error(`The recommendation must be one of the options: ${choices.join(', ')}.`);
+  if (todo && (given(options) || given(recommend))) throw new Error('With --todo there is nothing to choose: its card has "I did it" and a field to write. Leave --options and --recommend out.');
+  const choices = todo ? [t('I did it')] : choicesOf(options);
+  const recommended = recommend ? recommendedOf(recommend, choices) : null;
   const approval = parseLevel(level);
-  const id = clip(project, 60);
-  if (id && !config.projects?.[id]) throw new Error(`${id} is not a project in the settings.`);
+  const link = linkOf({ plan, run, pr });
+  const id = projectOf(project, config) ?? linkProject(link, config);
   const questions = readQuestions();
   const q = {
     id: Math.max(0, ...questions.map(x => x.id)) + 1, question: text, context: String(context ?? '').trim().slice(0, 2000),
-    options: choices, recommend: recommended ?? null, project: id || null, level: approval, at: now(), status: 'open', answer: null, answered_at: null,
+    options: choices, recommend: recommended, project: id, level: approval, at: now(), status: 'open', answer: null, answered_at: null, rev: 1,
+    ...(link ? { link } : {}),
+    ...(todo ? { todo: true } : {}),
     // A request of a project's agent in charge, taken to the owner (src/charge.mjs): the answer decides it.
     ...(request != null ? { request: Number(request) } : {}),
     // A restart of the computer the manager asked for (askReboot): its first option starts it.
@@ -76,6 +85,27 @@ export function addQuestion({ question, context, options, recommend, project, le
   };
   saveQuestions([...questions, q]);
   return q;
+}
+
+/** The options as given ("A|B|C" or a list), with no repeated one; Yes and No when there is none. */
+function choicesOf(options) {
+  const list = (Array.isArray(options) ? options : String(options ?? '').split('|')).map(o => clip(o, 60)).filter(Boolean);
+  const choices = list.filter((o, i) => list.findIndex(x => same(x, o)) === i);
+  if (!choices.length) choices.push(t('Yes'), t('No'));
+  if (choices.length < 2 || choices.length > OPTIONS_MAX) throw new Error(`Give 2 to ${OPTIONS_MAX} options, separated by "|".`);
+  return choices;
+}
+
+function recommendedOf(recommend, choices) {
+  const found = choices.find(o => same(o, recommend));
+  if (!found) throw new Error(`The recommendation must be one of the options: ${choices.join(', ')}.`);
+  return found;
+}
+
+function projectOf(project, config) {
+  const id = clip(project, 60);
+  if (id && !config.projects?.[id]) throw new Error(`${id} is not a project in the settings.`);
+  return id || null;
 }
 
 /** The questions still open, oldest first. */
@@ -89,10 +119,10 @@ function closeQuestion(id, answer, note = null) {
   const questions = readQuestions();
   const q = questions.find(x => x.id === Number(id));
   if (!q) throw new Error(`Question ${id} not found.`);
-  if (q.status !== 'open') throw new Error(`Question ${id} was already ${q.status}.`);
-  const given = answer == null || String(answer).trim() === '' ? null : answer;
-  const choice = given == null ? null : q.options.find(o => same(o, given));
-  if (given != null && !choice) throw new Error(`Answer with one of: ${q.options.join(', ')}.`);
+  if (q.status !== 'open') throw new Error(q.status === 'closed' ? closedWords(q) : `Question ${id} was already ${q.status}.`);
+  const picked = given(answer) ? answer : null;
+  const choice = picked == null ? null : q.options.find(o => same(o, picked));
+  if (picked != null && !choice) throw new Error(`Answer with one of: ${q.options.join(', ')}.`);
   const written = clip(String(note ?? '').trim(), 2000);
   Object.assign(q, { status: choice || written ? 'answered' : 'dismissed', answer: choice, answered_at: now() }, written ? { note: written } : {});
   saveQuestions(questions);
@@ -113,10 +143,215 @@ function reopenQuestion(id, was) {
 /** The "owner_decided" news of a question closed from its card: the option, what the owner wrote, or the discard. */
 export function questionNews(q) {
   const asked = `your question #${q.id} "${q.question}"`;
+  if (q.todo && q.status === 'answered') {
+    return `The owner ${q.answer ? 'says they did' : 'wrote about'} what you asked of them, #${q.id} "${q.question}"${q.note ? `, and wrote: ${q.note}` : ''}. Check it where you can and go on from there.`;
+  }
   if (q.status !== 'answered') return `The owner discarded ${asked} from the app without answering it.`;
   const mine = q.recommend ? ` (You had recommended "${q.recommend}".)` : '';
   if (!q.answer) return `The owner answered ${asked} from the app in their own words, choosing none of the options: "${q.note}".${mine}`;
   return `The owner answered ${asked} from the app: "${q.answer}".${q.note ? ` And wrote: "${q.note}".` : ''}${mine}`;
+}
+
+// ---------- What a question is about ----------
+
+/**
+ * A question's link: { plan, run, pr, was (how each stood) }, or null. Refused when one doesn't exist or is already
+ * settled.
+ */
+function linkOf({ plan, run, pr }) {
+  const link = {};
+  if (given(plan)) {
+    link.plan = Number(String(plan).replace(/^#/, ''));
+    if (!planItems().some(i => i.id === link.plan)) throw new Error(`Item ${plan} not found on the planning board.`);
+  }
+  if (given(run)) {
+    link.run = String(run).trim();
+    if (!/^[\w-]+$/.test(link.run) || !readRun(link.run)) throw new Error(`Run ${run} not found.`);
+  }
+  if (given(pr)) {
+    link.pr = prRef(pr)?.url;
+    if (!link.pr) throw new Error('Which pull request? Its address, or <account>/<repository>#<number>.');
+  }
+  if (!Object.keys(link).length) return null;
+  const stands = linkStands(link);
+  const settled = stands.find(x => x.settled);
+  if (settled) throw new Error(`${settled.name} is already ${settled.state}: there is nothing left to ask about it.`);
+  return { ...link, was: Object.fromEntries(stands.map(x => [x.of, x.state])) };
+}
+
+/** The project of a question's link, when it was given none. */
+function linkProject(link, config) {
+  if (!link) return null;
+  const repo = link.pr && prRef(link.pr).repo;
+  const id = (link.plan && planItems().find(i => i.id === link.plan)?.project) || (link.run && readRun(link.run)?.project)
+    || (repo && Object.entries(config.projects ?? {}).find(([, p]) => typeof p?.repository === 'string' && repoOf(p.repository) === repo)?.[0]);
+  return id && config.projects?.[id] ? id : null;
+}
+
+/**
+ * How what a question is about stands now: [{ of (plan, run, pr), name (for the manager), state, settled (why it closes
+ * the question, for the owner) }]. Nothing for what can't be told: never a guess.
+ */
+function linkStands(link, { items = planItems(), runs = null } = {}) {
+  const found = [];
+  const item = link.plan && items.find(i => i.id === link.plan);
+  if (item) {
+    const state = item.archived ? 'archived' : item.status;
+    const values = { number: item.id };
+    found.push({
+      of: 'plan', name: `Item #${item.id}`, state,
+      settled: { done: t('Item #{number} of the board is done.', values), discarded: t('Item #{number} of the board was discarded.', values), archived: t('Item #{number} of the board was archived.', values) }[state] ?? null,
+    });
+  }
+  const run = link.run && (runs?.find(r => r.id === link.run) ?? readRun(link.run));
+  if (run) {
+    const state = runState(run);
+    const values = { title: clip(run.title ?? run.id, 80) };
+    found.push({
+      of: 'run', name: `Run ${run.id}`, state,
+      settled: { merged: t('Its task "{title}" was merged.', values), discarded: t('Its task "{title}" was discarded.', values), canceled: t('Its task "{title}" was canceled.', values) }[state] ?? null,
+    });
+  }
+  if (link.pr) {
+    const key = prKey(link.pr);
+    const of = (runs ?? listRuns()).find(r => r.pullRequest && prKey(r.pullRequest) === key);
+    const state = { merged: 'merged', discarded: 'closed' }[of && runState(of)] ?? prState(key) ?? 'open';
+    const values = { number: prRef(link.pr).number };
+    found.push({
+      of: 'pr', name: `Pull request ${key}`, state,
+      settled: { merged: t('PR #{number} was merged.', values), closed: t('PR #{number} was closed.', values) }[state] ?? null,
+    });
+  }
+  return found;
+}
+
+const runState = r => (r.merged ? 'merged' : r.discarded ? 'discarded' : r.status);
+
+/** The addresses the open questions follow (src/openprs.mjs reads their state). */
+export const linkedPrs = () => openQuestions().map(q => q.link?.pr).filter(Boolean);
+
+/** The questions whose item, run or pull request is settled now close, each on record and told to the manager. Returns them. */
+export function closeLinkedQuestions({ config = loadConfig(), items = null, runs = null } = {}) {
+  const linked = openQuestions().filter(q => q.link);
+  if (!linked.length) return [];
+  items ??= planItems();
+  const closed = [];
+  for (const q of linked) {
+    const settled = linkStands(q.link, { items, runs }).find(x => x.settled);
+    if (!settled) continue;
+    const done = markClosed(q.id, { by: 'chiefmate', reason: settled.settled });
+    recordClose(done, { by: 'chiefmate', via: 'auto' }, config);
+    reportEvent('question_closed', `Your question #${q.id} "${clip(q.question, 120)}" to the owner closed by itself: ${settled.name} is ${settled.state}. Nothing to do.`, { routine: true, config });
+    closed.push(done);
+  }
+  return closed;
+}
+
+/** What changed since a question was asked, for its card: at most 4 plain lines, none when nothing did. */
+export function questionChanges(q, { config = loadConfig(), items = planItems(), runs = listRuns() } = {}) {
+  // The manager's edits, each kind once: from what it first was to what it is.
+  const edits = new Map();
+  for (const c of q.changes ?? []) edits.set(c.what, { from: edits.has(c.what) ? edits.get(c.what).from : c.from, to: c.to });
+  const nothing = t('none');
+  const said = [
+    ['recommend', e => t('The recommendation went from "{from}" to "{to}".', { from: e.from ?? nothing, to: e.to ?? nothing })],
+    ['options', e => t('The options went from {from} to {to}.', { from: (e.from ?? []).join(' / '), to: (e.to ?? []).join(' / ') })],
+    ['question', () => t('The manager rewrote the question.')],
+    ['context', () => t("The manager rewrote the question's details.")],
+  ].filter(([what]) => edits.has(what) && JSON.stringify(edits.get(what).from) !== JSON.stringify(edits.get(what).to))
+    .map(([what, words]) => words(edits.get(what))).slice(0, 2);
+  const linked = (q.link ? linkStands(q.link, { items, runs }) : []).map(x => {
+    const was = q.link.was?.[x.of];
+    if (!was || was === x.state) return '';
+    if (x.of === 'plan') return t('Item #{number} of the board: {from} → {to}.', { number: q.link.plan, from: stateWord(was), to: stateWord(x.state) });
+    return x.of === 'run' ? t('Its task: {from} → {to}.', { from: stateWord(was), to: stateWord(x.state) }) : '';
+  }).filter(Boolean).slice(0, 3 - said.length);
+  // The project's deliveries merged since, the runs' and the pull requests that are no run's.
+  const merged = !q.project ? [] : [
+    ...runs.filter(r => r.project === q.project && r.merged && String(r.merged.at ?? '') > q.at).map(r => ({ at: r.merged.at, title: r.title ?? r.id })),
+    ...mergedPrs(q.project, q.at),
+  ].sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const list = merged.slice(0, 3).map(m => `"${clip(m.title, 60)}"`).join(', ');
+  const deliveries = merged.length
+    ? [t('Merged in {project} since: {list}.', { project: projectName(config, q.project), list: merged.length > 3 ? `${list} ${t('and {count} more', { count: merged.length - 3 })}` : list })]
+    : [];
+  return [...said, ...linked, ...deliveries];
+}
+
+/** A board item's or a run's state, in words. */
+const stateWord = state => ({
+  proposed: t('proposed'), triaged: t('waiting for you'), approved: t('approved'), future: t('later'), todo: t('to do'), queued: t('queued'),
+  in_progress: t('in progress'), waiting_owner: t('waiting for you'), waiting: t('waiting'), running: t('in progress'), paused: t('paused'),
+  done: t('done'), failed: t('failed'), canceled: t('canceled'), merged: t('merged'), discarded: t('discarded'), archived: t('archived'),
+})[state] ?? state;
+
+// ---------- The manager's own hand on its open questions ----------
+
+function openOne(id) {
+  const q = readQuestions().find(x => x.id === Number(String(id ?? '').replace(/^#/, '')));
+  if (!q) throw new Error(`Question ${id ?? '?'} not found.`);
+  if (q.status !== 'open') throw new Error(`Question ${q.id} is no longer open (${q.status}).`);
+  return q;
+}
+const closedWords = q => t('This question was closed: {reason}', { reason: q.closed?.reason ?? '' });
+
+/** A question closed without the owner's answer: by the manager, or by itself (its link settled). */
+function markClosed(id, { by, reason }) {
+  const questions = readQuestions();
+  const q = questions.find(x => x.id === id);
+  Object.assign(q, { status: 'closed', closed: { at: now(), by, reason: clip(reason, 300) } });
+  saveQuestions(questions);
+  return q;
+}
+const recordClose = (q, { by, via }, config) => recordDecision({ kind: 'question', ref: `question:${q.id}`, label: questionLabel(q, config), title: q.question, from: 'pending', to: 'closed', answer: q.closed.reason, by, via });
+
+/**
+ * The manager closes an open question, with its reason ("cli.mjs ask-owner close"), on record as its own. What an option
+ * would start follows: a request of an agent in charge is the manager's to answer again, with the request command (never
+ * to approve: the owner was asked); a restart is refused on record; a rank stays.
+ */
+export async function closeOwnQuestion(id, { reason } = {}, config = loadConfig()) {
+  const open = openOne(id);
+  if (!given(reason)) throw new Error('Say why, with --reason "<text>": the owner sees it among the recent decisions.');
+  const q = markClosed(open.id, { by: 'manager', reason });
+  if (q.reboot) logPower({ action: 'reboot', outcome: 'refused', by: q.reboot.by, reason: q.reboot.reason, why: `the manager closed its question: ${q.closed.reason}` });
+  if (q.rank) settleRank(q, { by: 'manager', config });
+  recordClose(q, { by: 'manager', via: 'cli' }, config);
+  const request = q.request ? await requestBack(q.request, q.closed.reason) : null;
+  return { question: q, request };
+}
+
+/**
+ * The manager edits an open question ("cli.mjs ask-owner edit"): only the fields given. Its revision goes up, so a click
+ * on the card as it was before is refused. One whose option starts something keeps its words and options.
+ */
+export function editQuestion(id, fields = {}, config = loadConfig()) {
+  const q = openOne(id);
+  if (q.todo && (given(fields.options) || given(fields.recommend))) throw new Error(`Question ${q.id} asks the owner to do something (--todo): it has no options. Change its words, context, level or project, or close it.`);
+  const starts = q.reboot ? 'restarts the computer' : q.request ? `answers request #${q.request}` : q.rank ? "applies an agent's rank" : null;
+  if (starts && (given(fields.question) || given(fields.options))) {
+    throw new Error(`An option of question ${q.id} ${starts}, so its words and options stay as they are: the owner must answer exactly what would happen. Close it (ask-owner close ${q.id} --reason "...") and ask again instead.`);
+  }
+  const next = { ...q };
+  if (given(fields.question)) next.question = clip(fields.question, 300);
+  if (given(fields.context)) next.context = String(fields.context).trim().slice(0, 2000);
+  if (given(fields.options)) next.options = choicesOf(fields.options);
+  if (given(fields.recommend)) {
+    next.recommend = next.options.find(o => same(o, fields.recommend)) ?? (same(fields.recommend, 'none') ? null : recommendedOf(fields.recommend, next.options));
+  } else if (q.recommend) {
+    next.recommend = next.options.find(o => same(o, q.recommend)) ?? null;
+    if (!next.recommend) throw new Error(`Your recommendation "${q.recommend}" is no longer among the options: give the new one with --recommend <option>, or --recommend none.`);
+  }
+  if (given(fields.level)) next.level = parseLevel(fields.level);
+  if (given(fields.project)) next.project = same(fields.project, 'none') ? null : projectOf(fields.project, config);
+  const changed = ['question', 'context', 'options', 'recommend', 'level', 'project'].filter(k => JSON.stringify(next[k] ?? null) !== JSON.stringify(q[k] ?? null));
+  if (!changed.length) throw new Error(`Nothing to change in question ${q.id}: give --question, --context, --options, --recommend <option>|none, --level or --project.`);
+  const at = now();
+  const short = v => (typeof v === 'string' ? clip(v, 120) : v ?? null);
+  next.rev = (q.rev ?? 1) + 1;
+  next.changes = [...(q.changes ?? []), ...changed.map(k => ({ at, what: k, from: short(q[k]), to: short(next[k]) }))].slice(-40);
+  saveQuestions(readQuestions().map(x => (x.id === q.id ? next : x)));
+  return { question: next, changed };
 }
 
 // ---------- A restart of the computer the manager asks for ----------
@@ -439,6 +674,45 @@ export const recordPrMerge = (m, { by = 'owner', via = 'cli' } = {}, config = lo
   kind: 'merge', ref: m.url, label: t('PR #{number} of {project}', { number: m.number, project: projectName(config, m.project) }), title: m.title ?? m.url, from: 'pending', to: 'merged', by, via,
 });
 
+/** The checks of a pull request on GitHub, in words (prChecks in src/merge.mjs). */
+function checksWords({ total, failed, pending } = {}) {
+  if (!total) return t('No check runs on GitHub for it.');
+  if (failed) return t('{failed} of the {total} check(s) on GitHub failed.', { failed, total });
+  return pending ? t('{pending} of the {total} check(s) on GitHub still going on.', { pending, total }) : t('The {total} check(s) on GitHub passed.', { total });
+}
+
+const checksState = ({ total, failed, pending } = {}) => (failed ? 'bad' : !total ? 'none' : pending ? 'wait' : 'good');
+
+/** The card of an open pull request that is no run's (src/openprs.mjs): merged or closed by the owner's click, as this card shows it. */
+function sessionPrCard(notice, p, config) {
+  const refused = p.failed ? t('GitHub refused it: {why}', { why: clip(p.failed.why, 160) }) : '';
+  const hold = p.conflict
+    ? { kind: 'conflict', text: t('In conflict with {base} since {time}: the session that opened it has to bring {base} in before you can approve it.', { base: p.base, time: cardTime(p.conflict.at) }), files: [], retry: false, progress: 'session', fix: null }
+    : p.failed ? { kind: 'failed', text: t('You approved at {time}; {problem}.', { time: cardTime(p.failed.at), problem: refused }), files: [], retry: true, progress: 'manager', fix: null }
+      : null;
+  const note = p.note ?? {};
+  const old = note.at && note.head !== p.head ? t('The manager wrote this before its latest commits.') : '';
+  return {
+    id: notice.id, kind: 'merge', sessionPr: true, level: notice.level, seen: !!notice.seen, at: notice.at, project: p.project,
+    label: t('PR #{number} of {project}', { number: p.number, project: projectName(config, p.project) }),
+    title: p.title, what: note.summary || p.what || p.title,
+    moved: p.moved ? t('It changed at {time}, after it was shown to you: nothing was merged. Look at it again.', { time: cardTime(p.moved.at) }) : '',
+    // At a glance, under the title: who reviewed it, the checks and who opened it; under Details, from where to where and how much.
+    signs: [
+      { state: 'warn', text: t('Nobody of the crew reviewed it.') },
+      { state: checksState(p.checks), text: checksWords(p.checks) },
+      { state: 'none', text: p.session ? t('Opened by the live session {name}.', { name: p.session.name ?? p.session.id }) : t('Opened outside the tasks of the crew.') },
+    ],
+    facts: [t('Branch {branch} into {base}: {files} file(s), +{additions} −{deletions}.', { branch: p.branch, base: p.base, files: p.files, additions: p.additions, deletions: p.deletions })],
+    checksFailed: !!p.checks?.failed, bySession: !!p.session,
+    change: t('Chiefmate merges the pull request on GitHub.'),
+    risk: p.checks?.failed ? t('{count} check(s) failed: look at them before approving.', { count: p.checks.failed }) : '',
+    recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: note.recommend ? verdictRecommendation(`Recommendation: ${note.recommend}`).short : '',
+    detail: note.summary && p.what && p.what !== note.summary ? p.what : '',
+    url: p.url, pr: p.key, head: p.head, run: null, item: p.item ?? null, items: p.items ?? [], approve: !hold, thirdParty: false, approval: p.level ?? null, hold,
+  };
+}
+
 function mergeCard(notice, run, item, config, runs = listRuns) {
   const project = run.project;
   const label = deliveryLabel(run, config);
@@ -471,6 +745,10 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
       review ? `${byLead ? t("Team lead's verdict") : t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
     ].filter(Boolean).join('\n\n'),
     reviewedBy: byLead ? 'lead' : review ? 'manager' : null,
+    signs: [
+      { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
+      failed ? { state: 'bad', text: t('{count} check(s) failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
+    ].filter(Boolean),
     url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone && !hold, thirdParty: !byOwner,
     approval: run.level ?? item?.level ?? null, hold,
     // The fix of a conflict whose work the owner approved already: the manager merges it after its review.
@@ -492,15 +770,21 @@ function decisionCard(notice, item, config) {
   };
 }
 
-function questionCard(notice, q, config) {
-  // A proposal of an agent's rank (src/agents.mjs) says so, and what its first option changes.
-  const rank = q.rank ? t("The manager's proposal: {name}'s rank (Crew section)", { name: q.rank.name ?? q.rank.agent }) : '';
+/** How a question is named on its card and on record; a proposal of an agent's rank (src/agents.mjs) says so. */
+const questionLabel = (q, config) => (q.rank ? t("The manager's proposal: {name}'s rank (Crew section)", { name: q.rank.name ?? q.rank.agent })
+  : q.project ? t('Question from the manager about {project}', { project: projectName(config, q.project) }) : t('Question from the manager'));
+
+function questionCard(notice, q, config, known) {
   return {
-    id: notice.id, kind: 'question', level: notice.level, seen: !!notice.seen, at: q.at, project: q.project,
-    label: rank || (q.project ? t('Question from the manager about {project}', { project: projectName(config, q.project) }) : t('Question from the manager')),
+    // What the manager asks the owner to do is an action (src/actions.mjs): "I did it", a field to write, never folded.
+    id: notice.id, kind: q.todo ? 'action' : 'question', ...(q.todo ? { action: 'todo', acts: ['done'], later: true } : {}), level: notice.level, seen: !!notice.seen, at: q.at, project: q.project,
+    label: questionLabel(q, config),
+    // Its revision goes with the click (an edited one is refused); when it was asked and what changed since.
+    rev: q.rev ?? 1, created: q.at, changed: questionChanges(q, { config, ...known }),
+    item: q.link?.plan ?? null, url: q.link?.pr ?? null, run: q.link?.run ?? null,
     title: q.question, what: q.context, change: q.rank ? t('"{option}" changes the rank in the settings at once; any other answer keeps it.', { option: q.options[0] }) : '', risk: '',
     recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', detail: '',
-    question: q.id, options: q.options, approve: false, approval: q.level ?? null,
+    question: q.id, options: q.options, approve: false, approval: q.todo ? null : q.level ?? null,
     // A restart's question: its yes takes a strong confirmation in the app, as shutting down does.
     restartYes: q.reboot?.yes ?? null,
   };
@@ -532,15 +816,19 @@ function pushCard(notice, p, config) {
 
 /**
  * The cards, in the notices' order (not seen first, then by level and time): { id (the notice's), kind (merge,
- * decision, question, push, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
+ * decision, question, action, push, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
  * approve, ... }.
  */
-export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), cleanups = openCleanups(), runs = null } = {}) {
+export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), cleanups = openCleanups(), runs = null, prs = [] } = {}) {
   const cards = [];
   // Every run, read only when a card needs to find the fix of its conflict.
   let all = runs;
   const allRuns = () => (all ??= listRuns());
+  const known = { projectName: id => projectName(config, id), items };
+  const also = n => attention.filter(x => x.covered === n.id && x.kind !== 'stale');
   for (const n of attention) {
+    // Its matter is on another card (src/attention.mjs).
+    if (n.covered) continue;
     try {
       if (n.kind === 'cleanup') {
         const r = cleanups.find(x => n.id === `cleanup:${x.id}`);
@@ -550,7 +838,10 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
         if (p && mainCardOn(config, p)) cards.push(pushCard(n, p, config));
       } else if (n.kind === 'question') {
         const q = questions.find(x => n.id === `question:${x.id}`);
-        if (q) cards.push(questionCard(n, q, config));
+        if (q) cards.push(questionCard(n, q, config, { items, runs: allRuns() }));
+      } else if (n.id.startsWith('session-pr:')) {
+        const p = prs.find(x => n.id === `session-pr:${x.key}`);
+        if (p) cards.push(sessionPrCard(n, p, config));
       } else if (n.kind === 'decision') {
         const item = items.find(i => n.id === `decide:${i.id}`);
         if (item) cards.push(decisionCard(n, item, config));
@@ -558,6 +849,9 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
         const run = noticeRun(n, items);
         const item = items.find(i => n.id.startsWith(`plan:${i.id}:`)) ?? items.find(i => run && i.run === run.id) ?? null;
         if (run?.status === 'done' && !run.merged && !run.discarded && (run.pullRequest || run.delivered)) cards.push(mergeCard(n, run, item, config, allRuns));
+        else if (!run && isAction(n)) cards.push(actionCard(n, known));
+      } else if (isAction(n)) {
+        cards.push(actionCard(n, { ...known, runs: n.run ? allRuns() : [], also: also(n) }));
       }
     } catch (error) {
       console.error(`Decisions: card ${n.id}:`, error.message);
@@ -569,17 +863,21 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
 // ---------- The owner's click ----------
 
 /** Tells the manager; "ref" lets an undo take the news back while it waits. Returns the ref when told, else null. */
-const tell = (text, ref = null, urgent = false) => (reportEvent('owner_decided', text, { ref, urgent }) && ref) || null;
+const tell = (text, ref = null, urgent = false, routine = false) => (reportEvent('owner_decided', text, { ref, urgent, routine }) && ref) || null;
 
 /**
  * The owner decides a card from the app: { card (its id), action: approve | later | discard | answer, option (the
- * answer to a question), note (what the owner wrote to a question: with the option, or instead of one), reason }.
- * The card is checked against "cards", what is pending now.
+ * answer to a question), note (what the owner wrote to a question: with the option, or instead of one), reason, rev (a
+ * question's revision) and head (a pull request's commit), as the card showed them }. The card is checked against
+ * "cards", what is pending now. "ask": what stands in for gh and for the settling of a merge in the tests.
  */
-export async function decide({ card, action, option, note, reason, via = 'app' } = {}, cards = []) {
+export async function decide({ card, action, option, note, reason, rev, head, via = 'app' } = {}, cards = [], ask = {}) {
   const id = String(card ?? '');
   const c = cards.find(x => x.id === id);
   if (!c) {
+    const asked = /^question:(\d+)$/.exec(id);
+    const q = asked && readQuestions().find(x => x.id === Number(asked[1]));
+    if (q?.status === 'closed') throw new Error(closedWords(q));
     if (action === 'approve') {
       const archived = attentionArchive().find(i => i.id === id && i.run && !i.url && (i.reason === 'branch' || i.reason === 'deleted'));
       const run = archived && readRun(archived.run);
@@ -593,14 +891,18 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
   // On record: who, when, from where, from what to what, and what undoing it needs (none: it can't be undone). The
   // record's id goes back to the app only when it can be undone, for its Undo band ("logged").
   const log = (fields, news = null) => {
-    const entry = recordDecision({ kind: c.kind, ref: c.id, label: c.label, title: c.title, from: 'pending', by: 'owner', via, news, ...fields });
+    const entry = recordDecision({ kind: c.question != null ? 'question' : c.kind, ref: c.id, label: c.label, title: c.title, from: 'pending', by: 'owner', via, news, ...fields });
     return entry.final ? null : entry.id;
   };
   if (action === 'later') {
+    if (c.kind === 'action' && !c.later) throw new Error(t('This decision does not take that action.'));
     markSeen([c.id]);
-    const news = tell(`The owner chose "not now" for ${about} from the app: it stays pending; don't ask again today.`, ref);
+    // Told with the rest of the routine news when the matter is Chiefmate's own card, not the manager's question.
+    const own = c.kind === 'action' && c.question == null;
+    const news = tell(`The owner chose "not now" for ${about} from the app: it stays pending; don't ask again today.`, ref, false, own);
     return { card: c.id, done: 'later', logged: log({ kind: 'seen', to: 'later', undo: { seen: c.id } }, news) };
   }
+  if (c.sessionPr && ['approve', 'retry', 'discard'].includes(action)) return decideSessionPr(c, { action, head, reason, via, about, log }, ask);
   if (c.kind === 'merge') {
     if (action === 'approve' || (action === 'retry' && c.hold?.retry)) {
       if (!c.approve && !c.hold) throw new Error(t('Someone else reviews and merges the work of this project.'));
@@ -645,10 +947,12 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
     if (r.status === 'allowed') reportEvent('cleanup_allowed', cleanupNews(r), { urgent: true });
     else news = tell(cleanupNews(r), ref);
     return { card: c.id, done: r.status, logged: log({ to: r.status, undo: { cleanup: r.id } }, news) };
-  } else if (c.kind === 'question' && ['answer', 'discard'].includes(action)) {
+  } else if (c.question != null && ['answer', 'discard'].includes(action)) {
     if (action === 'answer' && !String(option ?? '').trim() && !String(note ?? '').trim()) throw new Error(t('Choose an option or write your answer.'));
-    // A restart confirmed: still fresh, and nothing forbids it now (else the card stays open, with the reason).
     const asked = readQuestions().find(x => x.id === c.question);
+    // A card drawn before an edit of the manager's: what it said is no longer what is asked.
+    if (asked && Number(rev ?? 1) !== (asked.rev ?? 1)) throw new Error(t('The question changed since this card was shown: nothing was answered. Look at it again.'));
+    // A restart confirmed: still fresh, and nothing forbids it now (else the card stays open, with the reason).
     if (action === 'answer' && rebootYes(asked, option)) {
       if (staleReboot(asked)) {
         closeQuestion(asked.id, null);
@@ -699,6 +1003,62 @@ export async function decide({ card, action, option, note, reason, via = 'app' }
     return { card: c.id, done: q.status === 'answered' ? 'answered' : 'discarded', answer: q.answer, note: q.note ?? null, run: followed?.run ?? null, logged };
   }
   throw new Error(t('This decision does not take that action.'));
+}
+
+/** The owner's click on the card of a pull request that is no run's: "head" is the commit its card showed. */
+async function decideSessionPr(c, { action, head, reason, via, about, log }, { gh, settle, config = loadConfig() } = {}) {
+  const ask = gh ? { gh } : {};
+  const gone = outcome => {
+    settlePr(c.pr, outcome, config);
+    return { card: c.id, done: outcome === 'merged' ? 'already_merged' : 'already_closed' };
+  };
+  // Nothing was done: GitHub didn't answer, or it can't be merged or closed from here now.
+  const plain = error => ({
+    unseen: new Error(t("GitHub didn't answer: nothing was done. Try again in a moment.")),
+    draft: new Error(t('It is a draft again on GitHub: nothing was done.')),
+    foreign: new Error(t('It is no longer an open pull request of yours: nothing was done.')),
+    waiting: new Error(t('GitHub took the request but has not merged it yet (it may wait for required checks).')),
+  })[error.why] ?? error;
+  if (action === 'discard') {
+    let p;
+    try {
+      p = await closePr(c.url, config, ask);
+    } catch (error) {
+      if (['merged', 'closed'].includes(error.why)) return gone(error.why);
+      throw plain(error);
+    }
+    for (const item of c.items ?? []) await decideItem(item, 'discard', { reason: clip(reason, 200) || 'Discarded by the owner', by: 'owner', via, undoable: false }).catch(() => null);
+    settlePr(c.pr, 'closed', config);
+    tell(`The owner discarded ${about} from the app: pull request ${p.url} closed on GitHub, its branch ${p.branch} stays.`);
+    log({ to: 'discarded' });
+    return { card: c.id, done: 'discarded' };
+  }
+  if (c.hold?.kind === 'conflict' || (c.hold && action !== 'retry')) return { card: c.id, done: 'waiting_fix', progress: c.hold.progress };
+  const moved = async () => {
+    await rereadPr(c.url, config, ask);
+    notePr(c.pr, { moved: { at: now() } });
+    return { card: c.id, done: 'changed' };
+  };
+  const shown = String(head ?? '').trim();
+  if (!shown || shown !== c.head) return moved();
+  try {
+    const merge = await mergePr(c.url, { by: 'owner', head: shown }, config, { ...ask, ...(settle ? { settle } : {}) });
+    settlePr(c.pr, 'merged', config);
+    recordPrMerge(merge, { by: 'owner', via }, config);
+    return { card: c.id, done: 'merged', merge };
+  } catch (error) {
+    if (['merged', 'closed'].includes(error.why)) return gone(error.why);
+    if (error.why === 'moved') return moved();
+    if (error.why === 'conflict') {
+      await rereadPr(c.url, config, ask);
+      return { card: c.id, done: 'waiting_fix', progress: 'session' };
+    }
+    if (!['refused', 'waiting'].includes(error.why)) throw plain(error);
+    const why = error.why === 'waiting' ? plain(error).message : error.detail || error.message;
+    notePr(c.pr, { failed: { at: now(), why: clip(why, 300) } });
+    reportEvent('merge_failed', `The owner approved ${about} (${c.url}, no run of Chiefmate's) from the app, and GitHub did not merge it: ${error.message} Its card shows it, with "Try again". See what it needs.`, { urgent: true });
+    throw plain(error);
+  }
 }
 
 // ---------- Undoing a decision ----------
@@ -803,6 +1163,6 @@ export function undoDecision(id, { by = 'owner', via = 'app' } = {}) {
 export function questionsLine() {
   const open = openQuestions();
   return open.length
-    ? `Your questions waiting for the owner's answer in the app (ask-owner): ${open.slice(0, 6).map(q => `#${q.id} "${clip(q.question, 100)}" (${q.options.join(' | ')}; level ${q.level ?? '?'})`).join('; ')}.`
+    ? `Your questions waiting for the owner's answer in the app (ask-owner): ${open.slice(0, 6).map(q => `#${q.id} "${clip(q.question, 100)}" (${q.todo ? 'to do' : q.options.join(' | ')}; level ${q.level ?? '?'})`).join('; ')}${open.length > 6 ? `; and ${open.length - 6} more ("ask-owner list" shows them all)` : ''}.`
     : '';
 }

@@ -14,7 +14,7 @@ import { now } from './util.mjs';
 const DAY = 86400_000;
 const WEEK = 7 * DAY;
 export const RAM_LOW = 0.15; // an episode of low memory starts below 15% free...
-const RAM_BACK = 0.2; // ...and ends above 20%
+export const RAM_BACK = 0.2; // ...and ends above 20%
 const USAGE_STEPS = [0.9, 0.7];
 const WINDOWS = [
   ['five_hour', () => t('The 5-hour window')],
