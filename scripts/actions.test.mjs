@@ -273,6 +273,8 @@ test('a window reset and a free reset of one account are one card; the soonest t
 const clean = () => decisions.openQuestions().filter(q => q.todo).length;
 
 test('"ask-owner --todo": a card with "I did it", told to the manager and undoable', async () => {
+  // The manager's line names six: what another test left open on the same data would push this one out of it.
+  for (const x of decisions.openQuestions()) await decisions.closeOwnQuestion(x.id, { reason: 'Left by another test' }, config);
   const start = clean();
   const q = decisions.addQuestion({ question: `Create the key ${id('k')}`, context: 'The shop needs it.', project: 'shop', level: 1, todo: true }, config);
   assert.equal(clean(), start + 1);
@@ -300,6 +302,17 @@ test('"ask-owner --todo": a card with "I did it", told to the manager and undoab
   await assert.rejects(decide({ action: 'answer', option: c.options[0] }), /changed since/);
   const written = await decisions.decide({ card: c.id, action: 'answer', note: 'Next week', rev: 2 }, at().cards);
   assert.equal(written.note, 'Next week');
+});
+
+test('the manager hears how many of its open questions its line leaves out', async () => {
+  const before = decisions.openQuestions().length;
+  const made = Array.from({ length: 8 }, () => decisions.addQuestion({ question: `Sign the paper ${id('p')}`, project: 'shop', level: 1, todo: true }, config));
+  const close = x => decisions.closeOwnQuestion(x.id, { reason: 'Test over' }, config);
+  assert.ok(decisions.questionsLine().includes(`; and ${before + 2} more ("ask-owner list" shows them all).`));
+  for (const x of made.slice(0, 2 + before)) await close(x);
+  assert.equal(decisions.openQuestions().length, 6);
+  assert.ok(!decisions.questionsLine().includes('more ("ask-owner list"'), 'six: all named');
+  for (const x of made.slice(2 + before)) await close(x);
 });
 
 test('an action of the manager\'s has no options, and closes with what it is about', async () => {

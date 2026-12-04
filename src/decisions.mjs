@@ -1156,6 +1156,6 @@ export function undoDecision(id, { by = 'owner', via = 'app' } = {}) {
 export function questionsLine() {
   const open = openQuestions();
   return open.length
-    ? `Your questions waiting for the owner's answer in the app (ask-owner): ${open.slice(0, 6).map(q => `#${q.id} "${clip(q.question, 100)}" (${q.todo ? 'to do' : q.options.join(' | ')}; level ${q.level ?? '?'})`).join('; ')}.`
+    ? `Your questions waiting for the owner's answer in the app (ask-owner): ${open.slice(0, 6).map(q => `#${q.id} "${clip(q.question, 100)}" (${q.todo ? 'to do' : q.options.join(' | ')}; level ${q.level ?? '?'})`).join('; ')}${open.length > 6 ? `; and ${open.length - 6} more ("ask-owner list" shows them all)` : ''}.`
     : '';
 }
