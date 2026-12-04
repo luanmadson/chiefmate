@@ -114,6 +114,15 @@ function taskTalk(asked, at) {
   };
 }
 const TASK_TALK = taskTalk.toString();
+/** In the page: the made-up clone's real folder written as D:/loja; whether a path of this computer's users is still shown. */
+function tidyPaths() {
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const clone = /[A-Za-z]:[\\/]\S*?clones[\\/]loja/g;
+  while (w.nextNode()) w.currentNode.nodeValue = w.currentNode.nodeValue.replace(clone, 'D:/loja');
+  for (const x of document.querySelectorAll('[title]')) x.title = x.title.replace(clone, 'D:/loja');
+  return /[\\/]Users[\\/]/i.test(document.body.innerText);
+}
+const TIDY = `(${tidyPaths})()`;
 
 // A made-up state in the page (no Claude Code runs here): what the app reads, changed as "phone-check" (localStorage)
 // says, from the next load. { work: the manager and the live sessions at work, with three messages in each queue;
@@ -618,6 +627,13 @@ export const FLOWS = {
     async run(ctx) {
       const { tap, type, capture, sleep, page, afterReading, visible } = ctx;
       const run = '2026-11-29-0905-designer';
+      // this computer's folders out of the captures: the shop's made-up clone shows as D:/loja; anything else of this
+      // computer still in sight is noted (leaks), so the captures can go in the repository
+      const leaks = new Set();
+      const shoot = async name => {
+        if (await page.eval(TIDY)) leaks.add(name);
+        await capture(name);
+      };
       const field = '#agent-form textarea';
       const send = '#agent-form button[type=submit]';
       const found = {};
@@ -638,11 +654,11 @@ export const FLOWS = {
         await page.eval("document.querySelector('#toast')?.classList.remove('visible'); document.activeElement?.blur()");
         await sleep(300);
         found[state] = { toast, ...(await faults(ctx)), strip: await page.eval("document.querySelector('#agent-convo')?.hidden === false ? document.querySelector('#agent-convo').innerText.replace(/\\s+/g, ' ') : null") };
-        await capture(shot);
+        await shoot(shot);
       };
       await at('offer');
       found.project = await faults(ctx);
-      await capture('task-talk-project');
+      await shoot('task-talk-project');
       const old = !(await visible('[data-task-talk]'));
       if (old) {
         // the app before this change: Work now opens the separate session; the agent's panel answers once and goes on
@@ -654,14 +670,14 @@ export const FLOWS = {
         found.said = await page.eval("document.querySelector('#toast')?.textContent ?? null");
         found.at = await page.eval('location.hash');
         await afterReading();
-        await capture('task-talk-separate');
+        await shoot('task-talk-separate');
         await ctx.open('#operations');
         await afterReading();
         await page.eval("document.querySelector('#view-operations [data-agent-run]')?.click()");
         await sleep(800);
         await afterReading();
-        await capture('task-talk-panel');
-        return found;
+        await shoot('task-talk-panel');
+        return { ...found, leaks: [...leaks] };
       }
       await panel('offer', 'task-talk-offer');
       await panel('pending', 'task-talk-pending');
@@ -673,7 +689,7 @@ export const FLOWS = {
       await type(['Só isso. Pode voltar aos testes do frete.'], { fast: true });
       await sleep(500);
       found.typing = await inSight(page, { field, send });
-      await capture('task-talk-typing');
+      await shoot('task-talk-typing');
       await page.eval(`const f = document.querySelector('${field}'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true }))`);
       found.closed = await closeKeyboard(ctx, { field, before });
       // In progress, while the agent waits for the owner: its card says so
@@ -682,25 +698,25 @@ export const FLOWS = {
       await page.eval("document.querySelector('#view-operations .panel.live')?.scrollIntoView({ block: 'center' })");
       await sleep(300);
       found.operations = await page.eval("document.querySelector('#view-operations .live-label')?.innerText.replace(/\\s+/g, ' ') ?? null");
-      await capture('task-talk-operations');
+      await shoot('task-talk-operations');
       await panel('back', 'task-talk-back');
       await panel('ended', 'task-talk-ended');
       await panel('parked', 'task-talk-parked');
       await at('parked');
-      await capture('task-talk-project-parked');
+      await shoot('task-talk-project-parked');
       await panel('resuming', 'task-talk-resuming');
       await at('several');
       await tap('[data-task-talk]');
       await sleep(700);
       found.several = await faults(ctx);
-      await capture('task-talk-choose');
+      await shoot('task-talk-choose');
       await page.eval("document.querySelector('#task-dialog').close('')");
       for (const state of ['tool', 'queued']) {
         await at(state);
         found[state] = await page.eval("document.querySelector('#project-actions').innerText.replace(/\\s+/g, ' ').slice(0, 300)");
-        await capture(`task-talk-${state}`);
+        await shoot(`task-talk-${state}`);
       }
-      return found;
+      return { ...found, leaks: [...leaks] };
     },
   },
   // "Open" in the call bar: the agent's panel; then a tap on its field and a line typed; Enter on a touch screen.
