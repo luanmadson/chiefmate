@@ -7,7 +7,7 @@
 export const recommendedAction = c => ({ now: 'approve', approve: 'approve', later: 'postpone', discard: 'discard' })[c.advice] ?? null;
 
 /** What "Not now" does, on every card that has it. */
-export const notNowLine = t => t("Stays here, under Left for later: nothing changes, and the manager doesn't ask again today.");
+export const notNowLine = t => t("Stays here, under Left for later; the manager doesn't ask again today.");
 
 // The lines of an action card's own buttons (src/actions.mjs, "acts"); a link that only opens a page has none.
 const ACT_LINES = {

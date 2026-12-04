@@ -2393,7 +2393,8 @@ function decisionCardHtml(c) {
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // What it is in one sentence, under the title; a long one is cut there and whole under Details.
   const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) ? c.what : '';
-  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details.
+  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
+  // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
   const detail = [
     c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
@@ -2413,7 +2414,7 @@ function decisionCardHtml(c) {
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(t('Recommends: {what}', { what: verdict }))}</div>` : ''}
+      ${verdict ? `<div class="decision-verdict">${esc(c.hold && !(c.approve && !c.hold.retry) ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
       ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>

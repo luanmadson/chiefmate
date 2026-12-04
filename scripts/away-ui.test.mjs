@@ -72,13 +72,13 @@ test('away mode uses the general absence wording in Brazilian Portuguese', async
   assert.equal(nodes['away-since'].textContent, 'Desde 21:26');
   assert.match(nodes.away.title, /^Ausente desde 21:26\..*resumo/);
   // one click, then the Done band with its Undo
-  assert.equal(bands.at(-1), 'Não estou aqui: ligado');
+  assert.equal(bands.at(-1), 'Ausência ligada');
   assert.equal(nodes['away-notice'].hidden, false);
   await toggle();
   assert.equal(nodes.away['aria-pressed'], 'false');
   assert.equal(nodes['away-notice'].hidden, true);
   assert.equal(location.hash, '#manager');
-  assert.equal(bands.at(-1), 'Não estou aqui: desligado, você voltou');
+  assert.equal(bands.at(-1), 'Ausência desligada: você voltou');
   assert.deepEqual(calls, [['/api/away', { on: true }], ['/api/away', { on: false }]]);
 });
 
