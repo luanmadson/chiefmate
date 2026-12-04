@@ -572,3 +572,46 @@ test('without the key, only the manager writes a card or touches its questions',
   assert.equal(ownerOnly('/api/ask-owner', { question: 'x' }), false);
   assert.equal(ownerOnly('/api/decide', { card: 'session-pr:a/b#1', action: 'approve', head: 'x' }), true, 'the click stays the owner\'s');
 });
+
+// A proposal's card (src/decisions.mjs): its recommendation points to one of its buttons ("advice"), and its Later is
+// the board's own later: the item goes back to Planning as Future, nothing lost, on record and undone with the band.
+test("a proposal's Later sends it back to Planning as Future; Not now only leaves the card; both undone", async () => {
+  const { triageItem } = await import('../src/planning.mjs');
+  const { recentDecisions } = decisions;
+  const proposal = recommend => {
+    const item = addItem({ project: 'shop', title: `Faster cart ${next()}`, status: 'proposed' }, { by: 'manager' });
+    triageItem(item.id, { agent: 'generalist', recommend, note: 'It can wait a week.', level: 2 });
+    return item.id;
+  };
+  const cardFor = id => cardsNow().cards.find(c => c.id === `decide:${id}`);
+  const id = proposal('later');
+  const c = cardFor(id);
+  assert.deepEqual([c.kind, c.advice, c.recommendShort], ['decision', 'later', 'Later']);
+  const r = await decisions.decide({ card: c.id, action: 'postpone' }, cardsNow().cards);
+  assert.equal(r.done, 'postponed');
+  assert.equal(planItem(id).status, 'future', 'it is back on the board as Future');
+  assert.equal(cardFor(id), undefined, 'its card left Needs you');
+  const entry = readDecisionLog().find(e => e.id === r.logged);
+  assert.deepEqual([entry?.kind, entry?.from, entry?.to, entry?.by], ['plan', 'triaged', 'future', 'owner']);
+  assert.equal(recentDecisions(100).find(e => e.id === r.logged)?.canUndo, true, 'the band can undo it');
+  decisions.undoDecision(r.logged);
+  assert.equal(planItem(id).status, 'triaged', 'undone, it waits for the owner again');
+  assert.ok(cardFor(id), 'and its card is back');
+  // Not now is not Later: the item stays waiting for the owner, the card only fades.
+  const left = await decisions.decide({ card: c.id, action: 'later' }, cardsNow().cards);
+  assert.equal(left.done, 'later');
+  assert.deepEqual([planItem(id).status, cardFor(id).seen], ['triaged', true]);
+  decisions.undoDecision(left.logged);
+  // Postpone is a proposal's only: another card refuses it, and a question keeps its own buttons.
+  const q = decisions.addQuestion({ question: 'Which day?', options: 'Monday|Friday', recommend: 'Friday' }, config);
+  await assert.rejects(decisions.decide({ card: `question:${q.id}`, action: 'postpone' }, cardsNow().cards), /does not take that action/);
+  await decisions.decide({ card: `question:${q.id}`, action: 'discard' }, cardsNow().cards);
+  // The other recommendations point to their buttons too.
+  assert.equal(cardFor(proposal('now')).advice, 'now');
+  assert.equal(cardFor(proposal('discard')).advice, 'discard');
+  assert.equal(decisions.verdictRecommendation('Recommendation: do not approve, it breaks the cart.').act, 'discard');
+  assert.equal(decisions.verdictRecommendation('Recommendation: approve with caveats.').act, 'approve');
+  assert.equal(decisions.verdictRecommendation('Recommendation: wait for the designer.').act, null);
+  assert.equal(ownerOnly('/api/decide', { card: c.id, action: 'postpone' }), true, 'the click stays the owner\'s');
+  for (const i of planItems().filter(x => x.title.startsWith('Faster cart') && !x.archived)) archiveItem(i.id);
+});

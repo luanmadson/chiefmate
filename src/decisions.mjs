@@ -597,10 +597,12 @@ export function verdictRecommendation(review) {
   text = text.trim().replace(/^./, c => c.toUpperCase());
   const v = text.toLowerCase();
   let short = '';
-  if (/\b(do not|don't|not)\s+approv|\bn[ãa]o\s+aprov|\breject|\brecus/.test(v)) short = t('Do not approve');
-  else if (/\bcaveat|ressalva|\bwith conditions|\bcom condi/.test(v)) short = t('Approve with caveats');
-  else if (/\bapprove|\baprov/.test(v)) short = t('Approve');
-  return { short: short || clip(text.split(/[.:;,(]/)[0], 60), text: clip(text, 240) };
+  // "act": the card's button it points to (ui/outcomes.js): not approving one is discarding it.
+  let act = null;
+  if (/\b(do not|don't|not)\s+approv|\bn[ãa]o\s+aprov|\breject|\brecus/.test(v)) [short, act] = [t('Do not approve'), 'discard'];
+  else if (/\bcaveat|ressalva|\bwith conditions|\bcom condi/.test(v)) [short, act] = [t('Approve with caveats'), 'approve'];
+  else if (/\bapprove|\baprov/.test(v)) [short, act] = [t('Approve'), 'approve'];
+  return { short: short || clip(text.split(/[.:;,(]/)[0], 60), text: clip(text, 240), act };
 }
 
 /** The final review's verdict and who wrote it ({ text, by: 'manager' or 'lead' }), or null. */
@@ -692,6 +694,7 @@ function sessionPrCard(notice, p, config) {
       : null;
   const note = p.note ?? {};
   const old = note.at && note.head !== p.head ? t('The manager wrote this before its latest commits.') : '';
+  const advice = note.recommend ? verdictRecommendation(`Recommendation: ${note.recommend}`) : null;
   return {
     id: notice.id, kind: 'merge', sessionPr: true, level: notice.level, seen: !!notice.seen, at: notice.at, project: p.project,
     label: t('PR #{number} of {project}', { number: p.number, project: projectName(config, p.project) }),
@@ -707,7 +710,7 @@ function sessionPrCard(notice, p, config) {
     checksFailed: !!p.checks?.failed, bySession: !!p.session,
     change: t('Chiefmate merges the pull request on GitHub.'),
     risk: p.checks?.failed ? t('{count} check(s) failed: look at them before approving.', { count: p.checks.failed }) : '',
-    recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: note.recommend ? verdictRecommendation(`Recommendation: ${note.recommend}`).short : '',
+    recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: advice?.short ?? '', advice: advice?.act ?? null,
     detail: note.summary && p.what && p.what !== note.summary ? p.what : '',
     url: p.url, pr: p.key, head: p.head, run: null, item: p.item ?? null, items: p.items ?? [], approve: !hold, thirdParty: false, approval: p.level ?? null, hold,
   };
@@ -739,7 +742,7 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
     title: run.title, what: clip(run.summary || run.title, 300),
     change: !byOwner ? '' : inClone ? [how, run.outcome?.change].filter(Boolean).join(' ') : t("The branch is in the crew's working copy, not in a clone of yours (local_clone): merge it by hand."),
     risk: risk || t('No risk noted.'),
-    recommend: advice?.text ?? '', recommendShort: advice?.short ?? '',
+    recommend: advice?.text ?? '', recommendShort: advice?.short ?? '', advice: advice?.act ?? null,
     detail: [
       hold?.files.length ? listed(t('Files in conflict'), hold.files.slice(0, 10), hold.files.length, true) : '',
       review ? `${byLead ? t("Team lead's verdict") : t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
@@ -764,7 +767,8 @@ function decisionCard(notice, item, config) {
     title: item.title, what: clip(firstLine(item.description) || item.title, 300),
     change: t("It becomes a task for {agent}, with the manager's review: one per project at a time, in your order.", { agent: item.agent ?? '-' }),
     risk: item.recommend_risk || t('No risk noted.'),
-    recommend: [recommend, item.recommend_note].filter(Boolean).join(': '), recommendShort: recommend,
+    // "advice": the button the recommendation points to (ui/outcomes.js): Do now, Later (back to Planning) or Discard.
+    recommend: [recommend, item.recommend_note].filter(Boolean).join(': '), recommendShort: recommend, advice: recommend ? item.recommend : null,
     detail: item.description && item.description !== firstLine(item.description) ? item.description : '',
     agent: item.agent ?? null, item: item.id, approve: true, approval: item.level ?? null,
   };
@@ -787,6 +791,8 @@ function questionCard(notice, q, config, known) {
     question: q.id, options: q.options, approve: false, approval: q.todo ? null : q.level ?? null,
     // A restart's question: its yes takes a strong confirmation in the app, as shutting down does.
     restartYes: q.reboot?.yes ?? null,
+    // A request of an agent in charge (Authorize, Wait, Refuse) and a rank proposal: each option's effect is known.
+    request: q.request ?? null, rank: q.rank ? { name: q.rank.name ?? q.rank.agent } : null,
   };
 }
 
@@ -866,7 +872,8 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
 const tell = (text, ref = null, urgent = false, routine = false) => (reportEvent('owner_decided', text, { ref, urgent, routine }) && ref) || null;
 
 /**
- * The owner decides a card from the app: { card (its id), action: approve | later | discard | answer, option (the
+ * The owner decides a card from the app: { card (its id), action: approve | later ("Not now": it stays, left for
+ * later) | postpone (a board proposal's Later: back to Planning as later) | discard | retry | answer, option (the
  * answer to a question), note (what the owner wrote to a question: with the option, or instead of one), reason, rev (a
  * question's revision) and head (a pull request's commit), as the card showed them }. The card is checked against
  * "cards", what is pending now. "ask": what stands in for gh and for the settling of a merge in the tests.
@@ -923,12 +930,18 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
       log({ to: 'discarded' });
       return { card: c.id, done: 'discarded' };
     }
-  } else if (c.kind === 'decision' && ['approve', 'discard'].includes(action)) {
+  } else if (c.kind === 'decision' && ['approve', 'postpone', 'discard'].includes(action)) {
     // The item's own record (decideItem) is the decision's: it carries this news, to take back with an undo. An
-    // approval from the app starts its task after the undo window.
-    const item = await decideItem(c.item, action, { reason, by: 'owner', via, news: ref, grace: action === 'approve' && via !== 'cli' ? UNDO_GRACE_MS : 0 });
-    tell(`The owner ${action === 'approve' ? 'approved' : 'discarded'} ${about} (planning item #${c.item}) from the app${action === 'approve' ? ': its task starts in its turn' : ''}.`, ref);
-    return { card: c.id, done: action === 'approve' ? 'approved' : 'discarded', logged: item.logged };
+    // approval from the app starts its task after the undo window. "postpone" (the card's Later) is the board's own
+    // "later", as the command line's plan later: the item goes back to Planning as later (future), nothing lost.
+    const decision = action === 'postpone' ? 'later' : action;
+    const item = await decideItem(c.item, decision, { reason, by: 'owner', via, news: ref, grace: action === 'approve' && via !== 'cli' ? UNDO_GRACE_MS : 0 });
+    const said = {
+      approve: 'approved', postpone: 'chose "later" for', discard: 'discarded',
+    }[action];
+    const then = { approve: ': its task starts in its turn', postpone: ': it went back to the board as later (future), not a task now; triage it again when its time comes', discard: '' }[action];
+    tell(`The owner ${said} ${about} (planning item #${c.item}) from the app${then}.`, ref);
+    return { card: c.id, done: { approve: 'approved', postpone: 'postponed', discard: 'discarded' }[action], logged: item.logged };
   } else if (c.kind === 'push' && ['approve', 'discard'].includes(action)) {
     const p = answerPush(c.push, action === 'approve');
     const what = pushWhat(p);
