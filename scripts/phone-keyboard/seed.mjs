@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib, { deflateSync } from 'node:zlib';
+import { needsConfig, needsParts } from './seed-needs.mjs';
 import { wideConfig } from './seed-wide.mjs';
 
 const write = (file, data) => {
@@ -41,6 +42,7 @@ export const config = (port, scene = null, homes = '') => ({
   },
   missions: [],
   limits: {},
+  ...(needsParts(scene) ? needsConfig(needsParts(scene)) : {}),
   ...(scene === 'wide' ? wideConfig(clonesOf(homes), path.dirname(homes)) : {}),
   ...(scene === 'accounts' ? {
     default_account: 'team',
