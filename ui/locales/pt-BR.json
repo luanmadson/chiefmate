@@ -2356,7 +2356,7 @@
   "called at {time}": "chamou às {time}",
   "What you write goes to the agent as your answer, and the call closes.": "O que você escrever vai para o agente como sua resposta, e a chamada se encerra.",
   "Answer here": "Responder ali",
-  "It stays in the In progress section for later; the agent stops waiting and goes on with what it can.": "Fica na seção Em andamento para depois; o agente para de esperar e segue com o que der.",
+  "It stays in Needs you for later; the agent stops waiting and goes on with what it can.": "Fica em Precisa de você para depois; o agente para de esperar e segue com o que der.",
   "+{count} calling you: {who}": "+{count} chamando você: {who}",
   "See all {count}": "Ver as {count}",
   "Calling you ({count})": "Chamando você ({count})",
@@ -2382,7 +2382,7 @@
   "Notifications allowed: a new call shows here while the app is out of sight.": "Notificações permitidas: uma chamada nova aparece aqui quando o app estiver fora da vista.",
   "The browser did not allow notifications.": "O navegador não permitiu as notificações.",
   "This browser played no sound.": "Este navegador não tocou nenhum som.",
-  "Left for later: it stays in the In progress section, and the agent goes on with what it can.": "Deixado para depois: fica na seção Em andamento, e o agente segue com o que der.",
+  "Left for later: it stays in Needs you, and the agent goes on with what it can.": "Deixado para depois: fica em Precisa de você, e o agente segue com o que der.",
   "The agent's panel: what it is doing, its request and your conversation with it": "O painel do agente: o que ele está fazendo, o pedido e a conversa com você",
   "Blocked in this browser's settings: allow notifications for this site there.": "Bloqueada nas configurações do navegador: permita lá as notificações deste site.",
   "When a step needs you, a bar at the top of every page calls you: the agent and its role, the project and what it needs, with Open, I did it, Answer here and Not now. Out of sight, the window's title blinks and the browser notifies you; the sound is optional.": "Quando um passo precisa de você, uma barra no topo de toda página chama você: o agente e a função dele, o projeto e o que ele precisa, com Abrir, Já fiz, Responder ali e Agora não. Fora da vista, o título da janela pisca e o navegador avisa você; o som é opcional.",
@@ -2918,7 +2918,7 @@
   "Needs you: {count}": "Precisa de você: {count}",
   "Agent's turn": "Vez do agente",
   "Crew: {who}": "Equipe: {who}",
-  "{count} call(s) from the crew: in the bar at the top of the page.": "{count} chamado(s) da equipe: na barra no alto da página.",
+  "Calls from the crew ({count})": "Chamadas da equipe ({count})",
   "Requests": "Pedidos",
   "Nothing waits for you. New pull requests, proposals, questions and calls show up here.": "Nada espera você. Novos pull requests, propostas, perguntas e chamados aparecem aqui.",
   "Also waiting for you": "Também esperando você",
@@ -3169,5 +3169,10 @@
   "It was already closed on GitHub.": "Já tinha sido fechado no GitHub.",
   "It changed since it was shown: nothing was merged. Look at it again.": "Mudou depois de ser mostrado: nenhum merge foi feito. Olhe de novo.",
   "Nothing was merged: see why on the card.": "Nenhum merge foi feito: veja o motivo no cartão.",
-  "question closed by itself": "pergunta fechada sozinha"
+  "question closed by itself": "pergunta fechada sozinha",
+  "Usage reading": "Leitura do uso",
+  "The account's session": "Sessão da conta",
+  "Run paused: resume or cancel it": "Execução pausada: retome ou cancele",
+  "{title}: {note} It only goes on when you resume it.": "{title}: {note} Ela só continua quando você retomar.",
+  "The manager asks you to do something": "O gerente pede que você faça algo"
 }

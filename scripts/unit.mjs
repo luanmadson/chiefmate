@@ -2725,7 +2725,7 @@ test("a request's text keeps its lines, cut only past its limit", () => {
 
 test("the away summary keeps a long call to 500 characters on one line", () => {
   const call = { id: 'a', status: 'open', wait: true, what: 'A line of a long request.\n'.repeat(200).slice(0, 4000) };
-  assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. List them/)?.[1].length, 500);
+  assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. Don't list them/)?.[1].length, 500);
 });
 
 // ---------- What a live session asks (ui/asks.js): the compact band, its group and its folds ----------

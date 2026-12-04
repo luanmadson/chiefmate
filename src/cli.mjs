@@ -251,6 +251,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 per option and a field to write; the answer (the option, what the owner
                                                 wrote, or both) comes back as "owner_decided" news. --plan, --run, --pr:
                                                 what it is about; once that is settled, it closes by itself
+  node src/cli.mjs ask-owner "<what to do>" --todo [--context "..."] [--project <id>] [--plan <n>] [--run <id>] [--pr <...>]
+                                                something only the owner can do, outside the app: a card with "I did it"
+                                                and a field to write; linked, it closes by itself as a question does
   node src/cli.mjs ask-owner list               the questions still open, with what changed since each was asked
   node src/cli.mjs ask-owner edit <id> [--question "..."] [--context "..."] [--options "A|B"] [--recommend <option>|none]
                             [--level 1|2|3] [--project <id>|none]
@@ -1668,13 +1671,14 @@ async function main() {
     case 'ask-owner': {
       // The manager's (or the owner's) question; a step of a run asks with needs-you instead.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step of a run asks the owner with needs-you.');
+      const choices = q => (q.todo ? '[to do: "I did it"]' : `[${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
       const told = { context: option('--context'), options: option('--options'), recommend: option('--recommend'), project: option('--project'), level: option('--level') };
       if (rest[0] === 'list') {
         const { questions } = await api('/api/ask-owner', { action: 'list' });
         if (!questions.length) console.log('No question waits for the owner.');
         for (const q of questions) {
           const link = q.link ? [q.link.plan ? `item #${q.link.plan}` : '', q.link.run ? `run ${q.link.run}` : '', q.link.pr ?? ''].filter(Boolean).join(', ') : '';
-          console.log(`#${q.id}  ${q.at.slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}: ${q.question} [${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}${link ? `; about ${link}` : ''}`);
+          console.log(`#${q.id}  ${q.at.slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}: ${q.question} ${choices(q)}${link ? `; about ${link}` : ''}`);
           for (const line of q.changed) console.log(`    since it was asked: ${line}`);
         }
         return;
@@ -1691,14 +1695,14 @@ async function main() {
           return;
         }
         const { question: q, changed } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, by: 'manager' });
-        console.log(`Question #${q.id} changed (${changed.join(', ')}): ${q.question} [${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
+        console.log(`Question #${q.id} changed (${changed.join(', ')}): ${q.question} ${choices(q)}`);
         return;
       }
       const question = words()[0];
       if (!question) throw new Error('Which question? node src/cli.mjs ask-owner "<question>" --context "<explanation>" --options "Yes|No|Wait"');
-      const q = (await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr') })).question;
-      console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} [${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
-      console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation.');
+      const q = (await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr'), todo: has('--todo') })).question;
+      console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} ${choices(q)}`);
+      console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation: one line pointing to the card.');
       return;
     }
     case 'plan':

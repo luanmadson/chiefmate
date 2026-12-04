@@ -1921,6 +1921,7 @@ export async function execute(run) {
 
   const wait = (waitUntil, note, limitWait) => {
     Object.assign(run, { status: waitUntil ? 'waiting' : 'paused', notBefore: waitUntil ?? null, note });
+    if (!waitUntil) run.pausedAt = now(); // its card in Needs you (src/attention.mjs) is of this pause
     if (limitWait) run.limitWait = limitWait;
     saveRun(run);
     notify(

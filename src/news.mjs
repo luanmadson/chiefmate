@@ -16,7 +16,7 @@
 // nothing that can wait. The Windows notifications that aren't urgent wait too (src/notify.mjs).
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
-import { formatDateTime, formatDuration } from './i18n.mjs';
+import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { listRuns, readState, runEnded, saveState } from './store.mjs';
 import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 
@@ -206,7 +206,7 @@ export function awayInfo(state = readState()) {
 /** The manager's line while the owner is away, or null. */
 export function awayLine(owner = 'the owner', away = awayInfo()) {
   if (!away) return null;
-  return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}. The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${away.held} event(s) so far). Do your own part (the triage, the autopilot) and ask ${owner} nothing that can wait. If ${owner} writes to you meanwhile, answer as usual.`;
+  return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}. The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${away.held} event(s) so far). Do your own part (the triage, the autopilot) and ask ${owner} nothing in the conversation: what depends on them waits as a card in "${t('Needs you')}". If ${owner} writes to you meanwhile, answer as usual.`;
 }
 
 /**
@@ -219,7 +219,7 @@ export function waitingLine(runs = listRuns()) {
   const how = (r, q) => (r.parked?.request === q.id && r.status === 'paused' ? 'parked: it resumes first once answered'
     : q.deferred ? 'left for later by the owner; the step went on' : !q.wait || q.waitEnded ? 'the step went on; the request stays open' : 'still waiting');
   const list = calls.map(({ r, q }) => `run ${r.id} "${r.title}" (project ${r.project}, ${how(r, q)}): ${clip(q.what, 500)}`);
-  return ` Still waiting for the owner (${calls.length}): ${list.join('; ')}. List them in the summary.`;
+  return ` Crew calls still waiting for the owner (${calls.length}), all in "${t('Needs you')}": ${list.join('; ')}. Don't list them in the summary: say how many wait there, in one line.`;
 }
 
 /**

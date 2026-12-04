@@ -6,6 +6,8 @@
 // card showed, Discard closes it. The manager can list, edit and close its open questions (cli.mjs ask-owner list, edit,
 // close); one linked to a board item, a run or a pull request closes by itself once that is settled. A question's card
 // says what changed since it was asked; a click on one drawn before an edit is refused (its revision, "rev").
+// What only the owner can do (resume a paused run, sign in, use a reset...) is a card too, with the app's own buttons for
+// it (src/actions.mjs); what the manager asks them to do outside the app is a question with "I did it" (--todo).
 // Cards are built from the attention notices (src/attention.mjs), so a card leaves when its notice does. "Not now"
 // marks the notice as seen (the card fades to the end of the list); every decision reaches the manager as news
 // ("owner_decided"; a merge is "merged" news, src/merge.mjs). A project whose work someone else reviews
@@ -21,6 +23,7 @@
 // 1 deliveries and proposals and counts only the others as needing the owner (managerSettles in src/pulse.mjs).
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { actionCard, isAction } from './actions.mjs';
 import { settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attention.mjs';
 import { ownerAnswered, requestBack } from './charge.mjs';
@@ -55,12 +58,14 @@ export const mergedByOwner = (config, project) => config?.projects?.[project]?.m
 /**
  * A question for the owner, with the options they answer with: { question, context, options ("A|B|C" or a list),
  * recommend (one of the options), project, level (the approval level, 1 to 3), plan, run, pr (what it is about: once any
- * of them is settled, it closes by itself) }. It waits as a card until answered, discarded or closed.
+ * of them is settled, it closes by itself), todo (an action of the owner's, outside the app: no options, only "I did
+ * it") }. It waits as a card until answered, discarded or closed.
  */
-export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null, plan = null, run = null, pr = null } = {}, config = loadConfig()) {
+export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null, plan = null, run = null, pr = null, todo = false } = {}, config = loadConfig()) {
   const text = clip(question, 300);
   if (!text) throw new Error('The question is missing.');
-  const choices = choicesOf(options);
+  if (todo && (given(options) || given(recommend))) throw new Error('With --todo there is nothing to choose: its card has "I did it" and a field to write. Leave --options and --recommend out.');
+  const choices = todo ? [t('I did it')] : choicesOf(options);
   const recommended = recommend ? recommendedOf(recommend, choices) : null;
   const approval = parseLevel(level);
   const link = linkOf({ plan, run, pr });
@@ -70,6 +75,7 @@ export function addQuestion({ question, context, options, recommend, project, le
     id: Math.max(0, ...questions.map(x => x.id)) + 1, question: text, context: String(context ?? '').trim().slice(0, 2000),
     options: choices, recommend: recommended, project: id, level: approval, at: now(), status: 'open', answer: null, answered_at: null, rev: 1,
     ...(link ? { link } : {}),
+    ...(todo ? { todo: true } : {}),
     // A request of a project's agent in charge, taken to the owner (src/charge.mjs): the answer decides it.
     ...(request != null ? { request: Number(request) } : {}),
     // A restart of the computer the manager asked for (askReboot): its first option starts it.
@@ -137,6 +143,9 @@ function reopenQuestion(id, was) {
 /** The "owner_decided" news of a question closed from its card: the option, what the owner wrote, or the discard. */
 export function questionNews(q) {
   const asked = `your question #${q.id} "${q.question}"`;
+  if (q.todo && q.status === 'answered') {
+    return `The owner ${q.answer ? 'says they did' : 'wrote about'} what you asked of them, #${q.id} "${q.question}"${q.note ? `, and wrote: ${q.note}` : ''}. Check it where you can and go on from there.`;
+  }
   if (q.status !== 'answered') return `The owner discarded ${asked} from the app without answering it.`;
   const mine = q.recommend ? ` (You had recommended "${q.recommend}".)` : '';
   if (!q.answer) return `The owner answered ${asked} from the app in their own words, choosing none of the options: "${q.note}".${mine}`;
@@ -318,6 +327,7 @@ export async function closeOwnQuestion(id, { reason } = {}, config = loadConfig(
  */
 export function editQuestion(id, fields = {}, config = loadConfig()) {
   const q = openOne(id);
+  if (q.todo && (given(fields.options) || given(fields.recommend))) throw new Error(`Question ${q.id} asks the owner to do something (--todo): it has no options. Change its words, context, level or project, or close it.`);
   const starts = q.reboot ? 'restarts the computer' : q.request ? `answers request #${q.request}` : q.rank ? "applies an agent's rank" : null;
   if (starts && (given(fields.question) || given(fields.options))) {
     throw new Error(`An option of question ${q.id} ${starts}, so its words and options stay as they are: the owner must answer exactly what would happen. Close it (ask-owner close ${q.id} --reason "...") and ask again instead.`);
@@ -759,14 +769,15 @@ const questionLabel = (q, config) => (q.rank ? t("The manager's proposal: {name}
 
 function questionCard(notice, q, config, known) {
   return {
-    id: notice.id, kind: 'question', level: notice.level, seen: !!notice.seen, at: q.at, project: q.project,
+    // What the manager asks the owner to do is an action (src/actions.mjs): "I did it", a field to write, never folded.
+    id: notice.id, kind: q.todo ? 'action' : 'question', ...(q.todo ? { action: 'todo', acts: ['done'], later: true } : {}), level: notice.level, seen: !!notice.seen, at: q.at, project: q.project,
     label: questionLabel(q, config),
     // Its revision goes with the click (an edited one is refused); when it was asked and what changed since.
     rev: q.rev ?? 1, created: q.at, changed: questionChanges(q, { config, ...known }),
     item: q.link?.plan ?? null, url: q.link?.pr ?? null, run: q.link?.run ?? null,
     title: q.question, what: q.context, change: q.rank ? t('"{option}" changes the rank in the settings at once; any other answer keeps it.', { option: q.options[0] }) : '', risk: '',
     recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', detail: '',
-    question: q.id, options: q.options, approve: false, approval: q.level ?? null,
+    question: q.id, options: q.options, approve: false, approval: q.todo ? null : q.level ?? null,
     // A restart's question: its yes takes a strong confirmation in the app, as shutting down does.
     restartYes: q.reboot?.yes ?? null,
   };
@@ -798,7 +809,7 @@ function pushCard(notice, p, config) {
 
 /**
  * The cards, in the notices' order (not seen first, then by level and time): { id (the notice's), kind (merge,
- * decision, question, push, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
+ * decision, question, action, push, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
  * approve, ... }.
  */
 export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), cleanups = openCleanups(), runs = null, prs = [] } = {}) {
@@ -806,7 +817,11 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
   // Every run, read only when a card needs to find the fix of its conflict.
   let all = runs;
   const allRuns = () => (all ??= listRuns());
+  const known = { projectName: id => projectName(config, id), items };
+  const also = n => attention.filter(x => x.covered === n.id && x.kind !== 'stale');
   for (const n of attention) {
+    // Its matter is on another card (src/attention.mjs).
+    if (n.covered) continue;
     try {
       if (n.kind === 'cleanup') {
         const r = cleanups.find(x => n.id === `cleanup:${x.id}`);
@@ -827,6 +842,9 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
         const run = noticeRun(n, items);
         const item = items.find(i => n.id.startsWith(`plan:${i.id}:`)) ?? items.find(i => run && i.run === run.id) ?? null;
         if (run?.status === 'done' && !run.merged && !run.discarded && (run.pullRequest || run.delivered)) cards.push(mergeCard(n, run, item, config, allRuns));
+        else if (!run && isAction(n)) cards.push(actionCard(n, known));
+      } else if (isAction(n)) {
+        cards.push(actionCard(n, { ...known, runs: n.run ? allRuns() : [], also: also(n) }));
       }
     } catch (error) {
       console.error(`Decisions: card ${n.id}:`, error.message);
@@ -838,7 +856,7 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
 // ---------- The owner's click ----------
 
 /** Tells the manager; "ref" lets an undo take the news back while it waits. Returns the ref when told, else null. */
-const tell = (text, ref = null, urgent = false) => (reportEvent('owner_decided', text, { ref, urgent }) && ref) || null;
+const tell = (text, ref = null, urgent = false, routine = false) => (reportEvent('owner_decided', text, { ref, urgent, routine }) && ref) || null;
 
 /**
  * The owner decides a card from the app: { card (its id), action: approve | later | discard | answer, option (the
@@ -866,12 +884,15 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
   // On record: who, when, from where, from what to what, and what undoing it needs (none: it can't be undone). The
   // record's id goes back to the app only when it can be undone, for its Undo band ("logged").
   const log = (fields, news = null) => {
-    const entry = recordDecision({ kind: c.kind, ref: c.id, label: c.label, title: c.title, from: 'pending', by: 'owner', via, news, ...fields });
+    const entry = recordDecision({ kind: c.question != null ? 'question' : c.kind, ref: c.id, label: c.label, title: c.title, from: 'pending', by: 'owner', via, news, ...fields });
     return entry.final ? null : entry.id;
   };
   if (action === 'later') {
+    if (c.kind === 'action' && !c.later) throw new Error(t('This decision does not take that action.'));
     markSeen([c.id]);
-    const news = tell(`The owner chose "not now" for ${about} from the app: it stays pending; don't ask again today.`, ref);
+    // Told with the rest of the routine news when the matter is Chiefmate's own card, not the manager's question.
+    const own = c.kind === 'action' && c.question == null;
+    const news = tell(`The owner chose "not now" for ${about} from the app: it stays pending; don't ask again today.`, ref, false, own);
     return { card: c.id, done: 'later', logged: log({ kind: 'seen', to: 'later', undo: { seen: c.id } }, news) };
   }
   if (c.sessionPr && ['approve', 'retry', 'discard'].includes(action)) return decideSessionPr(c, { action, head, reason, via, about, log }, ask);
@@ -919,7 +940,7 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
     if (r.status === 'allowed') reportEvent('cleanup_allowed', cleanupNews(r), { urgent: true });
     else news = tell(cleanupNews(r), ref);
     return { card: c.id, done: r.status, logged: log({ to: r.status, undo: { cleanup: r.id } }, news) };
-  } else if (c.kind === 'question' && ['answer', 'discard'].includes(action)) {
+  } else if (c.question != null && ['answer', 'discard'].includes(action)) {
     if (action === 'answer' && !String(option ?? '').trim() && !String(note ?? '').trim()) throw new Error(t('Choose an option or write your answer.'));
     const asked = readQuestions().find(x => x.id === c.question);
     // A card drawn before an edit of the manager's: what it said is no longer what is asked.
@@ -1135,6 +1156,6 @@ export function undoDecision(id, { by = 'owner', via = 'app' } = {}) {
 export function questionsLine() {
   const open = openQuestions();
   return open.length
-    ? `Your questions waiting for the owner's answer in the app (ask-owner): ${open.slice(0, 6).map(q => `#${q.id} "${clip(q.question, 100)}" (${q.options.join(' | ')}; level ${q.level ?? '?'})`).join('; ')}.`
+    ? `Your questions waiting for the owner's answer in the app (ask-owner): ${open.slice(0, 6).map(q => `#${q.id} "${clip(q.question, 100)}" (${q.todo ? 'to do' : q.options.join(' | ')}; level ${q.level ?? '?'})`).join('; ')}.`
     : '';
 }

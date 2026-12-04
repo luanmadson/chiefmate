@@ -2228,7 +2228,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .cost-chart span.current { background: var(--accent); }
 #costs-form { margin-top: 0.6rem; }
 
-/* The sections' helpers: In progress's line of usage, Needs you's line about the calls, Planning's way to Needs you */
+/* The sections' helpers: In progress's line of usage, Needs you's calls, Planning's way to Needs you */
 .progress-usage { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
 .progress-usage:empty { display: none; }
 .needs-calls { margin: 0 0 12px; }

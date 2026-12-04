@@ -5,8 +5,8 @@
 // What is in focus (FOCUS_LIMITS, focusGroup): the top shows what is active now, not what the owner already finished.
 // In the first group: something that lights "Needs you", the crew at work, or a live session that has not cooled. Then
 // the projects whose runs wait in the queue. The rest has no tab (the app lists it under "More").
-// - A need lights when it is urgent (a call, a session's request, an urgent card) or a merge, question, push or cleanup
-//   card up to FOCUS_LIMITS.card old. The others are discreet, a count only: a proposal of Planning ("decision"), an
+// - A need lights when it is urgent (a call, a session's request, an urgent card) or a merge, question, action, push or
+//   cleanup card up to FOCUS_LIMITS.card old. The others are discreet, a count only: a proposal of Planning ("decision"), an
 //   older card, a card that only informs (someone else's review). A need with no date never grows old.
 // - A live session cools on the owner's turn after FOCUS_LIMITS.turn with no activity; in its own window, whose activity
 //   Chiefmate can't see, FOCUS_LIMITS.window after it started. Cooled, it stays open: only the tab leaves the top, and
@@ -38,17 +38,17 @@
 //   boardWaiting,                      // the board items waiting for the owner with no card (Planning's "N wait for your action here")
 // }
 //
-// needs' kinds and how the counts relate to the app's counters: "merge", "decision", "question", "push" and "cleanup"
-// are the decision cards the Decisions counter counts (not "not now", not one the manager settles (managerSettles:
+// needs' kinds and how the counts relate to the app's counters: "merge", "decision", "question", "action" (what only the
+// owner can do, src/actions.mjs), "push" and "cleanup" are the decision cards the Decisions counter counts (not "not now", not one the manager settles (managerSettles:
 // a level 1 delivery or proposal, or an approved fix), not on hold); "call" the crew's calls the call bar shows (callsOf in ui/calls.js: not left for later);
 // "permission" a live session's open request (a permission, or a sign-in to Codex). So total = Decisions counter +
 // calls + permission, and it is the mark of Needs you in the menu: the tabs' counts, lit and discreet, plus other's. A
 // board item waiting for the owner with no card is in none of them. urgent: a call, a session's request or an urgent
-// card (a push, a cleanup); doNow: a board item the manager recommends doing now.
+// card (a push, a cleanup, an urgent action); doNow: a board item the manager recommends doing now.
 
 const TOOLS = { claude: 'Claude Code', codex: 'Codex', grok: 'Grok' };
 const STATES = ['needs_owner', 'owner_live', 'agent_working', 'queued', 'paused', 'cooled', 'idle'];
-const CARD_KINDS = ['merge', 'decision', 'question', 'push', 'cleanup'];
+const CARD_KINDS = ['merge', 'decision', 'question', 'action', 'push', 'cleanup'];
 const HOUR = 3600_000;
 
 /** How long something keeps a project in focus: a session on the owner's turn, one in its own window, a card that is not urgent. */

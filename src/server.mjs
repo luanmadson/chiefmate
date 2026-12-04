@@ -16,6 +16,7 @@ import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests 
 import { openCleanups } from './cleanup.mjs';
 import { openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
+import { setCardsReader } from './actions.mjs';
 import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
@@ -590,7 +591,7 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, prs, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, prs, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) }, sessionHeld: heldBySessions() });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
   const state = {
     now: now(),
@@ -702,6 +703,9 @@ function buildState() {
   state.pulse = projectPulse(state);
   return state;
 }
+
+/** The paused runs held by the owner's open sessions (Work now, a terminal): they go on by themselves. */
+const heldBySessions = () => listSessions().filter(s => s.status !== 'ended').flatMap(s => [...(s.work?.held ?? []), ...(s.terminal?.held ?? [])]);
 
 function validLimits(body) {
   const limits = {};
@@ -951,6 +955,8 @@ export function startServer() {
   const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   checkClaude();
+  // The manager's situation says what waits in "Needs you" as the app counts it (src/actions.mjs).
+  setCardsReader(buildState);
   // The images attached in the conversations go 30 days after they came: now, then once a day (src/attachments.mjs).
   pruneDue();
   returnsTick();
@@ -1151,12 +1157,13 @@ export function startServer() {
           return reply(res, 200, answered);
         }
         case '/api/ask-owner': {
-          // The manager's question for the owner, shown as a card with one button per option and a field to write; its
+          // The manager's question for the owner, shown as a card with one button per option and a field to write (or, with
+          // "todo", what it asks the owner to do, with "I did it"); its
           // open ones listed, edited or closed (cli.mjs ask-owner list, edit, close).
           const { question, context, options, recommend, project, level } = body;
           switch (body.action ?? 'ask') {
             case 'ask':
-              return reply(res, 200, { question: addQuestion({ question, context, options, recommend, project, level, plan: body.plan, run: body.run, pr: body.pr }) });
+              return reply(res, 200, { question: addQuestion({ question, context, options, recommend, project, level, plan: body.plan, run: body.run, pr: body.pr, todo: body.todo === true }) });
             case 'list': {
               const [items, runs] = [planItems(), listRuns()];
               return reply(res, 200, { questions: openQuestions().map(q => ({ ...q, changed: questionChanges(q, { items, runs }) })) });
