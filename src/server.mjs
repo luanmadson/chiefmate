@@ -37,6 +37,7 @@ import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
+import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
 import { cancelEnergy, changeByManager, changeEnergy, energyInfo, energyPreview, isRemoteUse, noteRemote } from './energy.mjs';
 import { gatherFacts } from './energyfacts.mjs';
 import { readWindows } from './winpower.mjs';
@@ -1331,8 +1332,12 @@ export function startServer() {
               return reply(res, 200, { queue: moveInQueue(id, where, by).map(summary) });
             }
             case 'hold':
-            case 'release':
-              return reply(res, 200, summary(holdRun(id, body.action === 'hold', by, body.reason ?? null)));
+            case 'release': {
+              // the owner's has an Undo (src/modeundo.mjs)
+              const before = by === 'owner' ? modeBefore('hold', id) : null;
+              const run = summary(holdRun(id, body.action === 'hold', by, body.reason ?? null));
+              return reply(res, 200, { ...run, ...(before ? { undo: keepUndo('hold', before, id) } : {}) });
+            }
             case 'do-now':
               return reply(res, 200, doNow(id, String(body.scope ?? ''), by));
             case 'do-now-end':
@@ -1459,7 +1464,11 @@ export function startServer() {
           return reply(res, 200, await checkNow());
         case '/api/away':
           // The owner stepped out or is back: the manager is told at once (src/news.mjs).
-          return reply(res, 200, { away: setAway(!!body.on) });
+          {
+            const before = modeBefore('away');
+            const away = setAway(!!body.on);
+            return reply(res, 200, { away, undo: keepUndo('away', before) });
+          }
         case '/api/power': {
           // The power modes (src/power.mjs). From another device, only standby: a Chiefmate stopped there could not be
           // started again from it.
@@ -1532,15 +1541,17 @@ export function startServer() {
           const live = liveRuns().map(l => ({ run: l.run, project: l.project }));
           // with "preview", only the runs going on the change would hold, for the owner's choice: finish or pause
           if (body.preview) return reply(res, 200, changeSteer(body, { by, live, dryRun: true }));
+          const before = ['manager', 'cli'].includes(by) ? null : modeBefore('steer');
           const { paused } = changeSteer(body, { by, live, pause: id => pauseLive(id, 'focus') });
-          return reply(res, 200, { steer: steerView(), paused });
+          return reply(res, 200, { steer: steerView(), paused, ...(before ? { undo: keepUndo('steer', before) } : {}) });
         }
         case '/api/spending': {
           // The session's mode, runs at once and pause, "Spend all until" the renewal and "Not now" (src/spending.mjs),
           // of one Claude account ("account"; the default one when not given).
+          const before = modeBefore('session', body.account ?? null);
           changeSession(body, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'app' });
           const config = loadConfig();
-          return reply(res, 200, spendingStatus(config, { account: findAccount(config, body.account) }));
+          return reply(res, 200, { ...spendingStatus(config, { account: findAccount(config, body.account) }), undo: keepUndo('session', before, body.account ?? null) });
         }
         case '/api/accounts': {
           // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check"),
@@ -1611,8 +1622,11 @@ export function startServer() {
           return reply(res, 200, changeExpense(body, { projects: loadConfig().projects, by: 'owner' }));
         case '/api/autopilot':
           // Save the autopilot's settings and record who changed them (src/autopilot.mjs).
-          changeAutopilot(body, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'app' });
-          return reply(res, 200, autopilotStatus());
+          {
+            const before = modeBefore('autopilot');
+            changeAutopilot(body, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'app' });
+            return reply(res, 200, { ...autopilotStatus(), undo: keepUndo('autopilot', before) });
+          }
         case '/api/stop-project': {
           // With "preview", only lists what would stop. Otherwise stops the processes you confirmed, never Chiefmate or the crew.
           if (body.preview) return reply(res, 200, { processes: await stoppable(String(body.project ?? '')) });
@@ -1629,7 +1643,9 @@ export function startServer() {
         case '/api/planning':
           return reply(res, 200, { item: await changePlan({ ...body, via: remote ? 'remote' : body.via === 'cli' ? 'cli' : 'app' }) });
         case '/api/undo':
-          // The owner takes a decision back while it has had no effect (src/decisions.mjs): the card comes back.
+          // The owner takes a decision back while it has had no effect (src/decisions.mjs): the card comes back. A switch
+          // (away, focus, usage modes, autopilot, a hold) goes back to the state before it (src/modeundo.mjs).
+          if (isModeUndo(body.id)) return reply(res, 200, undoMode(body.id, { by: 'owner' }));
           return reply(res, 200, undoDecision(body.id, { by: 'owner', via: remote ? 'remote' : 'app' }));
         case '/api/radar':
           return reply(res, 200, { idea: changeRadar(body) });

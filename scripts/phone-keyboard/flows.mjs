@@ -343,7 +343,7 @@ export const FLOWS = {
       }
       // The Undo band, after a proposal put off; then the message it leaves once undone.
       await open('#decisions');
-      const later = "[...document.querySelectorAll('#view-decisions .decision-buttons button')].find(b => /Depois|Later/.test(b.textContent))";
+      const later = "document.querySelector('#view-decisions :is([data-decide=later], [data-decide=postpone])')";
       if (await page.eval(`(() => { const b = ${later}; if (b) b.id = 'audit-later'; return Boolean(b); })()`)) {
         await tap('#audit-later');
         await sleep(600);
@@ -385,6 +385,68 @@ export const FLOWS = {
   },
   // The keyboard over the answer fields of Needs you, one card of each kind in it.
   'keyboard-needs': { scene: 'needs-each', desktop: false, run: async ctx => ({ states: await keyboardStates(ctx, NEEDS_STATES) }) },
+  // Click safety (docs/design-review/2026-12-04-click-safety): a proposal's Later and its Undo band, a delivery's Discard
+  // asking first, Away mode on with its Undo band, and Spend all asking first. On an older app, what it showed instead.
+  'click-safety': {
+    scene: 'needs-each',
+    desktop: true,
+    async run(ctx) {
+      const { page, sleep, capture, tap, visible, open, afterReading } = ctx;
+      const out = {};
+      const mark = (selector, id) => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return false; b.id = ${JSON.stringify(id)}; b.scrollIntoView({ block: 'center' }); return true; })()`);
+      const seen = () => page.eval(`(() => { const b = document.querySelector('#undo-bar'), t = document.querySelector('#toast'), d = document.querySelector('dialog[open]'); return { undo: b && !b.hidden ? b.textContent.trim() : '', toast: t.classList.contains('visible') ? t.textContent : '', dialog: d ? d.textContent.replace(/\\s+/g, ' ').trim().slice(0, 200) : '' }; })()`);
+      const clear = async () => {
+        await page.eval(`(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); document.querySelector('#undo-bar').hidden = true; document.querySelector('#toast').classList.remove('visible'); })()`);
+        await sleep(300);
+      };
+      const undo = async () => {
+        if (!(await visible('#undo-bar [data-undo]'))) return null;
+        await tap('#undo-bar [data-undo]');
+        await sleep(900);
+        return seen();
+      };
+      await openAs(ctx, '#decisions');
+      await sleep(800);
+      if (await mark('.decision[data-kind="proposal"] [data-decide="postpone"]', 'cs-later')) {
+        await sleep(300);
+        await tap('#cs-later');
+        await sleep(900);
+        out.later = await seen();
+        await capture('safety-later');
+        out.laterUndone = await undo();
+      }
+      await clear();
+      if (await mark('.decision[data-kind="delivery"] [data-decide="discard"]', 'cs-discard')) {
+        await sleep(300);
+        await tap('#cs-discard');
+        await sleep(700);
+        out.discard = await seen();
+        await capture('safety-discard');
+      }
+      await clear();
+      await open('#operations');
+      await afterReading();
+      if (await visible('#away')) {
+        await tap('#away');
+        await sleep(1200);
+        out.away = await seen();
+        await capture('safety-away');
+        out.awayUndone = await undo();
+      }
+      await clear();
+      await open('#usage');
+      await afterReading();
+      if (await mark('[data-session-mode="all"], [data-autopilot-mode="all"]', 'cs-spend')) {
+        await sleep(300);
+        await tap('#cs-spend');
+        await sleep(900);
+        out.spend = await seen();
+        await capture('safety-spend');
+      }
+      await clear();
+      return out;
+    },
+  },
   // Needs you in use: Later pressed with the keyboard (the focus goes to the next card), a question closed by the manager
   // while its answer is half written (said in a toast), and a call's notification tapped there (its card shown).
   'needs-use': {

@@ -7362,6 +7362,87 @@ test("each project's pulse: whose turn it is in a live session", async () => {
   assert.equal(sessionTurn({ mode: 'window', status: 'login' }), 'owner');
 });
 
+test('Needs you: one button per outcome, the recommended one marked, each saying what happens (ui/outcomes.js)', async () => {
+  const { callOutcomes, cardOutcomes, notNowLine, recommendedAction } = await import('../ui/outcomes.js');
+  const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);
+  // Every button of a card, a question's free options one by one.
+  const buttons = rows => rows.flatMap(r => (r.options ? r.options.map(o => ({ ...o, action: 'answer', label: o.option, line: r.line })) : [r]));
+  const marked = rows => buttons(rows).filter(b => b.recommended);
+  const primary = rows => buttons(rows).filter(b => b.style === 'primary');
+  // A proposal: Do now, Later (back to Planning) and Discard, whatever is recommended; the recommended one alone in brass.
+  for (const [advice, action] of [['now', 'approve'], ['later', 'postpone'], ['discard', 'discard']]) {
+    const rows = cardOutcomes({ kind: 'decision', advice }, t);
+    assert.deepEqual(rows.map(r => r.action), ['approve', 'postpone', 'discard'], 'no Not now on a proposal: its Later says it all');
+    assert.deepEqual([marked(rows).map(r => r.action), primary(rows).map(r => r.action)], [[action], [action]]);
+    assert.equal(rows.find(r => r.action === 'postpone').label, 'Later');
+    assert.match(rows.find(r => r.action === 'postpone').line, /Planning.*nothing is lost/);
+  }
+  assert.deepEqual(primary(cardOutcomes({ kind: 'decision' }, t)).map(r => r.action), ['approve'], 'with no recommendation, Do now is the main one');
+  // A delivery: Approve, Discard and Not now; "Do not approve" points to Discard; with no verdict nothing is tagged.
+  const delivery = { kind: 'merge', approve: true, url: 'https://github.com/ana/shop/pull/7' };
+  assert.deepEqual(cardOutcomes(delivery, t).map(r => r.action), ['approve', 'discard', 'later']);
+  assert.deepEqual(marked(cardOutcomes({ ...delivery, advice: 'discard' }, t)).map(r => r.action), ['discard']);
+  assert.deepEqual([marked(cardOutcomes(delivery, t)).length, primary(cardOutcomes(delivery, t)).map(r => r.action)], [0, ['approve']]);
+  assert.deepEqual(cardOutcomes({ ...delivery, seen: true }, t).map(r => r.action), ['approve', 'discard'], 'left for later already: no Not now again');
+  assert.deepEqual(cardOutcomes({ ...delivery, approve: false, hold: { retry: true } }, t).map(r => r.action), ['retry', 'discard', 'later']);
+  assert.deepEqual(cardOutcomes({ kind: 'merge', thirdParty: true }, t).map(r => r.label), ['Hide']);
+  // A main-branch push and a cleanup: allowed once or refused, no Not now.
+  assert.deepEqual(cardOutcomes({ kind: 'push' }, t).map(r => r.label), ['Allow push', 'Refuse']);
+  assert.deepEqual(cardOutcomes({ kind: 'cleanup' }, t).map(r => r.label), ['Allow once', 'Refuse']);
+  // A question: its options (the recommended one tagged), Close unanswered and Not now; a request of an agent in
+  // charge, a rank and a restart have their own "no" among the options, each with its effect, and no Close.
+  const question = { kind: 'question', question: 1, options: ['Monday', 'Friday'], recommend: 'Friday' };
+  assert.deepEqual(marked(cardOutcomes(question, t)).map(b => b.label), ['Friday']);
+  assert.deepEqual(buttons(cardOutcomes(question, t)).map(b => b.label), ['Monday', 'Friday', 'Close unanswered', 'Not now']);
+  const request = { kind: 'question', question: 2, request: 9, options: ['Authorize', 'Wait', 'Refuse'], recommend: 'Wait' };
+  const asked = cardOutcomes(request, t);
+  assert.deepEqual([asked.map(r => r.label), marked(asked).map(r => r.label)], [['Authorize', 'Wait', 'Refuse', 'Not now'], ['Wait']]);
+  assert.equal(new Set(asked.map(r => r.line)).size, 4, 'each of its options says its own effect');
+  assert.deepEqual(cardOutcomes({ kind: 'question', question: 3, rank: { name: 'Ana' }, options: ['Approve', 'Keep as is'], recommend: 'Approve' }, t).map(r => r.line.slice(0, 10)), ["Ana's rank", 'The rank s', notNowLine(t).slice(0, 10)]);
+  const restart = cardOutcomes({ kind: 'question', question: 4, restartYes: 'Restart', options: ['Restart', "Don't restart"], recommend: 'Restart' }, t);
+  assert.deepEqual([restart.map(r => r.label), marked(restart).map(r => r.label)], [['Restart', "Don't restart", 'Not now'], ['Restart']]);
+  // What the manager asks you to do, an action card's own buttons and a session's spare usage.
+  assert.deepEqual(cardOutcomes({ kind: 'action', question: 5, options: ['Done'], later: true }, t).map(r => r.label), ['I did it', 'Not now', "Won't do it"]);
+  const paused = cardOutcomes({ kind: 'action', action: 'paused', acts: ['resume', 'resume-past', 'cancel'], later: true }, t);
+  assert.deepEqual([paused.map(r => r.act ?? r.action), primary(paused).map(r => r.act)], [['resume', 'resume-past', 'cancel', 'later'], ['resume']]);
+  assert.deepEqual(cardOutcomes({ kind: 'action', action: 'spare', acts: ['spend'] }, t).map(r => r.act), ['spend', 'spare-later']);
+  // A step's call: its options or I did it, and Not now.
+  assert.deepEqual(buttons(callOutcomes({ options: ['Yes', 'No'], recommend: 'No' }, t)).map(b => [b.label, !!b.recommended]), [['Yes', false], ['No', true], ['Not now', false]]);
+  assert.deepEqual(callOutcomes({}, t).map(r => r.label), ['I did it', 'Not now']);
+
+  // The rule, on every kind: every recommendation has its button, marked alone; every button says what happens (but a
+  // link that only opens a page); "Later" is only ever a proposal's, back to Planning, and Not now never says "Later".
+  const every = [
+    ...['now', 'later', 'discard', undefined].map(advice => ({ kind: 'decision', advice })),
+    ...['approve', 'discard', null].map(advice => ({ ...delivery, advice })), { ...delivery, sessionPr: true, advice: 'approve' },
+    { kind: 'merge', approve: true, advice: 'discard' }, { ...delivery, approve: false, hold: { retry: false }, advice: 'approve' }, { kind: 'merge', thirdParty: true },
+    { kind: 'push' }, { kind: 'cleanup' }, question, request, { ...request, recommend: 'Authorize' }, { kind: 'action', question: 5, options: ['Done'], later: true },
+    { kind: 'action', action: 'paused', acts: ['resume', 'resume-past', 'cancel'], later: true }, { kind: 'action', action: 'login', acts: ['sign-in', 'open'] },
+    { kind: 'action', action: 'window-reset', acts: ['window-reset', 'open'], later: true }, { kind: 'action', action: 'manager-failing', acts: ['engineering', 'open'] },
+  ];
+  for (const c of every) {
+    const rows = cardOutcomes(c, t);
+    const why = JSON.stringify(c);
+    assert.ok(marked(rows).length <= 1, `two recommended: ${why}`);
+    const advised = recommendedAction(c);
+    // A held merge has no Approve: its recommendation can't point there.
+    if (advised && (advised !== 'approve' || c.approve !== false)) assert.deepEqual(marked(rows).map(b => b.action), [advised], `the recommendation has no button: ${why}`);
+    if (c.recommend) assert.deepEqual(marked(rows).map(b => b.label), [c.recommend], `the recommended option is not marked: ${why}`);
+    if (marked(rows).length) assert.deepEqual(primary(rows), marked(rows).filter(b => b.style), `another button looks recommended: ${why}`);
+    for (const b of buttons(rows)) {
+      if (!['open', 'pull-request'].includes(b.act)) assert.ok(b.line, `a button with no line: ${b.label ?? b.act} of ${why}`);
+      if (b.label === 'Later') assert.equal(b.action, 'postpone', `a "Later" that is not the board's: ${why}`);
+    }
+  }
+  for (const c of [{}, { options: ['A', 'B'] }]) assert.ok(buttons(callOutcomes(c, t)).every(b => b.label !== 'Later' && b.line));
+
+  // The app draws them (ui/app.js): no phone label turns Not now into "Later" any more.
+  const app = appJs;
+  assert.match(app, /outcomesHtml\(cardOutcomes\(c, t\)/);
+  assert.match(app, /outcomesHtml\(callOutcomes\(c, t\)/);
+  assert.doesNotMatch(app, /t\('Not now'\)\)\}<\/span><span class="short">\$\{esc\(t\('Later'\)\)|label\(t\('Not now'\), t\('Later'\)\)/);
+});
+
 test('Needs you: one list, its line and the place kept (ui/needs.js)', async () => {
   const { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } = await import('../ui/needs.js');
   const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);

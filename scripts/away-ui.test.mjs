@@ -19,6 +19,9 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
   const state = { away: null, autopilot: { enabled, mode, week_pace } };
   const calls = [];
   const toasts = [];
+  const bands = []; // the Done band with its Undo (doneUndo in ui/app.js)
+  const confirms = [];
+  let answer = true;
   const location = { hash: '#operations' };
   let fail = false;
   const draw = runInNewContext(`
@@ -30,17 +33,21 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
     clockTime: () => '21:26', percent: value => `${Math.round(value * 100)}%`,
     t: (key, values = {}) => (pt[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name]),
     toast: message => toasts.push(message),
+    doneUndo: (r, what, fallback = what) => (r?.undo ? bands.push(what) : toasts.push(fallback)),
+    confirmDialog: async (...asked) => (confirms.push(asked), answer),
     refresh: () => draw(),
     api: async (route, body) => {
       calls.push([route, { ...body }]);
       if (route === '/api/away') state.away = body.on ? { since: '2026-11-26T21:26:00-03:00', held: 0 } : null;
       else if (fail) throw Error('Could not save');
       else state.autopilot.mode = body.mode;
+      return { undo: `mode-${calls.length}` };
     },
   });
   draw();
   return {
-    nodes, state, calls, toasts, location, draw,
+    nodes, state, calls, toasts, bands, confirms, location, draw,
+    refuse: () => (answer = false),
     toggle: listeners.click,
     choose: value => {
       nodes['away-pace'].value = value;
@@ -55,7 +62,7 @@ test('away mode uses the general absence wording in Brazilian Portuguese', async
   assert.equal(pt['Away mode'], 'Não estou aqui');
   // only energy saving's own nap ("Next nap", "Last nap") is called that
   assert.doesNotMatch(Object.entries(pt).filter(([key]) => !/\bnap\b/.test(key)).map(([, text]) => text).join('\n'), /soneca/i);
-  const { nodes, toggle, toasts, calls, location } = awayUi();
+  const { nodes, toggle, bands, calls, location } = awayUi();
   assert.equal(nodes['away-notice'].hidden, true);
   assert.equal(nodes.away['aria-label'], 'Não estou aqui');
   assert.match(nodes.away.title, /^Vai se ausentar\?/);
@@ -64,19 +71,20 @@ test('away mode uses the general absence wording in Brazilian Portuguese', async
   assert.equal(nodes.away['aria-label'], 'Não estou aqui · Desde 21:26');
   assert.equal(nodes['away-since'].textContent, 'Desde 21:26');
   assert.match(nodes.away.title, /^Ausente desde 21:26\..*resumo/);
-  assert.match(toasts.at(-1), /^Ausência ativada\./);
+  // one click, then the Done band with its Undo
+  assert.equal(bands.at(-1), 'Ausência ligada');
   assert.equal(nodes['away-notice'].hidden, false);
   await toggle();
   assert.equal(nodes.away['aria-pressed'], 'false');
   assert.equal(nodes['away-notice'].hidden, true);
   assert.equal(location.hash, '#manager');
-  assert.match(toasts.at(-1), /resumo da ausência/);
+  assert.equal(bands.at(-1), 'Ausência desligada: você voltou');
   assert.deepEqual(calls, [['/api/away', { on: true }], ['/api/away', { on: false }]]);
 });
 
 test('the away notice shows the configured pace and saves a change in place', async () => {
   assert.match(html, /<label id="away-pace-label" for="away-pace"><\/label>\s*<select id="away-pace">/);
-  const { nodes, state, toggle, choose, calls, toasts, location, draw, failNextSave } = awayUi({ enabled: false, mode: 'custom', week_pace: 1.2 });
+  const { nodes, state, toggle, choose, calls, toasts, bands, confirms, location, draw, failNextSave, refuse } = awayUi({ enabled: false, mode: 'custom', week_pace: 1.2 });
   const select = nodes['away-pace'];
   await toggle();
   assert.equal(nodes['away-pace-label'].textContent, 'Ritmo do piloto (desligado)');
@@ -87,8 +95,10 @@ test('the away notice shows the configured pace and saves a change in place', as
     await choose(mode);
     assert.deepEqual(calls.at(-1), ['/api/autopilot', { mode }]);
     assert.equal(select.value, mode);
-    assert.equal(toasts.at(-1), `Modo de gasto: ${localized}.`);
+    assert.equal(bands.at(-1), `Modo de gasto da semana: ${localized}`);
   }
+  // only Spend all asks first
+  assert.deepEqual(confirms.map(c => c[0]), ['Gastar tudo nesta semana']);
   assert.equal(nodes['away-custom-pace'].hidden, true);
   assert.equal(state.autopilot.enabled, false);
   assert.equal(location.hash, '#operations');
@@ -97,8 +107,14 @@ test('the away notice shows the configured pace and saves a change in place', as
   draw();
   assert.equal(nodes['away-pace-label'].textContent, 'Ritmo do piloto');
   assert.equal(select.value, 'save');
-  failNextSave();
+  // Spend all refused: nothing saved, the list shows the pace in force
+  refuse();
+  const saved = calls.length;
   await choose('all');
+  assert.equal(calls.length, saved);
+  assert.equal(select.value, 'save');
+  failNextSave();
+  await choose('normal');
   assert.equal(select.value, 'save');
   assert.equal(toasts.at(-1), 'Could not save');
 });
