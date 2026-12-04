@@ -282,7 +282,9 @@
               <div id="live-asks"></div>
               <div id="live-queue" class="chat-queue" hidden></div>
               <form id="live-form" class="compose">
-                <textarea id="live-text" rows="3" placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line." data-t-placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line."></textarea>
+                <!-- "@" at the start of the message: whom of the project's crew to ask (ui/consults.js) -->
+                <div id="mention-list" class="mention-list" hidden></div>
+                <textarea id="live-text" rows="3" aria-autocomplete="list" aria-controls="mention-list" aria-expanded="false" placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line." data-t-placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line."></textarea>
                 <div class="compose-footer">
                   <span id="live-hint" class="hint"></span>
                   <div class="compose-buttons">

@@ -6,6 +6,7 @@ import { resetLabel, spare } from './countdown.js';
 import { energyControls } from './energy.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
+import { consultCardHtml, crewMatches, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from './consults.js';
 import {
   announce, blinkTitle, callKey, callLine, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
@@ -842,7 +843,10 @@ const enterSends = event => event.key === 'Enter' && !event.shiftKey && !event.i
 function drawPlaceholders() {
   const touch = touchScreen() || phoneQuery.matches || (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches);
   $('#message').placeholder = touch ? t('Write to the manager.') : t('Write to the manager. Enter sends; Shift+Enter starts a new line.');
-  $('#live-text').placeholder = touch ? t('Write to the agent.') : t('Write to the agent. Enter sends; Shift+Enter starts a new line.');
+  // a session of a project: "@" calls someone in its crew (ui/consults.js)
+  const crew = (liveChat.data?.crew ?? []).length > 0;
+  $('#live-text').placeholder = crew ? (touch ? t('Write to the agent, or @ and a name.') : t('Write to the agent, or @ and a name to ask someone in the crew. Enter sends; Shift+Enter starts a new line.'))
+    : touch ? t('Write to the agent.') : t('Write to the agent. Enter sends; Shift+Enter starts a new line.');
   $('#agent-form').text.placeholder = touch ? t('Write to the agent.') : t('Write to the agent. Enter sends, Shift+Enter breaks the line.');
 }
 /** Phones: the bottom bar holds the main sections, and "More" opens the others above it. */
@@ -3511,6 +3515,8 @@ function sessionState(x) {
   if (x.status === 'login') return [t('Waiting for you to sign in'), 'warn'];
   // A wait the agent set up (a sign-in, a page): how long, at a glance.
   if (x.mode === 'app' && x.phase === 'working' && x.turn?.waiting) return [t('Waiting for {time}', { time: elapsed(x.turn.waiting.since) }), 'warn'];
+  // a member of the crew answering a question of this conversation (src/consult.mjs)
+  if (x.mode === 'app' && x.consulting && ['working', 'waiting'].includes(x.phase)) return [t('{name} is answering', { name: x.consulting.name }), 'info'];
   if (x.mode === 'app') {
     return {
       working: [t('Working'), 'info'], paused: [t('Paused for an update'), 'info'], permission: [t('Asks your permission'), 'warn'], waiting: [t('Your turn'), 'ok'], ended: [t('Ended'), 'neutral'],
@@ -3526,7 +3532,7 @@ const sessionWhere = x => (x.project ? projectName(x.project) : x.folder ?? x.cw
 /** The messages waiting in a session's queue, as a tag beside its state ('' with none). */
 const queueTag = x => (x.queued ? ` <span class="tag">${esc(t('{count} in the queue', { count: x.queued }))}</span>` : '');
 // What the draw keys need so a session's wait shows its minutes as they pass.
-const waitKey = x => (x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching);
+const waitKey = x => [x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching, x.consulting?.name ?? null];
 
 /** What the owner's free terminal does to the crew of its project (src/terminal.mjs), in one line, or ''. */
 function terminalCrewLine(x) {
@@ -3577,7 +3583,8 @@ function drawSessions() {
 // ---------- A live session's conversation, in the app ----------
 
 // The conversation shown: its session, its history (read in pieces, from "next" on) and the timer that follows it.
-const liveChat = { id: null, items: [], next: 0, data: null, timer: null, loading: false, scrolled: false, firstOpen: false };
+// opened: the consultations whose long answer is unfolded; mention: the "@" list, while it shows ({ list, active }).
+const liveChat = { id: null, items: [], next: 0, data: null, timer: null, loading: false, scrolled: false, firstOpen: false, opened: new Set(), mention: null };
 
 const sessionHash = x => (!x.project || !state?.projects.some(p => p.id === x.project) ? `#session/${encodeURIComponent(x.id)}`
   : x.charge ? `#project/${encodeURIComponent(x.project)}/charge` : `#project/${encodeURIComponent(x.project)}/live/${encodeURIComponent(x.id)}`);
@@ -3594,7 +3601,8 @@ function placeLive(home) {
 
 function stopLive() {
   clearInterval(liveChat.timer);
-  Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, scrolled: false, firstOpen: false });
+  Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, scrolled: false, firstOpen: false, opened: new Set() });
+  closeMention();
   $('#live-body').hidden = true;
 }
 
@@ -3602,9 +3610,10 @@ function stopLive() {
 function openLive(id) {
   if (liveChat.id !== id) {
     clearInterval(liveChat.timer);
-    Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false });
+    Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false, opened: new Set() });
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
     $('#live-text').value = '';
+    closeMention();
     clearImages('live'); // they were for the other session's conversation
     liveChat.timer = setInterval(pollLive, 1500);
     pollLive();
@@ -3641,6 +3650,8 @@ function livePhaseLine(x) {
     return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
   }
   if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
+  // Your own "@Name" question going on: the agent waits for you meanwhile.
+  if (x.consulting && x.phase === 'waiting') return t('{name} is answering your question: the answer shows in the conversation. Meanwhile you can write to the agent.', { name: x.consulting.name });
   return {
     working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),
@@ -3660,7 +3671,9 @@ function liveFeedHtml(x) {
   };
   // A consultation of a crew member has an entry as it starts and one as it ends: once ended, only the second shows.
   const ended = new Set(liveChat.items.filter(e => e.kind === 'consult' && e.status !== 'running').map(e => e.consult));
-  for (const e of liveChat.items) {
+  // The owner's own consultations reach the agent with their next message: until then, the card says so.
+  const lastOwner = liveChat.items.findLastIndex(e => e.kind === 'owner');
+  for (const [i, e] of liveChat.items.entries()) {
     if (e.kind === 'consult' && e.status === 'running' && ended.has(e.consult)) continue;
     if (e.kind === 'action') {
       actions.push(`<div class="live-action${e.failed ? ' failed' : ''}"><time>${esc(clockTime(e.at))}</time><span>${esc(e.text)}</span></div>`);
@@ -3674,7 +3687,7 @@ function liveFeedHtml(x) {
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'consult') {
-      html += consultHtml(e, agent);
+      html += consultHtml(e, x, agent, e.by === 'owner' && i > lastOwner && x.status !== 'ended');
     } else if (e.kind === 'request') {
       html += e.status && e.status !== 'pending' ? requestAnswerHtml(e, x.project) : `<div class="msg system ask">${esc(e.text)}</div>`;
     } else if (e.kind === 'permission') {
@@ -3696,18 +3709,111 @@ function liveFeedHtml(x) {
   return html;
 }
 
+/** A member of a session's crew, as the app draws it (its portrait): from the crew the session gives, by its key. */
+function crewMember(key, project, name) {
+  const c = (liveChat.data?.crew ?? []).find(m => m.key === key);
+  const id = c?.id ?? String(key ?? '').split('@')[0];
+  const found = member(id, project);
+  return found.look || found.color ? found : { id: key, name: name ?? id };
+}
+
 /**
- * A consultation of a crew member in a session (src/consult.mjs): who asked whom and what, then the member's answer under
- * its name, "thinking" while it goes on, or why it failed. agent: the session's agent, by name.
+ * A consultation of a crew member in a session (src/consult.mjs), as its own card (ui/consults.js): the member's portrait
+ * and name, who asked and what, then its answer, "thinking" while it goes on, or why it failed. agent: the session's
+ * agent, in words; waits: the owner's consultation, not yet with the agent.
  */
-function consultHtml(e, agent) {
-  const asker = e.by === 'owner' ? t('You') : agent;
-  const asked = `<div class="hint">${esc(t('{who} asked {name}: {question}', { who: asker, name: e.name, question: e.question ?? '' }))}</div>`;
-  if (e.status === 'running') {
-    return `<div class="msg manager typing consult"><div class="msg-head"><span class="msg-author">${esc(e.name)}</span><span class="msg-meta">${esc(t('{name} is thinking…', { name: e.name }))} · ${ticking(e.at)}</span></div>${asked}</div>`;
+function consultHtml(e, x, agent, waits) {
+  const who = crewMember(e.agent, x.project, e.name);
+  return consultCardHtml(e, {
+    asker: e.by === 'owner' ? t('You') : agent, agent, waits, open: liveChat.opened.has(e.consult),
+    portrait: state => face(who, state, 30), when: clockTime(e.at), since: ticking(e.at),
+  }, { t, esc, md });
+}
+
+// ---------- The "@" list of a live session's field: whom of the crew to ask (ui/consults.js) ----------
+
+function closeMention() {
+  liveChat.mention = null;
+  const box = $('#mention-list');
+  if (!box) return;
+  box.hidden = true;
+  box.innerHTML = '';
+  const field = $('#live-text');
+  field.setAttribute('aria-expanded', 'false');
+  field.removeAttribute('aria-activedescendant');
+}
+
+/** Opens, filters or closes the list after what is written before the cursor: "@" at the start of the message. */
+function updateMention() {
+  const field = $('#live-text');
+  const crew = liveChat.data?.crew ?? [];
+  const query = crew.length && document.activeElement === field && field.selectionStart === field.selectionEnd ? mentionQuery(field.value, field.selectionStart) : null;
+  if (query === null) {
+    if (liveChat.mention) closeMention();
+    return;
   }
-  if (e.status !== 'done') return `<div class="msg system error">${esc(t('{name} could not answer: {error}', { name: e.name, error: e.error ?? '' }))}</div>`;
-  return `<div class="msg manager consult"><div class="msg-head"><span class="msg-author">${esc(e.name)}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('consulted')}`)}</span></div>${asked}<div class="msg-body">${md(e.answer ?? '')}</div></div>`;
+  const list = crewMatches(crew, query, 8, t);
+  const was = liveChat.mention;
+  const kept = was ? list.findIndex(c => c.key === was.list[was.active]?.key) : -1; // the crew is read again every 1.5 s
+  const active = Math.max(0, kept);
+  liveChat.mention = { list, active };
+  drawMention();
+}
+
+function drawMention() {
+  const m = liveChat.mention;
+  if (!m) return;
+  const box = $('#mention-list');
+  const x = liveChat.data?.session;
+  box.innerHTML = mentionListHtml(m.list, m.active, { portrait: c => face(crewMember(c.key, x?.project, c.name), 'still', 28) }, { t, esc })
+    + (x?.consulting ? `<p class="mention-busy">${esc(t('{name} is still answering: ask again once the answer comes.', { name: x.consulting.name }))}</p>` : '');
+  box.hidden = false;
+  placeMention();
+  const field = $('#live-text');
+  field.setAttribute('aria-expanded', 'true');
+  if (m.list.length) {
+    field.setAttribute('aria-activedescendant', `mention-${m.active}`);
+    box.querySelector(`#mention-${m.active}`)?.scrollIntoView({ block: 'nearest' });
+  } else field.removeAttribute('aria-activedescendant');
+}
+
+/** The list as tall as the room between the top of what shows (the conversation's or the keyboard's) and the field. */
+function placeMention() {
+  const box = $('#mention-list');
+  if (box.hidden) return;
+  const top = Math.max($('#live-feed').getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0);
+  box.style.maxHeight = `${Math.round(Math.max(120, Math.min(340, $('#live-form').getBoundingClientRect().top - top - 4)))}px`;
+}
+window.visualViewport?.addEventListener('resize', () => liveChat.mention && placeMention());
+window.visualViewport?.addEventListener('scroll', () => liveChat.mention && placeMention());
+
+/** The member chosen: "@Name " in place of what was written after "@", the cursor after it. */
+function pickMention(i) {
+  const m = liveChat.mention;
+  const c = m?.list[i];
+  if (!c) return;
+  const field = $('#live-text');
+  const at = field.value.indexOf('@');
+  const end = field.selectionStart;
+  const label = `@${mentionLabel(liveChat.data?.crew ?? [], c)} `;
+  field.value = field.value.slice(0, at) + label + field.value.slice(end).replace(/^\S*\s?/, '');
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(at + label.length, at + label.length);
+  closeMention();
+  fitField(field);
+  drawLiveSend();
+}
+
+/** Send says where the message goes: to the member it calls by name, to the queue, or to the agent. */
+function drawLiveSend() {
+  const x = liveChat.data?.session;
+  if (!x) return;
+  const send = $('#live-send');
+  const called = !attachments.live.list.length ? mentionTarget(liveChat.data?.crew ?? [], $('#live-text').value) : null;
+  const queue = liveChat.data?.queue ?? [];
+  send.textContent = called ? t('Ask {name}', { name: t(called.name).split(' (')[0] })
+    : x.phase === 'working' || queue.length || x.status === 'login' ? t('Add to the queue') : x.status === 'ended' ? t('Resume and send') : t('Send');
+  if (!phoneQuery.matches) $('#live-hint').textContent = called ? t("It goes straight to {name}, with no turn of the agent; the agent gets the answer with your next message.", { name: t(called.name) }) : x.phase === 'working' ? t('Interrupt stops the agent now; the conversation goes on.') : '';
 }
 
 // The folds of the band of what the session asks (ui/asks.js), kept while its conversation is shown.
@@ -3747,7 +3853,7 @@ function drawLive() {
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x)]), liveFeedHtml(x))) {
+  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x))) {
     if (atBottom || !liveChat.scrolled) {
       box.scrollTop = box.scrollHeight;
       liveChat.scrolled = !!d;
@@ -3771,9 +3877,14 @@ function drawLive() {
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
-  $('#live-send').textContent = working || queue.length || x.status === 'login' ? t('Add to the queue') : ended ? t('Resume and send') : t('Send');
+  drawLiveSend();
   $('#live-interrupt').hidden = !online || !working;
-  $('#live-hint').textContent = working ? t('Interrupt stops the agent now; the conversation goes on.') : '';
+  const crew = (d?.crew ?? []).length > 0;
+  if (crew !== liveChat.crewShown) {
+    liveChat.crewShown = crew;
+    drawPlaceholders();
+  }
+  if (liveChat.mention) drawMention();
 }
 
 /** A project's Live tab: its sessions in the app, a new one with each tool, and the conversation of the one chosen. */
@@ -7637,10 +7748,47 @@ $('#live-form').addEventListener('submit', event => {
   sendLive();
 });
 $('#live-text').addEventListener('keydown', event => {
+  // The "@" list open: arrows move in it, Enter or Tab picks, Escape closes it.
+  const m = liveChat.mention;
+  if (m && !event.isComposing) {
+    const n = m.list.length;
+    if (n && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      m.active = (m.active + (event.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      drawMention();
+      return;
+    }
+    if (n && (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey))) {
+      event.preventDefault();
+      pickMention(m.active);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeMention();
+      return;
+    }
+  }
   if (enterSends(event)) {
     event.preventDefault();
     sendLive();
   }
+});
+for (const kind of ['input', 'click', 'keyup', 'focus']) {
+  $('#live-text').addEventListener(kind, event => {
+    if (kind === 'keyup' && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) return;
+    updateMention();
+    if (kind === 'input') drawLiveSend();
+  });
+}
+// Leaving the field closes the list (a tap on it keeps the focus in the field: pointerdown below).
+$('#live-text').addEventListener('blur', () => setTimeout(() => {
+  if (document.activeElement !== $('#live-text')) closeMention();
+}, 150));
+$('#mention-list').addEventListener('pointerdown', event => event.preventDefault());
+$('#mention-list').addEventListener('click', event => {
+  const option = event.target.closest('[data-mention]');
+  if (option) pickMention(Number(option.dataset.mention));
 });
 $('#live-feed').addEventListener('toggle', event => {
   if (event.target.matches?.('[data-live-first]')) liveChat.firstOpen = event.target.open;
@@ -7661,6 +7809,15 @@ $('#live-interrupt').addEventListener('click', () => interruptLive($('#live-inte
 $('#live-body').addEventListener('click', async event => {
   const stop = event.target.closest('[data-live-interrupt]');
   if (stop && liveChat.id) return interruptLive(stop);
+  // A consultation's long answer, unfolded or folded again; the focus stays on its button, drawn again.
+  const consult = event.target.closest('[data-consult-fold]')?.dataset.consultFold;
+  if (consult) {
+    if (liveChat.opened.has(consult)) liveChat.opened.delete(consult);
+    else liveChat.opened.add(consult);
+    drawLive();
+    $(`#live-feed [data-consult-fold="${CSS.escape(consult)}"]`)?.focus({ preventScroll: true });
+    return;
+  }
   // The band of asks: the group or an ask's details fold and unfold; the focus stays on the toggle drawn again.
   const fold = event.target.closest('[data-ask-fold]')?.dataset.askFold;
   if (fold) {

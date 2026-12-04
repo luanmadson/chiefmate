@@ -78,6 +78,7 @@ import './energy-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
+import { consultCardHtml, crewMatches, isLong, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from '../ui/consults.js';
 import {
   announce, blinkTitle, callKey, callLink, callLine, callOfLink, callsLayout, callsOf, callStack, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
@@ -2727,6 +2728,97 @@ test("a request's text keeps its lines, cut only past its limit", () => {
 test("the away summary keeps a long call to 500 characters on one line", () => {
   const call = { id: 'a', status: 'open', wait: true, what: 'A line of a long request.\n'.repeat(200).slice(0, 4000) };
   assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. Don't list them/)?.[1].length, 500);
+});
+
+// ---------- A crew member consulted in a live session (ui/consults.js): its card and the "@" list ----------
+
+const consultUi = {
+  t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]),
+  esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+  md: s => `<p>${s}</p>`,
+};
+const madeCrew = [
+  { key: 'nadia', id: 'nadia', name: 'Nádia', specialty: 'Finanças e preços' },
+  { key: 'writer@shop', id: 'writer', name: 'Writer (Stories)', specialty: 'Textos da loja' },
+  { key: 'jo', id: 'jo', name: 'Jo Lima', specialty: null },
+  { key: 'jo2', id: 'jo2', name: 'Jo Prado', specialty: 'Fotos' },
+];
+
+test('Consult picker: "@" only at the start of the message, the crew by name, key or specialty', () => {
+  assert.equal(mentionQuery('@'), '');
+  assert.equal(mentionQuery('  @Na'), 'Na');
+  assert.equal(mentionQuery('@Nádia o preço', 6), 'Nádia');
+  assert.equal(mentionQuery('@Nádia o preço'), null); // past the name: the list closes
+  assert.equal(mentionQuery('ask @Na'), null); // further on, "@" is plain text for the server
+  assert.equal(mentionQuery(''), null);
+  assert.deepEqual(crewMatches(madeCrew, '').map(c => c.key), ['nadia', 'writer@shop', 'jo', 'jo2']);
+  assert.deepEqual(crewMatches(madeCrew, 'nad').map(c => c.key), ['nadia'], 'accents and case do not matter');
+  assert.deepEqual(crewMatches(madeCrew, 'lim').map(c => c.key), ['jo'], 'any word of the name');
+  assert.deepEqual(crewMatches(madeCrew, 'fot').map(c => c.key), ['jo2'], 'the specialty, after the names');
+  assert.deepEqual(crewMatches(madeCrew, 'zz'), []);
+  assert.deepEqual(crewMatches(madeCrew, 'red', 8, x => (x === 'Writer (Stories)' ? 'Redator' : x)).map(c => c.key), ['writer@shop'], 'the name as shown, translated');
+  assert.equal(crewMatches(madeCrew, '', 2).length, 2);
+  assert.equal(mentionLabel(madeCrew, madeCrew[0]), 'Nádia');
+  assert.equal(mentionLabel(madeCrew, madeCrew[1]), 'Writer', 'the name before " ("');
+  assert.equal(mentionLabel([...madeCrew, { key: 'nadia@x', id: 'n2', name: 'Nádia' }], madeCrew[0]), 'nadia', 'a shared name: the key');
+});
+
+test('Consult picker: Send says whom a message calls, as the server reads it', () => {
+  assert.equal(mentionTarget(madeCrew, '@Nadia o frete cobre o custo?')?.key, 'nadia');
+  assert.equal(mentionTarget(madeCrew, '@nádia, o frete?')?.key, 'nadia');
+  assert.equal(mentionTarget(madeCrew, '@Writer: um título?')?.key, 'writer@shop');
+  assert.equal(mentionTarget(madeCrew, '@writer@shop um título?')?.key, 'writer@shop');
+  assert.equal(mentionTarget(madeCrew, '@Jo Prado as fotos?')?.key, 'jo2', 'the longest name that fits');
+  assert.equal(mentionTarget(madeCrew, '@Jo as fotos?')?.key, 'jo', 'a first name two members share: only a key fits');
+  assert.equal(mentionTarget(madeCrew.filter(c => c.key !== 'jo').concat({ key: 'j1', id: 'j1', name: 'Jo Lima' }), '@Jo as fotos?'), null, 'a first name two members share');
+  assert.equal(mentionTarget(madeCrew, '@Nádia'), null, 'nothing asked: a message');
+  assert.equal(mentionTarget(madeCrew, '@Nadiane oi'), null, 'a longer word is another name');
+  assert.equal(mentionTarget(madeCrew, 'oi @Nádia o frete?'), null);
+});
+
+test('Consult picker: the list marks the one under the keys, says when no one fits', () => {
+  const html = mentionListHtml(madeCrew.slice(0, 2), 1, { portrait: c => `<svg data-face="${c.key}"></svg>` }, consultUi);
+  assert.match(html, /role="listbox"/);
+  assert.equal([...html.matchAll(/role="option"/g)].length, 2);
+  assert.match(html, /id="mention-1" data-mention="1" aria-selected="true"/);
+  assert.match(html, /id="mention-0" data-mention="0" aria-selected="false"/);
+  assert.match(html, /data-face="nadia"[^]*Nádia[^]*Finanças e preços/);
+  const none = mentionListHtml([], 0, { portrait: () => '' }, consultUi);
+  assert.doesNotMatch(none, /role="option"/);
+  assert.match(none, /No one in the crew has that name: the message goes to the agent\./);
+});
+
+test('Consult card: thinking, answered, failed, a long answer folded, the owner\'s still to reach the agent', () => {
+  const base = { consult: 'c1', agent: 'nadia', name: 'Nádia', specialty: 'Finanças', question: 'O frete cobre o custo?', by: 'owner', at: '2026-12-04T10:00:00Z' };
+  const card = (e, o = {}) => consultCardHtml({ ...base, ...e }, { asker: 'You', agent: 'Claude Code', portrait: s => `<svg data-state="${s}"></svg>`, when: '10:00', since: '<span data-since></span>', ...o }, consultUi);
+  const running = card({ status: 'running' });
+  assert.match(running, /data-state="running"[^]*data-state="thinking"/);
+  assert.match(running, /Nádia is thinking…/);
+  assert.match(running, /You asked<\/span> O frete cobre o custo\?/);
+  assert.match(running, /data-since/);
+  assert.doesNotMatch(running, /data-consult-fold/);
+  const done = card({ status: 'done', answer: 'Cobre: margem de 32%.' });
+  assert.match(done, /data-state="done"[^]*data-state="still"[^]*Cobre: margem de 32%\./);
+  assert.doesNotMatch(done, /data-consult-fold|folded/, 'a short answer shows whole');
+  assert.match(done, /10:00/);
+  const failed = card({ status: 'failed', error: 'Chiefmate restarted' });
+  assert.match(failed, /data-state="failed"[^]*data-state="failed"[^]*Nádia could not answer: Chiefmate restarted/);
+  assert.match(card({ status: 'failed' }), /could not answer: no answer came/);
+  const long = 'Uma linha.\n'.repeat(12);
+  assert.ok(isLong(long) && !isLong('curta'));
+  const shut = card({ status: 'done', answer: long });
+  assert.match(shut, /consult-answer folded/);
+  assert.match(shut, /data-consult-fold="c1" aria-expanded="false"[^>]*>Show all</);
+  assert.match(shut, /consult-ask one-line/);
+  const open = card({ status: 'done', answer: long }, { open: true });
+  assert.doesNotMatch(open, /consult-answer folded|one-line/);
+  assert.match(open, /aria-expanded="true"[^>]*>Show less</);
+  assert.match(card({ status: 'done', answer: 'ok', question: 'q'.repeat(300) }), /data-consult-fold/, 'a long question folds too');
+  assert.match(card({ status: 'done', answer: 'ok', question: 'q'.repeat(120) }), /consult-ask" title/, 'a short answer: its question whole');
+  assert.match(card({ status: 'done', answer: 'ok' }, { waits: true }), /Claude Code gets this answer with your next message\./);
+  assert.doesNotMatch(card({ status: 'running' }, { waits: true }), /gets this answer/);
+  assert.match(card({ status: 'done', answer: 'ok', by: 'agent' }, { asker: 'Claude Code' }), /Claude Code asked/);
+  assert.doesNotMatch(card({ status: 'done', answer: '<b>x</b>', name: 'N<i>' }), /N<i>/, 'names escaped');
 });
 
 // ---------- What a live session asks (ui/asks.js): the compact band, its group and its folds ----------
@@ -7359,6 +7451,11 @@ test("consulting the crew: the owner's \"@Name\" in a session, the longest name 
   // an unknown name, a name glued to more letters, nothing asked, no "@" first: a message like any other
   for (const text of ['@Nobody hello', '@Sérgiox hello', '@Sérgio', '@Sérgio  ,', 'hello @Sérgio, there', '', null]) assert.equal(of(text), null, String(text));
   assert.equal(mentionOf(config, 'nowhere', '@Sérgio hi'), null);
+  // the app's Send reads a message the same way (ui/consults.js), from the crew the session gives it
+  const crew = consultable(config, 'acme').map(c => ({ key: c.key, id: c.id, name: c.name, specialty: c.specialty }));
+  for (const text of ['@Sérgio, is the price right?', '  @sergio: and the rent?', '@Ana Lúcia can you check the title?', '@ANA LUCIA - hi', '@Ana what now?', '@analyst@acme why?', '@Nobody hello', '@Sérgiox hello', '@Sérgio', 'hello @Sérgio, there']) {
+    assert.equal(mentionTarget(crew, text)?.key ?? null, of(text)?.[0] ?? null, text);
+  }
 });
 
 test("consulting the crew: what a live session's agent and a step are told, rendered whole", async () => {
