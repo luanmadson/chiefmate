@@ -15,7 +15,7 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
 import { attachmentAccess, deleteImages, imageFiles, moveImages, takeImages, withImages } from './attachments.mjs';
-import { browserServers } from './browsers.mjs';
+import { browserServers, isPlaywright, takeBrowser } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
@@ -835,6 +835,9 @@ const appSystem = owner => [
   `There is no prompt to ask before acting: pushing, pull requests and changing remotes are refused until ${owner} allows them in the app. When one is refused, say what you wanted to run and why, and stop.`,
 ].join('\n');
 
+/** What a session with Playwright is told: its browser outlives its turns (src/browserhost.mjs). */
+const browserSystem = owner => `The project's browser (Playwright's tools) stays open when your turn ends, and when a message from ${owner} stops it halfway: its tabs, with the sign-ins and pages in them, are there in your next turn. When ${owner} must sign in, open the page, say so and end your turn; in the next one look at the tabs already open (browser_tabs) before you open anything, and don't close the browser while ${owner} may still need it.`;
+
 /**
  * Starts the next turn of a session in the app, with its whole queue, when it is open and free; a turn paused for an
  * update carries on by itself. None starts while an update of Chiefmate is being installed. Returns whether one started.
@@ -860,6 +863,7 @@ export function deliverSession(id) {
   saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
+    takeBrowser(event, sessionBrowser(session));
     if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(event.text, 300) };
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
     if (event.type === 'say') remember(id, { kind: 'say', text: event.text });
@@ -900,9 +904,9 @@ export function deliverSession(id) {
     const access = sessionAccess(session, charge);
     const run = runClaude({
       dir: session.cwd, prompt: withNews(charge && !resume ? charge.requests : '', changes),
-      system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
+      system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(config.owner || 'the owner')] : []), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
       tools: charge ? charge.tools : [...APP_TOOLS, ...mcp.tools, ...(session.allowed ?? []).filter(r => !ASK_FIRST.includes(r))],
-      disallowed: access.disallowed, mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
+      disallowed: access.disallowed, mcpServers: charge ? {} : browserServers(config, mcp.servers, { ...sessionBrowser(session), keep: recordFile(id) }),
       addDirs: access.addDirs,
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
@@ -1411,7 +1415,8 @@ function lastSaid(id) {
 /**
  * The sessions for the app: the profiles, and the sessions open or waiting, with their process (alive, memory, since
  * when) from the latest reading of this computer. A session in a window whose process is gone, in a reading taken
- * over a minute after it opened, is recorded as ended. A session in the app has a process only while a turn goes on.
+ * over a minute after it opened, is recorded as ended. A session in the app has a process only while a turn
+ * goes on, and the browser it keeps between them (src/browserhost.mjs): neither says it is open.
  */
 export function sessionsState(config = loadConfig(), machine = computer(config)) {
   const seen = new Map((machine.sessions ?? []).map(s => [s.id, s]));

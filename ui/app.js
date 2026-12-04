@@ -4813,7 +4813,7 @@ const expanded = new Set();
 function projectState(p) {
   if (p.agent) return [p.running ? t('Crew at work, and running on this computer') : t('Crew at work'), 'info'];
   if (p.running) return [t('Running on this computer'), 'ok'];
-  // a live session in the app has a process only while a turn goes on: its pulse says it is open
+  // a live session in the app may have no process between its turns: its pulse says it is open
   if (p.session || liveOf(p.id).length) return [t('Live session'), 'info'];
   if (p.queued) return [t('In the queue'), 'neutral'];
   return [t('Stopped'), 'neutral'];

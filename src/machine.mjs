@@ -4,6 +4,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { browserSessionOf } from './browserhost.mjs';
 import { loadConfig } from './config.mjs';
 import { t } from './i18n.mjs';
 import { queued } from './queue.mjs';
@@ -147,6 +148,16 @@ export function group(config, list) {
   for (const p of list) {
     const id = devIdOf(p.cmd);
     if (id && config.projects?.[id]) for (const pid of subtree(p.pid, children)) devOf.set(pid, id);
+  }
+  // The browser a session in the app keeps between its turns (src/browserhost.mjs): its host, outside any tree, and
+  // everything under it. Its parent is gone and Windows may reuse that id, so this comes after the trees above.
+  for (const p of list) {
+    const id = browserSessionOf(p);
+    if (!id || !readSession(id)) continue;
+    for (const pid of subtree(p.pid, children)) {
+      sessionOf.set(pid, id);
+      for (const other of [crew, crewProject, devOf]) other.delete(pid);
+    }
   }
   const mine = subtree(process.pid, children);
   for (const pid of [...crew, ...sessionOf.keys(), ...devOf.keys()]) mine.delete(pid);
