@@ -1709,9 +1709,10 @@ async function main() {
       const r = await apiOr('/api/level', { run: id, level: value }, async () => {
         const { setRunLevel } = await import('./runs.mjs');
         const run = setRunLevel(id, value);
-        return { run: run.id, title: run.title, level: run.level };
+        return { run: run.id, title: run.title, level: run.level, byOther: loadConfig().projects?.[run.project]?.merge_by_owner === false };
       });
-      console.log(r.level ? `Level ${r.level}: ${r.title} [${r.run}]` : `No level: ${r.title} [${r.run}]`);
+      if (r.byOther) console.log(`Reviewed by someone else (merge_by_owner false): ${r.title} [${r.run}]. Its card shows no level and asks the owner nothing${r.level ? `; level ${r.level} is kept on the run only` : ''}.`);
+      else console.log(r.level ? `Level ${r.level}: ${r.title} [${r.run}]` : `No level: ${r.title} [${r.run}]`);
       return;
     }
     case 'chat':
@@ -1860,6 +1861,9 @@ async function main() {
       const run = readRun(rest[0]);
       if (!run) throw new Error('Run not found.');
       console.log(`# ${run.title} (${run.status})\n${run.summary ? `${run.summary}\n` : ''}${run.result ?? ''}${run.pullRequest ? `\nPull request: ${run.pullRequest}` : ''}\n`);
+      // Its approval: the level, or who reviews it when someone else reviews and merges the project's work.
+      const byOther = loadConfig().projects?.[run.project]?.merge_by_owner === false;
+      console.log(`Approval: ${byOther ? 'reviewed by someone else (merge_by_owner false): no level, nothing for the owner to approve' : run.level ? `level ${run.level}` : 'no level given'}\n`);
       if (run.outcome) console.log(`${outcomeMarkdown(run.outcome, run.outcome.lang)}\n`);
       const { effortChangeLine, runEffortChanges } = await import('./effort.mjs');
       const changes = runEffortChanges(run).map(e => `- ${effortChangeLine(e)}`);
@@ -2015,7 +2019,8 @@ async function main() {
         console.log(`${m.title} [${m.run}], project ${m.project}`);
         console.log(m.kind === 'pr' ? `Pull request: ${m.url}` : `Branch ${m.branch} into ${m.base}, in ${m.dir} (nothing is sent to GitHub)`);
         console.log(m.failedChecks ? `${m.failedChecks} check(s) failed.` : 'The checks passed.');
-        console.log(m.verdict ? `${m.verdictBy === 'lead' ? "The team lead's verdict (delegated review)" : "Review's verdict"}:\n${m.verdict}` : 'No review verdict was found.');
+        console.log(m.verdict ? `${m.verdictBy === 'lead' ? "The team lead's verdict (delegated review)" : "Review's verdict"}${m.byOther ? ', an opinion for whoever reviews it' : ''}:\n${m.verdict}` : 'No review verdict was found.');
+        if (m.byOther) console.log("Someone else reviews and merges this project's work (merge_by_owner false): it is neither the owner's nor yours to merge. It settles by itself once merged or closed on GitHub.");
         console.log("Nothing was merged. Add --yes only with the owner's explicit yes for this run.");
         return;
       }

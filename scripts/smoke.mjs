@@ -4484,10 +4484,10 @@ try {
   ];
   const staleList = attentionItems({ config: { projects: { third: { merge_by_owner: false } } }, runs: staleRuns });
   const stale = id => staleList.find(i => i.id === `stale:${id}`);
-  expect(stale('s-pr')?.level === 'important' && stale('s-local')?.level === 'important' && stale('s-other')?.level === 'info' && !stale('s-fresh') && !stale('s-merged') && !stale('s-dropped'),
+  expect(stale('s-pr')?.level === 'important' && stale('s-local')?.level === 'important' && !stale('s-other') && !stale('s-fresh') && !stale('s-merged') && !stale('s-dropped'),
     `a stalled delivery is not an alert, or a fresh, merged or discarded one is: ${JSON.stringify(staleList.map(i => [i.id, i.level]))}`);
   const managerStale = staleLine(staleRuns, 'Owner', { projects: { third: { merge_by_owner: false } } });
-  expect(managerStale.includes('[s-pr] Stalled PR (project p, level 1,') && managerStale.includes('branch cm/stalled') && managerStale.includes('(project third, someone else reviews it,')
+  expect(managerStale.includes('[s-pr] Stalled PR (project p, level 1,') && managerStale.includes('branch cm/stalled') && !managerStale.includes('s-other')
     && !managerStale.includes('s-fresh') && !managerStale.includes('s-merged') && staleLine([], 'Owner') === '',
     `the manager's situation does not list the stalled deliveries: ${managerStale}`);
   expect(pendingDeliveries(staleRuns, { project: 'q' }).map(d => d.run.id).join() === 's-local', "one project's deliveries include another's");
@@ -4503,9 +4503,9 @@ try {
   const marks = [listNow().find(i => i.id.startsWith(`plan:${heldItem.id}:`))?.id, 'pr:s-other', 'pr:s-pr', 'pr:s-old'];
   const unheld = alerts();
   const left = marks.map(id => (markSeen([id]), listNow(), alerts()));
-  const managerHeld = staleLine(heldRuns, 'Owner', null, [heldItem]);
-  expect(unheld === 's-local,s-old,s-other,s-pr' && left.join(' | ') === 's-old,s-other,s-pr | s-old,s-pr | s-old | ', `"Not now" on a delivery does not hold its stalled alert: ${JSON.stringify([marks, unheld, left])}`);
-  expect(!attentionArchive().some(i => i.kind === 'stale' && heldRuns.some(r => r.id === i.run)) && managerHeld.split('left for later by Owner').length === 5, `a held stalled alert was archived, or the manager is not told it was left for later: ${managerHeld}`);
+  const managerHeld = staleLine(heldRuns, 'Owner', { projects: { third: { merge_by_owner: false } } }, [heldItem]);
+  expect(unheld === 's-local,s-old,s-pr' && left.join(' | ') === 's-old,s-pr | s-old,s-pr | s-old | ', `"Not now" on a delivery does not hold its stalled alert: ${JSON.stringify([marks, unheld, left])}`);
+  expect(!attentionArchive().some(i => i.kind === 'stale' && heldRuns.some(r => r.id === i.run)) && managerHeld.split('left for later by Owner').length === 4, `a held stalled alert was archived, or the manager is not told it was left for later: ${managerHeld}`);
   unmarkSeen(['pr:s-pr']);
   const undone = alerts();
   const aged = readState();
@@ -4720,13 +4720,14 @@ try {
     refused = true;
   }
   expect(refused, 'a pull request someone else reviews was merged from its card');
+  // Its Close is the owner's own click (scripts/third-party.test.mjs closes one); here, nothing is left for later.
   refused = false;
   try {
-    await decide({ card: shared.id, action: 'discard' }, cards);
+    await decide({ card: shared.id, action: 'later' }, cards);
   } catch {
     refused = true;
   }
-  expect(refused, 'a pull request someone else reviews was closed from its card');
+  expect(refused && !shared.advice && !shared.recommend && shared.followUp?.reviewer === null, `a pull request someone else reviews asks the owner something: ${JSON.stringify(shared)}`);
   const local = card('pr:d-local');
   expect(local?.label === t('Branch {branch} of {project}', { branch: 'cm/local', project: 'Proj' }) && local.approve && !cards.some(c => c.id === 'done:d-local'), `a branch delivered locally is not a card: ${JSON.stringify(local)}`);
   const asked = card(`question:${q.id}`);
