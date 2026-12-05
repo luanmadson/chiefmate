@@ -88,8 +88,8 @@ import { docImage, mdTable } from '../ui/docs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
 import { clamped, markMore, moreOf } from '../ui/strips.js';
 import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
-import { face } from '../ui/faces.js';
-import { KINDS } from '../ui/looks.js';
+import { face, faceStates, keepFaces } from '../ui/faces.js';
+import { KINDS, lookOf } from '../ui/looks.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
@@ -2949,35 +2949,59 @@ const agentsConfig = () => ({
 });
 
 test("portraits: a bad look is safe, an agent's look reaches the app and never the prompt, and no two ids share a face", () => {
-  const bad = [null, 'x', 7, [], { hair: '<script>', skin: 'url(#x)', backdrop: '"/><script>', clothesColor: 'red', age: {}, glasses: ['round'], eyes: '__proto__', accessory: 'constructor' }];
+  const bad = [null, 'x', 7, [], { kit: '<script>', head: 'url(#x)', color: '"/><script>', features: 'constructor' }, { kit: '__proto__', color: 'red', head: {}, features: ['soft'] }];
   for (const look of bad) {
     const svg = face({ id: 'ana', look, color: '"><script>', face: 'constructor' }, 'working', 72, 'A "quoted" <name>');
-    assert.ok(!/<script|url\(#x|undefined|NaN/.test(svg), 'nothing of a bad look enters the drawing');
+    assert.ok(!/<script|url\(#x|undefined|NaN|"\/>/.test(svg.replace(/<\/?[a-z][^>]*>/g, '')), 'nothing of a bad look enters the drawing');
+    assert.ok(!/<script|url\(#x|undefined|NaN|red;/.test(svg), 'nothing of a bad look enters the drawing');
     assert.match(svg, /aria-label="A &quot;quoted&quot; &lt;name&gt;"/);
     assert.equal(face({ id: 'ana', look }, 'idle', 30), face({ id: 'ana' }, 'idle', 30), 'what is missing comes from the id');
   }
-  assert.ok(face(undefined, 'nonsense', 30).includes('face-idle'));
-  const paints = new Set(['side', 'glow', 'under', 'neck', 'hair', 'cloth', 'back', 'cheek', 'socket']);
+  assert.match(face(undefined, 'nonsense', 30), /data-s="idle"/);
   let all = '';
-  for (const hair of KINDS.hair) for (const clothes of KINDS.clothes) for (const size of [22, 96]) all += face({ id: 'z', look: { hair, clothes, beard: 'long', accessory: 'cap', glasses: 'half' } }, 'planning', size);
+  for (const kit of KINDS.kit) for (const head of KINDS.head) for (const features of ['strong', 'soft', undefined]) for (const size of [20, 30, 88]) all += face({ id: 'z', look: { kit, head, features, color: '#123456' } }, 'planning', size);
   assert.ok(!/undefined|NaN/.test(all), 'every kind draws');
   assert.ok(!/ id="/.test(all), 'a portrait has no id of its own to collide with another');
-  for (const [, name] of all.matchAll(/url\(#face-(\w+)\)/g)) assert.ok(paints.has(name), name);
-  assert.equal(new Set(Array.from({ length: 200 }, (_, i) => face({ id: `agent-${i}` }, 'still', 30))).size, 200);
+  assert.equal(new Set(Array.from({ length: 200 }, (_, i) => face({ id: `agent-${i}` }, 'still', 30).replace(/ data-k="[^"]*"|--d:[^;"]*/g, ''))).size, 200, 'no two ids draw the same portrait');
   assert.notEqual(face({ id: 'generalist', seed: 'generalist@site' }), face({ id: 'generalist', seed: 'generalist@shop' }));
   const states = ['idle', 'queued', 'working', 'reviewing', 'thinking', 'planning', 'waiting', 'done', 'failed', 'offline'];
-  assert.equal(new Set(states.map(s => face({ id: 'ana' }, s, 72).replace(/face-\w+" viewBox/, ''))).size, states.length, 'each state has its expression');
+  assert.equal(new Set(states.map(s => face({ id: 'ana' }, s, 72).replace(/ data-s="\w+"/, ''))).size, states.length, 'each state has its own mouth');
+  assert.ok(states.every(s => face({ id: 'ana' }, s, 30).includes(`data-s="${s}"`)), 'each state reaches the drawing, for its pose, sign and frame');
+
+  // Gender is never drawn from the id: undeclared features are neutral; declared ones are respected
+  for (let i = 0; i < 300; i++) assert.equal(lookOf(null, `agent-${i}`).features, 'neutral');
+  assert.ok(!Array.from({ length: 300 }, (_, i) => lookOf({ head: 'oval' }, `x-${i}`).kit).some(k => k === 'butler' || k === 'scholar' || k === 'pen'), 'nor hinted at by a kit with a moustache or a beard plate');
+  assert.deepEqual(['strong', 'soft'].map(features => lookOf({ features }, 'ana').features), ['strong', 'soft']);
+  const shell = 'M48 16C25 16 20 32 21 49';
+  assert.ok(face({ id: 'ana', look: { features: 'soft', kit: 'none' } }, 'idle', 30).includes(shell), 'soft features frame the head');
+  assert.ok(![undefined, 'strong'].some(features => face({ id: 'ana', look: { features, kit: 'none' } }, 'idle', 30).includes(shell)), 'neutral and strong ones do not');
+  assert.deepEqual(lookOf({ features: 'strong', head: 'long', kit: 'butler', color: '#C3CCD8' }, 'a'), { features: 'strong', head: 'long', kit: 'butler', color: '#c3ccd8' });
+  assert.equal(lookOf({}, 'a', 'hardhat', '#9aa5b4').kit, 'hardhat', "the role's accessory gives the kit a look leaves out");
+  assert.equal(lookOf({}, 'a', null, '#9aa5b4').color, '#9aa5b4', "and the agent's color, its color");
+
+  // A list drawn again keeps each portrait's movement, and one whose state changed starts from the state it had
+  const node = (k, s) => ({ dataset: { k, s }, style: { setProperty(name, v) { this[name] = v; } }, querySelectorAll: () => [] });
+  const old = [node('ana|30', 'working'), node('ana|30', 'idle'), node('max|30', 'idle')];
+  const fresh = [node('ana|30', 'working'), node('ana|30', 'done'), node('max|30', 'idle'), node('teo|30', 'idle')];
+  const before = faceStates({ querySelectorAll: () => old });
+  const frames = [];
+  globalThis.requestAnimationFrame = f => frames.push(f);
+  try {
+    keepFaces({ querySelectorAll: () => fresh }, before, 12500);
+    assert.deepEqual(fresh.map(x => [x.dataset.s, x.style['--t']]), [['working', '12.5s'], ['idle', '12.5s'], ['idle', '12.5s'], ['idle', '12.5s']]);
+    assert.equal(frames.length, 1, 'the new state comes a frame later, so the passage is seen');
+  } finally { delete globalThis.requestAnimationFrame; }
 
   const config = agentsConfig();
-  const look = { hair: 'bob', backdrop: '#123456' };
+  const look = { kit: 'scarf', color: '#123456' };
   config.projects.shop.crew.generalist = { ...config.projects.shop.crew.generalist, look };
-  config.agents.ana.look = { hair: 'bun' };
-  config.projects.shop.lead = { look: { hair: 'bald' } };
+  config.agents.ana.look = { kit: 'tie' };
+  config.projects.shop.lead = { look: { kit: 'visor' } };
   const shop = projectCrew(config, 'shop');
-  assert.deepEqual([shop.generalist.look, shop.ana.look, shop.lead.look], [look, { hair: 'bun' }, { hair: 'bald' }]);
+  assert.deepEqual([shop.generalist.look, shop.ana.look, shop.lead.look], [look, { kit: 'tie' }, { kit: 'visor' }]);
   assert.equal(shop.curator.look, undefined, "a member never takes its base's look");
-  for (const m of Object.values(shop)) assert.ok(!/123456|"hair"|backdrop/.test(m.instructions + JSON.stringify(m.instructionParts)), 'the look stays out of the prompt');
-  assert.ok(Object.values(loadAgents({})).every(a => KINDS.hair.includes(a.look?.hair) && !a.instructions.includes('backdrop')), "every base agent's file gives its look");
+  for (const m of Object.values(shop)) assert.ok(!/123456|"kit"|scarf/.test(m.instructions + JSON.stringify(m.instructionParts)), 'the look stays out of the prompt');
+  assert.ok(Object.values(loadAgents({})).every(a => KINDS.kit.includes(a.look?.kit) && KINDS.features.includes(a.look?.features) && !a.instructions.includes('"kit"')), "every base agent's file gives its look, with its features declared");
   const view = agentsView({ config, runs: [], records: [], defects: [], questions: [] }).list;
   const seen = key => view.find(a => a.key === key);
   assert.deepEqual([seen('generalist@shop').look, seen('generalist@shop').seed, seen('ana').seed], [look, 'generalist@shop', 'ana']);

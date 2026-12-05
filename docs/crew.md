@@ -32,17 +32,20 @@ An agent of your own joins the crew of each project it lists, whether that proje
 
 ## Its portrait
 
-Each agent has a face of its own, drawn by the app (`ui/faces.js`) from its `look`: in an agent's file (`agents/<id>.md`, as JSON on one line), or in the settings, in `crew.<id>`, `projects.<id>.crew.<member>`, `agents.<id>` and `projects.<id>.lead`. It never enters a prompt, and a member or lead never takes its base's. Any field left out or not valid comes from the agent's id, always the same: with no look at all, a new agent already has a face that is its own.
+Each agent has a portrait of its own, drawn by the app (`ui/faces.js`) from its `look`: a steel bot with lens eyes, lids, brows and a mouth, in the agent's color. The look is in an agent's file (`agents/<id>.md`, as JSON on one line), or in the settings, in `crew.<id>`, `projects.<id>.crew.<member>`, `agents.<id>` and `projects.<id>.lead`. It never enters a prompt, and a member or lead never takes its base's.
 
 ```json
-"look": {
-  "features": "soft", "age": "adult", "skin": "olive", "shape": "oval", "nose": "straight", "brows": "arched", "eyes": "hazel",
-  "hair": "wavy", "hairColor": "chestnut", "beard": "none", "glasses": "round",
-  "clothes": "blazer", "clothesColor": "#2f4a6d", "accent": "#e3dccb", "backdrop": "#5d3030", "accessory": "earrings"
-}
+"look": { "features": "soft", "head": "oval", "kit": "monocle", "color": "#c76fe0" }
 ```
 
-The values are the lists in `ui/looks.js`: `KINDS` for the shapes, and `COLORS` for the names of `skin`, `eyes` and `hairColor`, which also take `#rrggbb`, as `clothesColor`, `accent` and `backdrop` do. The expression is not part of the look: it follows what the agent is doing.
+- `features`: `strong` or `soft`. Only what is declared is drawn: `soft` frames the head with a swept shell, with lashes at the eyes and a drop of light under each ear, and narrower shoulders; `strong` has broader shoulders and a heavier neck and brows. Left out, the portrait is neutral, between the two. The app never guesses it.
+- `head`: `square`, `broad`, `long`, `oval`, `round` or `even`.
+- `kit`, what it wears, and which takes part in its states (the loupe comes down to review, the pen comes out to write, the goggles come down to work, the bell rings when it calls you): `none`, `cap`, `comms`, `loupe`, `butler`, `pen`, `hardhat`, `beret`, `phones`, `goggles`, `visor`, `monocle`, `scarf`, `headphones`, `tie`, `scholar` or `bowler`.
+- `color`: `#rrggbb`, the agent's own, also the top line of its card in Crew. Left out, the agent's `color` (which a project's member or lead takes from its base), or one from its id.
+
+The lists are `KINDS` in `ui/looks.js`, and `lookOf` checks each field: a value not in them is left out. What is left out comes from the agent's id, always the same, so a new agent already has a portrait of its own; an id never gets a kit with a moustache or a beard plate, so it hints at no gender. Give each agent its own kit and color: with many agents, those are what tell them apart from afar.
+
+The state is not part of the look: it follows what the agent is doing, by its face and pose, the sign in the corner and the frame (orange when it waits for you, green when done, red when failed, gray and still when offline), and is always said in words beside it. Each state moves its own way (`ui/style.css`, "Portraits"); a list drawn again keeps the movement where it was and shows the passage when the state changed (`keepFaces`), and reduced motion stops it all.
 
 ## Its memory, one per project
 

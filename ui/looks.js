@@ -9,7 +9,7 @@ export const KINDS = {
   kit: ['none', 'cap', 'comms', 'loupe', 'butler', 'pen', 'hardhat', 'beret', 'phones', 'goggles', 'visor', 'monocle', 'scarf', 'headphones', 'tie', 'scholar', 'bowler'],
 };
 
-// The kits an id may get by itself: none with a moustache or a beard plate, so the id never hints at a gender.
+// The kits an id may get by itself: none with a moustache, a beard or a heavy jaw plate, so the id never hints at a gender.
 const ANY_KIT = ['none', 'comms', 'loupe', 'hardhat', 'beret', 'phones', 'goggles', 'visor', 'monocle', 'scarf', 'headphones'];
 // What an agent's "face" setting (its role's accessory) asks of a look that doesn't say.
 const FROM_FACE = { cap: 'cap', hardhat: 'hardhat', beret: 'beret', headset: 'phones', glasses: 'pen', monocle: 'loupe' };
@@ -30,10 +30,10 @@ function sequence(text) {
 }
 
 // A color of its own for an agent with none: a hue from the id, bright enough on the dark tile.
-function hue(h) {
+function hue(h, l) {
   const f = k => {
     const x = (k + h / 30) % 12;
-    return Math.round(255 * (0.6 - 0.3 * Math.max(-1, Math.min(x - 3, 9 - x, 1))));
+    return Math.round(255 * (l - 0.3 * Math.max(-1, Math.min(x - 3, 9 - x, 1))));
   };
   return `#${[0, 8, 4].map(k => f(k).toString(16).padStart(2, '0')).join('')}`;
 }
@@ -50,7 +50,7 @@ export function lookOf(look, seed = '', legacyFace = null, color = null) {
   const kind = (field, value) => (KINDS[field].includes(given[field]) ? given[field] : value);
   const head = any(KINDS.head);
   const kit = own(FROM_FACE, legacyFace) ?? any(ANY_KIT);
-  const tone = hue(Math.floor(next() * 360));
+  const tone = hue(next() * 360, 0.54 + next() * 0.12);
   return {
     features: KINDS.features.includes(given.features) ? given.features : 'neutral',
     head: kind('head', head),

@@ -1,10 +1,10 @@
 # Design review: directions for the crew's portraits
 
-A study, with nothing of the app changed: ways to draw the crew, for the owner to choose one, in three rounds. The portraits of [2026-12-02](../2026-12-02-portraits/README.md) are drawn realistically, which vector drawing does worst, and an agent with no `look` gets everything drawn from its id, its gender included.
+Ways to draw the crew, for the owner to choose one, in three rounds, then the chosen one applied to the app. The portraits of [2026-12-02](../2026-12-02-portraits/README.md) are drawn realistically, which vector drawing does worst, and an agent with no `look` gets everything drawn from its id, its gender included.
 
 Made-up agents with invented names and looks. Looked at in headless Edge. No image generator, no download, no dependency.
 
-**Result: the owner chose the precision machine, of the third round, to go into the app, with room to refine its lines and colors later. The app itself is not changed by this study.**
+**Result: the owner chose the precision machine, of the third round, with room to refine its lines and colors later. It is now the app's portrait, in `ui/faces.js` (see "Applied" below).**
 
 ## Third round: the original, alive
 
@@ -39,7 +39,7 @@ The accessory takes part (the cap tips, the loupe comes down to review, the pen 
 
 Cost: only transform and opacity move in the loops; the mouth's shape changes once, at the passage. `prefers-reduced-motion` stops everything, and the pose, the frame and the sign still tell the state.
 
-For whoever applies one: the app redraws a portrait as a new element, so the passage between states needs the element kept and its state changed (`setState` in `rig.mjs`); the call bar draws the caller as `queued` and should use `waiting`; the bot's shape must go inside `look`, the part the app sends.
+Notes taken for the application, all done there: the app redraws a portrait as a new element, so the passage between states needs the element kept and its state changed; the call bar drew the caller as `queued` and now uses `waiting`; the bot's shape goes inside `look`, the part the app sends.
 
 ## Second round, refused: bots, from the original drawing
 
@@ -49,6 +49,25 @@ A small screen of lights took the face's place: crew bot, automaton and lens. Al
 
 Hard light, banknote engraving, shoulder board and signal flags: [directions.png](directions.png). The crew's cards at the time: [before-cards-desktop.png](before-cards-desktop.png).
 
+## Applied
+
+The machine replaced the line bust on every screen where an agent appears: the crew's cards (88 px), the org chart and the call bar (30 px), the conversation and the lead's tasks (20 px), the roster, the run's steps, the logbook, the mention list, the project's charge and the agent's panel. Each before is the line bust, each after the machine, with the same made-up crew and invented project names:
+
+| What | Image |
+|---|---|
+| Org chart on the computer, 1366 px | [applied-desktop.png](applied-desktop.png) |
+| Crew page on the phone, 390 px | [applied-phone.png](applied-phone.png) |
+| Call bar: the caller is now drawn waiting for you (orange frame, raised hand), not queued | [applied-call-bar.png](applied-call-bar.png) |
+| Every state of three made-up agents at 88, 30 and 20 px: Iris (soft features, monocle), Max (strong features, hard hat), Teo (no features declared, visor) | [applied-states.png](applied-states.png) |
+
+What changed on the way in:
+
+- **The look** is now `{ features, head, kit, color }` (docs/crew.md, "Its portrait"). `features` is `strong` or `soft`; anything else, or nothing, draws the neutral form: the id never gives a gender. Soft features frame the head with a shell and a fringe, add lashes at the lens, small drop earrings and a tinted lip; strong ones a squarer jaw, wider shoulders and heavier brows.
+- **Sixteen kits**, so a crew of many agents still tells them apart: cap, comms, loupe, butler, pen, hard hat, beret, phones, goggles, visor, monocle, scarf, headphones, tie, scholar's cap, bowler, or none. An id with no kit gets one of the kits that hint at no gender (never the butler's moustache, the scholar's beard plate or the pen's heavy jaw plate).
+- **A color from the id** is a continuous hue, so two ids do not share a portrait.
+- **Redraws do not restart the movement:** the loops keep the page's clock, and a portrait whose state changed passes from the old state to the new one.
+- **Reduced motion and offline** stay as before: no movement, and offline in gray.
+
 ## The drawings
 
-`study/`: `rig.mjs` (the bust, the faces, the accessories, the signs, `setState`) and `rig-css.mjs` (poses and movement). `line.mjs`, `shell.mjs` and `machine.mjs` each export `face(agent, state, size, label)`, the same as `ui/faces.js`. They are study files: no page of the app loads them. The code of the refused directions is in the branch's history.
+The code of the three variations, and of the refused directions, is in the branch's history; the chosen one lives in `ui/faces.js` (drawing and states) and `ui/looks.js` (the look), with its CSS in `ui/style.css`.
