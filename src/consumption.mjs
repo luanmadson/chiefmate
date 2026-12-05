@@ -65,7 +65,7 @@ export function spendEntry({ spend = {}, result = {}, account = null, tool = 'cl
     ...(spend.caller ? { caller: spend.caller } : {}),
     account, tool, model: model ?? null, effort: effort ?? null,
     tokens: { input: num(tokens.input), output: num(tokens.output), cacheRead: num(tokens.cacheRead), cacheWrite: num(tokens.cacheWrite) },
-    context: result.context ? { used: num(result.context.used), window: num(result.context.window), compactions: num(result.context.compactions) } : null,
+    context: result.context ? { used: num(result.context.used), window: num(result.context.window), compactions: num(result.context.compactions), ...(num(result.context.manual) ? { manual: num(result.context.manual) } : {}) } : null,
     subagents: num(result.subagents), turns: num(result.turns), resumed: !!resumed, durationMs: num(result.durationMs), ok: !!result.ok,
   };
 }
@@ -180,7 +180,7 @@ export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries
   const only = purposes?.length ? new Set(purposes) : null;
   const inPeriod = timed.filter(e => e.ms >= since && (!only || only.has(e.purpose)));
   const rows = new Map();
-  const row = key => rows.get(key) ?? rows.set(key, { key, calls: 0, tokens: 0, weighted: 0, input: 0, cacheRead: 0, contextSum: 0, contextCalls: 0, compactions: 0, subagents: 0, resumed: 0, points: {} }).get(key);
+  const row = key => rows.get(key) ?? rows.set(key, { key, calls: 0, tokens: 0, weighted: 0, input: 0, cacheRead: 0, contextSum: 0, contextCalls: 0, compactions: 0, manual: 0, subagents: 0, resumed: 0, points: {} }).get(key);
   for (const e of inPeriod) {
     const r = row(groupOf(e, by));
     r.calls++;
@@ -190,6 +190,7 @@ export function consumption({ by = 'purpose', days = 7, at = Date.now(), entries
     r.cacheRead += num(e.tokens?.cacheRead);
     if (e.context?.used) [r.contextSum, r.contextCalls] = [r.contextSum + e.context.used, r.contextCalls + 1];
     r.compactions += num(e.context?.compactions);
+    r.manual += num(e.context?.manual);
     r.subagents += num(e.subagents);
     if (e.resumed) r.resumed++;
   }
@@ -367,7 +368,7 @@ export function consumptionTable(result, names = {}) {
   const width = Math.max(8, ...result.rows.map(r => r.key.length));
   for (const r of result.rows) {
     const points = Object.entries(r.points).map(([a, p]) => `${names[a] ?? a}: 5 h ${p.five_hour} pts, week ${p.seven_day} pts`).join('; ');
-    const extra = [r.cacheRead == null ? '' : `${r.cacheRead}% of the context read from the cache`, r.context ? `mean context ${short(r.context)}` : '', r.compactions ? `${r.compactions} compaction(s)` : '', r.subagents ? `${r.subagents} subagent(s)` : '', r.resumed ? `${r.resumed} resumed` : ''].filter(Boolean).join(', ');
+    const extra = [r.cacheRead == null ? '' : `${r.cacheRead}% of the context read from the cache`, r.context ? `mean context ${short(r.context)}` : '', r.compactions ? `${r.compactions} compaction(s)${r.manual ? ` (${r.manual} at the agent's closing point)` : ''}` : '', r.subagents ? `${r.subagents} subagent(s)` : '', r.resumed ? `${r.resumed} resumed` : ''].filter(Boolean).join(', ');
     lines.push(`  ${r.key.padEnd(width)} ${`${r.share}%`.padStart(6)}  ${r.calls} call(s), ${short(r.weighted)} weighted${extra ? `; ${extra}` : ''}${points ? ` | ${points}` : ''}`);
   }
   if (result.answers.length) {
@@ -391,7 +392,7 @@ export function stepUsageLine(step) {
   return [
     `Tokens: input ${short(num(k.input))}, output ${short(num(k.output))}, cache read ${short(num(k.cacheRead))}, cache written ${short(num(k.cacheWrite))} (${read ? Math.round((num(k.cacheRead) / read) * 100) : 0}% of the context read from the cache), ${short(weigh(k, step.model))} weighted`,
     c?.used ? `context at the end ${short(c.used)}${c.window ? ` of ${short(c.window)} (${Math.round((c.used / c.window) * 100)}%)` : ''}` : '',
-    `${num(c?.compactions)} compaction(s)`,
+    `${num(c?.compactions)} compaction(s)${num(c?.manual) ? ` (${num(c.manual)} at the agent's closing point)` : ''}`,
     `${num(step.subagents)} subagent(s)`,
     // a fix or a review round that went on in the session of an earlier step of the run (src/runs.mjs, warmFrom)
     step.resumed?.step ? `continued the session of step ${step.resumed.step}` : '',

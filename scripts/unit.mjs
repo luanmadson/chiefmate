@@ -21,6 +21,8 @@ import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
 import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
+import { closingState, closingTurn, closingWatch, compactCommand, compactWarn } from '../src/compaction.mjs';
+import { liveTurn } from '../src/runs.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
 import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
@@ -1881,6 +1883,112 @@ test("a step's auto-compact window: 300k by default, the agent's over the projec
     if (before === undefined) delete process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW;
     else process.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = before;
   }
+});
+
+test("the closing warning's band: 80k under the auto-compact window by default, the agent's over the project's over the installation's, off for none", () => {
+  assert.equal(compactWarn({ agent: {}, project: {}, config: {} }), 220_000);
+  assert.equal(compactWarn({ config: { compact_window: '200k' } }), 120_000);
+  assert.equal(compactWarn({ config: { compact_window: 100000 } }), 50_000, 'never under half the window');
+  assert.equal(compactWarn({ project: { compact_warn: '250k' }, config: { compact_warn: 200000 } }), 250_000);
+  assert.equal(compactWarn({ agent: { compact_warn: 'off' }, project: { compact_warn: '250k' } }), null);
+  assert.equal(compactWarn({ config: { compact_warn: '300k' } }), null, 'at the window, the forced compaction comes first');
+  // with the window "off" (Claude Code's own), only a band set on purpose
+  assert.equal(compactWarn({ config: { compact_window: 'off' } }), null);
+  assert.equal(compactWarn({ config: { compact_window: 'off', compact_warn: '500k' } }), 500_000);
+  // Claude Code steps only: a Codex or Grok step has no process kept between turns
+  assert.equal(closingState({ tool: 'codex', config: {} }), null);
+  assert.equal(closingState({ tool: 'grok', config: {} }), null);
+  assert.deepEqual(closingState({ tool: 'claude', config: {} }), { warn: 220_000, window: 300_000, phase: 'armed', asked: false, said: '', compacted: false });
+  assert.equal(closingState({ tool: 'claude', config: { compact_warn: 'off' } }), null);
+});
+
+test('the closing warning goes once at a safe point, then "/compact" with the agent\'s summary, then the agent goes on', () => {
+  let asked = 0;
+  const logged = [];
+  const log = text => logged.push(text);
+  const l = { closing: closingState({ config: {} }), context: { window: 1_000_000 }, process: { deliver: () => ++asked > 0 } };
+  const reading = used => {
+    l.context.used = used;
+    closingWatch(l, { type: 'context', used }, log);
+  };
+  reading(150_000);
+  assert.equal(asked, 0, 'under the band');
+  reading(230_000);
+  assert.equal(l.closing.phase, 'due');
+  assert.equal(asked, 1, "the agent's turn is ended at a safe point");
+  assert.match(logged[0], /230,000|230\.000/);
+  reading(235_000);
+  assert.equal(asked, 1, 'asked once');
+  // the agent ended its turn itself (its report) before the safe point: no warning on top of it, asked again later
+  assert.equal(closingTurn(l, { stopped: false }), null);
+  reading(240_000);
+  assert.equal(asked, 2);
+  // the owner's message waits first: no warning with it
+  assert.equal(closingTurn(l, { stopped: true }, { pending: true }), null);
+  reading(245_000);
+  assert.equal(asked, 3);
+  const warning = closingTurn(l, { stopped: true }, { log });
+  assert.match(warning, /context is at 245,000 tokens, and Claude Code compacts it on its own at 300,000 tokens/);
+  assert.match(warning, /commit your work/);
+  assert.match(warning, /Don't write the step's report yet/);
+  assert.equal(l.closing.phase, 'told');
+  closingWatch(l, { type: 'say', text: 'Done: the parser.\nLeft: the tests of the parser.' }, log);
+  const command = closingTurn(l, {}, { log });
+  assert.equal(command, "/compact Keep what this step needs to finish its part. The agent's own summary of what is done and what is left: Done: the parser. Left: the tests of the parser.");
+  assert.equal(l.closing.phase, 'compact');
+  closingWatch(l, { type: 'compact', trigger: 'manual', before: 246_000 }, log);
+  const goOn = closingTurn(l, {}, { log });
+  assert.match(goOn, /^Chiefmate compacted this session's context, with your summary as its focus\. Go on with what is left of your part\./);
+  assert.match(goOn, /write that report now/);
+  assert.equal(l.closing.phase, 'done');
+  assert.equal(closingTurn(l, { stopped: true }), null, 'nothing more after it');
+  assert.equal(logged.length, 3);
+  // one warning per step: still over the band without a compaction, nothing; back under it and over again, once more
+  reading(260_000);
+  assert.equal(asked, 3);
+  reading(40_000);
+  assert.equal(l.closing.phase, 'armed');
+  reading(225_000);
+  assert.equal(asked, 4);
+});
+
+test('the closing warning: never in a live conversation, and a compaction of Claude Code\'s own meanwhile spares the second one', () => {
+  let asked = 0;
+  const l = { closing: closingState({ config: {} }), context: {}, process: { deliver: () => ++asked > 0 }, talkTurn: true };
+  closingWatch(l, { type: 'context', used: 230_000 });
+  assert.equal([l.closing.phase, asked].join(), 'due,0', 'not asked while the owner talks with the agent');
+  assert.equal(closingTurn(l, { stopped: true }), null);
+  l.talkTurn = false;
+  closingWatch(l, { type: 'context', used: 231_000 });
+  assert.equal(asked, 1);
+  // Claude Code compacted on its own before the warning went in: nothing left to warn about
+  closingWatch(l, { type: 'compact', trigger: 'auto' });
+  assert.equal(l.closing.phase, 'done');
+  assert.equal(closingTurn(l, { stopped: true }), null);
+  // told, then compacted on its own while the agent closed: no "/compact" on top, it goes on at once
+  Object.assign(l.closing, { phase: 'told', compacted: false });
+  closingWatch(l, { type: 'compact', trigger: 'auto' });
+  assert.match(closingTurn(l, {}), /^Chiefmate compacted/);
+  // the owner's messages waiting after the compaction: they are the next turn (they tell it to go on)
+  Object.assign(l.closing, { phase: 'compact', compacted: true });
+  assert.equal(closingTurn(l, {}, { pending: true }), null);
+  assert.equal(l.closing.phase, 'done');
+  // no summary: the plain command
+  assert.equal(compactCommand(''), '/compact');
+  // a step with no band (or a Codex/Grok one) has no closing
+  assert.equal(closingTurn({ closing: null }, { stopped: true }), null);
+  closingWatch({ closing: null }, { type: 'context', used: 900_000 });
+});
+
+test("a step's next turn in its live process: the closing warning goes before the owner's messages are checked, and only on a turn Chiefmate ended", () => {
+  const run = { id: 'closing-run', steps: [{ agent: 'generalist' }], talk: [] };
+  const l = { closing: { ...closingState({ config: {} }), phase: 'due', asked: true }, context: { used: 228_000 }, actions: [] };
+  assert.equal(liveTurn(run, 1, l, { stopped: false }, { config: {}, save: () => {} }), null, "the agent's own end of turn (its report) gets no warning");
+  l.closing.asked = true;
+  assert.match(liveTurn(run, 1, l, { stopped: true }, { config: {}, save: () => {} }), /^A note from Chiefmate \(not from the owner\): this session's context is at 228,000 tokens/);
+  assert.match(liveTurn(run, 1, l, {}, { config: {}, save: () => {} }), /^\/compact/);
+  assert.equal(liveTurn(run, 1, l, { error: true }, { config: {}, save: () => {} }), null, 'a turn that failed ends the process as before');
+  assert.ok(l.actions.length >= 1, 'the logbook says it');
 });
 
 test("a step back from a pause past the prompt cache with a long context starts a new session told what it did, the run's commits included", () => {
@@ -7227,6 +7335,10 @@ test('consumption: one ledger of every call, by purpose, area, project or agent,
   assert.match(usage, /cache read 90k, cache written 9k \(90% of the context read from the cache\)/);
   assert.match(usage, /context at the end 100k of 1.0M \(10%\); 0 compaction\(s\); 0 subagent\(s\); went on 1 time\(s\) after a stop/);
   assert.equal(c.stepUsageLine({ tokens: {} }), null);
+  // the compactions at the agent's closing point ("/compact", src/compaction.mjs), apart from the forced ones
+  assert.match(c.stepUsageLine({ tokens: { input: 1 }, context: { used: 50_000, compactions: 2, manual: 1 } }), /2 compaction\(s\) \(1 at the agent's closing point\)/);
+  assert.deepEqual(c.spendEntry({ result: { context: { used: 9, window: 10, compactions: 2, manual: 1 } } }).context, { used: 9, window: 10, compactions: 2, manual: 1 });
+  assert.deepEqual(c.spendEntry({ result: { context: { used: 9, window: 10, compactions: 1 } } }).context, { used: 9, window: 10, compactions: 1 });
 });
 
 test('consumption: only some purposes, the shares among them', async () => {

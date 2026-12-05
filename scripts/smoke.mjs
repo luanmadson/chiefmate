@@ -3187,6 +3187,87 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
   failures.push(`direct talk checks: ${error.message}`);
 }
 
+// The warning before the forced compaction (src/compaction.mjs): past the band, the stand-in's turn is ended once its
+// action finishes (never in the middle of it), the warning goes in as the next turn of the same process, the agent's
+// summary becomes the focus of "/compact", and the agent goes on after the compaction to write its report.
+try {
+  const src = file => pathToFileURL(path.join(root, 'src', file)).href;
+  const { liveTurn } = await import(src('runs.mjs'));
+  const { runClaude } = await import(src('claude.mjs'));
+  const { closingState, closingWatch } = await import(src('compaction.mjs'));
+  const trail = path.join(data, 'closing-trail.txt');
+  const closingFake = path.join(data, 'fake-claude-closing.mjs');
+  writeFileSync(closingFake, `import { appendFileSync } from 'node:fs';
+const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+const note = text => appendFileSync(${JSON.stringify(trail)}, text + '\\n');
+let raw = '';
+let turn = 0;
+let work = null;
+let actionDone = false;
+const usage = n => ({ input_tokens: 10, cache_read_input_tokens: n, output_tokens: 5 });
+const onLine = line => {
+  const e = JSON.parse(line);
+  if (e.type === 'control_request' && e.request.subtype === 'interrupt') {
+    note(actionDone ? 'stopped after the action' : 'stopped IN the action');
+    clearTimeout(work);
+    say({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'smoke-closing', num_turns: 1, usage: usage(0) });
+    return;
+  }
+  const text = e.message.content.map(b => b.text).join('');
+  turn++;
+  if (turn === 1) {
+    say({ type: 'system', subtype: 'init', session_id: 'smoke-closing', model: 'm' });
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'npm test' } }], usage: usage(230000) } });
+    setTimeout(() => { actionDone = true; say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] } }); }, 600);
+    work = setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: 'smoke-closing', num_turns: 1 }), 30000);
+  } else if (text.startsWith('/compact ')) {
+    note('compact: ' + text);
+    say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 232000 } });
+    say({ type: 'user', message: { content: '<local-command-stdout>Compacted </local-command-stdout>' } });
+    say({ type: 'result', subtype: 'success', result: '', session_id: 'smoke-closing', num_turns: 0, usage: usage(0) });
+  } else {
+    note('turn: ' + text.split('\\n')[0]);
+    const report = text.startsWith('Chiefmate compacted');
+    const answer = report ? 'Report: all done' : 'Done: the parser. Left: its tests.';
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: answer }], usage: usage(report ? 20000 : 232000) } });
+    say({ type: 'result', subtype: 'success', result: answer, session_id: 'smoke-closing', num_turns: 1, usage: usage(0) });
+  }
+};
+process.stdin.on('data', d => {
+  raw += d;
+  for (let at = raw.indexOf('\\n'); at >= 0; at = raw.indexOf('\\n')) {
+    const line = raw.slice(0, at);
+    raw = raw.slice(at + 1);
+    if (line.trim()) onLine(line);
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`);
+  process.env.CHIEFMATE_CLAUDE = closingFake;
+  const closingRun = { id: 'smoke-closing', steps: [{ agent: 'generalist', status: 'running' }], talk: [] };
+  const l = { run: closingRun.id, agent: 'generalist', step: 1, actions: [], context: { used: 0, window: 1_000_000 }, closing: closingState({ config: {} }) };
+  const proc = runClaude({
+    dir: data, prompt: 'Work', model: 'm', session: { id: 'smoke-closing' }, log: path.join(data, 'fake-closing.jsonl'),
+    nextTurn: ended => liveTurn(closingRun, 1, l, ended, { config: { owner: 'Owner', language: 'en' }, save: () => {} }),
+    onEvent: e => {
+      if (e.type === 'context') l.context = { ...l.context, used: e.used };
+      closingWatch(l, e);
+    },
+  });
+  l.process = { deliver: proc.deliver };
+  const r = await Promise.race([proc.promise, delay(20_000).then(() => ({ text: 'timed out' }))]);
+  const lines = existsSync(trail) ? readFileSync(trail, 'utf8').trim().split('\n') : [];
+  expect(lines[0] === 'stopped after the action', `the closing warning cut the action under way, or never stopped the turn: ${lines.join(' | ')}`);
+  expect(lines[1]?.startsWith("turn: A note from Chiefmate (not from the owner): this session's context is at 230,010 tokens"), `the warning did not go in as the next turn: ${lines[1]}`);
+  expect(lines[2] === "compact: /compact Keep what this step needs to finish its part. The agent's own summary of what is done and what is left: Done: the parser. Left: its tests.", `"/compact" did not follow with the agent's summary: ${lines[2]}`);
+  expect(lines[3]?.startsWith("turn: Chiefmate compacted this session's context") && lines.length === 4, `the agent was not told to go on after the compaction: ${lines.slice(3).join(' | ')}`);
+  expect(r.ok && r.text === 'Report: all done' && r.context?.compactions === 1 && r.context?.manual === 1 && l.closing.phase === 'armed',
+    `the step did not end with its report after the compaction: ${JSON.stringify({ text: r.text, error: r.error, context: r.context, phase: l.closing.phase })}`);
+  process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
+} catch (error) {
+  failures.push(`closing warning checks: ${error.message}`);
+}
+
 // The live conversation with a task's agent (src/talk.mjs): the owner talks with the agent of the step at work, in its
 // own session; it answers, then waits (its process alive, its clock stopped) until the next message, or until the
 // conversation ends and it goes back to its part. Made-up runs in this process; a stand-in for Claude Code at the end.

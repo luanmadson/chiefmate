@@ -544,7 +544,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
  * nextTurn(ended): with it, the process stays alive between turns (--input-format stream-json), so the programs the agent
  * started (the browser of its MCP server, commands in the background) live on. At the end of each turn it gives the
- * text of the next one, or null to let the process end ("ended": { error, limit } of the turn that ended). deliver()
+ * text of the next one, or null to let the process end ("ended": { error, limit, stopped } of the turn that ended;
+ * stopped: deliver ended it). deliver()
  * then ends the turn going on at a safe point (once the actions under way finish) with Claude Code's own interrupt,
  * keeping the process, so nextTurn hands over a message at once; false when there is no turn to end. The result sums
  * the tokens and turns of every turn and carries the last one's text; "turns" counts the agent's turns in all of them.
@@ -700,6 +701,8 @@ export function runClaude(options) {
       onEvent({ type: 'start', model: event.model, session: event.session_id, init: { tools: loaded, mcp_servers, skills, plugins, agents, memory_paths, additional_directories } });
     } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
       context.compactions++;
+      // asked for ("/compact", src/compaction.mjs) rather than forced at the auto-compact window
+      if (event.compact_metadata?.trigger === 'manual') context.manual = (context.manual ?? 0) + 1;
       onEvent({ type: 'compact', trigger: event.compact_metadata?.trigger ?? 'auto', before: event.compact_metadata?.pre_tokens ?? null });
     } else if (event.type === 'assistant') {
       begun = true;
@@ -796,7 +799,8 @@ export function runClaude(options) {
     let next = null;
     if (!cancelReason && !interrupting) {
       try {
-        next = options.nextTurn({ error: !!event.is_error && !event.ourStop, limit: !!limitText || rejected });
+        // stopped: ended by deliver at a safe point, not by the agent itself
+        next = options.nextTurn({ error: !!event.is_error && !event.ourStop, limit: !!limitText || rejected, stopped: !!event.ourStop });
       } catch (error) {
         console.error('Next turn:', error.message);
       }

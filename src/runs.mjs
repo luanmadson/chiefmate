@@ -9,6 +9,7 @@ import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } f
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
+import { closingState, closingTurn, closingWatch } from './compaction.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
@@ -686,6 +687,9 @@ export const stillTalking = (config = loadConfig()) => `${config.owner || 'The o
  */
 export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save = saveRun } = {}) {
   if (l.cancelRequest || l.pauseRequest || ended.error || ended.limit) return null;
+  // The warning before the forced compaction, the "/compact" and the turn after it (src/compaction.mjs).
+  const closing = closingTurn(l, ended, { pending: pendingTalk(run, step).length > 0, log: text => logAction(l, { type: 'action', text }) });
+  if (closing) return closing;
   const messages = pendingTalk(run, step);
   if (!messages.length) {
     // A live conversation (src/talk.mjs): after its answer the agent waits for the owner's next message; once the
@@ -1112,13 +1116,15 @@ export function stepTools(agent, mcp, access) {
 
 /**
  * The context of the step at work: the tokens of its last turn, against the model's window, and how many times
- * Claude Code compacted it. Every step starts with a new session, so nothing more is done than showing and logging it.
+ * Claude Code compacted it (manual: at the agent's closing point). Past the warning band, the agent is told to close
+ * what it is doing before the forced compaction (src/compaction.mjs).
  */
 function followContext(l, event) {
   if (event.type === 'start' && event.model) l.context = { ...l.context, window: contextWindow(event.model) };
   if (event.type === 'context') l.context = { ...l.context, used: event.used, window: event.window };
+  closingWatch(l, event, text => logAction(l, { type: 'action', text }));
   if (event.type === 'compact') {
-    l.context = { ...l.context, compactions: (l.context?.compactions ?? 0) + 1 };
+    l.context = { ...l.context, compactions: (l.context?.compactions ?? 0) + 1, ...(event.trigger === 'manual' ? { manual: (l.context?.manual ?? 0) + 1 } : {}) };
     const before = event.before ? t('{tokens} tokens before', { tokens: formatNumber(event.before) }) : '';
     logAction(l, { type: 'action', text: (event.trigger === 'manual' ? t('Context compacted') : t('Context compacted automatically')) + (before ? ` (${before})` : '') });
   }
@@ -1140,7 +1146,7 @@ const TOOL_CONTEXT = {
 };
 
 /** What the step received, written next to its log as data/runs/<id>/<NN>-<agent>.context.md. */
-function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null, compact = null }) {
+function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null, compact = null, warn = null }) {
   const builder = built
     ? [
       `- File: \`${built.file}\``,
@@ -1156,7 +1162,7 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
   return [
     `# Context received: ${step.agent} (step ${index + 1}), run ${run.id}`,
     '',
-    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min${compact ? `, auto-compact at ${formatNumber(compact)} tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW)` : ''}`,
+    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min${compact ? `, auto-compact at ${formatNumber(compact)} tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW)` : ''}${warn ? `, closing warning from ${formatNumber(warn)} tokens (compact_warn)` : ''}`,
     `- Agent: \`${agent.id}\`${agent.base ? ` (based on \`${agent.base}\`, crew of ${agent.project})` : ''}, instructions from \`${agent.file}\``,
     TOOL_CONTEXT[tool],
     '',
@@ -1496,6 +1502,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   };
   // Every step keeps its Claude Code session, so a message from the owner can resume it (src/talk.mjs).
   let session = resumable ? { id: paused.session, resume: true } : { id: randomUUID() };
+  // The warning before the forced compaction, once past its band (src/compaction.mjs): Claude Code steps only.
+  l.closing = closingState({ tool, agent, project, config });
   const common = {
     dir,
     account,
@@ -1604,7 +1612,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     if (!session.resume || continuing) {
       continuing = false;
       try {
-        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null }));
+        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null, warn: l.closing?.warn ?? null }));
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
@@ -1749,7 +1757,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   Object.assign(step, {
     status: waitUntil ? 'pending' : r.ok ? 'done' : 'failed', ended: waitUntil ? null : now(), tokens: r.tokens, turns: r.turns,
     durationMs: r.durationMs, report: rest + talkSection(run, index + 1, id => t(agents[id]?.name ?? id), config) + consultSection(run, index + 1), error: r.error ?? null, subagents: r.subagents, actions: l.actions.length,
-    context: r.context ? { ...r.context, compactions: l.context?.compactions ?? r.context.compactions } : null,
+    context: r.context ? { ...r.context, compactions: l.context?.compactions ?? r.context.compactions, ...(l.context?.manual ? { manual: l.context.manual } : {}) } : null,
     outcome: outcome ? { ...outcome, lang: reportLang } : null,
   });
   // The step is over: a live conversation still open with it ends, said in the app and to the manager (src/talk.mjs).
