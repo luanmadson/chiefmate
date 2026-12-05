@@ -589,5 +589,5 @@ export function leadSituation(projectId, lead, going, next, info = memoryInfo(pr
   const inbox = open.length
     ? `open with it from its crew (it answers them at its next step; take one yourself only when it can't wait, with \`node src/cli.mjs inbox ${projectId} take <n>\`): ${[messages ? `${messages} message(s)` : '', defects ? `${defects} defect(s)` : ''].filter(Boolean).join(', ')}, the oldest from ${formatDateTime(open[0].at)}: ${open.slice(0, 3).map(x => `#${x.id} ${x.agent ?? '?'}: "${clip(x.text, 140)}"`).join('; ')}${open.length > 3 ? `; and ${open.length - 3} more` : ''}`
     : 'nothing open from its crew';
-  return `Team lead of project ${projectId}: ${lead.name} (based on ${lead.base}): ${doing}; ${memory}; ${review}; ${inbox}. Send it requests with \`node src/cli.mjs ask ${projectId} "<request>"\`.`;
+  return `Team lead of project ${projectId}: ${lead.name}${lead.base && lead.base !== LEAD ? ` (based on ${lead.base})` : ''}:${doing}; ${memory}; ${review}; ${inbox}. Send it requests with \`node src/cli.mjs ask ${projectId} "<request>"\`.`;
 }

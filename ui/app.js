@@ -4185,7 +4185,7 @@ function fillTaskAgents() {
 function teamLead(a, project, bubbles = false) {
   const facts = [
     t('Team lead'),
-    a.base ? t('Based on {agent}', { agent: agentName(a.base) }) : '',
+    a.base && a.base !== a.id ? t('Based on {agent}', { agent: agentName(a.base) }) : '',
     a.extra ? t('with instructions for this project') : '',
     a.memory ? t('memory: {count} {count:line|lines}, updated {when}', { count: a.memory.lines, when: relative(a.memory.updated) }) : t('no memory yet'),
     // Its review: the final one of level 1 runs (delegated review) or a first one; and what its crew wrote to it.
