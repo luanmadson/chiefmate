@@ -1898,7 +1898,7 @@ test("the closing warning's band: 80k under the auto-compact window by default, 
   // Claude Code steps only: a Codex or Grok step has no process kept between turns
   assert.equal(closingState({ tool: 'codex', config: {} }), null);
   assert.equal(closingState({ tool: 'grok', config: {} }), null);
-  assert.deepEqual(closingState({ tool: 'claude', config: {} }), { warn: 220_000, window: 300_000, phase: 'armed', asked: false, said: '', compacted: false });
+  assert.deepEqual(closingState({ tool: 'claude', config: {} }), { warn: 220_000, window: 300_000, phase: 'armed', asked: false, said: '', nearly: false, compacted: false });
   assert.equal(closingState({ tool: 'claude', config: { compact_warn: 'off' } }), null);
 });
 
@@ -1907,15 +1907,20 @@ test('the closing warning goes once at a safe point, then "/compact" with the ag
   const logged = [];
   const log = text => logged.push(text);
   const l = { closing: closingState({ config: {} }), context: { window: 1_000_000 }, process: { deliver: () => ++asked > 0 } };
+  // a turn's context, then the result of the action it asked for
   const reading = used => {
     l.context.used = used;
     closingWatch(l, { type: 'context', used }, log);
+    closingWatch(l, { type: 'done', id: 'a1' }, log);
   };
   reading(150_000);
   assert.equal(asked, 0, 'under the band');
-  reading(230_000);
+  l.context.used = 230_000;
+  closingWatch(l, { type: 'context', used: 230_000 }, log);
   assert.equal(l.closing.phase, 'due');
-  assert.equal(asked, 1, "the agent's turn is ended at a safe point");
+  assert.equal(asked, 0, 'not while the model answers: it may be about to ask for an action, which the end of the turn would drop');
+  closingWatch(l, { type: 'done', id: 'a1' }, log);
+  assert.equal(asked, 1, "the agent's turn is ended right after an action's result");
   assert.match(logged[0], /230,000|230\.000/);
   reading(235_000);
   assert.equal(asked, 1, 'asked once');
@@ -1930,9 +1935,10 @@ test('the closing warning goes once at a safe point, then "/compact" with the ag
   const warning = closingTurn(l, { stopped: true }, { log });
   assert.match(warning, /context is at 245,000 tokens, and Claude Code compacts it on its own at 300,000 tokens/);
   assert.match(warning, /commit your work/);
-  assert.match(warning, /Don't write the step's report yet/);
+  assert.match(warning, /End your turn right after those lines: no more actions, and not the step's report yet/);
   assert.equal(l.closing.phase, 'told');
-  closingWatch(l, { type: 'say', text: 'Done: the parser.\nLeft: the tests of the parser.' }, log);
+  closingWatch(l, { type: 'say', text: 'Done: the parser.' }, log);
+  closingWatch(l, { type: 'say', text: 'Left: the tests of the parser.' }, log);
   const command = closingTurn(l, {}, { log });
   assert.equal(command, "/compact Keep what this step needs to finish its part. The agent's own summary of what is done and what is left: Done: the parser. Left: the tests of the parser.");
   assert.equal(l.closing.phase, 'compact');
@@ -1956,10 +1962,12 @@ test('the closing warning: never in a live conversation, and a compaction of Cla
   let asked = 0;
   const l = { closing: closingState({ config: {} }), context: {}, process: { deliver: () => ++asked > 0 }, talkTurn: true };
   closingWatch(l, { type: 'context', used: 230_000 });
+  closingWatch(l, { type: 'done', id: 'a1' });
   assert.equal([l.closing.phase, asked].join(), 'due,0', 'not asked while the owner talks with the agent');
   assert.equal(closingTurn(l, { stopped: true }), null);
   l.talkTurn = false;
   closingWatch(l, { type: 'context', used: 231_000 });
+  closingWatch(l, { type: 'done', id: 'a2' });
   assert.equal(asked, 1);
   // Claude Code compacted on its own before the warning went in: nothing left to warn about
   closingWatch(l, { type: 'compact', trigger: 'auto' });
@@ -1977,7 +1985,9 @@ test('the closing warning: never in a live conversation, and a compaction of Cla
   assert.equal(compactCommand(''), '/compact');
   // nearly done: a compaction would cost more than the few turns it saves, so none; the agent finishes in this context
   Object.assign(l.closing, { phase: 'told', compacted: false });
-  closingWatch(l, { type: 'say', text: '**Nearly done**: only the report is left.' });
+  closingWatch(l, { type: 'say', text: 'Committed.\n**Nearly done**: only the report is left.' });
+  // it went on working in that turn anyway: its last words are not its lines, the mark still counts
+  closingWatch(l, { type: 'say', text: 'REPORT: all good.' });
   const finish = closingTurn(l, {});
   assert.match(finish, /^No compaction, then: this session keeps its context\. Go on with what is left of your part\./);
   assert.equal(l.closing.phase, 'done');

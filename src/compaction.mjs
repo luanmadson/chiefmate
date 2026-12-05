@@ -1,15 +1,16 @@
 // The warning before a step's forced compaction. Claude Code compacts a step's context on its own once it reaches the
 // auto-compact window (compactWindow in src/claude.mjs), at whatever point the agent is then: in the middle of an edit, a
-// test run or a thought. From a band below it (compact_warn), Chiefmate tells the agent once, at a safe point (once the
-// actions under way finish, runClaude's deliver), to close what it is doing, commit and write in a few lines what is
-// done and what is left; right after that turn, Chiefmate sends "/compact" with those lines as its focus, then tells
-// the agent to go on. When the agent says it is nearly done, there is no compaction: with only a few turns left, it
-// would cost more than it saves (it rereads the context once to summarize it). Only Claude Code steps, whose process stays alive between turns (runClaude's nextTurn): a
-// Codex or Grok step is left as it is.
+// test run or a thought. From a band below it (compact_warn), Chiefmate tells the agent once, at a safe point (right
+// after an action's result, so no action is cut and none is dropped before it runs: runClaude's deliver), to close what
+// it is doing, commit and write in a few lines what is done and what is left; right after that turn, Chiefmate sends
+// "/compact" with those lines as its focus, then tells the agent to go on. When the agent says it is nearly done, there
+// is no compaction: with only a few turns left, it would cost more than it saves (it rereads the context once to
+// summarize it). Only Claude Code steps, whose process stays alive between turns (runClaude's nextTurn): a Codex or
+// Grok step is left as it is.
 //
 // The step's live state (l.closing) goes through these phases:
 //   armed    under the band;
-//   due      past it: the agent's turn is being ended at a safe point (asked: deliver was called);
+//   due      past it: the agent's turn is ended after its next action's result (asked: deliver was called);
 //   told     the warning went in as a turn: the agent closes its sub-task and writes its summary;
 //   compact  "/compact <summary>" went in as a turn;
 //   done     the agent went on; armed again once a compaction brings the context back under the band.
@@ -42,29 +43,35 @@ export function closingState({ tool = 'claude', agent, project, config } = {}) {
   if (tool !== 'claude') return null;
   const window = compactWindow({ agent, project, config });
   const warn = compactWarn({ agent, project, config, window });
-  return warn ? { warn, window, phase: 'armed', asked: false, said: '', compacted: false } : null;
+  return warn ? { warn, window, phase: 'armed', asked: false, said: '', nearly: false, compacted: false } : null;
 }
 
 /**
- * Follows the step's events (runClaude's onEvent) for its closing: past the band, the agent's turn is ended at a safe
- * point (l.process.deliver) so the warning goes in as its next turn; what it says once told is its summary; a
- * compaction is noted. log(text): a line for the step's logbook.
+ * Follows the step's events (runClaude's onEvent) for its closing: past the band, the agent's turn is ended right after
+ * its next action's result ("done", l.process.deliver), so the warning goes in as its next turn; what it says once told
+ * is its summary; a compaction is noted. log(text): a line for the step's logbook.
  */
 export function closingWatch(l, event, log = () => {}) {
   const c = l?.closing;
   if (!c) return;
   if (event.type === 'context' && event.used) {
-    if (c.phase === 'done' && event.used < c.warn) Object.assign(c, { phase: 'armed', asked: false, said: '', compacted: false });
+    if (c.phase === 'done' && event.used < c.warn) Object.assign(c, { phase: 'armed', asked: false, said: '', nearly: false, compacted: false });
     if (c.phase === 'armed' && event.used >= c.warn) {
       c.phase = 'due';
       log(t('Context at {used} tokens, past the warning band ({warn}): at the next safe point, the agent is told to close what it is doing before the forced compaction at {window}', {
         used: formatNumber(event.used), warn: formatNumber(c.warn), window: formatNumber(c.window ?? l.context?.window ?? 0),
       }));
     }
-    // never in a live conversation with the owner, nor while the agent waits for them: it goes once that ends
+  } else if (event.type === 'done') {
+    // An action just got its result: the turn ends here, before the model goes on (a reading comes with the model's
+    // answer, which may be about to ask for an action: ended then, that action would be dropped). Never in a live
+    // conversation with the owner, nor while the agent waits for them: it goes once that ends.
     if (c.phase === 'due' && !c.asked && !l.talkTurn && !l.waiting) c.asked = !!l.process?.deliver?.();
   } else if (event.type === 'say' && !event.limit && c.phase === 'told') {
-    c.said = event.text.trim();
+    // all it says in that turn: it may go on working after its lines, so its last words are not always the summary
+    const text = event.text.trim();
+    c.said = c.said ? `${c.said}\n${text}` : text;
+    if (NEARLY_DONE.test(text)) c.nearly = true;
   } else if (event.type === 'compact') {
     if (c.phase === 'due') c.phase = 'done'; // Claude Code compacted first: nothing left to warn about
     else if (c.phase === 'told' || c.phase === 'compact') c.compacted = true;
@@ -85,8 +92,8 @@ export function closingTurn(l, ended = {}, { pending = false, log = () => {} } =
     if (c.compacted) return goOn(c, pending, log);
     // little left: a compaction would cost more than the few turns it saves (it rereads the context once to summarize
     // it, then writes the new one to the cache), so the agent finishes in this context
-    if (NEARLY_DONE.test(c.said)) {
-      Object.assign(c, { phase: 'done', said: '' });
+    if (c.nearly) {
+      Object.assign(c, { phase: 'done', said: '', nearly: false });
       if (pending) return null;
       log(t('The agent is nearly done: no compaction, it finishes in this context'));
       return goOnTurn('skipped');
@@ -115,8 +122,8 @@ function goOn(c, pending, log) {
   return goOnTurn(compacted);
 }
 
-/** How the agent's summary says that little is left (warningTurn asks for it first). */
-export const NEARLY_DONE = /^\W*nearly done\b/i;
+/** How the agent's summary says that little is left (warningTurn asks for it at the start of a line). */
+export const NEARLY_DONE = /^\W*nearly done\b/im;
 
 /** The "/compact" turn: Claude Code's own command, the agent's summary as its focus (cut to a sane length). */
 export function compactCommand(summary = '') {
@@ -131,9 +138,9 @@ export function warningTurn(c, context = {}) {
   return [
     `A note from Chiefmate (not from the owner): this session's context is at ${used} tokens, and ${at}, at whatever point you are then. Close your work at a good point first, so the compaction keeps what matters:`,
     '1. Finish the sub-task you are on (don\'t start a new one) and commit your work on the branch.',
-    '2. Then end this turn with a few lines: what is done, what is left, and what you need to remember to go on (files, decisions, open problems, commands to rerun).',
-    "Don't write the step's report yet: Chiefmate then compacts the context with your lines as its focus and tells you to go on.",
-    'If only a few actions are left (finishing touches, a last check, the report), begin those lines with "NEARLY DONE": a compaction would then cost more than it saves, so Chiefmate skips it and you finish in this context.',
+    '2. Then write a few lines: what is done, what is left, and what you need to remember to go on (files, decisions, open problems, commands to rerun).',
+    "3. End your turn right after those lines: no more actions, and not the step's report yet. Chiefmate compacts the context with your lines as its focus, then tells you to go on.",
+    'If only a few actions are left (finishing touches, a last check, the report), begin those lines with "NEARLY DONE" and still end your turn: a compaction would then cost more than it saves, so Chiefmate skips it and tells you to finish in this context.',
   ].join('\n');
 }
 
