@@ -1010,9 +1010,9 @@ async function sessionCommand() {
       command = `(not found: ${error.message})`;
     }
     const window = has('--window');
-    const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null)
-      : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir })
-      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--disallowedTools', ...sessions.ASK_FIRST];
+    const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null, undefined, { system: '(its instructions)' })
+      : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir }, [], '(its instructions)')
+      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--append-system-prompt-file', '(its instructions)', '--disallowedTools', ...sessions.ASK_FIRST, ...sessions.LIVE_REFUSED];
     console.log(window ? 'In a window of its own.' : 'In the app: each message is one turn of the tool, resuming the same session; the message goes through standard input.');
     console.log(`Folder: ${folder.dir}${folder.copy ? " (Chiefmate's read-only copy of the library)" : ''}`);
     const mcp = sessions.sessionMcp(config, profile);
@@ -1020,8 +1020,9 @@ async function sessionCommand() {
     console.log(`Command: ${command} ${args.map(a => (/[\s"{}]/.test(a) ? JSON.stringify(a) : a)).join(' ')}`);
     if (prompt.missing.length) console.log(`Not found in the prompt builder: ${prompt.missing.join(', ')}`);
     if (prompt.unresolved?.length) console.log(`Variables left unfilled (no value in the prompt builder): ${prompt.unresolved.map(v => `{${v}}`).join(', ')}`);
-    const text = profile.charge ? prompt.text : sessions.withManager(prompt.text, config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null });
-    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's address goes with your first message:\n\n${sessions.managerAddress(config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null })}`);
+    const text = profile.charge ? prompt.text : sessions.withManager(prompt.text, config, '<session id>');
+    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's line goes with your first message:\n\n${sessions.managerPointer(config, '<session id>')}`);
+    if (!profile.charge) console.log(`\nIts instructions, added to the tool's own on every turn:\n\n${sessions.managerSystem(config, { id: '<session id>', project: profile.project, work: profile.work, member: profile.member })}`);
     return;
   }
   const window = has('--window');

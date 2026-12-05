@@ -5319,11 +5319,15 @@ try {
     const [first, second] = called();
     const sid = first.args[first.args.indexOf('--session-id') + 1];
     expect(first.prompt.startsWith('Start here\n\n') && second?.args[second.args.indexOf('--resume') + 1] === sid && second.prompt.includes('Second message'), 'the second turn did not resume the same Claude Code session with the queued message');
-    // The manager's fixed address: the full command, with this session's id, when to use it, and that it is not in Claude Code's list.
+    // The manager's fixed address: the full command, with this session's id, when to use it, and that it is not in Claude
+    // Code's list nor reached by its ListAgents/SendMessage (refused), in the instructions every turn gets; the first
+    // message says the command once, pointing to them.
     const cli = sessions.cliCommand();
-    expect(path.isAbsolute(cli.replace(/^node "?/, '').replace(/"$/, '')) && first.prompt.includes(`${cli} chat say --from ${s.id} "<message>"`) && first.prompt.includes('report a problem')
-      && first.prompt.includes("Claude Code's session list") && first.prompt.includes(`${cli} defect report --from ${s.id}`) && first.prompt.includes('without waiting for Owner to ask'),
-      `a live session's first message lacks the manager's address or the rule to report defects: ${first.prompt}`);
+    const standing = readFileSync(second.args[second.args.indexOf('--append-system-prompt-file') + 1], 'utf8');
+    expect(path.isAbsolute(cli.replace(/^node "?/, '').replace(/"$/, '')) && first.prompt.includes(`${cli} chat say --from ${s.id} "<message>"`) && !first.prompt.includes('defect report')
+      && standing.includes(`${cli} chat say --from ${s.id} "<message>"`) && standing.includes('report a problem') && standing.includes("Claude Code's session list") && standing.includes("Claude Code's ListAgents/SendMessage do not reach the manager: use chat say")
+      && standing.includes(`${cli} defect report --from ${s.id}`) && /without waiting for \S+ to ask/.test(standing) && [first, second].every(c => c.args.includes('ListAgents') && c.args.includes('SendMessage')),
+      `a live session's instructions lack the manager's address or the rule to report defects: ${first.prompt}\n${standing}`);
     expect(first.session === s.id && second.session === s.id, "a live session's turns don't know which session they are, so a message to the manager would pass for the owner's");
     expect(first.args[first.args.indexOf('--setting-sources') + 1] === 'project,local' && first.args.includes('--strict-mcp-config') && first.args.includes('Bash') && first.args.includes('Bash(git push:*)'), "a session in the app would load the user's own configuration, lack the terminal, or push without asking");
     expect(kinds(s.id) === 'owner,say,action,owner,say,action', `the history of a session in the app is wrong: ${kinds(s.id)}`);

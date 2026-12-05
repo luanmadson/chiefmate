@@ -4,8 +4,9 @@
 // own prompts. Only the rules that keep the claude.ai reading's browser profile, the owner's key and the secrets folder
 // away from its file tools stay (terminalLimits in src/sessions.mjs). Its first message carries what "Work now" gives
 // (src/worknow.mjs: the project, its notes, what the crew does there, what waits for the owner), the rules that always
-// hold and the manager's address; the commands of Chiefmate run there carry the session's id (CHIEFMATE_SESSION), so
-// they are the session's, never the owner's. Only the owner opens it: the project page's button (/api/terminal, with
+// hold and the manager's line (its whole address goes in the instructions Claude Code adds to its own, managerSystem in
+// src/sessions.mjs, so it holds for the whole conversation); the commands of Chiefmate run there carry the session's
+// id (CHIEFMATE_SESSION), so they are the session's, never the owner's. Only the owner opens it: the project page's button (/api/terminal, with
 // the owner's key, never from another device), the desktop shortcut (scripts/terminal.vbs) and "cli.mjs terminal" in
 // their own terminal; never a step, the manager or a live session. While it is open, the crew's runs of the
 // project wait (those going on pause at a safe point, and none starts) unless the owner lets them go on
@@ -73,7 +74,7 @@ export function terminalWhere(config, projectId, cloneOf) {
  * The free terminal's first message, after the prompt builder's blocks: who the agent is and how it works here, where,
  * the rules that always hold, the project's documentation, notes, memory, open matters and subjects left open (as
  * "Work now" gives them, projectSections in src/worknow.mjs), what happens when the window closes, and what to do
- * first. The manager's address goes at its end (withManager in src/sessions.mjs). where: { dir, chiefmate, crew (the
+ * first. The manager's line goes at its end (withManager in src/sessions.mjs). where: { dir, chiefmate, crew (the
  * crew's runs in the project: { run, title, paused }) }. sessions: the live sessions; cli: Chiefmate's command line
  * (cliCommand in src/sessions.mjs).
  */

@@ -1221,7 +1221,7 @@ export function startServer() {
           if (body.dryRun) {
             const config = loadConfig();
             const { profile, folder, prompt } = planSession(config, String(body.profile ?? ''));
-            const text = profile.charge ? prompt.text : withManager(prompt.text, config, '<session id>', { project: profile.project });
+            const text = profile.charge ? prompt.text : withManager(prompt.text, config, '<session id>');
             return reply(res, 200, { dryRun: true, profile: profile.id, tool: profile.tool, cwd: folder.dir, blocks: prompt.blocks, missing: prompt.missing, prompt: prompt.blocksGiven ? text : null });
           }
           // "window": in a window of its own (Windows Terminal), instead of the conversation in the app.
@@ -1333,7 +1333,7 @@ export function startServer() {
           if (!String(body.prompt ?? '').trim()) return reply(res, 400, { error: t('The prompt is empty.') });
           if (body.dryRun) {
             const { folder, prompt } = planSession(config, profile, { prompt: String(body.prompt) });
-            return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>', { project: String(body.project ?? '') }) });
+            return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>') });
           }
           return reply(res, 200, await openSession(profile, { origin: 'app', prompt: String(body.prompt), window: !!body.window }));
         }

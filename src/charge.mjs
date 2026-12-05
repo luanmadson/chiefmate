@@ -402,7 +402,8 @@ ${sections.map(([title, lines]) => `${title}\n${lines.length ? lines.join('\n') 
 
 // The agent in charge reads; it never changes anything, runs commands or starts other agents.
 export const CHARGE_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite'];
-const CHARGE_REFUSED = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task'];
+// ListAgents and SendMessage never reach the manager: refused as in every live session (LIVE_REFUSED in src/sessions.mjs).
+const CHARGE_REFUSED = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task', 'ListAgents', 'SendMessage'];
 
 /** The folder of the conversation: your clone of the project, else the crew's working copy (only read here). */
 export function chargeFolder(projectId, clone) {
@@ -457,7 +458,7 @@ ${owner} talks to you directly from the project's page in the Chiefmate app. You
 {"asked": "what ${owner} asked, in their words", "plan": "what you intend to do: who in the crew, where (files, pages) and how", "size": "S | M | L", "risk": "low | medium | high", "urgency": "now or empty"}
 ~~~
   Size: S for minutes and a few lines, M for about an hour and a few files, L for hours or many files. Risk: what could break, or reach people, if it goes wrong. "urgency": "now" only when ${owner} said it can be done right away.
-- The manager never appears in Claude Code's session list: you reach it only with these requests. When you notice an error or failure of Chiefmate itself (a request not understood, outdated information here, a notice that never came), tell ${owner} in one line, without waiting to be asked.
+- You reach the manager only with these requests: this holds for the whole conversation. Claude Code's ListAgents/SendMessage do not reach the manager (they see only this conversation's own agents, and are refused here); it never appears in Claude Code's session list either. When you notice an error or failure of Chiefmate itself (a request not understood, outdated information here, a notice that never came), tell ${owner} in one line, without waiting to be asked.
 - An authorized request becomes work for the crew, which ends in a pull request (or a local branch) that ${owner} approves. Nothing goes live without ${owner}.
 - The project's state below is as this conversation started. Each later message of ${owner} starts with what changed since your previous turn, when something did (your requests and the manager's answers, deliveries, runs, the board, the memory, Chiefmate's notices): it is the latest state, and replaces what you read before. Don't send the same request twice; when ${owner} asks how one is going, answer from the latest state.
 - Be short and plain: the essentials first, no jargon.`;
