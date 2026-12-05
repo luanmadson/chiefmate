@@ -69,7 +69,7 @@ async function startServer(scene) {
   const port = await freePort();
   copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
-  seedBase(DATA, { charge: scene !== 'projects' && !needsParts(scene), consult: consultScene(scene) });
+  seedBase(DATA, { charge: scene !== 'projects' && !needsParts(scene), consult: consultScene(scene), workNow: scene === 'task-talk' });
   if (scene === 'projects') seedProjects(DATA);
   if (needsParts(scene)) seedNeeds(DATA, needsParts(scene)); // the Needs you section, its matters as the scene asks
   rmSync(CLONES, { recursive: true, force: true });
@@ -77,6 +77,11 @@ async function startServer(scene) {
   const delivered = scene === 'deliveries' ? seedDeliveries(DATA, CLONES) : null;
   if (scene === 'images') seedImages(DATA); // made-up prints in the conversations
   if (scene === 'wide') seedWide(DATA, CLONES);
+  // the task-talk scene: the shop's clone, an empty repository, where Work now's separate session opens
+  if (scene === 'task-talk') {
+    mkdirSync(path.join(CLONES, 'loja'), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: path.join(CLONES, 'loja') });
+  }
   // the accounts scene: a stand-in Claude Code that only says who is signed in to each made-up folder
   const stand = scene === 'accounts' ? seedAccounts(DATA, HOMES) : null;
   const env = {
@@ -99,7 +104,7 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : needsParts(scene) ? seedNeedsRuns(DATA, needsParts(scene)) : scene === 'wide' ? seedWideRuns(DATA) : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces')));
+  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : needsParts(scene) ? seedNeedsRuns(DATA, needsParts(scene)) : scene === 'wide' ? seedWideRuns(DATA) : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, ['long', 'task-talk'].includes(scene) ? 'quiet' : scene, path.join(APP, 'workspaces')));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });

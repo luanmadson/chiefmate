@@ -67,7 +67,7 @@ import {
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
-import { talkTo } from './talk.mjs';
+import { endTalk, openTalk, talkState, talkTargets, talkTo, talkView } from './talk.mjs';
 import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
@@ -335,6 +335,8 @@ function runFeed(id, params) {
     run: id, title: run.title, summary: run.summary ?? null, doing: l ? doingNow(l) : null, project: run.project, status: run.status, live: !!l, talking: !!l?.talking && l.step === n,
     step: n, current, total: steps.length, agent: step?.agent ?? null, stepStatus: step?.status ?? null, stepStarted: step?.started ?? null,
     review: step === run.review, items, next, talk: (run.talk ?? []).slice(-80), requests: (run.requests ?? []).filter(r => r.status === 'open'),
+    // the live conversation with the task's agent (src/talk.mjs), and why the run is not going on (waiting for its turn)
+    liveTalk: talkView(run, l), note: l ? null : run.note ?? null,
   };
 }
 
@@ -559,6 +561,8 @@ function buildState() {
   const running = going.map(({ l, run }) => ({
     ...summary(run), step: l.step, agent: l.agent, stepStarted: l.started, context: l.context, actions: l.actions.slice(-80), talking: !!l.talking,
     doing: doingNow(l),
+    // a live conversation of the owner with its agent (src/talk.mjs): its state at a glance
+    liveTalk: run.liveTalk ? { agent: run.liveTalk.agent, step: run.liveTalk.step, state: talkState(run, l) } : null,
     // its pass past the limits while it lasts: who gave it, when, and the step it lets run (src/queue.mjs)
     pastLimits: passMark(run),
     // The agent's speech bubble and the run's latest lines (src/speech.mjs).
@@ -609,6 +613,9 @@ function buildState() {
     projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null })),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
     charge: chargeState(config, agents),
+    // By project, the tasks whose agent the owner may talk with live ("Work now" then opens that conversation, src/talk.mjs),
+    // and those only queued: projects with neither are left out.
+    taskTalk: Object.fromEntries(Object.keys(config.projects ?? {}).map(id => [id, talkTargets(id, { config, runs })]).filter(([, v]) => v.targets.length || v.queued.length)),
     missions: Object.entries(config.missions ?? {}).map(([id, m]) => ({
       id, name: m.name, description: m.description, project: m.project,
       crew: [...(m.steps ?? []).map(s => s.agent), ...(m.review ? [m.review.agent] : [])],
@@ -1186,6 +1193,11 @@ export function startServer() {
         case '/api/run/talk':
           // "by": "manager" for the manager's guidance (cli.mjs guide); the owner's from the agent's panel otherwise.
           return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+        case '/api/run/talk-live':
+          // The owner's live conversation with a task's agent (src/talk.mjs): "open" (from "Work now" or the agent's
+          // panel), or "end" ("why": "owner", let the task go on; "closed", the panel closed). The owner's only.
+          if (body.action === 'end') return reply(res, 200, { ended: endTalk(String(body.run ?? ''), body.why === 'closed' ? 'closed' : 'owner') });
+          return reply(res, 200, openTalk(String(body.run ?? ''), { from: body.from === 'work-now' ? 'work-now' : 'panel' }));
         case '/api/say':
           // A line of the agent at work for its speech bubble (cli.mjs say, from its step; src/speech.mjs).
           return reply(res, 200, stepSays(body.run, body.step, body.text));
@@ -1220,7 +1232,9 @@ export function startServer() {
           const choice = ['pause', 'copy'].includes(body.choice) ? body.choice : null;
           // "Call engineering" (from the app and from the notice of the manager failing alike): the whole picture comes with it.
           const about = body.incident ? engineeringNow() : null;
-          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about }));
+          // With a task of the crew going on in the project, the live conversation with its agent ({ talk }, or { choose }
+          // among several); "separate": the session with the agent in charge, as before; "run": the task chosen.
+          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null }));
         }
         case '/api/work-now/release':
           // "Let it go on": the crew's runs paused by a "Work now" session go on now, in their own working copy.

@@ -1578,12 +1578,15 @@ async function main() {
         startMergeChecks();
         startOpenPrs({ watch: linkedPrs });
         // The questions whose item, run or pull request was settled close even with the app closed.
+        // So do the owner's live conversations with a task's agent quiet for 30 minutes, or whose task stopped (src/talk.mjs).
+        const { talkSweep } = await import('./talk.mjs');
         setInterval(() => {
           try {
             closeLinkedQuestions();
           } catch (error) {
             console.error('Questions:', error.message);
           }
+          talkSweep();
         }, 60_000).unref();
         startSessions();
         startUpdates({

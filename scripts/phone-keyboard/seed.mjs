@@ -61,7 +61,8 @@ export const config = (port, scene = null, homes = '') => ({
 
 /** The made-up clones' folder, beside the temporary data (the viewer never opens Chiefmate's data folder). */
 export const clonesOf = homes => path.join(path.dirname(path.dirname(homes)), 'clones');
-const clone = (scene, homes, id) => (scene === 'deliveries' ? { local_clone: path.join(clonesOf(homes), id), deliveries: { folders: ['estudos'] } } : {});
+const clone = (scene, homes, id) => (scene === 'deliveries' ? { local_clone: path.join(clonesOf(homes), id), deliveries: { folders: ['estudos'] } }
+  : scene === 'task-talk' && id === 'loja' ? { local_clone: path.join(clonesOf(homes), id) } : {}); // the shop's own clone, for Work now's separate session
 
 const GAINS_CSV = `Data;Descrição;Tipo;Valor
 08/01/2026;Frete renegociado com a transportadora;Economia;R$ 380,00
@@ -378,7 +379,7 @@ function consultHistory() {
 }
 
 /** What exists before the server starts: the manager's conversation and the live sessions. */
-export function seedBase(data, { charge = true, consult = false } = {}) {
+export function seedBase(data, { charge = true, consult = false, workNow = false } = {}) {
   // The temporary owner's key, made now so the stand-in can carry it from the first command (src/owner.mjs).
   write(path.join(data, 'security', 'owner-key'), `${randomBytes(32).toString('base64url')}
 `);
@@ -403,6 +404,12 @@ export function seedBase(data, { charge = true, consult = false } = {}) {
     { at: ago(34), kind: 'say', text: 'Uma tarefa em andamento (frete no checkout) e duas na fila: fotos da coleção nova e o cupom de primeira compra.' },
   ]);
   if (consult) session('loja-consultas', { name: 'Frete do checkout', project: 'loja', cwd: 'D:/loja', turns: 2 }, consultHistory());
+  // the task-talk scene, as "Work now" was before the live conversation with the task's agent: a separate session in
+  // the owner's clone, whose agent knows nothing of the task going on (the app before the change is sent here)
+  if (workNow) session('loja-agora', { name: 'Trabalhar agora: Loja virtual', project: 'loja', cwd: 'D:/loja', turns: 1 }, [
+    { at: ago(2), kind: 'owner', text: 'O Designer está mexendo no frete do checkout. Ajuste o texto para dizer que o frete grátis vale só para o Sul e o Sudeste.', first: true },
+    { at: ago(1), kind: 'say', text: 'Não encontrei nenhuma tarefa sobre o frete: no seu clone, o checkout ainda diz "Frete grátis para todo o Brasil". Quer que eu mude o texto aqui, na main do seu clone?' },
+  ]);
 }
 
 /**
