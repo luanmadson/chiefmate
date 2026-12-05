@@ -924,6 +924,113 @@ export const FLOWS = {
       return out;
     },
   },
+  // Replying to one message (ui/reply.js) in the three conversations: the Reply button on the computer, a finger held
+  // still on the message on a phone; the band above the box (Esc takes it away on the computer), the reply sent with its
+  // quote, the band gone, and a tap on the quote lighting the message it answers.
+  reply: {
+    scene: 'action',
+    desktop: true,
+    async run(ctx) {
+      const { open, tap, type, capture, sleep, page, afterReading } = ctx;
+      const desk = !!page.phone.desktop;
+      const answer = async selector => {
+        if (desk) return tap(`${selector} [data-msg-reply]`);
+        const at = await page.eval(`(() => {
+          const m = document.querySelector(${JSON.stringify(selector)});
+          const b = m?.querySelector('.msg-body, .talk-text, .msg-text') ?? m;
+          if (!b) return null;
+          b.scrollIntoView({ block: 'center' });
+          const r = b.getBoundingClientRect();
+          return { x: Math.round(r.left + Math.min(r.width / 2, 60)), y: Math.round(r.top + Math.min(r.height / 2, 12)) };
+        })()`);
+        if (!at) throw new Error(`Nothing to press: ${selector}`);
+        await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+        await sleep(750);
+        await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(500);
+      };
+      const bar = selector => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); return b && !b.hidden ? b.innerText.replace(/\\s+/g, ' ').trim() : null; })()`);
+      // the quote on the last reply sent in a feed, marked to be tapped next
+      const quoted = feed => page.eval(`(() => {
+        document.querySelector('[data-probe]')?.removeAttribute('data-probe');
+        const q = [...document.querySelectorAll(${JSON.stringify(`${feed} .msg-quote`)})].at(-1);
+        if (!q) return null;
+        q.setAttribute('data-probe', '');
+        return q.innerText.replace(/\\s+/g, ' ').trim();
+      })()`);
+      // A tap on the quote, the keyboard still open from the reply typed: the message it answers, lit (its id).
+      const jump = async () => {
+        await tap('[data-probe]');
+        await sleep(400);
+        return page.eval("document.querySelector('.quote-target')?.dataset.msgId ?? null");
+      };
+      const out = {};
+      try {
+        await walk();
+      } catch (error) {
+        out.error = error.message; // what was measured before it stays
+      }
+      return out;
+
+      async function walk() {
+      // The manager's conversation: one of its older messages (kept before messages had ids: its time stands in).
+      await open('#manager');
+      await afterReading();
+      await answer('#chat .msg.manager');
+      out.manager = { bar: await bar('#manager-quote'), focus: await page.eval('document.activeElement?.id ?? null') };
+      if (desk) {
+        await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await sleep(300);
+        out.manager.afterEsc = await bar('#manager-quote');
+        await answer('#chat .msg.manager');
+      }
+      await capture('reply-manager-bar');
+      await type(['Pode, mas só depois das 14h.']);
+      await tap('#send');
+      await afterReading();
+      Object.assign(out.manager, { sent: await quoted('#chat'), barAfter: await bar('#manager-quote') });
+      await capture('reply-manager-sent');
+      out.manager.jumped = await jump();
+      await capture('reply-manager-jump');
+
+      // A live session: the agent's first answer.
+      await open('#session/pesquisa-embalagens');
+      await afterReading();
+      await answer('#live-feed .msg.manager');
+      out.live = { bar: await bar('#live-quote') };
+      await capture('reply-live-bar');
+      await type(['Sim, compare com frete para Curitiba.']);
+      await tap('#live-send');
+      await afterReading();
+      await afterReading();
+      Object.assign(out.live, { sent: await quoted('#live-feed'), barAfter: await bar('#live-quote') });
+      await capture('reply-live-sent');
+      out.live.jumped = await jump();
+
+      // A step's direct talk, from the call bar: the agent's message (or, with none, the owner's own first one).
+      await open('#operations');
+      await openBar(page);
+      await tap('.call-bar [data-call-open]');
+      await sleep(1200);
+      if (!(await page.eval("!!document.querySelector('#agent-talk [data-msg-id]')"))) {
+        await tap('#agent-form textarea');
+        await type(['Pode seguir com Sul e Sudeste.']);
+        await tap('#agent-form button[type=submit]');
+        await afterReading();
+      }
+      await answer('#agent-talk [data-msg-id]');
+      out.agent = { bar: await bar('#agent-quote') };
+      await capture('reply-agent-bar');
+      await type(['O Norte fica para amanhã.']);
+      await tap('#agent-form button[type=submit]');
+      await afterReading();
+      Object.assign(out.agent, { sent: await quoted('#agent-talk'), barAfter: await bar('#agent-quote') });
+      await capture('reply-agent-sent');
+      out.agent.jumped = await jump();
+      }
+    },
+  },
   // The manager's conversation: a tap on the field and a line typed.
   manager: {
     scene: 'none',

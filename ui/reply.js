@@ -68,11 +68,12 @@ export function replyBarHtml(reply, { t, esc }) {
 }
 
 /**
- * A long press on a message of "box" (a touch only, not on a control), held still for PRESS_MS: onPress(message). A
- * move past PRESS_SLOP (a scroll), lifting the finger or the box scrolling cancels it; while a press is under way, the
- * browser's own text selection and menu for it are held back, so the two don't fight.
+ * A long press on a message of "box" (a touch only, not on a control), held still for PRESS_MS: onPress(message) then,
+ * as the finger lifts, onRelease(message) (where a phone lets a field take the focus and open its keyboard). A move past
+ * PRESS_SLOP (a scroll), lifting the finger or the box scrolling cancels it; while a press is under way, the browser's
+ * own text selection and menu for it are held back, so the two don't fight, and the lift is no tap.
  */
-export function longPress(box, onPress, { selector = '[data-msg-id]', ms = PRESS_MS, slop = PRESS_SLOP } = {}) {
+export function longPress(box, onPress, { onRelease = null, selector = '[data-msg-id]', ms = PRESS_MS, slop = PRESS_SLOP } = {}) {
   let press = null;
   const cancel = () => {
     if (press) clearTimeout(press.timer);
@@ -101,7 +102,16 @@ export function longPress(box, onPress, { selector = '[data-msg-id]', ms = PRESS
       else cancel();
     });
   }
-  box.addEventListener('scroll', cancel, { passive: true });
+  // The lift after a press that fired: no tap made of it (no mouse events, no click, the focus kept), then onRelease.
+  box.addEventListener('touchend', event => {
+    if (!press?.fired) return;
+    event.preventDefault();
+    const { message } = press;
+    cancel();
+    onRelease?.(message);
+  }, { passive: false });
+  // A scroll before it fires is the finger moving the feed; after, the band above the box taking its room.
+  box.addEventListener('scroll', () => press?.fired || cancel(), { passive: true });
   for (const type of ['contextmenu', 'selectstart']) {
     box.addEventListener(type, event => {
       if (press) event.preventDefault();

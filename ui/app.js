@@ -4040,13 +4040,13 @@ function messageText(el) {
   return copy.textContent;
 }
 
-/** Answers a message: the band shows it above the box, and the box takes the focus. */
-function replyToMessage(el) {
+/** Answers a message: the band shows it above the box, and the box takes the focus (a long press: as the finger lifts). */
+function replyToMessage(el, { focus = true } = {}) {
   const which = conversationOf(el);
   const reply = which ? replyOf(el.dataset, messageText(el)) : null;
   if (!reply) return;
   setQuote(which, reply);
-  QUOTE_PLACES[which].field().focus({ preventScroll: true });
+  if (focus) QUOTE_PLACES[which].field().focus({ preventScroll: true });
 }
 
 /** The message a quote stands for, brought into view and lit for a moment; one no longer shown says so. */
@@ -4077,11 +4077,18 @@ document.addEventListener('click', event => {
     QUOTE_PLACES[which].field().focus({ preventScroll: true });
   }
 });
-// On a phone, a long press on a message answers it too.
-for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk')]) longPress(feed, message => {
-  navigator.vibrate?.(12);
-  replyToMessage(message);
+// While the owner types, a tap on Reply, on a quote or on X keeps the box's focus (and a phone's keyboard): nothing
+// moves under the finger before the tap lands.
+document.addEventListener('mousedown', event => {
+  if (event.target.closest?.('[data-msg-reply], [data-quote-jump], [data-quote-cancel]')) event.preventDefault();
 });
+// On a phone, a long press on a message answers it too.
+for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk')]) {
+  longPress(feed, message => {
+    navigator.vibrate?.(12);
+    replyToMessage(message, { focus: false });
+  }, { onRelease: message => QUOTE_PLACES[conversationOf(message)]?.field().focus({ preventScroll: true }) });
+}
 // Esc in the box cancels the reply (before anything else Esc does there: the "@" list goes first).
 for (const [which, place] of Object.entries(QUOTE_PLACES)) {
   place.field().addEventListener('keydown', event => {
