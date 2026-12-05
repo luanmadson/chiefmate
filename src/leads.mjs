@@ -444,10 +444,14 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
     const left = Math.max(0, MAX_ROUNDS - returnsUsed(run));
     const checks = (project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows';
     const where = project.deliver === 'local' ? 'as a branch, with your text as its note' : 'as a pull request, with your text as its description';
+    // Someone else reviews and merges this project's work ("merge_by_owner": false): the verdict is an opinion for that
+    // person, never a request for the owner's approval.
+    const third = project.merge_by_owner === false;
+    const to = third ? `whoever reviews and merges this project's work (someone else, not ${owner}, who approves nothing here)` : owner;
     lines.push(
       '',
       '## How to review (you are the team lead, and your review is the final one)',
-      `This run is level 1, and in this project the team lead does the final review of such runs (delegated review): the manager does not review it again and reads only your verdict to decide the merge with ${owner}. The manager reviews the work itself only if you escalate it, if the project's checks fail after you approve it, or if ${MAX_ROUNDS} rounds of fixes are not enough. You never merge, push or publish anything: that stays with the manager, with ${owner}'s authorization. This is review round ${step.round ?? 1} of this run.`,
+      `This run is level 1, and in this project the team lead does the final review of such runs (delegated review): the manager does not review it again and reads only your verdict${third ? `; the work then goes to ${to}` : ` to decide the merge with ${owner}`}. The manager reviews the work itself only if you escalate it, if the project's checks fail after you approve it, or if ${MAX_ROUNDS} rounds of fixes are not enough. You never merge, push or publish anything: that stays with the manager, with ${owner}'s authorization. This is review round ${step.round ?? 1} of this run.`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters. Check the sources the work relies on (links, data, quotes, documentation) and each task against ${goal}, the reports and the project's rules. When ${owner} guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
       `2. Run the checks: ${checks}. ${SCRATCH_NOT_WORK}`,
       "3. Don't fix anything yourself: what is wrong goes back to the crew, with precise instructions.",
@@ -455,7 +459,9 @@ export function leadLines({ run, step, agents, memory, base, project = {}, owner
       '~~~chiefmate-review',
       '{"decision": "approve", "fixes": [], "note": "<one line on why>"}',
       '~~~',
-      `- "approve": the work is ready to go to ${owner} ${where}. Your report is then that text, in ${languageName(lang)}: start it with the final summary the rules below describe, say what was done and how you checked it, and end it with a section titled "${t("Team lead's verdict", {}, lang)}": what you checked, the risks and your recommendation (approve, or approve with caveats).`,
+      third
+        ? `- "approve": the work is ready to go to ${to} ${where}. Your report is then that text, in ${languageName(lang)}: start it with the final summary the rules below describe, say what was done and how you checked it, and end it with a section titled "${t("Team lead's verdict", {}, lang)}": what you checked, the risks and, on a line starting with "Opinion:", your opinion for the reviewer (ready to merge, or ready with caveats). Write it for that reviewer, never as a request for ${owner}'s approval.`
+        : `- "approve": the work is ready to go to ${owner} ${where}. Your report is then that text, in ${languageName(lang)}: start it with the final summary the rules below describe, say what was done and how you checked it, and end it with a section titled "${t("Team lead's verdict", {}, lang)}": what you checked, the risks and your recommendation (approve, or approve with caveats).`,
       `- "return": something must be fixed first. Put each fix in "fixes" as {"agent": "<member id>", "task": "<what to change, precisely>", "kind": "error"}, for the member who should do it (at most ${MAX_TASKS}); "kind" is "error" for a real error (a wrong fact or source, wrong or missing content the task asked for, a bug in the code, a check that failed) or "retouch" for a polish (style, a word, formatting, an optional addition): only the errors go to the member's record, so keep it honest; the run goes back to them, then comes back to you for another review. ${left ? `You may send it back ${left} more time(s); after that, the manager reviews it.` : 'You may not send it back again: if it still needs fixes, escalate it.'}`,
       '- "escalate": the manager must review it: a risk or a decision beyond level 1, something you can\'t judge, or work you would not approve.',
       '',

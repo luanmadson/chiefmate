@@ -1403,7 +1403,8 @@ export function startServer() {
         case '/api/level': {
           // The manager's approval level for a run (cli.mjs level), shown on the owner's decision card.
           const run = setRunLevel(body.run, body.level);
-          return reply(res, 200, { run: run.id, title: run.title, level: run.level });
+          // Work someone else reviews shows no level on its card (src/decisions.mjs): the answer says so.
+          return reply(res, 200, { run: run.id, title: run.title, level: run.level, byOther: loadConfig().projects?.[run.project]?.merge_by_owner === false });
         }
         case '/api/resume': {
           // Who gives a pass past the limits (src/queue.mjs): the owner (the app, the owner's terminal, the remote
