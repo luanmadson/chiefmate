@@ -9,7 +9,7 @@ max_minutes: 60
 order: 0
 color: "#c9a45d"
 face: cap
-look: {"features": "strong", "age": "mature", "skin": "beige", "shape": "square", "nose": "aquiline", "brows": "thick", "eyes": "grey", "hair": "crew", "hairColor": "iron", "beard": "short", "glasses": "none", "clothes": "uniform", "clothesColor": "#182436", "accent": "#0f1722", "backdrop": "#23415f", "accessory": "cap"}
+look: {"features": "strong", "head": "square", "kit": "cap"}
 tools:
   - Bash
   - Read

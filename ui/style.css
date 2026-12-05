@@ -429,20 +429,222 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
   .account-switches summary { display: flex; align-items: center; min-height: 44px; }
 }
 
-/* Faces */
-.face { display: block; flex: none; }
+/* Portraits (ui/faces.js): a pose per state (custom properties, with a passage from one to the next) and its own loop.
+   Loops run on the page's clock (--t, set by keepFaces when a list is drawn again), so a redraw never restarts them;
+   what happens once (a hop, a shake, a check drawn) plays only on a change of state (.swap). Only transform and opacity
+   move in the loops. hx hy hr head; lx lr ls lean; fx fy features; ex ey gaze; esl esr eye size; ul ur upper lids (0 open,
+   14 shut); ral rar lid slant; dl dr lower lids; bl br brow height; bal bar brow slant. */
+.face { --f-tile: #12161c; --f-sign: var(--c-l); --t: 0s; --c-l: color-mix(in srgb, var(--c) 62%, #fff); --c-d: color-mix(in srgb, var(--c) 52%, #07090c); --c-i: color-mix(in srgb, var(--c) 26%, #fff); --c-e: color-mix(in srgb, var(--c) 78%, #fff);
+  --st: color-mix(in srgb, var(--c) 6%, #434e60); --st-l: color-mix(in srgb, var(--c) 8%, #8592a4); --st-j: color-mix(in srgb, var(--c) 7%, #748194); --st-h: color-mix(in srgb, var(--c) 10%, #b4c0cf); --st-d: color-mix(in srgb, var(--c) 8%, #29313c); --st-b: color-mix(in srgb, var(--c) 18%, #252d38);
+  --hx: 0px; --hy: 0px; --hr: 0deg; --lx: 0px; --lr: 0deg; --ls: 1; --fx: 0px; --fy: 0px; --ex: 0px; --ey: 0px; --esl: 1; --esr: 1; --ul: 0px; --ur: 0px; --ral: 0deg; --rar: 0deg; --dl: 0px; --dr: 0px; --bl: 0px; --br: 0px; --bal: 0deg; --bar: 0deg;
+  display: block; flex: none; overflow: hidden; }
 .face-chip { display: inline-block; vertical-align: middle; margin-right: 6px; line-height: 0; }
-.face .face-eyes { transform-box: fill-box; transform-origin: center; }
-.face-idle .face-eyes, .face-queued .face-eyes { animation: blink 7s infinite; }
-@keyframes blink { 0%, 95%, 100% { transform: scaleY(1); } 96.5% { transform: scaleY(0.12); } }
-.face-busy circle { animation: busy 1.2s ease-in-out infinite; }
-.face-busy circle:nth-child(2) { animation-delay: 0.2s; }
-.face-busy circle:nth-child(3) { animation-delay: 0.4s; }
-@keyframes busy { 0%, 100% { opacity: 0.2; } 50% { opacity: 1; } }
-.face-working .face-frame, .face-reviewing .face-frame, .face-thinking .face-frame, .face-planning .face-frame { animation: frame 1.8s ease-in-out infinite; }
-@keyframes frame { 50% { stroke-opacity: 0.2; } }
-.face-offline { filter: grayscale(1); opacity: 0.5; }
-@media (prefers-reduced-motion: reduce) { .face * { animation: none !important; } }
+.face .f-tile { fill: var(--f-tile); }
+.face .f-frame { fill: none; stroke: var(--line-strong); stroke-width: 1.5; transition: stroke 0.3s, opacity 0.3s; }
+.face[data-s=idle] { --ul: 1.6px; --ur: 1.6px; }
+.face[data-s=still] { --ul: 1.6px; --ur: 1.6px; }
+.face[data-s=queued] { --ul: 5px; --ur: 5px; --hr: 3deg; --hy: 1px; --bl: 0.6px; --br: 0.6px; --ex: 1.6px; --fx: 0.8px; }
+.face[data-s=working] { --ul: 3.2px; --ur: 3.2px; --ral: 5deg; --rar: -5deg; --ey: 2.2px; --fy: 2px; --hy: 1.6px; --bl: 2px; --br: 2px; --bal: 7deg; --bar: -7deg; }
+.face[data-s=reviewing] { --ul: 5.4px; --dl: 6.4px; --ur: 0px; --esr: 1.14; --esl: 0.96; --hr: -8deg; --hx: 1.6px; --lr: 2deg; --fx: 1.6px; --ex: 1.2px; --bl: 2.4px; --bal: 8deg; --br: -2.6px; --bar: -6deg; }
+.face[data-s=thinking] { --ul: 1px; --ur: 2.4px; --ex: 2.6px; --ey: -2.8px; --fx: 2.2px; --fy: -1.8px; --hr: 9deg; --hx: 0.6px; --bl: -2.4px; --bal: -4deg; --br: 1px; --bar: -4deg; }
+.face[data-s=planning] { --ul: 0px; --ur: 0px; --ey: -2px; --fy: -1.6px; --hy: -1px; --bl: -2.4px; --br: -2.4px; --esl: 1.04; --esr: 1.04; --hr: -2deg; }
+.face[data-s=waiting] { --ul: 0px; --ur: 0px; --esl: 1.16; --esr: 1.16; --hy: -0.6px; --fy: -0.6px; --bl: -3px; --br: -3px; --bal: -8deg; --bar: 8deg; --ls: 1.02; }
+.face[data-s=done] { --ul: 0px; --ur: 0px; --dl: 10.2px; --dr: 10.2px; --esl: 1.06; --esr: 1.06; --hy: -1.6px; --fy: -1px; --bl: -2.2px; --br: -2.2px; --bal: -6deg; --bar: 6deg; }
+.face[data-s=failed] { --ul: 4.6px; --ur: 4.6px; --ral: -20deg; --rar: 20deg; --ey: 1.8px; --fy: 1.4px; --hy: 3.4px; --hr: -9deg; --hx: -1px; --bl: 0.4px; --br: 0.4px; --bal: -24deg; --bar: 24deg; }
+.face[data-s=offline] { --ul: 8.6px; --ur: 8.6px; --dl: 8px; --dr: 8px; --hy: 5.4px; --hr: 5deg; --fy: 2.6px; --bl: 3px; --br: 3px; }
+.face-small[data-s] { --lr: 0deg; }
+.face :is(.lean, .head, .feat, .eye, .gz, .up, .lo, .brow, .mouth, .hand, .hm, .jawp, .piston, .sg, .iris, .ml, .wave, [class^=acc-]) { transform-box: view-box; }
+.face .lean { transform: translate(var(--lx), 0) rotate(var(--lr)) scale(var(--ls)); transform-origin: 48px 96px; transition: transform 0.45s cubic-bezier(0.3, 1.3, 0.5, 1); }
+.face .head { transform: translate(var(--hx), var(--hy)) rotate(var(--hr)); transform-origin: 48px 70px; transition: transform 0.5s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.face .feat { transform: translate(var(--fx), var(--fy)); transition: transform 0.4s cubic-bezier(0.3, 1.2, 0.5, 1); }
+.face .gz { transform: translate(var(--ex), var(--ey)); transition: transform 0.28s cubic-bezier(0.3, 1.2, 0.5, 1); }
+.face .eye { transition: transform 0.3s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.face .eye-l { transform: scale(var(--esl)); }
+.face .eye-r { transform: scale(var(--esr)); }
+.face .up { transition: transform 0.22s ease-out; }
+.face .eye-l .up { transform: translateY(var(--ul)) rotate(var(--ral)); }
+.face .eye-r .up { transform: translateY(var(--ur)) rotate(var(--rar)); }
+.face .lo { transition: transform 0.25s ease-out; }
+.face .eye-l .lo { transform: translateY(calc(var(--dl) * -1)); }
+.face .eye-r .lo { transform: translateY(calc(var(--dr) * -1)); }
+.face .brow { transition: transform 0.3s cubic-bezier(0.3, 1.6, 0.5, 1); }
+.face .brow-l { transform: translateY(var(--bl)) rotate(var(--bal)); }
+.face .brow-r { transform: translateY(var(--br)) rotate(var(--bar)); }
+.face .md { transition: d 0.26s ease-out; }
+.face .mi { fill: #0a0d11; }
+.face[data-s=done] .mi { fill: var(--c-i); }
+.face .iris { transition: transform 0.35s; }
+.face[data-s=waiting] .iris { transform: scale(1.22); }
+.face[data-s=reviewing] .iris { transform: scale(0.82); }
+.face[data-s=working] .iris { transform: scale(0.88); }
+.face .jawp { transition: transform 0.26s; }
+.face:is([data-s=waiting], [data-s=done]) .jawp { transform: translateY(1.8px); }
+.face .hand { transform: translateY(46px); transition: transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.face[data-s=waiting] .hand { transform: none; }
+.face-small[data-s=waiting] .hand { transform: translate(-6px, -4px); }
+.face .wave { transform-origin: 77px 92px; }
+.face .scan { opacity: 0; }
+/* The sign, the lights and the frame take the state's color */
+.face .sg { opacity: 0; transform: scale(0.4); transition: opacity 0.2s, transform 0.35s cubic-bezier(0.3, 1.7, 0.5, 1); }
+.face[data-s=queued] .sg-queued, .face[data-s=working] .sg-working, .face[data-s=reviewing] .sg-reviewing, .face[data-s=thinking] .sg-thinking, .face[data-s=planning] .sg-planning,
+.face[data-s=waiting] .sg-waiting, .face[data-s=done] .sg-done, .face[data-s=failed] .sg-failed, .face[data-s=offline] .sg-offline { opacity: 1; transform: none; }
+.face:is([data-s=idle], [data-s=still]) .sg-back { opacity: 0; }
+.face[data-s=waiting] { --f-sign: #ff9a4d; }
+.face[data-s=done] { --f-sign: #6fd39b; }
+.face[data-s=failed] { --f-sign: #ff6a60; }
+.face:is([data-s=offline], [data-s=queued]) { --f-sign: #9aa5b4; }
+.face:is([data-s=working], [data-s=reviewing], [data-s=thinking], [data-s=planning]) .f-frame { stroke: var(--c); stroke-width: 2.4; }
+.face:is([data-s=waiting], [data-s=done], [data-s=failed]) .f-frame { stroke: var(--f-sign); stroke-width: 3.6; }
+.face[data-s=queued] .f-frame { stroke: #6b7685; stroke-dasharray: 6 5; }
+.face[data-s=offline] .lean { opacity: 0.42; filter: grayscale(1); }
+.face[data-s=offline] .led { opacity: 0.2; }
+/* The kit takes part */
+.face [class^=acc-] { transition: transform 0.45s cubic-bezier(0.3, 1.5, 0.5, 1); }
+.face .acc-cap { transform-origin: 48px 28px; }
+.face[data-s=thinking] .acc-cap { transform: translate(1px, -1.6px) rotate(6deg); }
+.face[data-s=waiting] .acc-cap { transform: translateY(-1px); }
+.face[data-s=failed] .acc-cap { transform: translate(-3px, 1px) rotate(-11deg); }
+.face[data-s=done] .acc-cap { transform: translateY(-1.6px) rotate(4deg); }
+.face[data-s=working] .acc-cap { transform: translateY(0.8px); }
+.face .acc-antenna { transform-origin: 73px 41px; }
+.face[data-s=failed] .acc-antenna { transform: rotate(58deg); }
+.face[data-s=offline] .acc-antenna { transform: rotate(34deg); }
+.face:is([data-s=idle], [data-s=still]) .acc-antenna { transform: rotate(10deg); }
+.face[data-s=waiting] .acc-antenna { transform: scaleY(1.2); }
+.face .acc-boom { transform-origin: 72.4px 46px; transform: rotate(-64deg); }
+.face:is([data-s=planning], [data-s=waiting], [data-s=working]) .acc-boom { transform: none; }
+.face[data-s=done] .acc-boom { transform: rotate(-30deg); }
+.face .acc-loupe { transform-origin: 70.6px 37px; transform: rotate(84deg); }
+.face[data-s=reviewing] .acc-loupe { transform: none; }
+.face[data-s=failed] .acc-loupe { transform: rotate(-28deg) translateY(3px); }
+.face[data-s=working] .acc-loupe { transform: rotate(70deg); }
+.face .acc-bell { transform-origin: 48px 18px; }
+.face[data-s=failed] .acc-bell { transform: translate(-5px, 2px) rotate(-18deg); }
+.face[data-s=waiting] .acc-bell { transform: translateY(-1px); }
+.face .acc-stache { transform-origin: 48px 57px; }
+.face[data-s=done] .acc-stache { transform: translateY(-1.4px) scale(1.12, 1.06); }
+.face[data-s=failed] .acc-stache { transform: translateY(-1px) scale(0.9, 1.06); }
+.face[data-s=reviewing] .acc-stache { transform: rotate(-5deg); }
+.face[data-s=thinking] .acc-stache { transform: translateX(1.6px) rotate(4deg); }
+.face[data-s=waiting] .acc-stache { transform: translateY(-2px); }
+.face .acc-bow { transform-origin: 48px 82px; }
+.face[data-s=failed] .acc-bow { transform: translateY(2px) rotate(-22deg); }
+.face[data-s=done] .acc-bow { transform: scale(1.12); }
+.face .acc-glasses { transform-origin: 48px 43px; }
+.face[data-s=thinking] .acc-glasses { transform: translateY(-1px); }
+.face[data-s=failed] .acc-glasses { transform: translateY(3.4px) rotate(9deg); }
+.face[data-s=queued] .acc-glasses { transform: translateY(1.6px); }
+.face[data-s=waiting] .acc-glasses { transform: translateY(-0.6px) scale(1.06); }
+.face .acc-fins { transform-origin: 48px 32px; }
+.face[data-s=working] .acc-fins { transform: scaleY(1.06); }
+.face[data-s=failed] .acc-fins { transform: scaleY(0.82) skewX(-6deg); }
+.face[data-s=offline] .acc-fins { transform: scaleY(0.8); }
+.face[data-s=done] .acc-fins { transform: scaleY(1.12); }
+.face .acc-sensor { transition: transform 0.4s; }
+.face[data-s=reviewing] .acc-sensor { transform: translate(1.6px, 1px); }
+.face[data-s=thinking] .acc-sensor { transform: translate(1.4px, -2px); }
+.face[data-s=failed] .acc-sensor { transform: translateY(2.4px); }
+.face .acc-pen { transform-origin: 72px 46px; }
+.face[data-s=working] .acc-pen { transform: translate(-3px, 36px); }
+.face[data-s=planning] .acc-pen { transform: translate(4px, 20px) rotate(-10deg); }
+.face[data-s=failed] .acc-pen { transform: rotate(36deg) translate(2px, 4px); }
+.face-small[data-s=working] .acc-pen { transform: translate(-2px, 20px); }
+.face[data-s=working] .acc-goggles { transform: translateY(17px); }
+.face[data-s=failed] .acc-goggles { transform: translate(-1px, 4px) rotate(-6deg); }
+.face .acc-visor { transform-origin: 48px 30px; }
+.face[data-s=thinking] .acc-visor { transform: translateY(-2px) rotate(-5deg); }
+.face[data-s=working] .acc-visor { transform: translateY(1.2px); }
+.face[data-s=failed] .acc-visor { transform: translateY(2px) rotate(7deg); }
+.face .acc-monocle { transform-origin: 57.8px 44px; }
+.face[data-s=reviewing] .acc-monocle { transform: scale(1.1); }
+.face[data-s=waiting] .acc-monocle { transform: translateY(-1.4px) scale(1.06); }
+.face[data-s=failed] .acc-monocle { transform: translate(3px, 15px) rotate(20deg); }
+.face .acc-scarf { transform-origin: 48px 80px; }
+.face[data-s=failed] .acc-scarf { transform: translateY(1.4px) rotate(-3deg); }
+.face .acc-cups { transform-origin: 48px 45px; }
+.face[data-s=failed] .acc-cups { transform: translateY(2.4px) rotate(-4deg); }
+.face .acc-tie { transform-origin: 48px 78px; }
+.face[data-s=failed] .acc-tie { transform: rotate(14deg); }
+.face[data-s=done] .acc-tie { transform: scale(1.06); }
+/* Loops: calm at rest, alive at work, unmistakable when calling, done or failed */
+.face:not([data-s=still], [data-s=offline]) .breath { animation: face-breath 4.8s ease-in-out calc(var(--d) - var(--t)) infinite; }
+.face:is([data-s=idle], [data-s=queued], [data-s=thinking], [data-s=waiting], [data-s=planning]) .upb { animation: face-blink 5.6s calc(var(--d) - var(--t)) infinite; }
+.face.swap .upb { animation: face-swap 0.3s 1; }
+.face[data-s=queued] .gz { animation: face-glance 6s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=queued] .hl { animation: face-sway 6s ease-in-out calc(0s - var(--t)) infinite; transform-origin: 48px 70px; transform-box: view-box; }
+.face[data-s=queued] .hand2 { animation: face-turn 4s linear calc(0s - var(--t)) infinite; }
+.face[data-s=working] .gl { animation: face-read 1.5s steps(5, end) calc(0s - var(--t)) infinite; }
+.face[data-s=working] .hl { animation: face-bob 0.75s ease-in-out calc(0s - var(--t)) infinite alternate; }
+.face[data-s=working] .sg-working rect { animation: face-bar 0.9s ease-in-out calc(0s - var(--t)) infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+.face[data-s=working] .sg-working rect:nth-child(2) { animation-delay: calc(0.15s - var(--t)); }
+.face[data-s=working] .sg-working rect:nth-child(3) { animation-delay: calc(0.3s - var(--t)); }
+.face[data-s=working] .acc-pen { animation: face-write 0.5s ease-in-out calc(0s - var(--t)) infinite alternate; }
+.face[data-s=working] .led { animation: face-led 0.5s steps(2) calc(0s - var(--t)) infinite; }
+.face[data-s=reviewing] .hm { animation: face-inspect 3.2s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=reviewing] .scan { animation: face-scan 1.8s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=reviewing] .sg-reviewing { animation: face-search 1.8s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=thinking] .gl { animation: face-orbit 3.4s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=thinking] .hl { animation: face-tilt 3.4s ease-in-out calc(0s - var(--t)) infinite; transform-origin: 48px 70px; transform-box: view-box; }
+.face[data-s=thinking] .sg-thinking circle { animation: face-dot 1.8s calc(0s - var(--t)) infinite; }
+.face[data-s=thinking] .sg-thinking circle:nth-child(2) { animation-delay: calc(0.3s - var(--t)); }
+.face[data-s=thinking] .sg-thinking circle:nth-child(3) { animation-delay: calc(0.6s - var(--t)); }
+.face[data-s=planning] .feat { animation: face-turnhead 3.6s cubic-bezier(0.6, 0, 0.3, 1) calc(0s - var(--t)) infinite; }
+.face[data-s=planning] .ml { animation: face-talk 0.42s ease-in-out calc(0s - var(--t)) infinite alternate; }
+.face[data-s=planning] .gl { animation: face-options 3.6s cubic-bezier(0.6, 0, 0.3, 1) calc(0s - var(--t)) infinite; }
+.face[data-s=planning] .sg-planning rect { animation: face-dot 3.6s calc(0s - var(--t)) infinite; }
+.face[data-s=planning] .sg-planning rect:nth-of-type(2) { animation-delay: calc(0.6s - var(--t)); }
+.face[data-s=planning] .sg-planning rect:nth-of-type(3) { animation-delay: calc(1.2s - var(--t)); }
+.face[data-s=waiting] .wave { animation: face-wave 1.1s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=waiting] .hl { animation: face-call 2.2s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=waiting] .signs { animation: face-jump 1.1s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=waiting] .f-frame { animation: face-alert 1.1s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=waiting] .acc-bell { animation: face-ring 0.22s ease-in-out calc(0s - var(--t)) infinite alternate; }
+.face[data-s=waiting] .led { animation: face-led 0.55s steps(2) calc(0s - var(--t)) infinite; }
+.face[data-s=done] .hl { animation: face-nod 3.6s ease-in-out calc(0s - var(--t)) infinite; }
+.face.swap[data-s=done] .hl { animation: face-hop 0.8s cubic-bezier(0.3, 0, 0.4, 1) 1, face-nod 3.6s ease-in-out 0.8s infinite; }
+.face.swap[data-s=done] .check { stroke-dasharray: 20; animation: face-draw 0.5s ease-out 1; }
+.face.swap[data-s=done] .acc-cap { animation: face-toss 0.8s ease-out 1; }
+.face.swap[data-s=done] .acc-bow { animation: face-spin 0.7s ease-out 1; }
+.face[data-s=failed] .hl { animation: face-sag 4.4s ease-in-out calc(0s - var(--t)) infinite; }
+.face.swap[data-s=failed] .hl { animation: face-shake 0.5s linear 1, face-sag 4.4s ease-in-out 0.5s infinite; }
+.face[data-s=failed] .eye-r .flick { animation: face-flick 2.6s steps(1) calc(0s - var(--t)) infinite; }
+.face[data-s=failed] .sg-failed { animation: face-pulse 1.6s ease-in-out calc(0s - var(--t)) infinite; }
+.face[data-s=failed] .led { animation: face-flick 2.6s steps(1) calc(0s - var(--t)) infinite; }
+@keyframes face-breath { 50% { transform: translateY(0.9px); } }
+@keyframes face-blink { 0%, 93%, 100% { transform: none; } 95.5% { transform: translateY(14px); } }
+@keyframes face-swap { 45% { transform: translateY(14px); } }
+@keyframes face-glance { 0%, 20%, 100% { transform: translate(2.6px, 0); } 40%, 75% { transform: translate(-3px, 0.4px); } }
+@keyframes face-sway { 0%, 20%, 100% { transform: rotate(1deg); } 40%, 75% { transform: rotate(-4deg); } }
+@keyframes face-turn { to { transform: rotate(360deg); } }
+@keyframes face-read { from { transform: translateX(-2.4px); } to { transform: translateX(2.8px); } }
+@keyframes face-bob { to { transform: translateY(1.3px); } }
+@keyframes face-bar { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1.5); } }
+@keyframes face-write { from { translate: -5px 0; } to { translate: 4px 1px; } }
+@keyframes face-led { 50% { opacity: 0.25; } }
+@keyframes face-inspect { 0%, 100% { transform: translate(-1.6px, 0); } 50% { transform: translate(2px, 1px); } }
+@keyframes face-scan { 0% { transform: translateY(30px); opacity: 0; } 20%, 80% { opacity: 0.75; } 100% { transform: translateY(62px); opacity: 0; } }
+@keyframes face-search { 50% { transform: translate(2px, 2px); } }
+@keyframes face-orbit { 0%, 100% { transform: none; } 30% { transform: translate(-1.2px, 0.6px); } 60% { transform: translate(0.4px, 1.4px); } }
+@keyframes face-tilt { 50% { transform: rotate(3deg) translateY(-0.6px); } }
+@keyframes face-dot { 0%, 100% { opacity: 0.18; } 40%, 70% { opacity: 1; } }
+@keyframes face-turnhead { 0%, 24%, 100% { transform: translate(-3.4px, var(--fy)); } 33%, 57% { transform: translate(0, calc(var(--fy) - 1.4px)); } 66%, 90% { transform: translate(3.4px, var(--fy)); } }
+@keyframes face-options { 0%, 24%, 100% { transform: translateX(-2.2px); } 33%, 57% { transform: none; } 66%, 90% { transform: translateX(2.2px); } }
+@keyframes face-talk { from { transform: scaleY(0.45); } to { transform: scaleY(1.25); } }
+@keyframes face-wave { 0%, 100% { transform: rotate(-9deg); } 50% { transform: rotate(11deg); } }
+@keyframes face-call { 0%, 40%, 100% { transform: none; } 10% { transform: translateY(-2.2px); } 20% { transform: none; } 30% { transform: translateY(-1.4px); } }
+@keyframes face-jump { 0%, 100% { transform: none; } 40% { transform: translateY(-2.4px) scale(1.16); } }
+@keyframes face-alert { 50% { opacity: 0.45; } }
+@keyframes face-ring { from { rotate: -13deg; } to { rotate: 13deg; } }
+@keyframes face-hop { 0% { transform: translateY(3px); } 30% { transform: translateY(-2.6px); } 55% { transform: translateY(1.4px); } 75% { transform: translateY(-1.6px); } }
+@keyframes face-nod { 0%, 60%, 100% { transform: none; } 70% { transform: translateY(1.8px); } 80% { transform: none; } 90% { transform: translateY(1.4px); } }
+@keyframes face-draw { from { stroke-dashoffset: 20; } to { stroke-dashoffset: 0; } }
+@keyframes face-toss { 35% { translate: 0 -1.4px; } 70% { translate: 0 0.8px; } }
+@keyframes face-spin { from { rotate: -180deg; } }
+@keyframes face-shake { 0%, 100% { transform: none; } 15%, 55% { transform: translateX(-3.4px); } 35%, 75% { transform: translateX(3.4px); } }
+@keyframes face-sag { 50% { transform: translateY(1.2px) rotate(-1deg); } }
+@keyframes face-flick { 0%, 44% { opacity: 1; } 46% { opacity: 0.2; } 50% { opacity: 1; } 54% { opacity: 0.15; } 72% { opacity: 1; } 80%, 84% { opacity: 0.2; } }
+@keyframes face-pulse { 50% { opacity: 0.5; } }
+@media (prefers-reduced-motion: reduce) { .face * { animation: none !important; transition: none !important; } }
 
 /* Forms */
 .form { margin-top: 20px; }
