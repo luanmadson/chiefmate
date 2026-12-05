@@ -38,7 +38,7 @@ import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -584,7 +584,7 @@ export function reopenWindows(boot, { dryRun = false } = {}) {
  * "Work now" conversation quiet for a day, ended as the owner comes back to it (src/worknow.mjs): it returns once its
  * summary is kept, for the new conversation to start from it.
  */
-export async function endSession(id, { fresh = false } = {}) {
+export async function endSession(id, { fresh = false, switched = null } = {}) {
   const session = readSession(id);
   if (!session) throw new Error(t('Session not found.'));
   // A consultation going on for it stops: its entry says the session ended (src/consult.mjs).
@@ -598,13 +598,14 @@ export async function endSession(id, { fresh = false } = {}) {
     for (const r of session.requests ?? []) if (r.status === 'open') Object.assign(r, { status: 'canceled', done: now() });
     if (OPEN.includes(session.status)) {
       note(id, fresh ? t('This conversation had been quiet for over {hours} hours: it ended with its summary, and a new one started clean from it.', { hours: FRESH_HOURS })
-        : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
+        : switched ? t('You chose to work with {name} now: this session ended with its summary, and the new one starts from it. Its history stays here.', { name: switched })
+          : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
     }
     const ended = saveSession({ ...session, status: 'ended', ended: now(), endedBy: 'owner', queue: [], working: null, paused: null });
     // "Work now": the summary for the next conversation, the manager told and the crew's paused runs back in the queue.
     if (session.work && OPEN.includes(session.status)) {
       const closing = closeWork(id, { fresh }).catch(error => console.error('Work now:', error.message));
-      if (fresh) await closing;
+      if (fresh || switched) await closing;
     }
     return ended;
   }
@@ -978,8 +979,9 @@ export function deliverSession(id) {
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
     takeBrowser(event, sessionBrowser(session));
-    if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(event.text, 300) };
+    if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(session.work ? withoutMemory(event.text) : event.text, 300) };
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
+    if (event.type === 'say' && session.work) return workSays(id, session, event.text, config);
     if (event.type === 'say') remember(id, { kind: 'say', text: event.text });
     if (event.type === 'done') turn.calls.delete(event.id);
     if (event.type === 'action') {
@@ -1090,6 +1092,14 @@ function projectNotices(config, session, turn) {
   } catch {
     return '';
   }
+}
+
+/** What a "Work now" agent says: its text, with its memory of the project saved at once (keepWorkMemory, src/worknow.mjs). */
+function workSays(id, session, text, config) {
+  const kept = keepWorkMemory(config, session, text);
+  if (kept.text.trim()) remember(id, { kind: 'say', text: kept.text });
+  if (kept.saved) note(id, kept.saved.trimmed ? t('{agent} updated its memory of this project, cut to its ceiling', { agent: session.memberName ?? session.member }) : t('{agent} updated its memory of this project', { agent: session.memberName ?? session.member }));
+  if (kept.error) note(id, t("Couldn't save the agent's memory: {error}", { error: kept.error }), { error: true });
 }
 
 /**
@@ -1598,7 +1608,7 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       id: s.id, profile: s.profile, name: s.name, tool: s.tool, project: s.project, folder: s.library_folder, cwd: s.cwd, model: s.model, charge: !!s.charge,
       // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile; stale: quiet
       // for a day, the owner's next message starts a new conversation (src/worknow.mjs).
-      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
+      ...(s.work ? { work: true, member: s.member ?? null, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,
