@@ -1035,8 +1035,22 @@ export async function runCompare(run, { config = loadConfig(), data = DATA, work
   return items;
 }
 
-/** A run's before and after files known now, with no reading (its card in Needs you): the list's, or its page's last. */
-export const compareCached = run => cache.index?.entries.find(e => e.run === run.id && Array.isArray(e.compare))?.compare ?? compareMemo.get(run.id)?.items ?? [];
+const comparing = new Set(); // the runs whose files are being read for compareCached
+
+/**
+ * A run's before and after files known now, with no reading (its card in Needs you): the list's, or its page's last.
+ * When neither knows the run (one just ended, before the list is built again), its files are read once in the
+ * background, for the next time; never throws.
+ */
+export function compareCached(run, { read = runCompare } = {}) {
+  const hit = cache.index?.entries.find(e => e.run === run.id && Array.isArray(e.compare))?.compare ?? compareMemo.get(run.id)?.items;
+  if (hit) return hit;
+  if (!comparing.has(run.id)) {
+    comparing.add(run.id);
+    Promise.resolve().then(() => read(run)).catch(() => null).finally(() => comparing.delete(run.id));
+  }
+  return [];
+}
 
 /** The command line without the server: the index built here, nothing written. */
 export async function localDeliveries({ project = null, onlyNew = false } = {}) {

@@ -1097,8 +1097,14 @@ test("deliveries: the before and after files of a run, a study folder and an old
   read.length = 0;
   await buildIndex(options);
   assert.deepEqual(read.filter(id => id === 'r-old'), []);
-  // The run's page: from its kept pick (or its branch now); its card in Needs you, what is known with no reading.
-  assert.deepEqual(compareCached(runs[0]), []);
+  // The run's page: from its kept pick (or its branch now); its card in Needs you, what is known with no reading (a
+  // run nothing knows yet is read once in the background, for the next time).
+  const later = [];
+  assert.deepEqual(compareCached(runs[0], { read: async r => later.push(r.id) }), []);
+  assert.deepEqual(compareCached(runs[0], { read: async r => later.push(r.id) }), []);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(later, ['r-review']);
+  assert.deepEqual(compareCached({ id: 'r-broken' }, { read: async () => { throw new Error('unreadable'); } }), []);
   const items = await runCompare(runs[0], { config, data: dataDir, workspaces: options.workspaces, filesOf });
   assert.deepEqual(items.map(c => [c.name, c.kind]), [['before-after.html', 'html'], ['README.md', 'md']]);
   assert.deepEqual(compareCached(runs[0]), items);
