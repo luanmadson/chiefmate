@@ -1934,7 +1934,7 @@ test('the closing warning goes once at a safe point, then "/compact" with the ag
   assert.equal(asked, 3);
   const warning = closingTurn(l, { stopped: true }, { log });
   assert.match(warning, /context is at 245,000 tokens, and Claude Code compacts it on its own at 300,000 tokens/);
-  assert.match(warning, /commit your work/);
+  assert.match(warning, /commit what you changed on the branch, if anything/);
   assert.match(warning, /End your turn right after those lines: no more actions, and not the step's report yet/);
   assert.equal(l.closing.phase, 'told');
   closingWatch(l, { type: 'say', text: 'Done: the parser.' }, log);

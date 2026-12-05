@@ -137,7 +137,7 @@ export function warningTurn(c, context = {}) {
   const at = c.window ? `Claude Code compacts it on its own at ${en(c.window)} tokens` : `Claude Code compacts it on its own near the end of the model's window (${en(context.window)} tokens)`;
   return [
     `A note from Chiefmate (not from the owner): this session's context is at ${used} tokens, and ${at}, at whatever point you are then. Close your work at a good point first, so the compaction keeps what matters:`,
-    '1. Finish the sub-task you are on (don\'t start a new one) and commit your work on the branch.',
+    "1. Finish the sub-task you are on (don't start a new one) and commit what you changed on the branch, if anything.",
     '2. Then write a few lines: what is done, what is left, and what you need to remember to go on (files, decisions, open problems, commands to rerun).',
     "3. End your turn right after those lines: no more actions, and not the step's report yet. Chiefmate compacts the context with your lines as its focus, then tells you to go on.",
     'If only a few actions are left (finishing touches, a last check, the report), begin those lines with "NEARLY DONE" and still end your turn: a compaction would then cost more than it saves, so Chiefmate skips it and tells you to finish in this context.',
