@@ -162,6 +162,7 @@ process.stdin.on('end', () => process.exit(0));
     const l = stepOf(run);
     live.set(run.id, l);
     let actionAt = null;
+    let check = null;
     const proc = runClaude({
       dir: scratch, prompt: 'Work', model: 'm', session: { id: 'garden' }, log: path.join(scratch, 'fake.jsonl'), spend: false,
       isHeld: () => !!l.waiting,
@@ -172,7 +173,7 @@ process.stdin.on('end', () => process.exit(0));
           setTimeout(() => {
             talk.interruptTalk(run.id, { config });
             // once it waits, the owner writes
-            const check = setInterval(() => {
+            check = setInterval(() => {
               if (!l.waiting) return;
               clearInterval(check);
               talk.talkTo(run.id, 'Keep going, but skip the build');
@@ -184,6 +185,8 @@ process.stdin.on('end', () => process.exit(0));
     });
     l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver, halt: proc.halt };
     const result = await within(proc.promise, 20000);
+    clearInterval(check);
+    if (result === 'timed out') proc.cancel();
     live.delete(run.id);
     assert.notEqual(result, 'timed out');
     assert.equal(readFileSync(pids, 'utf8').trim().split('\n').length, 1, 'another process was started');

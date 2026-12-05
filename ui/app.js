@@ -3827,9 +3827,9 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : e.by === 'reply' ? t("Manager's answer to the agent") : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : e.by === 'reply' ? t("Manager's answer to the agent") : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span>${copyButtonHtml()}</div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
-      html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span>${copyButtonHtml()}</div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'consult') {
       html += consultHtml(e, x, agent, e.by === 'owner' && i > lastOwner && x.status !== 'ended');
     } else if (e.kind === 'request') {
@@ -3954,6 +3954,17 @@ function pickMention(i) {
 /** Send says where the message goes: to the member it calls by name, to the queue, or to the agent. */
 /** What Interrupt does, the same in both conversations (a live session's and a step's): its title and hint. */
 const INTERRUPT_HINT = () => t('Interrupt stops the agent now; the conversation goes on.');
+
+/** A message's Copy button, the same in both conversations: its text goes to the clipboard (data-copy-msg). */
+const copyButtonHtml = () => `<button type="button" class="button secondary small msg-copy" data-copy-msg title="${esc(t('Copy the message'))}" aria-label="${esc(t('Copy the message'))}">${esc(t('Copy'))}</button>`;
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-copy-msg]');
+  if (!button) return;
+  const text = button.closest('.msg, .talk')?.querySelector('.msg-body, .talk-text')?.innerText.trim();
+  const failed = () => toast(t("Couldn't copy: select the text instead."));
+  if (!text || !navigator.clipboard?.writeText) return failed();
+  navigator.clipboard.writeText(text).then(() => toast(t('Message copied.')), failed);
+});
 
 function drawLiveSend() {
   const x = liveChat.data?.session;
@@ -7551,7 +7562,7 @@ function drawAgentTalk(f) {
       const status = { pending: t('waiting for a safe point'), delivered: m.via === 'request' ? t('delivered as the answer to the request') : t('delivered'), undelivered: t('not delivered') }[m.status];
       // The manager's guidance (cli.mjs guide) shows on your side, with its name.
       const who = m.who === 'manager' ? t('Manager') : t('You');
-      return `<div class="talk owner"><div class="talk-head"><span class="talk-who">${esc(who)}</span> · ${esc([...meta, status].filter(Boolean).join(' · '))}</div><div class="talk-text">${esc(m.text)}</div></div>`;
+      return `<div class="talk owner"><div class="talk-head"><span class="talk-who">${esc(who)}</span> · ${esc([...meta, status].filter(Boolean).join(' · '))}${copyButtonHtml()}</div><div class="talk-text">${esc(m.text)}</div></div>`;
     }
     const asking = m.kind === 'request';
     const request = asking ? open.get(m.request) : null;
@@ -7559,7 +7570,7 @@ function drawAgentTalk(f) {
     const button = request && !request.options?.length ? ` ${requestButtons(f.run, request, ' small')}` : '';
     const choices = request?.options?.length ? `<div class="talk-options">${requestWhy(request)}${requestButtons(f.run, request, ' small')}</div>` : '';
     const hint = !request ? '' : request.options?.length ? t('Choose an option, or write your answer below.') : t('Answer below: your message goes to the agent as the answer.');
-    return `<div class="talk${asking ? ' request' : ''}"><div class="talk-head">${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${esc(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
+    return `<div class="talk${asking ? ' request' : ''}"><div class="talk-head">${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}${copyButtonHtml()}</div><div class="talk-text">${esc(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
   });
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
   if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;
@@ -9179,6 +9190,25 @@ for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk')]) {
   const remember = () => feed.clientHeight && feedBottoms.set(feed, { below: feed.scrollHeight - feed.scrollTop - feed.clientHeight, height: feed.clientHeight });
   feed.addEventListener('scroll', remember, { passive: true });
   keepBottom.observe(feed);
+}
+
+// "To the end" in the conversations (a live session's, a step's talk and its live feed): shown once the view is a
+// screen away from the last line, it goes back there. One button after each feed, on the shared class "to-end".
+for (const feed of [$('#live-feed'), $('#agent-talk'), $('#agent-feed')]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button secondary small to-end';
+  button.dataset.t = 'To the end';
+  button.textContent = t('To the end');
+  button.hidden = true;
+  feed.after(button);
+  const show = () => (button.hidden = !feed.clientHeight || feed.scrollHeight - feed.scrollTop - feed.clientHeight < Math.max(160, feed.clientHeight));
+  feed.addEventListener('scroll', show, { passive: true });
+  new MutationObserver(show).observe(feed, { childList: true });
+  button.addEventListener('click', () => {
+    feed.scrollTop = feed.scrollHeight;
+    button.hidden = true;
+  });
 }
 
 /**

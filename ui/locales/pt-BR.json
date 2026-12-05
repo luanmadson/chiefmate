@@ -3523,5 +3523,9 @@
   "{agent} stops now and waits for your message; the task keeps its work.": "{agent} para agora e espera a sua mensagem; a tarefa não perde o trabalho.",
   "You interrupted {agent}: it waits for your next message, and is told to check what was left half done.": "Você interrompeu {agent}: ele espera a sua próxima mensagem e será avisado para conferir o que ficou pela metade.",
   "Interrupted: the agent stops now and waits for your message.": "Interrompido: o agente para agora e espera a sua mensagem.",
-  "The agent is already waiting for your message.": "O agente já está esperando a sua mensagem."
+  "The agent is already waiting for your message.": "O agente já está esperando a sua mensagem.",
+  "Copy the message": "Copiar a mensagem",
+  "Couldn't copy: select the text instead.": "Não deu para copiar: selecione o texto.",
+  "Message copied.": "Mensagem copiada.",
+  "To the end": "Ir ao fim"
 }
