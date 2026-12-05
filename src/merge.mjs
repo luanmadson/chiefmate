@@ -281,7 +281,7 @@ export async function mergeRun(id, { by = 'owner', savePending = false } = {}, c
 }
 
 /** The line of the merge's answer and report about the changes saved before it. */
-export const savedLine = (saved, dir) => t('Before the merge, your changes to {count} tracked file(s) in {path} were saved in the commit {commit} ("{message}"): {files}. Files not tracked were left as they were; nothing was sent anywhere.', {
+export const savedLine = (saved, dir) => t('Before the merge, your changes to {count} tracked {count:file|files} in {path} were saved in the commit {commit} ("{message}"): {files}. Files not tracked were left as they were; nothing was sent anywhere.', {
   count: saved.files.length, path: dir, commit: saved.commit.slice(0, 7), message: SAVE_MESSAGE, files: clip(saved.files.join(', '), 300),
 });
 

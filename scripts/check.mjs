@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CHOICE } from '../ui/i18n.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -52,20 +53,26 @@ function main() {
     for (const m of header.matchAll(/^(?:name|title|role):\s*(.+)$/gm)) texts.add(m[1].trim().replace(/^["']|["']$/g, ''));
   }
 
-  const placeholders = s => (s.match(/\{\w+\}/g) ?? []).sort().join(' ');
+  // The names a text fills, as {name} or as a count's choice {name:one|other}; a choice left unread is broken.
+  const placeholders = s => [...new Set([...s.matchAll(/\{(\w+)[:}]/g)].map(m => m[1]))].sort().join(' ');
+  const broken = s => /\{\w+:/.test(s.replace(CHOICE, ''));
+  // A count said with "(s)", "(es)" or "(ões)": the choice {count:one|other} says it in words.
+  const hedged = s => /\w\((?:s|es|ies|ns|is|ões|aram|m)\)/.test(s.replace(/https?\(s\)/g, ''));
   for (const file of readdirSync(path.join(root, 'ui', 'locales')).filter(f => f.endsWith('.json'))) {
     const dictionary = JSON.parse(readFileSync(path.join(root, 'ui', 'locales', file), 'utf8'));
     const missing = [...texts].filter(k => !(k in dictionary));
     const unused = Object.keys(dictionary).filter(k => !texts.has(k));
-    const mismatched = [...texts].filter(k => k in dictionary && placeholders(k) !== placeholders(dictionary[k]));
+    const mismatched = [...texts].filter(k => k in dictionary && (placeholders(k) !== placeholders(dictionary[k]) || broken(k) || broken(dictionary[k])));
+    const plurals = [...texts].filter(k => hedged(k) || (k in dictionary && hedged(dictionary[k])));
     if (missing.length) {
       failed = true;
       console.error(`${file}: ${missing.length} text(s) without a translation:\n${missing.map(k => `  ${JSON.stringify(k)}`).join('\n')}`);
     }
     if (mismatched.length) {
       failed = true;
-      console.error(`${file}: the {placeholders} differ in:\n${mismatched.map(k => `  ${JSON.stringify(k)}`).join('\n')}`);
+      console.error(`${file}: the {placeholders} differ, or a {name:one|other} is broken, in:\n${mismatched.map(k => `  ${JSON.stringify(k)}`).join('\n')}`);
     }
+    if (plurals.length) console.warn(`${file}: ${plurals.length} text(s) say a count with "(s)"; write {count:one|other} instead:\n${plurals.map(k => `  ${JSON.stringify(k)}`).join('\n')}`);
     if (unused.length) console.warn(`${file}: ${unused.length} translation(s) no longer used:\n${unused.map(k => `  ${JSON.stringify(k)}`).join('\n')}`);
   }
 

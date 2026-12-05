@@ -48,7 +48,7 @@ const ago = (iso, span) => iso && Date.now() - Date.parse(iso) <= span;
  */
 export const mainPushNotice = (p, config) => ({
   title: t('The manager asks to push the main branch'),
-  text: t('{branch} of {project}: {count} commit(s), {files} file(s), {migrations} migration(s)', {
+  text: t('{branch} of {project}: {count} {count:commit|commits}, {files} {files:file|files}, {migrations} {migrations:migration|migrations}', {
     branch: p.branch, project: config?.projects?.[p.project]?.name ?? p.project ?? p.repo, count: p.count ?? 0, files: p.fileCount ?? 0, migrations: p.migrationCount ?? 0,
   }),
 });

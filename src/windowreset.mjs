@@ -406,7 +406,7 @@ function tellAbout(entry, account, config, { report, tell }) {
     const back = entry.released.length ? `${entry.released.length} run(s) waiting for its limit went back to the queue (${entry.released.join(', ')})` : 'no run was waiting for its limit';
     const shows = entry.five_hour === null ? '' : ` The 5-hour window shows ${formatPercent(entry.five_hour)} now;`;
     report('window_reset', `Window reset used on claude.ai${name}${entry.model ? ` (${entry.model})` : ''}, by ${who(entry.by, owner)}: ${left}.${shows} ${back}.`, { config });
-    tell(t('Window reset used'), `${manyAccounts(config) ? `${account.name}: ` : ''}${entry.left === null ? t('The 5-hour window is back.') : t('The 5-hour window is back; {count} window reset(s) left.', { count: entry.left })}`, 'chiefmate:usage');
+    tell(t('Window reset used'), `${manyAccounts(config) ? `${account.name}: ` : ''}${entry.left === null ? t('The 5-hour window is back.') : t('The 5-hour window is back; {count} window {count:reset|resets} left.', { count: entry.left })}`, 'chiefmate:usage');
     return;
   }
   report('window_reset', `A window reset${name} was not used (asked by ${who(entry.by, owner)}): ${reasonText(entry.reason, 'en')}${entry.detail ? ` What the page showed: "${entry.detail}".` : ''}${entry.closed === false ? ' The confirmation could not be closed.' : ''} Nothing else was clicked; ${owner} can use one by hand on claude.ai.`, { config });
@@ -458,7 +458,7 @@ function noticeText(f) {
     until: f.resets.expires ? formatDateTime(f.resets.expires) : '—',
   };
   const tried = f.settings.auto && f.tried && f.last && !f.last.used ? ` ${t('The automatic mode tried and stopped: {reason}', { reason: reasonText(f.last.reason) })}` : '';
-  return `${t('It is at {used} and renews in {minutes} min, with {runs} run(s) waiting. A window reset of claude.ai gives it back now ({count} left, valid until {until}).', facts)}${tried}`;
+  return `${t('It is at {used} and renews in {minutes} min, with {runs} {runs:run|runs} waiting. A window reset of claude.ai gives it back now ({count} left, valid until {until}).', facts)}${tried}`;
 }
 
 /**

@@ -22,7 +22,7 @@ import {
 } from '../src/browsers.mjs';
 import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
-import { formatDateTime, locale } from '../src/i18n.mjs';
+import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
 import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
@@ -106,11 +106,14 @@ import {
   closedNews, findTerminalProfile, openedNews, parseTerminalSummary, readConversation, terminalContext, terminalHold, terminalLine, terminalSummary,
 } from '../src/terminal.mjs';
 import { DATA } from '../src/util.mjs';
+import { fill } from '../ui/i18n.js';
 import {
   forAgent, isOwner, openAppWindow, OWNER_HEADER, ownerHeaders, ownerKey, ownerKeyFile, pairingCode, protectedFolders, redeemCode, secretsFolder,
 } from '../src/owner.mjs';
 import { FRESH_HOURS, holdsCrew, staleWork, workLine } from '../src/worknow.mjs';
 
+// these tests run on the installation's own records: what they report never reaches the manager nor the owner
+process.env.CHIEFMATE_TEST = '1';
 const windows = process.platform === 'win32';
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-unit-'));
 after(() => rmSync(temp, { recursive: true, force: true }));
@@ -134,6 +137,24 @@ test("the smoke test's temporary folders: old ones swept, a busy one left withou
   const tried = [];
   assert.deepEqual(removeFolders(['busy', 'free'], folder => { tried.push(folder); if (folder === 'busy') throw new Error('EBUSY'); }), ['busy']);
   assert.deepEqual(tried, ['busy', 'free']);
+});
+
+test('a count says its word in the singular or the plural, never with "(s)"', () => {
+  const files = n => fill('{count} {count:file|files} in {where}', { count: n, where: 'docs' });
+  assert.deepEqual([0, 1, 2, '1', 12].map(files), ['0 files in docs', '1 file in docs', '2 files in docs', '1 file in docs', '12 files in docs']);
+  // A choice may hold its value, each name picks on its own, and a name with no value stays as it is.
+  assert.equal(fill('{count:This process|These {count} processes} will end', { count: 3 }), 'These 3 processes will end');
+  assert.equal(fill('{count:This process|These {count} processes} will end', { count: 1 }), 'This process will end');
+  assert.equal(fill('{out} {out:line|lines} out, {in} {in:goes|go} in', { out: 1, in: 4 }), '1 line out, 4 go in');
+  assert.equal(fill('{count} {count:file|files}, {title}', {}), '{count} {count:file|files}, {title}');
+  assert.equal(fill('{title}', { title: '{count:a|b}' }), '{count:a|b}', 'a value is never read as a choice');
+  // The server keeps the same rule (some of its copies run with no ui/ folder).
+  for (const [text, values] of [['{count} {count:file|files}', { count: 1 }], ['{count:This|These {count}} {title}', { count: 4, title: 'x' }], ['{a:b|c}', {}]]) assert.equal(serverFill(text, values), fill(text, values));
+  // The Brazilian Portuguese dictionary, on the server's side.
+  assert.equal(serverT('{count} paused', { count: 1 }, 'pt-BR'), '1 pausado');
+  assert.equal(serverT('{count} paused', { count: 2 }, 'pt-BR'), '2 pausados');
+  assert.equal(serverT('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: 1 }, 'pt-BR'), '1 item do quadro espera você em Precisa de você.');
+  assert.equal(serverT('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: 3 }, 'en'), '3 items of the board wait for you in Needs you.');
 });
 
 test('project costs split a run at Monday and estimate account usage before filtering projects', () => {
@@ -760,9 +781,9 @@ test("deliveries: a markdown's title and one-line summary, a table's rows and co
   assert.equal(oneLine('short'), 'short');
   assert.equal(readableName('reports/gains-and_savings.md'), 'Gains and savings');
   assert.equal(readableName('report-2026-03-01.csv'), 'Report 2026-03-01');
-  assert.equal(tableSummary([['Date', 'Item', 'Value'], ['01/03/2026', 'Tea', '12,50'], ['02/03/2026', 'Bus', '-4,40']], 3), '2 row(s) and 3 column(s): Date, Item, Value');
+  assert.equal(tableSummary([['Date', 'Item', 'Value'], ['01/03/2026', 'Tea', '12,50'], ['02/03/2026', 'Bus', '-4,40']], 3), '2 rows and 3 columns: Date, Item, Value');
   assert.match(tableSummary([['a', 'b', 'c', 'd', 'e']], 1), /: a, b, c, d, …$/);
-  assert.equal(fileFacts('x.csv', 'table', Buffer.from('Name;Value\nTea;1\n')).summary, '1 row(s) and 2 column(s): Name, Value');
+  assert.equal(fileFacts('x.csv', 'table', Buffer.from('Name;Value\nTea;1\n')).summary, '1 row and 2 columns: Name, Value');
 });
 
 test('deliveries: the index from runs and study folders, new -> read -> changed -> new, nothing written in the project', async () => {
@@ -841,7 +862,7 @@ test('deliveries: the index from runs and study folders, new -> read -> changed 
   assert.equal(gains.key, deliveryKey('demo9', 'reports/gains.md'));
   assert.ok(Date.parse(gains.date) >= Date.parse(runs[4].ended));
   // A study folder's file changed by a run keeps the run's facts; one no run delivered has no one.
-  assert.deepEqual([byPath['tasks/data.csv'].run, byPath['tasks/data.csv'].by, byPath['tasks/data.csv'].summary], ['r-b', ['Ana'], '1 row(s) and 2 column(s): a, b']);
+  assert.deepEqual([byPath['tasks/data.csv'].run, byPath['tasks/data.csv'].by, byPath['tasks/data.csv'].summary], ['r-b', ['Ana'], '1 row and 2 columns: a, b']);
   assert.deepEqual([byPath['tasks/old-study.md'].run, byPath['tasks/old-study.md'].by, byPath['tasks/old-study.md'].source], [null, [], 'folder']);
   assert.deepEqual([byPath['DocsTeam/research/inner/deep.md'].title, byPath['DocsTeam/research/inner/deep.md'].summary], ['Deep', 'No heading here.']);
   // Only on the run's branch: opened from it.
@@ -2985,7 +3006,7 @@ test('phones: the calls minimized in one line, with the mark, how many, who and 
 });
 
 test('a phone folds a project crew and header into one line that says who waits for the owner', () => {
-  const ui = { t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), esc: s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
+  const ui = { t: fill, esc: s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
   // The choices kept: only folds the app knows, only yes or no; the rest starts as the app says.
   assert.deepEqual(readFolds({ top: true, 'crew:shop': false, other: true, queue: 'no', 'crew:<b>': true }), { ...FOLD_DEFAULTS, top: true, 'crew:shop': false });
   for (const spoiled of [null, undefined, 'x', 3, []]) assert.deepEqual(readFolds(spoiled), FOLD_DEFAULTS);
@@ -3002,12 +3023,12 @@ test('a phone folds a project crew and header into one line that says who waits 
   assert.doesNotMatch(quiet, /data-level|fold-line-count/);
   assert.match(crew(null, { agents: 1 }), /No one at work · 1 agent</, 'no pulse (the connection lost): still a line');
   const busy = crew({ needs: { count: 0 }, crew: [{ agent: 'dev' }, { agent: 'dev' }, { agent: 'qa' }], live: [{}] });
-  assert.match(busy, /At work: Ana, Rui<\/span> · 1 live session\(s\) · 3 agents/, 'each agent once');
+  assert.match(busy, /At work: Ana, Rui<\/span> · 1 live session · 3 agents/, 'each agent once');
   const waits = crew({ needs: { count: 2, urgent: 0 }, crew: [{ agent: 'dev' }], live: [] });
   assert.match(waits, /data-level="important"/);
   assert.match(waits, /fold-line-count" aria-hidden="true">2<.*<strong>Needs you: 2<\/strong> · <span class="working">At work: Ana/s, 'what needs the owner comes first');
   assert.match(crew({ needs: { count: 1, urgent: 1 }, crew: [], live: [] }), /data-level="urgent">[^]*data-urgent/);
-  assert.match(crew({ needs: { count: 0 }, crew: [], live: [] }, { proposals: 1 }), /data-level="important">[^]*1 proposal\(s\) of the manager waiting for you/);
+  assert.match(crew({ needs: { count: 0 }, crew: [], live: [] }, { proposals: 1 }), /data-level="important">[^]*1 proposal of the manager waiting for you/);
 
   const head = projectLine({ name: 'Shop', word: 'Needs <you>', level: 'urgent', needs: 2, urgent: true, mark: '<i>mark</i>' }, ui);
   assert.match(head, /data-fold="project" aria-expanded="false" data-level="urgent">\s*<span class="fold-line-count" data-urgent aria-hidden="true">2<[^]*<strong>Needs &lt;you><\/strong>/);
@@ -3016,10 +3037,10 @@ test('a phone folds a project crew and header into one line that says who waits 
   // In progress: the Focus block's projects. A project's live sessions: another session that waits stands out.
   assert.match(projectsLine({ projects: 4, working: 2, paused: 1 }, ui), /data-fold="steer"[^]*Projects \(4\)[^]*2 at work<\/span> · 1 paused</);
   assert.match(projectsLine({ projects: 1 }, ui), /No one at work</);
-  assert.match(sessionsLine({ open: 1, earlier: 2 }, ui), /data-fold="lives" aria-expanded="false">[^]*1 live session\(s\) · Earlier: 2</);
+  assert.match(sessionsLine({ open: 1, earlier: 2 }, ui), /data-fold="lives" aria-expanded="false">[^]*1 live session · Earlier: 2</);
   const other = sessionsLine({ open: 2, others: [{ name: 'Codex', word: 'Asks <you>', waits: true }] }, ui);
   assert.match(other, /data-level="important">[^]*<strong>Codex: Asks &lt;you><\/strong></);
-  assert.doesNotMatch(other, /live session\(s\)/);
+  assert.doesNotMatch(other, /live sessions?/);
 });
 
 test('a long text on a phone shows "See more" only when it is cut', () => {
@@ -5996,7 +6017,7 @@ test('assisted sign-in: where it goes, refused in a folder in use, the crew held
   const opened = [];
   const told = [];
   const at = '2026-11-30T10:00:00.000Z';
-  const o = { config, store, home, at, open: (title, args) => (opened.push(args), 'terminal'), tell: (a, v) => told.push(v.status) };
+  const o = { config, store, home, at, open: (title, args) => (opened.push(args), 'terminal'), tell: (a, v) => told.push(v.status), alarm: () => {} };
   assert.throws(() => startAssist('max', {}, { ...o, users: () => ['the step of run r1'] }), /Not now: the step of run r1 runs on .*--dir <folder>/);
   assert.equal(opened.length, 0, 'a window opened over a folder in use');
   // free: the window opens, the crew waits, the e-mail only masked and hashed
@@ -6020,6 +6041,22 @@ test('assisted sign-in: where it goes, refused in a folder in use, the crew held
   assert.throws(() => startAssist('max', { place: 'usual' }, o), /private window/);
 });
 
+test('the unit tests never reach the manager: the news of an identity alarm is dropped while CHIEFMATE_TEST is set', () => {
+  assert.equal(process.env.CHIEFMATE_TEST, '1');
+  // in a child on records of its own, kept on disk only (later): even a broken guard never hands it to the manager
+  const script = `import(${JSON.stringify(pathToFileURL(path.resolve('src/news.mjs')).href)}).then(m => console.log(JSON.stringify(m.reportEvent('account_identity', 'A made-up alarm from a test.', { config: { owner: 'Ana', projects: {} }, later: true }))))`;
+  const news = test => {
+    const data = mkdtempSync(path.join(temp, 'news-'));
+    const env = { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_TEST: test };
+    delete env.CHIEFMATE_SMOKE;
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    return [JSON.parse(out.stdout)?.kind ?? null, existsSync(path.join(data, 'manager', 'news.json'))];
+  };
+  assert.deepEqual(news('1'), [null, false]);
+  assert.deepEqual(news(''), ['account_identity', true], 'the check itself sees the news kept');
+});
+
 test('assisted sign-in: the right account is pinned and the hold lifted; the wrong plan, e-mail or the same account as another changes nothing', async () => {
   const { startAssist, verifyAssist } = await import('../src/signin.mjs');
   const { identityHold, identityNotices, identityRead, noteIdentity } = await import('../src/identity.mjs');
@@ -6031,8 +6068,11 @@ test('assisted sign-in: the right account is pinned and the hold lifted; the wro
   const store = memoryStore();
   const reads = {};
   const news = [];
+  const alarms = [];
   const at = '2026-11-30T10:00:00.000Z';
-  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? JSON.stringify({ loggedIn: false })), tell: (a, out) => news.push(out.status), save: () => assert.fail('the settings changed for a sign-in in place') };
+  // alarm: the identity alarm (tellOwner by default), never the real one in a test
+  const alarm = (a, event) => alarms.push(`${a.id}:${event.kind}`);
+  const o = { config, store, home, at, alarm, read: dir => Promise.resolve(reads[dir] ?? JSON.stringify({ loggedIn: false })), tell: (a, out) => news.push(out.status), save: () => assert.fail('the settings changed for a sign-in in place') };
   const start = options => startAssist('team', options, { ...o, open: () => 'terminal', tell: () => {} });
   const max = authStatus('luca@example.com', 'org-max', 'Example Max', 'max');
   const ana = authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team');
@@ -6047,6 +6087,7 @@ test('assisted sign-in: the right account is pinned and the hold lifted; the wro
   assert.equal(wrong.status, 'wrong');
   assert.ok(wrong.reasons.includes("the same identity as the account Max (max)'s") && wrong.reasons.includes('plan max, not team'), wrong.reasons.join('; '));
   assert.deepEqual([store.records.team.pin, identityHold(team, store, at)?.state, news], [undefined, 'changed', ['wrong']]);
+  assert.deepEqual(alarms, ['team:changed'], 'the folder held as changed is told through the alarm given');
   // started again and signed in with its own account: pinned as verified, the hold lifted, the owner's info notice
   start({ expectPlan: 'team', email: 'ana@example.com' });
   reads[dirT] = ana;
@@ -6087,7 +6128,7 @@ test("assisted sign-in: the move points the account on Claude Code's own folder 
   let saved = null;
   const reads = {};
   const at = '2026-11-30T10:00:00.000Z';
-  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? ''), tell: () => {}, save: c => (saved = c) };
+  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? ''), tell: () => {}, alarm: () => {}, save: c => (saved = c) };
   const max = authStatus('luca@example.com', 'org-max', 'Example Max', 'max');
   noteIdentity('max', identityRead(max), { config, store, tell: () => {} });
   noteIdentity('team', identityRead(max), { config, store, tell: () => {} });
@@ -7363,7 +7404,7 @@ test('a pause in the middle of a merge commits nothing, keeps the copy and tells
   assert.equal(step.paused.halfway, true);
   assert.equal(holdsCopy(run), true);
   assert.equal(holdsCopy({ prepared: true, status: 'waiting' }), false);
-  assert.match(lines[0], /merge.*1 file\(s\) in conflict.*nothing was committed/);
+  assert.match(lines[0], /merge.*1 file in conflict.*nothing was committed/);
   const note = halfwayNote(await gitHalfway(dir));
   assert.match(note, /in the middle of a git merge/);
   assert.match(note, /Files still in conflict now: doc\.md\./);
@@ -7454,9 +7495,9 @@ test("a team lead's step leaves a copy the crew left halfway as it is, told to s
 test('a run whose copy is still in the middle of a Git operation is not delivered', async () => {
   const { halfwayDelivery } = await import('../src/runs.mjs');
   assert.equal(halfwayDelivery(null), '');
-  assert.match(halfwayDelivery({ operation: 'merge', files: ['doc.md', 'a.md'] }), /^Not delivered: .*Git merge, with 2 file\(s\) in conflict \(doc\.md, a\.md\)\..*Retry the last step/);
+  assert.match(halfwayDelivery({ operation: 'merge', files: ['doc.md', 'a.md'] }), /^Not delivered: .*Git merge, with 2 files in conflict \(doc\.md, a\.md\)\..*Retry the last step/);
   assert.match(halfwayDelivery({ operation: 'merge', files: [] }), /Git merge that was not concluded \(no file in conflict\)/);
-  assert.match(halfwayDelivery({ operation: null, files: ['doc.md'] }), /Git operation, with 1 file\(s\)/);
+  assert.match(halfwayDelivery({ operation: null, files: ['doc.md'] }), /Git operation, with 1 file in conflict/);
 });
 
 test('a pause stops the programs a step left running in the background, and the resumed step hears it', async () => {

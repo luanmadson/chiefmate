@@ -109,13 +109,14 @@ function schedule(events, config) {
 
 /**
  * Records an event for the manager. "text" describes it for the manager, in English, with the run or session it is
- * about. Returns the event, or null when the settings leave it out. The smoke test's server never tells the manager.
+ * about. Returns the event, or null when the settings leave it out. The smoke test's server and the unit tests
+ * (CHIEFMATE_TEST) never tell the manager.
  * later: only kept on disk, for the next Chiefmate to start (the watchdog, when Chiefmate doesn't answer).
  * urgent: handed over at once, without waiting for the minute (an owner's merge that failed).
  * routine: it asks nothing now, so it waits for the digest (see ROUTINE_EVENTS).
  */
 export function reportEvent(kind, text, { config, later = false, urgent = false, ref = null, routine = false } = {}) {
-  if (process.env.CHIEFMATE_SMOKE || !NEWS_EVENTS.includes(kind)) return null;
+  if (process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST || !NEWS_EVENTS.includes(kind)) return null;
   try {
     config ??= loadConfig();
     const settings = newsSettings(config);

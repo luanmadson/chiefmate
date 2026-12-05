@@ -437,7 +437,7 @@ async function notFound(rel, places) {
   const checks = await Promise.all(places.map(p => (p.kind === 'extra' ? null : behindOrigin(p.dir, p.branch).catch(() => null))));
   for (const [i, p] of places.entries()) {
     const b = checks[i];
-    if (b?.behind) behind.push(b.behind > 0 ? t('{place} is {count} commit(s) behind origin/{branch}', { place: placeName(p), count: b.behind, branch: b.branch }) : t('{place} is behind origin/{branch}', { place: placeName(p), branch: b.branch }));
+    if (b?.behind) behind.push(b.behind > 0 ? t('{place} is {count} {count:commit|commits} behind origin/{branch}', { place: placeName(p), count: b.behind, branch: b.branch }) : t('{place} is behind origin/{branch}', { place: placeName(p), branch: b.branch }));
   }
   const text = [t('File not found: {path}.', { path: rel }), looked.length ? t('Looked in: {places}.', { places: looked.join('; ') }) : '', behind.length ? `${behind.join('; ')}.` : ''].filter(Boolean).join(' ');
   return Object.assign(new Refused(text, 404), { looked: places.map(p => ({ kind: p.kind, label: p.label, dir: p.dir })) });

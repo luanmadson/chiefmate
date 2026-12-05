@@ -437,7 +437,7 @@ export function rankProposal(a, to, why, { stats = null, by = 'manager', open = 
   if (!reason) throw new Error(t('Say why, in one sentence: --why "<reason>".'));
   const up = RANKS.indexOf(to) > RANKS.indexOf(a.rank);
   const names = { name: a.name, from: rankName(a.rank), to: rankName(to) };
-  const facts = stats?.count ? t('Record: {clean} of the latest {count} task(s) approved with no correction, {failed} failed.', { clean: stats.clean, count: stats.count, failed: stats.failed }) : t('No task recorded yet.');
+  const facts = stats?.count ? t('Record: {clean} of the latest {count} {count:task|tasks} approved with no correction, {failed} failed.', { clean: stats.clean, count: stats.count, failed: stats.failed }) : t('No task recorded yet.');
   return {
     question: up ? t('Promote {name} from {from} to {to}?', names) : t('Move {name} down from {from} to {to}?', names),
     context: `${reason} ${facts}`,

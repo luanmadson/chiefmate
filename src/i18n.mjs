@@ -20,10 +20,20 @@ function dictionary(code) {
   return dictionaries[code];
 }
 
+// A count's choice, {name:one|other}, as fill in ui/i18n.js: the same rule, kept here because some copies of the
+// server run with no ui/ folder (the smoke test's).
+const CHOICE = /\{(\w+):((?:[^{}|]|\{\w+\})*)\|((?:[^{}|]|\{\w+\})*)\}/g;
+
+/** Fills a text: {name} takes values.name, {name:one|other} the first form when values.name is 1, the second otherwise. */
+export function fill(template, values = {}) {
+  return template
+    .replace(CHOICE, (match, key, one, other) => (key in values ? (Number(values[key]) === 1 ? one : other) : match))
+    .replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
+}
+
 /** t('Ready for your review'), with values t('{title}: {result}', { title, result }), or in a given language. */
 export function t(text, values = {}, lang = language()) {
-  const template = dictionary(lang)[text] ?? text;
-  return template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
+  return fill(dictionary(lang)[text] ?? text, values);
 }
 
 export const locale = () => (language() === 'en' ? 'en-US' : language());
