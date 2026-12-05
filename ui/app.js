@@ -3952,6 +3952,9 @@ function pickMention(i) {
 }
 
 /** Send says where the message goes: to the member it calls by name, to the queue, or to the agent. */
+/** What Interrupt does, the same in both conversations (a live session's and a step's): its title and hint. */
+const INTERRUPT_HINT = () => t('Interrupt stops the agent now; the conversation goes on.');
+
 function drawLiveSend() {
   const x = liveChat.data?.session;
   if (!x) return;
@@ -3960,7 +3963,7 @@ function drawLiveSend() {
   const queue = liveChat.data?.queue ?? [];
   send.textContent = called ? t('Ask {name}', { name: t(called.name).split(' (')[0] })
     : x.phase === 'working' || queue.length || x.status === 'login' ? t('Add to the queue') : x.status === 'ended' ? t('Resume and send') : t('Send');
-  if (!phoneQuery.matches) $('#live-hint').textContent = called ? t("It goes straight to {name}, with no turn of the agent; the agent gets the answer with your next message.", { name: t(called.name) }) : x.phase === 'working' ? t('Interrupt stops the agent now; the conversation goes on.') : '';
+  if (!phoneQuery.matches) $('#live-hint').textContent = called ? t("It goes straight to {name}, with no turn of the agent; the agent gets the answer with your next message.", { name: t(called.name) }) : x.phase === 'working' ? INTERRUPT_HINT() : '';
 }
 
 // The folds of the band of what the session asks (ui/asks.js), kept while its conversation is shown.
@@ -3984,7 +3987,7 @@ function drawLive() {
   const actions = [
     system,
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
-    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt" data-live-interrupt title="${esc(t('Interrupt stops the agent now; the conversation goes on.'))}">${esc(t('Interrupt'))}</button>` : '',
+    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt convo-interrupt" data-live-interrupt title="${esc(INTERRUPT_HINT())}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
@@ -7440,10 +7443,14 @@ function drawAgentHead(f) {
   // A task paused in the middle of its step can be written to as well: the message resumes it (src/talk.mjs).
   const lt = f.liveTalk;
   const resumable = !!lt && !lt.fallback && lt.paused;
-  $('#agent-form').querySelector('button').disabled = !f.talking && !resumable;
+  $('#agent-form button[type=submit]').disabled = !f.talking && !resumable;
+  // Interrupt: only while the agent works on a turn it can stop now (a Claude Code step, not waiting for you nor stopping)
+  const stoppable = online && f.talking && !!lt && !lt.fallback && !lt.paused && !['waiting', 'stopping', 'starting'].includes(lt.state);
+  $('#agent-interrupt').hidden = !stoppable;
+  $('#agent-interrupt').title = INTERRUPT_HINT();
   // a live conversation open: its strip above says what happens next
   $('#agent-form-hint').textContent = lt?.on ? ''
-    : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
+    : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work. Interrupt stops it now.')
       : resumable ? t('The task is paused: your message resumes it in the same session, and the agent answers you.')
         : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
 }
@@ -7455,6 +7462,7 @@ function drawAgentHead(f) {
 const liveTalkLook = state => ({
   starting: [t('Resuming the task'), 'info', 'working'],
   pending: [t('Waiting for a safe point'), 'info', 'working'],
+  stopping: [t('Stopping now'), 'info', 'working'],
   answering: [t('Answering you'), 'info', 'thinking'],
   waiting: [t('Waiting for your message'), 'accent', 'waiting'],
   working: [t('Working on the task'), 'info', 'working'],
@@ -7490,7 +7498,8 @@ function drawAgentLive(f) {
     state = liveTalkLook(lt.state);
     text = {
       starting: f.note ? t('Your message goes as soon as the task resumes. {note}', { note: f.note }) : t('Your message goes as soon as the task resumes, in the same session.'),
-      pending: t('{agent} reads your message once the action under way finishes.', { agent: name }),
+      pending: t('{agent} reads your message once the action under way finishes. Interrupt stops it now.', { agent: name }),
+      stopping: t('{agent} stops now and waits for your message; the task keeps its work.', { agent: name }),
       answering: t('{agent} is answering, and may act on what you asked.', { agent: name }),
       waiting: t('Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.'),
       working: t('Write: {agent} stops at a safe point, answers you and waits.', { agent: name }),
@@ -7532,6 +7541,7 @@ function drawAgentTalk(f) {
     // Chiefmate's lines: the live conversation opened, and why it ended
     if (m.who === 'system') {
       const said = m.kind === 'talk-open' ? t('Live conversation opened: {agent} answers, then waits for you.', { agent: agentName(m.agent, f.project) })
+        : m.kind === 'talk-interrupt' ? t('You interrupted {agent}: it waits for your next message, and is told to check what was left half done.', { agent: agentName(m.agent, f.project) })
         : m.why === 'ended' ? t('Live conversation ended: the task stopped.')
           : t('Live conversation ended ({why}): the task goes on.', { why: liveEndWords(m.why) });
       // one line between the messages, its time first: Chiefmate's, not the agent's nor yours
@@ -7616,6 +7626,22 @@ $('#agent-form').text.addEventListener('keydown', event => {
     sendToAgent();
   }
 });
+/** Interrupt in the agent's panel (src/talk.mjs, interruptTalk): the agent's turn stops now and it waits for you; no confirmation. */
+async function interruptAgent(button) {
+  const run = agentPanel.run;
+  if (!run) return;
+  button.disabled = true;
+  try {
+    const r = await inTime(api('/api/run/talk-live', { run, action: 'interrupt' }));
+    toast(r.interrupted ? t('Interrupted: the agent stops now and waits for your message.') : t('The agent is already waiting for your message.'));
+    pollAgent();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+$('#agent-interrupt').addEventListener('click', () => interruptAgent($('#agent-interrupt')));
 $('#agent-close').addEventListener('click', closeAgentPanel);
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && agentPanel.run && !document.querySelector('dialog[open]')) closeAgentPanel();

@@ -288,7 +288,7 @@
                 <div class="compose-footer">
                   <span id="live-hint" class="hint"></span>
                   <div class="compose-buttons">
-                    <button type="button" class="button danger" id="live-interrupt" data-t="Interrupt" hidden>Interrupt</button>
+                    <button type="button" class="button danger convo-interrupt" id="live-interrupt" data-t="Interrupt" hidden>Interrupt</button>
                     <button type="submit" class="button" id="live-send" data-t="Send">Send</button>
                   </div>
                 </div>
@@ -455,7 +455,10 @@
       <textarea name="text" rows="3" maxlength="4000" data-t-placeholder="Write to the agent. Enter sends, Shift+Enter breaks the line." placeholder="Write to the agent. Enter sends, Shift+Enter breaks the line."></textarea>
       <div class="agent-form-foot">
         <span class="hint" id="agent-form-hint"></span>
-        <button type="submit" class="button" data-t="Send">Send</button>
+        <div class="compose-buttons">
+          <button type="button" class="button danger convo-interrupt" id="agent-interrupt" data-t="Interrupt" hidden>Interrupt</button>
+          <button type="submit" class="button" data-t="Send">Send</button>
+        </div>
       </div>
     </form>
   </aside>
