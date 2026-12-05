@@ -67,8 +67,8 @@ import {
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
   leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE,
-  continuedLines, continuesWork,
 } from '../src/leads.mjs';
+import { continuedLines, continuesWork } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
 import { fakePage, removeFolders, SAMPLE_CSV, sampleUsagePage, sampleXlsx, sweepSmokeFolders, zip } from './fixtures.mjs';
