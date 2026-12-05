@@ -6,6 +6,7 @@ const DAY_MS = 24 * 3600_000;
 const WAKE_BEFORE_MS = 5 * 60_000; // how long before the next work the alarm rings (WAKE_BEFORE on the server)
 /** The hours suggested while none are set. */
 export const SUGGESTED_HOURS = ['23:00', '07:00'];
+const ANSWER_MS = 15_000; // a request with no answer by then is given up, so the button works again
 
 /** Where it stands: 'none' (no state), 'countdown', 'asleep', 'awake' (just woke), 'off', 'problem', 'soon' or 'waiting'. */
 export function energyMode(e, now = Date.now()) {
@@ -142,6 +143,13 @@ export function energyNoticeHtml(e, ui) {
     <button type="button" class="button energy-cancel" data-energy-cancel>${esc(t('Cancel'))}</button>`;
 }
 
+/** The button that turns it on or off: { label, what (where it stands and what a click does) }. */
+export function powerLook(e, { t }) {
+  return e?.enabled
+    ? { label: t('Turn off energy saving'), what: t('It is on. Turned off, the computer stays on.') }
+    : { label: t('Turn on energy saving'), what: e ? t('It is off. Turned on, the computer sleeps when there is nothing to do.') : '' };
+}
+
 /** The hours as the fields show them: { allDay, from, to }. */
 export function hoursOf(text) {
   const [from, to] = String(text ?? '').split('-').map(x => x.trim().padStart(5, '0'));
@@ -169,7 +177,7 @@ export function turnedOnText(e, ui) {
 
 /**
  * The controls. app: { $, api, refresh, draw, toast, tick, t, esc, clockTime, shortDate, state() (or null), online(),
- * here() (on the computer where Chiefmate runs) }. Returns { draw }, called on every reading and when offline.
+ * here() (on the computer where Chiefmate runs), answerMs (tests) }. Returns { draw }, called on every reading and when offline.
  */
 export function energyControls(app) {
   const { $, t } = app;
@@ -178,7 +186,19 @@ export function energyControls(app) {
   let saving = null; // { enabled } or { restart }, what is being saved: shown meanwhile, gone when the answer comes
   let hours = null; // the hours being edited, not saved yet: a reading never resets them
   let asked = 0; // the last change asked: an older answer that comes late is not said
-  let said = null; // { text, error }: the answer to the last change, in the panel (it covers the toast)
+  let said = null; // { text, error, wait }: the answer to the last change, in the panel (it covers the toast)
+
+  /** The request's answer, or an error in plain words when none comes (a lost connection, a Chiefmate that is busy). */
+  function answered(request) {
+    const none = () => new Error(t('Chiefmate did not answer. See whether it is on or off and try again.'));
+    let timer;
+    return Promise.race([
+      request.catch(error => {
+        throw error instanceof TypeError ? none() : error; // fetch's own failure, in the browser's words
+      }),
+      new Promise((_, reject) => (timer = setTimeout(() => reject(none()), app.answerMs ?? ANSWER_MS))),
+    ]).finally(() => clearTimeout(timer));
+  }
 
   function put(selector, html) {
     const box = $(selector);
@@ -216,8 +236,12 @@ export function energyControls(app) {
     $('#energy-next').hidden = !next;
     put('#energy-next', next);
     const on = $('#energy-on');
-    on.checked = saving?.enabled ?? !!e?.enabled;
+    const power = powerLook(e, ui());
+    on.textContent = power.label;
     on.disabled = !e;
+    // the countdown's Cancel is the one that stands out then
+    on.className = energyMode(e, ui().now) === 'countdown' ? 'button secondary energy-power' : 'button energy-power';
+    $('#energy-on-what').textContent = power.what;
     const look = restartLook(e, ui());
     const restart = $('#energy-restart');
     restart.checked = saving?.restart ?? look.checked;
@@ -228,7 +252,7 @@ export function energyControls(app) {
     $('#energy-afar').hidden = app.here();
     const answer = $('#energy-said');
     if (answer.textContent !== (said?.text ?? '')) answer.textContent = said?.text ?? '';
-    answer.className = said?.error ? 'energy-said state-error' : 'energy-said';
+    answer.className = said?.error ? 'energy-said state-error' : said?.wait ? 'energy-said energy-wait' : 'energy-said';
   }
 
   function drawHours(e) {
@@ -254,8 +278,8 @@ export function energyControls(app) {
   /** Reads Windows (what it would do now); a failure only leaves what is known. */
   async function preview() {
     try {
-      const e = await app.api('/api/energy', { action: 'preview' });
-      await app.refresh();
+      const e = await answered(app.api('/api/energy', { action: 'preview' }));
+      await answered(app.refresh());
       return e;
     } catch {
       return null;
@@ -266,12 +290,12 @@ export function energyControls(app) {
     if (saving) return draw();
     const mine = ++asked;
     saving = change;
-    said = null;
+    said = { text: t('Saving…'), wait: true };
     draw();
     try {
-      await app.api('/api/energy', { action: 'set', ...change });
+      await answered(app.api('/api/energy', { action: 'set', ...change }));
       if (change.hours !== undefined) hours = null;
-      await app.refresh();
+      await answered(app.refresh()).catch(() => {}); // saved: the next reading shows it
       saving = null;
       draw();
       const text = await answer();
@@ -280,7 +304,7 @@ export function energyControls(app) {
       said = { text: error.message, error: true };
       if (!$('#energy-dialog').open) app.toast(error.message);
     } finally {
-      // the switch shows what is really set
+      // the panel shows what is really set
       saving = null;
       draw();
     }
@@ -288,13 +312,13 @@ export function energyControls(app) {
 
   async function cancel() {
     try {
-      await app.api('/api/energy', { action: 'cancel' });
+      await answered(app.api('/api/energy', { action: 'cancel' }));
       said = { text: t('Canceled: the computer stays on. It tries again in an hour.') };
     } catch (error) {
       said = { text: error.message, error: true };
     }
     if (!$('#energy-dialog').open) app.toast(said.text);
-    await app.refresh();
+    await answered(app.refresh()).catch(() => {});
     draw();
   }
 
@@ -318,10 +342,12 @@ export function energyControls(app) {
     hours = null;
     $('#energy-dialog').showModal();
     draw();
+    // during the countdown the keyboard starts on Cancel, not on the switch above it
+    $('#energy-now').querySelector?.('[data-energy-cancel]')?.focus();
     preview();
   });
-  $('#energy-on').addEventListener('change', event => {
-    const enabled = event.target.checked;
+  $('#energy-on').addEventListener('click', () => {
+    const enabled = !now()?.enabled;
     return save({ enabled }, async () => (enabled ? turnedOnText((await preview()) ?? now(), ui()) : t('Off: the computer stays on.')));
   });
   $('#energy-restart').addEventListener('change', event => {

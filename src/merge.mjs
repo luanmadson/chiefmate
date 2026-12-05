@@ -7,7 +7,8 @@
 // and the owner's clone only by a fast forward, never touching their changes.
 // A pull request replaced by a newer run's is closed with "cli.mjs close-pr <run> --replaced-by <run>" (closeReplaced).
 // A pull request that is no run's (one a live session opened) is merged by its address, "cli.mjs merge --pr <address>"
-// (mergePr), with the same authorization: only the owner's own, of a project's repository, and only as it was shown.
+// (mergePr), with the same authorization: only the owner's own, of a project's repository, and only as it was shown. Its
+// card in "Needs you" (src/openprs.mjs) merges it the same way, on the owner's click, or closes it (closePr).
 // A local merge into a clone with changes not committed is refused, unless the merge asks to save them first
 // ("savePending", "cli.mjs merge <run> --yes --save-pending"): only the tracked files changed, in one commit with a
 // neutral message, and only when neither they nor the branch conflict (savePendingFirst). Nothing leaves the computer.
@@ -371,7 +372,7 @@ export function prRef(text) {
 }
 
 /** The project whose pull requests the owner merges in this repository. Throws when there is none. */
-function prProject(repo, config) {
+export function prProject(repo, config) {
   const found = Object.entries(config.projects ?? {}).filter(([, p]) => typeof p?.repository === 'string' && repoOf(p.repository) === repo);
   if (!found.length) throw new Error(`No project of Chiefmate has the repository ${repo}: only a project's pull request is merged from here.`);
   if (found.some(([, p]) => p.merge_by_owner === false)) throw new Error(`Someone else reviews and merges the work of ${repo} ("merge_by_owner": false).`);
@@ -380,10 +381,15 @@ function prProject(repo, config) {
   return id;
 }
 
-const ghRun = (...args) => exec('gh', args, ROOT, { maxMinutes: 3 });
+export const ghRun = (...args) => exec('gh', args, ROOT, { maxMinutes: 3 });
 
-async function viewPr(url, gh) {
-  const r = await gh('pr', 'view', url, '--json', 'title,state,isDraft,author,baseRefName,headRefName,headRefOid,isCrossRepository,mergeable,statusCheckRollup,changedFiles,additions,deletions');
+// Only what is used of the checks and the start of the description, so a long one never cuts the answer short.
+const PR_FIELDS = 'title,body,state,isDraft,author,baseRefName,headRefName,headRefOid,isCrossRepository,mergeable,statusCheckRollup,changedFiles,additions,deletions,createdAt';
+const PR_CUT = '.body = ((.body // "")[0:1500]) | .statusCheckRollup = [(.statusCheckRollup // [])[] | {status, conclusion, state}]';
+
+/** A pull request as GitHub has it now. Throws ("why": unseen) when gh doesn't show it. */
+export async function viewPr(url, gh = ghRun) {
+  const r = await gh('pr', 'view', url, '--json', PR_FIELDS, '--jq', PR_CUT);
   // stdout and stderr come together: gh may add an upgrade notice after the answer.
   if (r.code === 0) {
     try {
@@ -392,8 +398,11 @@ async function viewPr(url, gh) {
       // not an answer: told below
     }
   }
-  throw new Error(`GitHub did not show ${url}: ${clip(r.output, 300)}`);
+  throw refusal('unseen', `GitHub did not show ${url}: ${clip(r.output, 300)}`);
 }
+
+/** Why a pull request is not merged or shown, in one word for the code ("why") besides the words for the manager. */
+const refusal = (why, text, more = {}) => Object.assign(new Error(text), { why, ...more });
 
 /** How a pull request's checks on GitHub stand: { total, failed, pending }. */
 function prChecks(rollup) {
@@ -403,12 +412,21 @@ function prChecks(rollup) {
   return { total: words.length, failed: words.length - ok - pending, pending };
 }
 
+/** The account gh is signed in to. Throws ("why": unseen) when gh doesn't say. */
+export async function ghLogin(gh = ghRun) {
+  const me = await gh('api', 'user', '--jq', '.login');
+  const login = me.code === 0 ? me.output.trim().split(/\s+/)[0] : '';
+  if (!login) throw refusal('unseen', `GitHub's command line (gh) did not say which account is signed in: ${clip(me.output, 200)}`);
+  return login;
+}
+
 /**
- * What a merge of a pull request that is no run's would do, without doing it; it throws when it can't be merged from
- * here. Only the owner's own: opened by the account gh is signed in to, from a branch of the same repository (a public
- * repository takes anyone's). A run's goes through its run, with its review.
+ * A pull request that is no run's and is the owner's own: opened by the account gh is signed in to, open and ready, from
+ * a branch of the same repository (a public repository takes anyone's). A run's goes through its run, with its review.
+ * It throws for any other, "why" in one word: run, merged, closed, draft, foreign or unseen. "login": the account, when
+ * it was already asked.
  */
-export async function previewPr(text, config = loadConfig(), { gh = ghRun } = {}) {
+export async function ownPr(text, config = loadConfig(), { gh = ghRun, login = null } = {}) {
   const ref = prRef(text);
   if (!ref) throw new Error('Which pull request? Its address, or <account>/<repository>#<number>.');
   const project = prProject(ref.repo, config);
@@ -416,31 +434,51 @@ export async function previewPr(text, config = loadConfig(), { gh = ghRun } = {}
     const of = prRef(r.pullRequest);
     return of?.repo === ref.repo && of.number === ref.number;
   });
-  if (run) throw new Error(`This pull request is of run ${run.id}: use "merge ${run.id}", which shows its checks and its review.`);
+  if (run) throw refusal('run', `This pull request is of run ${run.id}: use "merge ${run.id}", which shows its checks and its review.`);
   const pr = await viewPr(ref.url, gh);
-  if (pr.state === 'MERGED') throw new Error(`${ref.url} was already merged.`);
-  if (pr.state !== 'OPEN') throw new Error(`${ref.url} is closed.`);
-  if (pr.isDraft) throw new Error(`${ref.url} is still a draft: whoever opened it marks it ready first.`);
-  const me = await gh('api', 'user', '--jq', '.login');
-  const login = me.code === 0 ? me.output.trim().split(/\s+/)[0] : '';
-  if (!login) throw new Error(`GitHub's command line (gh) did not say which account is signed in: ${clip(me.output, 200)}`);
+  if (pr.state === 'MERGED') throw refusal('merged', `${ref.url} was already merged.`);
+  if (pr.state !== 'OPEN') throw refusal('closed', `${ref.url} is closed.`);
+  if (pr.isDraft) throw refusal('draft', `${ref.url} is still a draft: whoever opened it marks it ready first.`);
+  login ??= await ghLogin(gh);
   const author = String(pr.author?.login ?? '');
   if (pr.isCrossRepository || author.toLowerCase() !== login.toLowerCase()) {
-    throw new Error(`${ref.url} is not the owner's own (opened by ${author || '?'}${pr.isCrossRepository ? ', from another repository' : ''}): the owner merges it on GitHub.`);
-  }
-  if (pr.mergeable === 'CONFLICTING') {
-    throw new Error(`${ref.url} conflicts with ${pr.baseRefName}: ask the session that opened it to bring ${pr.baseRefName} in (or queue a task for it), then look at it again.`);
+    throw refusal('foreign', `${ref.url} is not the owner's own (opened by ${author || '?'}${pr.isCrossRepository ? ', from another repository' : ''}): the owner merges it on GitHub.`);
   }
   return {
-    kind: 'pr', url: ref.url, number: ref.number, project, title: pr.title, branch: pr.headRefName, base: pr.baseRefName, head: String(pr.headRefOid ?? ''),
+    kind: 'pr', url: ref.url, repo: ref.repo, number: ref.number, project, title: pr.title, branch: pr.headRefName, base: pr.baseRefName, head: String(pr.headRefOid ?? ''),
     files: pr.changedFiles ?? 0, additions: pr.additions ?? 0, deletions: pr.deletions ?? 0, checks: prChecks(pr.statusCheckRollup),
+    mergeable: String(pr.mergeable ?? ''), body: String(pr.body ?? ''), created: pr.createdAt ?? null,
   };
 }
+
+/** What a merge of such a pull request (ownPr) would do, without doing it; one in conflict throws too ("why": conflict). */
+export async function previewPr(text, config = loadConfig(), { gh = ghRun } = {}) {
+  const { mergeable, ...p } = await ownPr(text, config, { gh });
+  if (mergeable === 'CONFLICTING') {
+    throw refusal('conflict', `${p.url} conflicts with ${p.base}: ask the session that opened it to bring ${p.base} in (or queue a task for it), then look at it again.`);
+  }
+  return p;
+}
+
+/** Closes such a pull request on GitHub without merging it, on the owner's click: its branch stays and it can be reopened there. */
+export async function closePr(text, config = loadConfig(), { gh = ghRun } = {}) {
+  const p = await ownPr(text, config, { gh });
+  const r = await gh('pr', 'close', p.url);
+  // What counts is GitHub's state, as in a merge.
+  const state = await viewPr(p.url, gh).then(pr => pr.state, () => null);
+  if (state !== 'CLOSED' && (r.code !== 0 || state)) throw new Error(t("GitHub didn't close the pull request: {output}", { output: clip(r.output, 500) }));
+  return p;
+}
+
+// Called after each merge on GitHub (src/openprs.mjs reads the pull requests again: the base branch moved).
+const mergeListeners = [];
+export const onMergedOnGitHub = listener => mergeListeners.push(listener);
 
 /** After a merge on GitHub: Chiefmate's own update, and the pull requests still waiting on the base branch that moved. */
 function mergedOnGitHub(project) {
   checkNow().catch(error => console.error('Update check:', error.message));
   checkSoon(project);
+  for (const listener of mergeListeners) listener(project);
 }
 
 /**
@@ -452,14 +490,14 @@ export async function mergePr(text, { by = 'owner', head = '' } = {}, config = l
   const p = await previewPr(text, config, { gh });
   const shown = String(head ?? '').trim().toLowerCase();
   if (!/^[0-9a-f]{7,64}$/.test(shown)) throw new Error('Look at it first (the same command without --yes): it gives the --head of what was shown, which the merge needs.');
-  if (!p.head.startsWith(shown)) throw new Error(`${p.url} changed since it was shown (it is at ${p.head.slice(0, 12)} now): nothing was merged. Look at it again and tell the owner.`);
+  if (!p.head.startsWith(shown)) throw refusal('moved', `${p.url} changed since it was shown (it is at ${p.head.slice(0, 12)} now): nothing was merged. Look at it again and tell the owner.`, { head: p.head });
   // GitHub itself refuses when the branch moves in between (--match-head-commit).
   const r = await gh('pr', 'merge', p.url, '--merge', '--match-head-commit', p.head);
   // What counts is GitHub's state: gh may only queue the merge, or lose the answer of one that went through.
   const state = await viewPr(p.url, gh).then(pr => pr.state, () => null);
   if (state !== 'MERGED' && (r.code !== 0 || state)) {
-    throw new Error(r.code !== 0 ? t("GitHub didn't merge the pull request: {output}", { output: clip(r.output, 500) })
-      : `GitHub took the request but has not merged ${p.url} yet (it may wait for required checks). Look at it again in a while.`);
+    throw r.code !== 0 ? refusal('refused', t("GitHub didn't merge the pull request: {output}", { output: clip(r.output, 500) }), { detail: clip(r.output, 300) })
+      : refusal('waiting', `GitHub took the request but has not merged ${p.url} yet (it may wait for required checks). Look at it again in a while.`);
   }
   const who = by === 'manager' ? 'manager' : 'owner';
   settle(p.project);

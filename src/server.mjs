@@ -14,8 +14,9 @@ import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, s
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openCleanups } from './cleanup.mjs';
-import { openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
+import { callableAgents, openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
+import { setCardsReader } from './actions.mjs';
 import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
 import { checkClaude, checkLogin, claudeInfo, loginStates, logins, readFeed, readStatusIn, watchSignIns } from './claude.mjs';
 import { confirmIdentity } from './identity.mjs';
@@ -24,7 +25,7 @@ import { effortHistory, effortSource, runEffortChanges, setEffort } from './effo
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
 import { projectPulse } from './pulse.mjs';
-import { addQuestion, askReboot, decide, decisionCards, openPushes, openQuestions, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -36,6 +37,7 @@ import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
+import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
 import { cancelEnergy, changeByManager, changeEnergy, energyInfo, energyPreview, isRemoteUse, noteRemote } from './energy.mjs';
 import { gatherFacts } from './energyfacts.mjs';
 import { readWindows } from './winpower.mjs';
@@ -44,6 +46,7 @@ import { quarantineList, releaseQuarantine } from './quarantine.mjs';
 import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
+import { describePr, openPrs, settlePr } from './openprs.mjs';
 import { changePlan, parseStatus, planItem, planItems, PRIORITIES, STATUSES } from './planning.mjs';
 import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './radar.mjs';
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
@@ -59,12 +62,13 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, resumeSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, resumeSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
-import { talkTo } from './talk.mjs';
+import { endTalk, openTalk, talkState, talkTargets, talkTo, talkView } from './talk.mjs';
+import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
@@ -331,6 +335,8 @@ function runFeed(id, params) {
     run: id, title: run.title, summary: run.summary ?? null, doing: l ? doingNow(l) : null, project: run.project, status: run.status, live: !!l, talking: !!l?.talking && l.step === n,
     step: n, current, total: steps.length, agent: step?.agent ?? null, stepStatus: step?.status ?? null, stepStarted: step?.started ?? null,
     review: step === run.review, items, next, talk: (run.talk ?? []).slice(-80), requests: (run.requests ?? []).filter(r => r.status === 'open'),
+    // the live conversation with the task's agent (src/talk.mjs), and why the run is not going on (waiting for its turn)
+    liveTalk: talkView(run, l), note: l ? null : run.note ?? null,
   };
 }
 
@@ -515,19 +521,25 @@ const STARTED = now();
 
 /**
  * Per project: { agent, name, lead, profile, session (its conversation: the open one, else the latest), requests,
- * work: { session (the "Work now" session open, else null), notes (the latest summaries) } }.
+ * work: { session (the "Work now" session open, else null), member and memberName (its agent), notes (the latest
+ * summaries), agents (whom the owner can call to "Work now": callableAgents, src/worknow.mjs) } }. talk: the projects'
+ * tasks to talk with (talkTargets), by project.
  */
-function chargeState(config, agents) {
+function chargeState(config, agents, talk = {}) {
   const all = listSessions();
   const sessions = all.filter(s => s.charge && s.mode === 'app');
   return Object.fromEntries(Object.keys(config.projects ?? {}).map(id => {
     const who = inCharge(config, id, agents);
     const own = sessions.filter(s => s.project === id);
     const session = own.find(s => s.status !== 'ended') ?? own[0] ?? null;
+    const work = all.find(s => s.work && s.project === id && s.mode === 'app' && s.status !== 'ended') ?? null;
     return [id, who ? {
       agent: who.member.id, name: who.member.name ?? who.member.id, base: who.member.base ?? who.member.id, lead: who.lead, profile: chargeProfileId(id),
       session: session?.id ?? null, requests: projectRequests(id, 8),
-      work: { session: all.find(s => s.work && s.project === id && s.mode === 'app' && s.status !== 'ended')?.id ?? null, notes: workNotesView(id) },
+      work: {
+        session: work?.id ?? null, member: work?.member ?? null, memberName: work?.memberName ?? null, notes: workNotesView(id),
+        agents: callableAgents(config, id, { agents, targets: talk[id]?.targets ?? [], sessions: all }),
+      },
     } : null];
   }));
 }
@@ -555,6 +567,8 @@ function buildState() {
   const running = going.map(({ l, run }) => ({
     ...summary(run), step: l.step, agent: l.agent, stepStarted: l.started, context: l.context, actions: l.actions.slice(-80), talking: !!l.talking,
     doing: doingNow(l),
+    // a live conversation of the owner with its agent (src/talk.mjs): its state at a glance
+    liveTalk: run.liveTalk ? { agent: run.liveTalk.agent, step: run.liveTalk.step, state: talkState(run, l) } : null,
     // its pass past the limits while it lasts: who gave it, when, and the step it lets run (src/queue.mjs)
     pastLimits: passMark(run),
     // The agent's speech bubble and the run's latest lines (src/speech.mjs).
@@ -575,6 +589,10 @@ function buildState() {
   const machine = computer(config, queue);
   const needs = [...openRequests(runs), ...sessionRequests()].sort((a, b) => b.at.localeCompare(a.at));
   const items = planItems();
+  // The owner's open pull requests that are no run's, from their last reading (src/openprs.mjs).
+  const prs = openPrs({ config, runs, items });
+  // A question whose item, run or pull request was settled closes by itself.
+  closeLinkedQuestions({ config, items, runs });
   const questions = openQuestions();
   const pushes = openPushes();
   const cleanups = openCleanups();
@@ -585,8 +603,9 @@ function buildState() {
   const accounts = accountsStatus(config, { runs, items }).map(a => ({ ...a, login: logins.find(l => l.id === a.id) ?? null, windowReset: resetView(config, findAccount(config, a.id), { runs }) }));
   // The manager's answers failing (src/manager.mjs): its notice opens "Work now" on Chiefmate's own project.
   const failing = managerFailing();
-  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) } });
+  const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, prs, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) }, sessionHeld: heldBySessions() });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
+  const taskTalk = Object.fromEntries(Object.keys(config.projects ?? {}).map(id => [id, talkTargets(id, { config, runs })]).filter(([, v]) => v.targets.length || v.queued.length));
   const state = {
     now: now(),
     version: VERSION,
@@ -598,9 +617,13 @@ function buildState() {
     returns: returnsView(config),
     ai: { claude: { ...claudeInfo }, account: { status: usage.status ?? null, updated: usage.updated ?? null } },
     update: { ...updateInfo, mode: updateMode(config) },
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null })),
+    // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it)
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p) })),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
-    charge: chargeState(config, agents),
+    charge: chargeState(config, agents, taskTalk),
+    // By project, the tasks whose agent the owner may talk with live ("Work now" then opens that conversation, src/talk.mjs),
+    // and those only queued: projects with neither are left out.
+    taskTalk,
     missions: Object.entries(config.missions ?? {}).map(([id, m]) => ({
       id, name: m.name, description: m.description, project: m.project,
       crew: [...(m.steps ?? []).map(s => s.agent), ...(m.review ? [m.review.agent] : [])],
@@ -664,7 +687,7 @@ function buildState() {
     // What needs the owner, in three levels (src/attention.mjs): the band at the top, the sections, the title and the icon.
     attention: { items: attention, ...attentionSummary(attention), archived: attentionArchive().length },
     // The owner's decisions as cards (src/decisions.mjs): pull requests and branches to merge, proposals, the manager's questions.
-    decisions: decisionCards({ config, attention, items, questions, pushes, cleanups, runs }),
+    decisions: decisionCards({ config, attention, items, questions, prs, pushes, cleanups, runs }),
     // The owner's decisions of the last day, each with whether it can still be undone (src/decisions.mjs).
     decisionLog: recentDecisions(),
     // The owner's planning board (data/plan.json): every item, archived ones included, in the board's order.
@@ -697,6 +720,9 @@ function buildState() {
   state.pulse = projectPulse(state);
   return state;
 }
+
+/** The paused runs held by the owner's open sessions (Work now, a terminal): they go on by themselves. */
+const heldBySessions = () => listSessions().filter(s => s.status !== 'ended').flatMap(s => [...(s.work?.held ?? []), ...(s.terminal?.held ?? [])]);
 
 function validLimits(body) {
   const limits = {};
@@ -859,8 +885,11 @@ const KEYLESS = {
   '/api/defect/close': b => b.by === 'manager',
   '/api/inbox': b => b.by === 'manager',
   '/api/manager': b => !!b.from && typeof b.from === 'object', // an agent's message, marked as the agent's
+  // An agent consults a member of its project's crew (src/consult.mjs): its own question, and waiting for its answer.
+  '/api/consult': b => !!b.from && typeof b.from === 'object',
   '/api/request': true,
-  '/api/ask-owner': true,
+  // A question may be asked and the open ones read; edited or closed, only by the manager (src/decisions.mjs).
+  '/api/ask-owner': b => !b.action || b.action === 'list' || b.by === 'manager',
   '/api/task': true,
   '/api/ask': true,
   '/api/mission': true,
@@ -873,6 +902,8 @@ const KEYLESS = {
   '/api/session': true,
   '/api/session/end': true,
   '/api/session/say': b => b.by === 'manager',
+  // The manager's answer to a live session that wrote to it (cli.mjs chat reply): only to that session, for a while.
+  '/api/session/reply': b => b.by === 'manager',
   // A step's line for its speech bubble, always kept as the agent's (stepSays), never as the owner's.
   '/api/say': b => typeof b.run === 'string' && !!b.run,
   '/api/steer': b => b.by === 'manager',
@@ -945,6 +976,8 @@ export function startServer() {
   const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
   const allowed = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
   checkClaude();
+  // The manager's situation says what waits in "Needs you" as the app counts it (src/actions.mjs).
+  setCardsReader(buildState);
   // The images attached in the conversations go 30 days after they came: now, then once a day (src/attachments.mjs).
   pruneDue();
   returnsTick();
@@ -1133,7 +1166,7 @@ export function startServer() {
           return reply(res, 200, { holds: quarantineList() });
         case '/api/decide': {
           // The owner's click on a decision card: approve (a merge goes through src/merge.mjs), later, discard or answer.
-          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, via: remote ? 'remote' : 'app' }, buildState().decisions);
+          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, rev: body.rev, head: body.head, via: remote ? 'remote' : 'app' }, buildState().decisions);
           // A request of an agent in charge, authorized on its card, has its run queued: the queue looks at once.
           if (decided.run) nudgeQueue();
           return reply(res, 200, decided);
@@ -1144,15 +1177,37 @@ export function startServer() {
           if (answered.run) nudgeQueue();
           return reply(res, 200, answered);
         }
-        case '/api/ask-owner':
-          // The manager's question for the owner, shown as a card with one button per option and a field to write.
-          return reply(res, 200, { question: addQuestion(body) });
+        case '/api/ask-owner': {
+          // The manager's question for the owner, shown as a card with one button per option and a field to write (or, with
+          // "todo", what it asks the owner to do, with "I did it"); its
+          // open ones listed, edited or closed (cli.mjs ask-owner list, edit, close).
+          const { question, context, options, recommend, project, level } = body;
+          switch (body.action ?? 'ask') {
+            case 'ask':
+              return reply(res, 200, { question: addQuestion({ question, context, options, recommend, project, level, plan: body.plan, run: body.run, pr: body.pr, todo: body.todo === true }) });
+            case 'list': {
+              const [items, runs] = [planItems(), listRuns()];
+              return reply(res, 200, { questions: openQuestions().map(q => ({ ...q, changed: questionChanges(q, { items, runs }) })) });
+            }
+            case 'edit':
+              return reply(res, 200, editQuestion(body.id, { question, context, options, recommend, project, level }));
+            case 'close':
+              return reply(res, 200, await closeOwnQuestion(body.id, { reason: body.reason }));
+            default:
+              return reply(res, 400, { error: t('Unknown action: {action}', { action: String(body.action) }) });
+          }
+        }
         case '/api/attention/seen':
           // Marks notices as seen: they fade (an info notice goes to the archive).
           return reply(res, 200, { seen: markSeen(Array.isArray(body.ids) ? body.ids : [body.id]) });
         case '/api/run/talk':
           // "by": "manager" for the manager's guidance (cli.mjs guide); the owner's from the agent's panel otherwise.
           return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+        case '/api/run/talk-live':
+          // The owner's live conversation with a task's agent (src/talk.mjs): "open" (from "Work now" or the agent's
+          // panel), or "end" ("why": "owner", let the task go on; "closed", the panel closed). The owner's only.
+          if (body.action === 'end') return reply(res, 200, { ended: endTalk(String(body.run ?? ''), body.why === 'closed' ? 'closed' : 'owner') });
+          return reply(res, 200, openTalk(String(body.run ?? ''), { from: body.from === 'work-now' ? 'work-now' : 'panel' }));
         case '/api/say':
           // A line of the agent at work for its speech bubble (cli.mjs say, from its step; src/speech.mjs).
           return reply(res, 200, stepSays(body.run, body.step, body.text));
@@ -1187,7 +1242,11 @@ export function startServer() {
           const choice = ['pause', 'copy'].includes(body.choice) ? body.choice : null;
           // "Call engineering" (from the app and from the notice of the manager failing alike): the whole picture comes with it.
           const about = body.incident ? engineeringNow() : null;
-          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about }));
+          // With a task of the crew going on in the project, the live conversation with its agent ({ talk }, or { choose }
+          // among several); "separate": the session with the agent in charge, as before; "run": the task chosen. "member": the
+          // agent the owner chose (its key), else the agent in charge; with another member's session open, { switch } asks
+          // first, and "switch": true ends that one (its summary kept) and opens this one.
+          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null, member: body.member ? String(body.member) : null, replace: body.switch === true }));
         }
         case '/api/work-now/release':
           // "Let it go on": the crew's runs paused by a "Work now" session go on now, in their own working copy.
@@ -1199,10 +1258,30 @@ export function startServer() {
         case '/api/terminal/release':
           // "Let the crew go on": the crew's runs a free terminal holds go on now, while its window stays open.
           return reply(res, 200, { released: await releaseTerminal(String(body.id ?? '')) });
-        case '/api/session/say':
+        case '/api/session/say': {
+          // The owner's "@Name ..." calls a member of the project's crew (src/consult.mjs): it goes to that member, with no
+          // turn of the session's agent, which gets the answer with the owner's next message. An unknown name: a message.
+          if (body.by !== 'manager') {
+            const called = await ownerMention(String(body.id ?? ''), body.text, { images: body.images });
+            if (called) return reply(res, 200, called);
+          }
           // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's. A "Work now"
           // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
           return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
+        }
+        case '/api/session/reply':
+          // The manager's answer to a live session that wrote to it (src/sessions.mjs, replyToSession): never the owner's
+          // message, and only to a session in the app, open, that wrote to the manager in the last hours.
+          if (body.by !== 'manager') return reply(res, 400, { error: t('Only the manager answers a session this way: write to it in the app.') });
+          return reply(res, 200, replyToSession(String(body.id ?? ''), body.text));
+        case '/api/consult': {
+          // An agent's consultation (cli.mjs consult): "member" and "question" start it and answer at once with its entry;
+          // "wait" with its "id" waits a little for its end (the command asks again until it ends). Only its caller collects it.
+          const from = { session: body.from.session ? String(body.from.session) : undefined, run: body.from.run ? String(body.from.run) : undefined, step: body.from.step };
+          if (body.action === 'wait') return reply(res, 200, { consult: await waitConsult(from, String(body.id ?? '')) });
+          const { entry, attached } = await startConsult({ from, member: body.member, question: body.question, by: 'agent' });
+          return reply(res, 200, { consult: entry, attached });
+        }
         case '/api/returns':
           // The files the owner returns (src/returns.mjs): sent with the message ("ids"), or one taken out before ("remove").
           try {
@@ -1284,8 +1363,12 @@ export function startServer() {
               return reply(res, 200, { queue: moveInQueue(id, where, by).map(summary) });
             }
             case 'hold':
-            case 'release':
-              return reply(res, 200, summary(holdRun(id, body.action === 'hold', by, body.reason ?? null)));
+            case 'release': {
+              // the owner's has an Undo (src/modeundo.mjs)
+              const before = by === 'owner' ? modeBefore('hold', id) : null;
+              const run = summary(holdRun(id, body.action === 'hold', by, body.reason ?? null));
+              return reply(res, 200, { ...run, ...(before ? { undo: keepUndo('hold', before, id) } : {}) });
+            }
             case 'do-now':
               return reply(res, 200, doNow(id, String(body.scope ?? ''), by));
             case 'do-now-end':
@@ -1330,11 +1413,14 @@ export function startServer() {
         }
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization
-          // (src/merge.mjs): "preview" only shows it.
+          // (src/merge.mjs): "preview" only shows it. "describe": what the card of such a pull request says
+          // (src/openprs.mjs), in the manager's words; it merges nothing.
+          if (body.describe && !body.preview) return reply(res, 200, describePr(body.pr, { summary: body.summary, recommend: body.recommend, level: body.level }));
           if (body.preview) return reply(res, 200, body.pr ? await previewPr(body.pr) : await previewMerge(body.run));
           const by = body.by === 'manager' ? 'manager' : 'owner';
           if (body.pr) {
             const done = await mergePr(body.pr, { by, head: body.head });
+            settlePr(done.url, 'merged');
             recordPrMerge(done, { by, via: remote ? 'remote' : 'cli' });
             return reply(res, 200, done);
           }
@@ -1409,7 +1495,11 @@ export function startServer() {
           return reply(res, 200, await checkNow());
         case '/api/away':
           // The owner stepped out or is back: the manager is told at once (src/news.mjs).
-          return reply(res, 200, { away: setAway(!!body.on) });
+          {
+            const before = modeBefore('away');
+            const away = setAway(!!body.on);
+            return reply(res, 200, { away, undo: keepUndo('away', before) });
+          }
         case '/api/power': {
           // The power modes (src/power.mjs). From another device, only standby: a Chiefmate stopped there could not be
           // started again from it.
@@ -1482,15 +1572,17 @@ export function startServer() {
           const live = liveRuns().map(l => ({ run: l.run, project: l.project }));
           // with "preview", only the runs going on the change would hold, for the owner's choice: finish or pause
           if (body.preview) return reply(res, 200, changeSteer(body, { by, live, dryRun: true }));
+          const before = ['manager', 'cli'].includes(by) ? null : modeBefore('steer');
           const { paused } = changeSteer(body, { by, live, pause: id => pauseLive(id, 'focus') });
-          return reply(res, 200, { steer: steerView(), paused });
+          return reply(res, 200, { steer: steerView(), paused, ...(before ? { undo: keepUndo('steer', before) } : {}) });
         }
         case '/api/spending': {
           // The session's mode, runs at once and pause, "Spend all until" the renewal and "Not now" (src/spending.mjs),
           // of one Claude account ("account"; the default one when not given).
+          const before = modeBefore('session', body.account ?? null);
           changeSession(body, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'app' });
           const config = loadConfig();
-          return reply(res, 200, spendingStatus(config, { account: findAccount(config, body.account) }));
+          return reply(res, 200, { ...spendingStatus(config, { account: findAccount(config, body.account) }), undo: keepUndo('session', before, body.account ?? null) });
         }
         case '/api/accounts': {
           // The Claude accounts (src/accounts.mjs): the sign-in window of one ("login"), its sign-in read again ("check"),
@@ -1561,8 +1653,11 @@ export function startServer() {
           return reply(res, 200, changeExpense(body, { projects: loadConfig().projects, by: 'owner' }));
         case '/api/autopilot':
           // Save the autopilot's settings and record who changed them (src/autopilot.mjs).
-          changeAutopilot(body, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'app' });
-          return reply(res, 200, autopilotStatus());
+          {
+            const before = modeBefore('autopilot');
+            changeAutopilot(body, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : 'app' });
+            return reply(res, 200, { ...autopilotStatus(), undo: keepUndo('autopilot', before) });
+          }
         case '/api/stop-project': {
           // With "preview", only lists what would stop. Otherwise stops the processes you confirmed, never Chiefmate or the crew.
           if (body.preview) return reply(res, 200, { processes: await stoppable(String(body.project ?? '')) });
@@ -1579,7 +1674,9 @@ export function startServer() {
         case '/api/planning':
           return reply(res, 200, { item: await changePlan({ ...body, via: remote ? 'remote' : body.via === 'cli' ? 'cli' : 'app' }) });
         case '/api/undo':
-          // The owner takes a decision back while it has had no effect (src/decisions.mjs): the card comes back.
+          // The owner takes a decision back while it has had no effect (src/decisions.mjs): the card comes back. A switch
+          // (away, focus, usage modes, autopilot, a hold) goes back to the state before it (src/modeundo.mjs).
+          if (isModeUndo(body.id)) return reply(res, 200, undoMode(body.id, { by: 'owner' }));
           return reply(res, 200, undoDecision(body.id, { by: 'owner', via: remote ? 'remote' : 'app' }));
         case '/api/radar':
           return reply(res, 200, { idea: changeRadar(body) });

@@ -4,8 +4,9 @@
 // own prompts. Only the rules that keep the claude.ai reading's browser profile, the owner's key and the secrets folder
 // away from its file tools stay (terminalLimits in src/sessions.mjs). Its first message carries what "Work now" gives
 // (src/worknow.mjs: the project, its notes, what the crew does there, what waits for the owner), the rules that always
-// hold and the manager's address; the commands of Chiefmate run there carry the session's id (CHIEFMATE_SESSION), so
-// they are the session's, never the owner's. Only the owner opens it: the project page's button (/api/terminal, with
+// hold and the manager's line (its whole address goes in the instructions Claude Code adds to its own, managerSystem in
+// src/sessions.mjs, so it holds for the whole conversation); the commands of Chiefmate run there carry the session's
+// id (CHIEFMATE_SESSION), so they are the session's, never the owner's. Only the owner opens it: the project page's button (/api/terminal, with
 // the owner's key, never from another device), the desktop shortcut (scripts/terminal.vbs) and "cli.mjs terminal" in
 // their own terminal; never a step, the manager or a live session. While it is open, the crew's runs of the
 // project wait (those going on pause at a safe point, and none starts) unless the owner lets them go on
@@ -73,7 +74,7 @@ export function terminalWhere(config, projectId, cloneOf) {
  * The free terminal's first message, after the prompt builder's blocks: who the agent is and how it works here, where,
  * the rules that always hold, the project's documentation, notes, memory, open matters and subjects left open (as
  * "Work now" gives them, projectSections in src/worknow.mjs), what happens when the window closes, and what to do
- * first. The manager's address goes at its end (withManager in src/sessions.mjs). where: { dir, chiefmate, crew (the
+ * first. The manager's line goes at its end (withManager in src/sessions.mjs). where: { dir, chiefmate, crew (the
  * crew's runs in the project: { run, title, paused }) }. sessions: the live sessions; cli: Chiefmate's command line
  * (cliCommand in src/sessions.mjs).
  */
@@ -95,7 +96,8 @@ ${where.chiefmate ? `Chiefmate's installation folder, the copy of Chiefmate that
     "Chiefmate's owner key, its secrets folder and the browser profile of its claude.ai reading are out of reach of your file tools: leave them alone.",
   ];
   parts.push(`## The rules that always hold\n${rules.map(r => `- ${r}`).join('\n')}`);
-  if (project) parts.push(...projectSections(config, projectId, { cloneOf, sessions }));
+  // A window of its own: Chiefmate's notices don't reach it, so its state is said to be the opening's only.
+  if (project) parts.push(...projectSections(config, projectId, { cloneOf, sessions, live: false }));
   parts.push(`## When the window closes
 Chiefmate reads this conversation and gives its manager a summary: what was done, the commits and files, what ${owner} decided and what is left open. You don't need to report the end yourself.`);
   parts.push(`## Now
@@ -158,7 +160,7 @@ export async function openTerminal(projectId = null, { by = 'app', dryRun = fals
   if (dryRun) {
     const { profile, prompt } = sessions.planTerminal(config, profileId, where);
     const args = sessions.sessionArgs({ ...profile, cwd: where.dir }, config, '<first message>');
-    return { dryRun: true, profile: profile.id, cwd: where.dir, crew: where.crew, prompt: sessions.withManager(prompt.text, config, '<session id>'), args };
+    return { dryRun: true, profile: profile.id, cwd: where.dir, crew: where.crew, prompt: sessions.withManager(prompt.text, config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null }), args };
   }
   const session = await sessions.openSession(profileId, { origin: by, window: true, terminal: where, config });
   let paused = [];
@@ -357,7 +359,8 @@ export async function closeTerminal(id, { ask = null, config = loadConfig(), hom
   const summary = talk ? await terminalSummary(config, session, talk, quick) : null;
   if (summary) {
     sessions.updateTerminal(id, { summary: { ...summary, commits: talk.commits, files: talk.files } });
-    if (session.project) saveWorkNote(session.project, { session: id, tool: 'claude', kind: 'terminal', ...summary });
+    // Read after the window closed: "at" is still the session's end, as for "Work now".
+    if (session.project) saveWorkNote(session.project, { session: id, tool: 'claude', kind: 'terminal', started: session.started ?? session.created ?? null, ...(session.ended ? { at: session.ended } : {}), ...summary });
   }
   const paused = (session.terminal.held ?? []).filter(run => readRun(run)?.status === 'paused');
   let resumed = [];

@@ -392,6 +392,49 @@ export function changeSession(body = {}, { config = loadConfig(), account = find
   return sessionNow(config, data, at, account);
 }
 
+// What the app's Undo of a session change puts back from the account's spending file (src/modeundo.mjs).
+const UNDONE_KEYS = ['boost', 'dismissed', 'offer', 'warned'];
+
+/**
+ * The session's settings as saved (src/modeundo.mjs): runs at once and the pause as written in the account's entry
+ * or the general settings ({ value }, or null when not written), and the boost, "not now" and offer of its file.
+ */
+export function sessionSnapshot(config = loadConfig(), account = defaultAccount(config)) {
+  const entry = accountEntry(config, account);
+  const written = (from, key) => (from && Object.hasOwn(from, key) ? { value: from[key] } : null);
+  const data = readSpending(spendingFile(account));
+  return {
+    parallel: written(entry ?? config, 'max_parallel'),
+    pause: written(entry ?? config.limits, 'pause_at_5h_window'),
+    data: Object.fromEntries(UNDONE_KEYS.filter(k => Object.hasOwn(data, k)).map(k => [k, data[k]])),
+  };
+}
+
+/** The app's Undo of a session change: "before" (sessionSnapshot) comes back exactly, recorded with who undid it. */
+export function restoreSession(before, { config = loadConfig(), account = defaultAccount(config), by = 'owner', save = saveConfig, note = noteChange } = {}) {
+  const entry = accountEntry(config, account);
+  const was = { parallel: configuredParallel(config, account), pause: configuredPause(config, account) };
+  const put = (to, key, saved) => (saved ? (to[key] = saved.value) : delete to[key]);
+  put(entry ?? config, 'max_parallel', before.parallel);
+  if (entry) put(entry, 'pause_at_5h_window', before.pause);
+  else if (before.pause || config.limits) put((config.limits = { ...config.limits }), 'pause_at_5h_window', before.pause);
+  save(config);
+  const file = spendingFile(account);
+  const data = readSpending(file);
+  const boost = data.boost?.until ?? null;
+  for (const key of UNDONE_KEYS) {
+    if (Object.hasOwn(before.data, key)) data[key] = before.data[key];
+    else delete data[key];
+  }
+  writeJson(file, data);
+  const changes = entry && manyAccounts(config) ? { account: account.id } : {};
+  if (was.parallel !== configuredParallel(config, account)) changes.max_parallel = [was.parallel, configuredParallel(config, account)];
+  if (was.pause !== configuredPause(config, account)) changes.pause_at_5h_window = [was.pause, configuredPause(config, account)];
+  if (boost !== (data.boost?.until ?? null)) changes.session_boost = [boost, data.boost?.until ?? null];
+  if (Object.keys(changes).some(k => k !== 'account')) note(by, changes);
+  return sessionNow(config, data, Date.now(), account);
+}
+
 /** For the app's Usage section: the session now, its modes, the estimate and the offer standing, if any. */
 export function spendingStatus(config = loadConfig(), { account = defaultAccount(config), usage = readUsage(account), runs = listRuns(), items = null, data = readSpending(spendingFile(account)), at = Date.now() } = {}) {
   const many = manyAccounts(config);

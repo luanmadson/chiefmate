@@ -1,6 +1,7 @@
-// The on-screen keyboard never covers the manager's field nor Send: the conversation walked on simulated phones with the
-// phone check (scripts/phone-keyboard/), the keyboard cutting the visible area, in each state of its blocks, zoomed and
-// with the keyboard not recognized. Headless Edge or Chrome needed (skipped without one); about 6 minutes.
+// The on-screen keyboard never covers the field nor Send (nor a live session's "@" list) in the manager's conversation, a live session, an agent's
+// panel and the answers of Needs you: walked on simulated phones with the phone check (scripts/phone-keyboard/), the keyboard cutting the visible area,
+// in each state of the blocks, zoomed and with the keyboard not recognized. Headless Edge or Chrome needed (skipped
+// without one); about 9 minutes.
 //   node --test scripts/phone-keyboard.test.mjs
 //   CHIEFMATE_APP_FROM=<folder> node --test ...   the same over another version's interface (git archive <commit>)
 import assert from 'node:assert/strict';
@@ -17,7 +18,7 @@ const PHONES = { small: 'Android 360x780', android: 'Android 412x915', iphone: '
 
 function walk() {
   const from = process.env.CHIEFMATE_APP_FROM ? ['--app-from', process.env.CHIEFMATE_APP_FROM] : [];
-  const args = [path.join(HERE, 'phone-keyboard', 'run.mjs'), '--screens', 'keyboard-states', '--phones', Object.keys(PHONES).join(','), '--prefix', 'test', '--out', OUT, ...from];
+  const args = [path.join(HERE, 'phone-keyboard', 'run.mjs'), '--screens', 'keyboard-states,keyboard-needs,needs-use', '--phones', Object.keys(PHONES).join(','), '--prefix', 'test', '--out', OUT, ...from];
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let said = '';
@@ -30,16 +31,18 @@ test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge 
   rmSync(OUT, { recursive: true, force: true });
   const results = await walk();
   for (const [model, phone] of Object.entries(PHONES)) {
-    const result = results.find(r => r.model === model);
+    const found = results.filter(r => r.model === model);
     await t.test(phone, async t => {
-      assert.ok(result && !result.error, result?.error ?? 'the phone was not walked');
+      for (const r of found) assert.ok(!r.error, r.error);
+      assert.equal(found.length, 3, 'the phone was not walked');
+      const result = { states: Object.assign({}, ...found.map(r => r.states ?? {})), pinch: found.find(r => r.pinch)?.pinch ?? { walked: false } };
       for (const [name, state] of Object.entries(result.states)) {
         await t.test(name, () => {
           assert.equal(state.error, undefined);
-          assert.equal(state.value, 'Pode adiantar a revisão?', 'the text typed is not in the field');
+          assert.equal(state.value, state.expected ?? 'Pode adiantar a revisão?', 'the text typed is not in the field');
           for (const [when, seen] of Object.entries({ 'while typing': state.typing, 'opened again': state.again })) {
             assert.ok(seen.keyboard, `${when}: the keyboard did not open`);
-            for (const what of ['field', 'send']) {
+            for (const what of ['field', 'send', ...(seen.list ? ['list'] : [])]) { // a live session's "@" list too
               assert.ok(seen[what].whole, `${when}: the ${what} is out of sight (${seen[what].top} to ${seen[what].bottom}, ${seen.visible} visible)`);
               assert.deepEqual(seen[what].over, [], `${when}: the ${what} is covered`);
             }
@@ -47,6 +50,16 @@ test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge 
           assert.deepEqual(state.moved, [], 'the keyboard closed, not all is back in its place');
         });
       }
+      // Needs you in use: the focus kept when a card leaves, a question closed meanwhile said, a call's notification shown.
+      await t.test('Needs you keeps your place', () => {
+        const use = found.find(r => r.screen === 'needs-use');
+        assert.equal(use.leftShown, false, 'Later did not take the card out of the list');
+        assert.equal(use.after.tag, 'ARTICLE', 'the focus did not go to the next card');
+        assert.notEqual(use.after.card, use.left);
+        assert.equal(use.tabbed.card, use.after.card, 'Tab did not go on inside the next card');
+        assert.match(use.toast, /closed|encerrada/, 'the question closed meanwhile was not said');
+        assert.deepEqual([use.opened.card, use.inView, use.bar], [use.call, true, false], "the call's card was not shown, or the bar repeats it");
+      });
       await t.test('a pinch with no keyboard moves nothing', () => {
         assert.deepEqual(Object.keys(result.pinch).filter(k => !result.pinch[k]), []);
       });

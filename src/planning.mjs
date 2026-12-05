@@ -12,6 +12,7 @@ import { afterWaits } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
 import { reportEvent } from './news.mjs';
+import { itemChanged } from './sessionnews.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { parseTool } from './tools.mjs';
 import { clip, DATA, now, parseLevel, readJson, writeJson } from './util.mjs';
@@ -227,12 +228,31 @@ function follow(item, run) {
   // nothing waits for the owner's approval; the item is theirs to decide again (to do, without an agent to do it).
   // A "now" becomes "later": the autopilot does not redo work the owner turned down.
   if (run.discarded && item.status === 'waiting_owner') {
-    Object.assign(item, { status: item.agent ? 'triaged' : 'todo', rank: null, recommend: item.recommend === 'now' ? 'later' : item.recommend });
+    Object.assign(item, turnedDown(item));
     changed = true;
   }
   if (changed) item.updated = now();
   return changed;
 }
+
+/**
+ * The items waiting for the owner with a pull request that is no run's (src/openprs.mjs), once it was merged (done) or
+ * closed (the owner's decision again, as with a run's work discarded). With "pr", only the ones still with that address.
+ * Returns the items changed.
+ */
+export function settleWaitingItems(ids, outcome, pr = null) {
+  const board = readBoard();
+  const items = board.items.filter(i => ids.includes(i.id) && !i.archived && i.status === 'waiting_owner' && (!pr || i.pr === pr));
+  for (const item of items) {
+    Object.assign(item, outcome === 'merged' ? { status: 'done' } : turnedDown(item), { updated: now() });
+    if (item.status === 'triaged') placeAt(board, item, Number.MAX_SAFE_INTEGER);
+  }
+  if (items.length) saveBoard(board);
+  return items;
+}
+
+/** An item whose work was turned down: the owner's to decide again (to do, without an agent to do it). */
+const turnedDown = item => ({ status: item.agent ? 'triaged' : 'todo', rank: null, recommend: item.recommend === 'now' ? 'later' : item.recommend });
 
 /** Called on every save of a run: links the item it was queued for, and moves the items linked to it. */
 function syncRun(run) {
@@ -621,9 +641,26 @@ async function startNext() {
   return started;
 }
 
+// The actions whose change of an item its project's open sessions hear of (src/sessionnews.mjs).
+const TOLD = ['set', 'archive', 'restore', 'approve', 'later', 'discard'];
+
 /** The app's commands: { action: add | set | archive | restore | propose | triage | approve | later | discard | reorder, id, ...fields }. */
 export async function changePlan(body = {}) {
   const by = body.by === 'manager' ? 'manager' : 'owner';
+  const read = () => {
+    try {
+      return { ...planItem(body.id) };
+    } catch {
+      return null;
+    }
+  };
+  const before = TOLD.includes(body.action) ? read() : null;
+  const result = await planChange(body, by);
+  if (before) itemChanged(before, read(), by);
+  return result;
+}
+
+async function planChange(body, by) {
   const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':

@@ -6,6 +6,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib, { deflateSync } from 'node:zlib';
+import { needsConfig, needsParts } from './seed-needs.mjs';
+import { wideConfig } from './seed-wide.mjs';
 
 const write = (file, data) => {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -40,6 +42,10 @@ export const config = (port, scene = null, homes = '') => ({
   },
   missions: [],
   limits: {},
+  // two agents of the shop's crew, consulted in its live session "loja-consultas" (seedBase)
+  ...(consultScene(scene) ? { agents: CONSULTED } : {}),
+  ...(needsParts(scene) ? needsConfig(needsParts(scene)) : {}),
+  ...(scene === 'wide' ? wideConfig(clonesOf(homes), path.dirname(homes)) : {}),
   ...(scene === 'accounts' ? {
     default_account: 'team',
     accounts: [
@@ -55,7 +61,8 @@ export const config = (port, scene = null, homes = '') => ({
 
 /** The made-up clones' folder, beside the temporary data (the viewer never opens Chiefmate's data folder). */
 export const clonesOf = homes => path.join(path.dirname(path.dirname(homes)), 'clones');
-const clone = (scene, homes, id) => (scene === 'deliveries' ? { local_clone: path.join(clonesOf(homes), id), deliveries: { folders: ['estudos'] } } : {});
+const clone = (scene, homes, id) => (scene === 'deliveries' ? { local_clone: path.join(clonesOf(homes), id), deliveries: { folders: ['estudos'] } }
+  : scene === 'task-talk' && id === 'loja' ? { local_clone: path.join(clonesOf(homes), id) } : {}); // the shop's own clone, for Work now's separate session
 
 const GAINS_CSV = `Data;Descrição;Tipo;Valor
 08/01/2026;Frete renegociado com a transportadora;Economia;R$ 380,00
@@ -285,14 +292,18 @@ const PROJECTS = {
   site: project('Site da empresa', 'Site institucional.'), // a live session, the agent's turn (the proxy shows it at work)
   mobile: project('App do celular', 'Aplicativo dos clientes.'), // a live session, the owner's turn
   shop: project('Loja virtual', 'Loja de roupas.'), // a crew run going on (the proxy shows it at work)
-  docs: project('Central de ajuda', 'Ajuda ao cliente.'), // a board item waiting for the owner's decision
+  docs: project('Central de ajuda', 'Ajuda ao cliente.'), // a proposal of Planning waiting for the owner's decision (discreet)
   notes: project('Notas de campo', 'Caderno de visitas.'), // a run in the queue
   blog: project('Blog de receitas', 'Receitas da semana.'), // paused by the owner
   lab: project('Laboratório de dados', 'Painéis internos.'), // idle
+  portal: project('Portal do cliente', 'Área de pedidos.'), // only a board item waiting for the owner's action
+  agenda: project('Agenda da equipe', 'Escala e folgas.'), // a live session idle for two days
+  convite: project('Convite da festa', 'Página de um evento.'), // finished: its work merged days ago
 };
 
-/** The projects scene before the server starts: two live sessions, the board's item to decide and the pause. */
+/** The projects scene before the server starts: three live sessions (one idle for two days), the board's items, finished work and the pause. */
 export function seedProjects(data) {
+  const DAY = 24 * 60;
   const session = (id, record, history) => {
     write(path.join(data, 'sessions', `${id}.json`), { id, tool: 'claude', mode: 'app', status: 'open', created: ago(30), started: ago(30), turns: history.filter(h => h.kind === 'owner').length, toolSession: '00000000-0000-4000-8000-000000000001', lastTurn: { at: history.at(-1).at }, ...record });
     write(path.join(data, 'sessions', `${id}.jsonl`), history.map(h => JSON.stringify(h)).join('\n') + '\n');
@@ -304,9 +315,18 @@ export function seedProjects(data) {
     { at: ago(12), kind: 'owner', text: 'Por que a tela de entrada pisca ao abrir?', first: true },
     { at: ago(10), kind: 'say', text: 'A tela pisca porque o tema é lido depois do primeiro desenho. Posso ler o tema antes: quer que eu faça?' },
   ]);
+  session('agenda-folgas', { name: 'Folgas de dezembro', project: 'agenda', cwd: 'D:/agenda', created: ago(2 * DAY + 20), started: ago(2 * DAY + 20) }, [
+    { at: ago(2 * DAY + 12), kind: 'owner', text: 'Monte a escala de folgas de dezembro.', first: true },
+    { at: ago(2 * DAY), kind: 'say', text: 'A escala está pronta. Quer trocar algum dia?' },
+  ]);
+  write(path.join(data, 'runs', '2026-11-26-1000-generalist.json'), {
+    id: '2026-11-26-1000-generalist', kind: 'task', project: 'convite', title: 'Página do convite', summary: 'Página do convite', created: ago(6 * DAY), started: ago(6 * DAY - 2), ended: ago(6 * DAY - 40), status: 'done', origin: 'app',
+    branch: 'chiefmate/convite', pullRequest: 'https://example.com/convite-da-festa/pull/1', merged: { at: ago(5 * DAY), by: 'owner' }, steps: [{ agent: 'generalist', status: 'done', instruction: 'Página do convite' }], requests: [], talk: [],
+  });
   write(path.join(data, 'plan.json'), {
-    next: 3,
+    next: 4,
     items: [
+      { id: 3, project: 'portal', title: 'Enviar o logotipo novo', description: 'O time precisa do arquivo do logotipo.', priority: 'medium', status: 'waiting_owner', agent: null, created: ago(9 * DAY), updated: ago(90) },
       { id: 1, project: 'docs', title: 'Busca nas perguntas frequentes', description: 'Uma caixa de busca no topo da central de ajuda.', priority: 'high', status: 'triaged', agent: 'generalist', level: 2, recommend: 'now', recommend_note: 'É o pedido mais comum dos clientes.', created: ago(300), updated: ago(40), triaged_at: ago(40) },
       { id: 2, project: 'lab', title: 'Painel de vendas por região', description: 'Um painel novo para o time comercial.', priority: 'low', status: 'todo', agent: 'generalist', created: ago(2000), updated: ago(2000) },
     ],
@@ -328,8 +348,38 @@ export function seedProjectRuns(data) {
   return { going, session: 'site-menu' };
 }
 
+/** The scenes on the base data (the runs' scenes), where the shop's live session consulted its crew. */
+export const consultScene = scene => !['projects', 'wide', 'accounts', 'deliveries', 'images'].includes(scene) && !needsParts(scene);
+
+/** The made-up agents of the shop's crew that its live session consults (config, in those scenes). */
+const CONSULTED = {
+  teresa: { name: 'Teresa', base: 'writer', projects: ['loja'], specialty: 'Finanças: preços, margens e frete' },
+  otto: { name: 'Otto', base: 'designer', projects: ['loja'], specialty: 'Vitrine e fotos dos produtos' },
+};
+
+/**
+ * A live session of the shop where members of the crew were consulted: by its agent (answered), by the owner with
+ * "@Name" (a long answer, folded), one that failed and one still going on.
+ */
+function consultHistory() {
+  const asked = (at, consult, who, by, question, end) => ({ at: ago(at), kind: 'consult', consult, agent: who, name: CONSULTED[who].name, specialty: CONSULTED[who].specialty, question, by, ...end });
+  return [
+    { at: ago(30), kind: 'owner', text: 'Vamos fechar o frete do checkout: R$ 24,90 fixo fora do Sul e Sudeste, grátis acima de R$ 299.', first: true },
+    { at: ago(29), kind: 'say', text: 'Antes de mudar o código, vou pedir à Teresa uma conta rápida da margem com esse frete.' },
+    asked(28, 'a1b2c3d4', 'teresa', 'agent', 'Com frete fixo de R$ 24,90 para Norte, Nordeste e Centro-Oeste e grátis acima de R$ 299, a margem média dos pedidos continua acima de 30%?', { status: 'done', answer: 'Continua: a margem média fica em **32%**. O frete grátis acima de R$ 299 custa cerca de 2 pontos, coberto pelo tíquete maior. Só o Norte fica abaixo, em 27%.' }),
+    { at: ago(27), kind: 'say', text: 'A Teresa diz que a margem média fica em 32%; só o Norte cai para 27%. Sigo com o valor fixo?' },
+    { at: ago(20), kind: 'owner', text: 'Sim, siga.' },
+    asked(12, 'e5f6a7b8', 'otto', 'owner', 'As fotos da coleção de verão servem para a faixa do frete grátis no topo da página?', {
+      status: 'done',
+      answer: 'Servem, com dois ajustes.\n\n1. **Recorte:** a faixa tem 1200 × 160 px; as fotos estão em 4:5, então use só o detalhe do tecido, não o corpo inteiro.\n2. **Contraste:** o texto "Frete grátis acima de R$ 299" precisa de fundo escuro por trás; nas fotos claras ele some.\n\nSugiro três versões:\n\n- linho cru com texto em grafite;\n- estampa azul com texto branco;\n- foto do provador, escurecida em 40%.\n\nPosso deixar as três prontas na pasta `vitrine/faixas` para você escolher. A do linho é a que melhor combina com o resto da página, porque repete o tom da logo e não briga com os botões de compra.',
+    }),
+    asked(6, 'c9d0e1f2', 'teresa', 'agent', 'O cupom de primeira compra soma com o frete grátis?', { status: 'failed', error: 'o Chiefmate reiniciou antes da resposta' }),
+    asked(1, 'a3b4c5d6', 'teresa', 'owner', 'Quanto custa manter o frete grátis em dezembro, com o volume do ano passado?', { status: 'running' }),
+  ];
+}
+
 /** What exists before the server starts: the manager's conversation and the live sessions. */
-export function seedBase(data, { charge = true } = {}) {
+export function seedBase(data, { charge = true, consult = false, workNow = false } = {}) {
   // The temporary owner's key, made now so the stand-in can carry it from the first command (src/owner.mjs).
   write(path.join(data, 'security', 'owner-key'), `${randomBytes(32).toString('base64url')}
 `);
@@ -352,6 +402,13 @@ export function seedBase(data, { charge = true } = {}) {
   if (charge) session('loja-encarregado', { name: 'Encarregado da Loja virtual', project: 'loja', charge: true }, [
     { at: ago(35), kind: 'owner', text: 'Como está a fila da loja?', first: true },
     { at: ago(34), kind: 'say', text: 'Uma tarefa em andamento (frete no checkout) e duas na fila: fotos da coleção nova e o cupom de primeira compra.' },
+  ]);
+  if (consult) session('loja-consultas', { name: 'Frete do checkout', project: 'loja', cwd: 'D:/loja', turns: 2 }, consultHistory());
+  // the task-talk scene, as "Work now" was before the live conversation with the task's agent: a separate session in
+  // the owner's clone, whose agent knows nothing of the task going on (the app before the change is sent here)
+  if (workNow) session('loja-agora', { name: 'Trabalhar agora: Loja virtual', project: 'loja', cwd: 'D:/loja', turns: 1 }, [
+    { at: ago(2), kind: 'owner', text: 'O Designer está mexendo no frete do checkout. Ajuste o texto para dizer que o frete grátis vale só para o Sul e o Sudeste.', first: true },
+    { at: ago(1), kind: 'say', text: 'Não encontrei nenhuma tarefa sobre o frete: no seu clone, o checkout ainda diz "Frete grátis para todo o Brasil". Quer que eu mude o texto aqui, na main do seu clone?' },
   ]);
 }
 

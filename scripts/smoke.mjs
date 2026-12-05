@@ -133,12 +133,12 @@ try {
     expect(state.crew?.some(a => a.id === 'manager'), 'the crew has no manager');
     const context = state.manager?.context;
     expect(typeof context?.renewAt === 'number' && typeof context.renewing === 'boolean', "/api/state has no context for the manager's conversation");
-    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/looks.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
+    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/looks.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
     // Phones (the 600 px blocks of ui/style.css): 15 px text, no type under 11 px, the sections' descriptions folded (but
-    // the one sentence of Needs you, In progress and Planning),
+    // the one sentence of In progress and Planning),
     // and the band at the top kept for what needs the owner (no info notices there).
     const styles = await (await fetch(`${base}/style.css`)).text();
     const phoneCss = [];
@@ -220,16 +220,15 @@ try {
     expect((await keyless('/api/owner/pair', { code: 'made-up' })).status === 403, 'a made-up pairing code was taken');
     const appWindow = await (await keyless('/api/owner/window', { section: 'operations' })).json();
     expect(appWindow.dryRun === true && !appWindow.opened, `the smoke test's Chiefmate opened the app's window: ${JSON.stringify(appWindow)}`);
-    // Attention: the board's item waiting for the owner (#7) is an important notice; marked as seen, it fades.
+    // Attention: the board's item waiting for the owner with no delivery (#7) only informs; marked as seen, it is archived.
     const proposal = state.attention.items.find(i => i.id.startsWith('plan:7:'));
-    expect(proposal?.level === 'important' && proposal.kind === 'proposal' && !proposal.seen && state.attention.counts.important >= 1 && state.attention.top,
-      `the board's item waiting for the owner is not an important notice: ${JSON.stringify(state.attention)}`);
+    expect(proposal?.level === 'info' && proposal.kind === 'proposal' && !proposal.seen && state.attention.counts.info >= 1 && state.attention.top,
+      `the board's item waiting for the owner is not an info notice: ${JSON.stringify(state.attention)}`);
     if (proposal) {
       expect((await post('/api/attention/seen', { ids: [proposal.id] })).ok, 'marking a notice as seen failed');
       const after = (await (await fetch(`${base}/api/state`)).json()).attention;
-      const faded = after.items.find(i => i.id === proposal.id);
-      expect(faded?.seen && after.counts.important === state.attention.counts.important - 1, 'a notice marked as seen did not fade');
       const archived = await (await fetch(`${base}/api/attention/archived`)).json();
+      expect(!after.items.some(i => i.id === proposal.id) && after.counts.info === state.attention.counts.info - 1 && archived.items.some(i => i.id === proposal.id && i.reason === 'seen'), 'a notice marked as seen did not go to the archive');
       expect(typeof after.archived === 'number' && Array.isArray(archived.items) && archived.items.length === after.archived, `the archive's count or list is missing: ${JSON.stringify([after.archived, archived])}`);
     }
     // A copy of the settings failing (made up in this server's records, src/config.mjs): an important notice naming the
@@ -797,6 +796,32 @@ try {
     expect((await post('/api/undo', { id: cardAnswerBody.logged })).ok && (await cardsNow()).some(c => c.id === questionCard?.id), 'an answer undone through the API did not bring its card back');
     expect((await post('/api/undo', { id: cardAnswerBody.logged })).status !== 200 && (await post('/api/undo', { id: 'nope' })).status !== 200, 'a decision was undone twice, or an unknown one was');
     expect((await post('/api/decide', { card: questionCard?.id, action: 'answer', option: 'yes' })).ok, 'a question undone could not be answered again');
+    // The manager lists, edits and closes its open questions; a click on the card as it was before is refused, and a
+    // level 1 one still needs the owner. Never from a step or a live session.
+    cli(['ask-owner', 'Which color?', '--options', 'Blue|Green', '--recommend', 'Blue', '--level', '1'], { CHIEFMATE_RUN: '' });
+    const color = (await cardsNow()).find(c => c.title === 'Which color?');
+    const colorId = String(color?.question);
+    const asManager = { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '1' };
+    expect(color?.rev === 1 && color.approval === 1 && cli(['ask-owner', 'list'], asManager).includes('Which color?'), `the open question is not listed: ${JSON.stringify(color)}`);
+    const editedOut = cli(['ask-owner', 'edit', colorId, '--options', 'Blue|Red', '--recommend', 'Red'], asManager);
+    const staleClick = await post('/api/decide', { card: color?.id, action: 'answer', option: 'Blue', rev: color?.rev });
+    const colorNow = (await cardsNow()).find(c => c.id === color?.id);
+    expect(/changed/.test(editedOut) && !staleClick.ok && colorNow?.rev === 2 && colorNow.recommend === 'Red' && colorNow.changed.length === 2,
+      `an edited question's old card was answered, or the new one doesn't say what changed: ${editedOut} ${staleClick.status} ${JSON.stringify(colorNow)}`);
+    for (const agent of [{ CHIEFMATE_RUN: 'x' }, { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: 'smoke-session', CHIEFMATE_MANAGER: '' }]) {
+      let refused = false;
+      try {
+        cli(['ask-owner', 'close', colorId, '--reason', 'Not mine'], agent);
+      } catch {
+        refused = true;
+      }
+      expect(refused, `a question of the manager's was closed by another: ${JSON.stringify(agent)}`);
+    }
+    cli(['ask-owner', 'close', colorId, '--reason', 'Already painted'], asManager);
+    const closedLog = ((await (await fetch(`${base}/api/state`)).json()).decisionLog ?? []).find(e => e.ref === `question:${colorId}`);
+    const lateClick = await post('/api/decide', { card: color?.id, action: 'answer', option: 'Red', rev: 2 });
+    expect(!(await cardsNow()).some(c => c.id === color?.id) && closedLog?.to === 'closed' && closedLog.by === 'manager' && closedLog.answer === 'Already painted' && !lateClick.ok,
+      `a question the manager closed is not on record, or was still answered: ${JSON.stringify(closedLog)} ${lateClick.status}`);
     // The manager's approval level for a run (cli.mjs level, through the running Chiefmate): kept in the run's record.
     const runLevel = () => JSON.parse(readFileSync(path.join(data, 'runs', 'smoke-feed.json'), 'utf8')).level;
     const leveled = cli(['level', 'smoke-feed', '1']);
@@ -2312,6 +2337,9 @@ try {
   const settle = () => new Promise(resolve => setTimeout(resolve, 100));
   const away = { owner: 'Owner', manager_updates: ['run_failed', 'needs_you'] };
   const gone = news.setAway(true, away);
+  // gathered for a minute, so an Undo right after takes it back unread (src/modeundo.mjs); then handed over
+  expect(news.newsWaiting(away).count === 1, 'turning away mode on did not gather its news for the manager');
+  await news.flushNews();
   await settle();
   const leaving = readPending().find(m => m.from === 'chiefmate');
   expect(gone?.since && gone.held === 0 && leaving?.events.map(e => e.kind).join() === 'away' && composeMessage('Owner', [leaving]).includes('For the away event'), `turning away mode on did not tell the manager: ${JSON.stringify(leaving)}`);
@@ -3050,6 +3078,189 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
   process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
 } catch (error) {
   failures.push(`direct talk checks: ${error.message}`);
+}
+
+// The live conversation with a task's agent (src/talk.mjs): the owner talks with the agent of the step at work, in its
+// own session; it answers, then waits (its process alive, its clock stopped) until the next message, or until the
+// conversation ends and it goes back to its part. Made-up runs in this process; a stand-in for Claude Code at the end.
+try {
+  const src = file => pathToFileURL(path.join(root, 'src', file)).href;
+  const { cancelLive, live, liveTurn, pauseLive, updatedTurn } = await import(src('runs.mjs'));
+  const talk = await import(src('talk.mjs'));
+  const { saveRun, readRun } = await import(src('store.mjs'));
+  const { taskConversation } = await import(src('worknow.mjs'));
+  const { runClaude } = await import(src('claude.mjs'));
+  // a wait that never ends fails the check instead of holding the smoke test
+  const within = (promise, ms = 5000) => Promise.race([promise, delay(ms).then(() => 'timed out')]);
+  const config = { owner: 'Owner', language: 'en', projects: { alpha: { name: 'Alpha' }, beta: { name: 'Beta' } } };
+  const at = new Date().toISOString();
+  const step = (agent, more = {}) => ({ agent, status: 'running', tool: 'claude', ...more });
+  // Which steps hold one: Claude Code only, and never a team lead's (planning, review) nor the manager's.
+  const sample = { id: 'x', project: 'alpha', steps: [step('writer'), step('generalist', { tool: 'codex' }), step('lead', { role: 'plan' })], review: step('manager') };
+  expect(talk.talkFallback(sample, 1, config) === null && talk.talkFallback(sample, 2, config) === 'tool' && talk.talkFallback(sample, 3, config) === 'lead' && talk.talkFallback(sample, 4, config) === 'lead',
+    `a Codex step or a team lead's took a live conversation: ${[1, 2, 3, 4].map(n => talk.talkFallback(sample, n, config))}`);
+
+  // The tasks to talk with in a project: the one at work first, then one parked; another project's and a queued one
+  // are not among them (the queued one only gives a line).
+  const going = { id: 'smoke-live-going', title: 'Rewrite the guide', project: 'alpha', status: 'running', created: at, steps: [step('writer')], talk: [], requests: [] };
+  const parked = { id: 'smoke-live-parked', title: 'Fix the footer', project: 'alpha', status: 'paused', created: at, steps: [step('generalist', { status: 'pending', paused: { session: 'sess-parked', why: 'park', spentMs: 1000 } })], talk: [], requests: [] };
+  const queued = { id: 'smoke-live-queued', title: 'New page', project: 'alpha', status: 'queued', created: at, steps: [{ agent: 'designer', status: 'pending' }] };
+  const other = { id: 'smoke-live-other', title: 'Elsewhere', project: 'beta', status: 'running', created: at, steps: [step('writer')], talk: [] };
+  for (const r of [going, parked, queued, other]) saveRun(r);
+  const l = { run: going.id, memory: going, project: 'alpha', title: going.title, agent: 'writer', step: 1, talking: true, heldUntil: 0, actions: [], since: at };
+  const lo = { run: other.id, memory: other, project: 'beta', title: other.title, agent: 'writer', step: 1, talking: true, heldUntil: 0, actions: [], since: at };
+  live.set(going.id, l);
+  live.set(other.id, lo);
+  const found = talk.talkTargets('alpha', { config });
+  expect(found.targets.map(x => `${x.run}:${x.state}`).join() === 'smoke-live-going:working,smoke-live-parked:parked' && found.queued.map(q => q.run).join() === 'smoke-live-queued',
+    `the tasks to talk with in a project are wrong: ${JSON.stringify(found)}`);
+  expect(talk.talkTargets('beta', { config }).targets.every(x => x.project !== 'alpha' && x.run === other.id), "another project's task showed among this one's");
+
+  // "Work now": one task → its conversation; several → a choice; none but a queued one or a Codex step → the separate
+  // session, with one plain line why.
+  const one = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [found.targets[0]], queued: [] } });
+  const several = await taskConversation('alpha', { dryRun: true, config, targets: found });
+  const chosen = await taskConversation('alpha', { dryRun: true, config, run: parked.id, targets: found });
+  const onlyQueued = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [], queued: [{ run: queued.id, title: queued.title }] } });
+  const onCodex = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [{ ...found.targets[0], fallback: 'tool' }], queued: [] } });
+  const nothing = await taskConversation('alpha', { dryRun: true, config, targets: { targets: [], queued: [] } });
+  expect(one.talk?.run === going.id && several.choose?.length === 2 && chosen.talk?.run === parked.id
+    && onlyQueued.notes?.[0]?.includes('"New page"') && onCodex.notes?.[0]?.includes('Codex') && !nothing.talk && !nothing.choose && !nothing.notes.length,
+  `"Work now" did not route to the task's agent as it should: ${JSON.stringify({ one, several: several.choose?.length, chosen: chosen.talk?.run, onlyQueued, onCodex, nothing })}`);
+
+  // Opened: nothing stops yet; the owner's message goes at a safe point; once it is delivered the agent answers, and
+  // then waits for the next message (a promise), its clock stopped; a message wakes it with that message.
+  const opened = talk.openTalk(going.id, { from: 'work-now', config });
+  expect(opened.state === 'working' && talk.talkOn(going, 1) && going.talk.some(m => m.kind === 'talk-open'), `the live conversation did not open: ${JSON.stringify(opened)}`);
+  let delivered = 0;
+  l.process = { deliver: () => ++delivered, interrupt: () => {} };
+  talk.talkTo(going.id, 'Keep the intro short');
+  expect(delivered === 1 && talk.talkState(going, l) === 'pending', `the owner's message did not wait for a safe point: ${talk.talkState(going, l)}`);
+  const first = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(typeof first === 'string' && first.includes('Keep the intro short') && first.includes("don't go back to your part yet") && l.talkTurn,
+    `the turn of a live conversation does not tell the agent to answer and wait: ${first}`);
+  const waiting = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(typeof waiting?.then === 'function' && l.waiting && talk.talkState(going, l) === 'waiting', 'after its answer the agent did not wait for the owner');
+  talk.talkTo(going.id, 'Now the summary');
+  const second = await within(waiting);
+  expect(typeof second === 'string' && second.includes('Now the summary') && !l.waiting && delivered === 1, `the next message did not reach the waiting agent at once: ${second}`);
+  // Ending it: the agent waiting goes back to its part, told so; afterwards no more waiting.
+  const again = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  talk.endTalk(going.id, 'owner', { config });
+  const back = await within(again);
+  expect(typeof back === 'string' && back.includes('Go back to your part now') && !talk.talkOn(going, 1) && !l.talkTurn && liveTurn(going, 1, l, {}, { config, save: () => {} }) === null,
+    `the end of the conversation did not send the agent back to its part: ${back}`);
+  // A pause (an update, standby) while it waits: no next turn, the step keeps its session.
+  talk.openTalk(going.id, { config });
+  talk.talkTo(going.id, 'One more thing');
+  liveTurn(going, 1, l, {}, { config, save: () => {} });
+  const pausing = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(pauseLive(going.id, 'update') && (await within(pausing)) === null && !l.waiting, 'a pause did not stop the wait of a live conversation');
+  // Canceled while it waits: the wait ends too, with no next turn, and nothing hangs.
+  l.pauseRequest = null;
+  let canceled = 0;
+  l.process = { deliver: () => 1, interrupt: () => {}, cancel: () => canceled++ };
+  talk.talkTo(going.id, 'And the title');
+  liveTurn(going, 1, l, {}, { config, save: () => {} });
+  const cancelling = liveTurn(going, 1, l, {}, { config, save: () => {} });
+  expect(cancelLive(going.id, 'canceled by you') && (await within(cancelling)) === null && canceled === 1 && !l.waiting, 'a cancel did not stop the wait of a live conversation');
+  // The step's report and the manager's situation say it.
+  const section = talk.talkSection(going, 1, id => id, config);
+  const situation = talk.talkSituation([going], 'Owner');
+  const { t } = await import(src('i18n.mjs'));
+  expect(section.includes(t('{owner} opened a live conversation with {agent}, which waited between messages', { owner: 'Owner', agent: 'writer' })) && section.includes(t('{owner} let the task go on', { owner: 'Owner' })) && situation.includes('NOW: Owner is in a live conversation with writer'),
+    `the report or the manager's situation miss the live conversation: ${section} / ${situation}`);
+  live.delete(going.id);
+  live.delete(other.id);
+
+  // A parked task: the owner's message opens the conversation, waits for the step and resumes the run.
+  let resumed = null;
+  const sent = talk.talkTo(parked.id, 'Use the blue one', { resume: id => (resumed = id) });
+  const parkedNow = readRun(parked.id);
+  expect(sent.status === 'pending' && resumed === parked.id && talk.talkOn(parkedNow, 1) && parkedNow.talk.some(m => m.text === 'Use the blue one' && m.status === 'pending'),
+    `a message to a parked task did not open the conversation and resume it: ${JSON.stringify(parkedNow.liveTalk)} ${resumed}`);
+  const resumedTurn = updatedTurn([sent], config, 'park', '', '', [], { live: true });
+  const quietTurn = updatedTurn([], config, 'update', '', '', [], { live: true });
+  expect(resumedTurn.includes('Use the blue one') && resumedTurn.includes("don't go back to your part yet") && quietTurn.includes('still has a live conversation open'),
+    `a task resumed in a live conversation is not told to answer and wait: ${quietTurn}`);
+  // A codex step paused is refused with the plain line; a run that ended is not talked to.
+  saveRun({ ...parked, id: 'smoke-live-codex', liveTalk: undefined, steps: [step('generalist', { status: 'pending', tool: 'codex', paused: { session: 's', why: 'update' } })], talk: [] });
+  let refused = '';
+  try {
+    talk.talkTo('smoke-live-codex', 'Hello', { resume: () => {} });
+  } catch (error) {
+    refused = error.message;
+  }
+  expect(refused.includes('Codex'), `a message to a paused Codex step did not say why there is no live conversation: ${refused}`);
+
+  // Quiet for 30 minutes, or its task stopped: the conversation ends by itself (every minute, talkSweep).
+  const old = new Date(Date.now() - 31 * 60_000).toISOString();
+  saveRun({ ...readRun(parked.id), liveTalk: { step: 1, agent: 'generalist', since: old }, talk: [] });
+  saveRun({ ...readRun(queued.id), status: 'done', liveTalk: { step: 1, agent: 'designer', since: at } });
+  const ended = talk.talkSweep({ config });
+  const parkedEnd = readRun(parked.id).talk.find(m => m.kind === 'talk-end');
+  const doneEnd = readRun(queued.id).talk.find(m => m.kind === 'talk-end');
+  expect(ended.includes(parked.id) && parkedEnd?.why === 'idle' && doneEnd?.why === 'ended' && !readRun(parked.id).liveTalk,
+    `a quiet conversation, or one whose task ended, did not end: ${JSON.stringify(ended)}`);
+  expect(talk.talkSweep({ config }).length === 0, 'the sweep ended the same conversations twice');
+
+  // runClaude: a next turn given as a promise keeps the process alive and its input open; while the step is held, the
+  // clock stops (3 s allowed, 6 s waited); an interruption while it waits stops it at once, interrupted.
+  const waitFake = path.join(data, 'fake-claude-wait.mjs');
+  writeFileSync(waitFake, `const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+let raw = '';
+let turn = 0;
+process.stdin.on('data', d => {
+  raw += d;
+  for (let at = raw.indexOf('\\n'); at >= 0; at = raw.indexOf('\\n')) {
+    const line = raw.slice(0, at);
+    raw = raw.slice(at + 1);
+    if (!line.trim()) continue;
+    const e = JSON.parse(line);
+    if (e.type !== 'user') continue;
+    turn++;
+    if (turn === 1) say({ type: 'system', subtype: 'init', session_id: 'smoke-wait', model: 'm' });
+    const text = e.message.content.map(b => b.text).join('');
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Answer ' + turn }] } });
+    say({ type: 'result', subtype: 'success', result: 'Turn ' + turn + ': ' + text, session_id: 'smoke-wait', num_turns: 1 });
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`);
+  process.env.CHIEFMATE_CLAUDE = waitFake;
+  let held = false;
+  let calls = 0;
+  const waited = runClaude({
+    dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'), maxMinutes: 0.15, isHeld: () => held,
+    nextTurn: () => {
+      calls++;
+      if (calls > 1) return null;
+      held = true;
+      // longer than the 9 s limit, with room for a slow start and the 5 s clock ticks on a busy machine
+      return delay(12_000).then(() => {
+        held = false;
+        return 'After the wait';
+      });
+    },
+  });
+  const waitedResult = await within(waited.promise, 30_000);
+  waited.cancel();
+  expect(waitedResult?.ok && !waitedResult.canceled && waitedResult.text === 'Turn 2: After the wait',
+    `a step waiting for the owner was cut by its time limit, or lost its process: ${waitedResult.text || waitedResult.error}`);
+  // interrupted once it waits between turns (not after a fixed time, which a slow start could beat)
+  const idle = runClaude({
+    dir: data, prompt: 'Start', model: 'm', session: { id: 'smoke-wait' }, log: path.join(data, 'fake-wait.jsonl'),
+    nextTurn: () => {
+      setTimeout(() => idle.interrupt(), 50);
+      return new Promise(() => {});
+    },
+  });
+  const idleResult = await within(idle.promise, 20_000);
+  idle.cancel();
+  expect(idleResult?.interrupted && !idleResult.ok && !idleResult.error, `a step waiting in a live conversation did not stop at once when paused: ${JSON.stringify({ ...idleResult, context: undefined })}`);
+  process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
+} catch (error) {
+  failures.push(`live conversation checks: ${error.stack}`);
 }
 
 // The owner's messages reaching the manager in the middle of an answer (src/manager.mjs), in a copy with a stand-in
@@ -3821,6 +4032,27 @@ try {
   expect(withOutput.outputDir === outputDir && withOutput.filePaths === 'absolute' && existsSync(outputDir) && !('outputDir' in launch),
     "Playwright's files don't go to the run's folder outside the working copy, or go there without one");
 
+  // A live session in the app: Playwright's server behind the bridge that keeps its browser open between the turns.
+  const kept = browserServers(config, servers, { project: 'alpha', owner: 'session:smoke-4', task: 'x', keep: path.join(outputDir, 's.json') });
+  expect(kept.playwright.command === process.execPath && kept.playwright.args[1] === 'bridge' && kept.playwright.args.join(' ').includes('-- npx @playwright/mcp@latest --config') && kept.playwright.args[2].startsWith(path.join(BROWSERS, 'alpha', 'host-session-smoke-4'))
+    && kept.chosen === servers.chosen && browserTask.playwright.command === 'npx', "a live session's browser is not kept open between its turns, or a step's is");
+  // Another task's first action in the browser asks it to give way (here a stand-in of its host); the session itself, or another action, doesn't.
+  const { takeBrowser } = await import(src('browsers.mjs'));
+  const asks = [];
+  const standIn = (await import('node:net')).createServer(socket => socket.on('data', d => (asks.push(JSON.parse(d)), socket.end('{"closing":true}\n'))));
+  await new Promise(resolve => standIn.listen(0, '127.0.0.1', resolve));
+  writeFileSync(kept.playwright.args[2], JSON.stringify({ pipe: standIn.address().port, key: 'k', session: 'smoke-4' }));
+  const action = tool => ({ type: 'action', tool });
+  const gaveWay = [
+    await takeBrowser(action('mcp__playwright__browser_navigate'), { project: 'alpha', owner: 'session:smoke-4' }),
+    await takeBrowser(action('Bash'), { project: 'alpha', owner: 'run:smoke-5' }),
+    await takeBrowser(action('mcp__playwright__browser_navigate'), { project: 'beta', owner: 'run:smoke-5' }),
+    await takeBrowser(action('mcp__playwright__browser_navigate'), { project: 'alpha', owner: 'run:smoke-5' }),
+  ];
+  standIn.close();
+  rmSync(kept.playwright.args[2], { force: true });
+  expect(gaveWay.map(x => x.join()).join('|') === '|||smoke-4' && asks.length === 1 && asks[0].key === 'k' && asks[0].yield === true, `a kept browser gives way to the wrong task, or to none: ${JSON.stringify({ gaveWay, asks })}`);
+
   const args = claudeArgs({ model: 'm', attribution: false, mcpServers: mcp.servers, disallowed: ['Read(//x/**)'], tools: ['Bash'] });
   const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
   const userFolder = `${path.join(os.homedir(), '.claude').replaceAll('\\', '/')}/**`;
@@ -4045,10 +4277,10 @@ try {
       && changes.some(c => c.what === 'blocks' && c.removed.join() === 'Browser access') && !changes.some(c => c.what === 'system' || c.name === 'Your part' || c.name === 'Office') && byId.designer.diff === null,
     `what changed since the last run is wrong: ${JSON.stringify(changes.map(c => [c.what, c.name, c.status]))}`);
     expect(context.sessions.length === 2 && context.sessions.every(s => s.error), "the project's live sessions without the owner's clone did not say why");
-    // With the clone: each first message as openSession writes it, the manager's address at its end.
-    const address = (await import(src('sessions.mjs'))).managerAddress(pageConfig, '<session id>');
+    // With the clone: each first message as openSession writes it, the manager's address at its end (with the crew to consult).
+    const address = (await import(src('sessions.mjs'))).managerAddress(pageConfig, '<session id>', { project: 'alpha' });
     const alphaSessions = ctx.projectContext(pageConfig, 'alpha').sessions;
-    expect(alphaSessions.length === 2 && alphaSessions.every(s => !s.error && s.text?.endsWith(address) && s.tokens === ctx.tokens(s.text)),
+    expect(alphaSessions.length === 2 && alphaSessions.every(s => !s.error && s.text?.endsWith(address) && s.text.includes(' consult --from <session id> <member> ') && s.tokens === ctx.tokens(s.text)),
       `the Context tab's live sessions lack the manager's address: ${JSON.stringify(alphaSessions.map(s => [s.profile, s.error, s.text?.slice(-80)]))}`);
     expect(ctx.contextText(context).includes('by a shared tag') && ctx.contextText(context, { full: false }).includes('# Context of Ctx'), 'the context as text is wrong');
     const applied = ctx.applyChanges(ctxConfig, 'ctx', { modules: ['Board', 'Unused module'], exclude: [], notes: 'N', extra: { generalist: 'G', lead: 'L', manager: 'M' }, agentNotes: { designer: '' } });
@@ -4193,6 +4425,9 @@ try {
   };
   const before = attentionItems(more);
   expect(['pr:a-pr', 'plan:3:', 'plan:4:', 'plan:5:', 'done:a-local'].every(id => before.some(i => i.id.startsWith(id))), `a notice to archive later is missing: ${JSON.stringify(before.map(i => i.id))}`);
+  // On the board: a delivery to approve (a pull request or a branch) is important; an item with nothing to approve only informs.
+  const boardLevel = id => before.find(i => i.id.startsWith(id))?.level;
+  expect(boardLevel('plan:3:') === 'important' && boardLevel('plan:4:') === 'important' && boardLevel('plan:5:') === 'info', `a board item's notice is at the wrong level: ${JSON.stringify(before.map(i => [i.id, i.level]))}`);
   const targets = pullRequestTargets(before, more.runs, more.items);
   await checkPullRequests(targets, {}, ask);
   const askedOnce = checked.length;
@@ -4259,7 +4494,7 @@ try {
   expect(pullRequestTargets(staleList, staleRuns, []).some(x => x.run?.id === 's-local'), "a stalled branch is not checked for a merge outside Chiefmate");
   // "Not now" (or "Mark as seen") on the delivery holds its stalled alert for a day, not the others'; undone, or past
   // the day, it is back, never archived meanwhile. Also by its board item's notice, as an info notice (archived once
-  // seen) and for a delivery over a week old, whose own notice is gone.
+  // seen) and for a delivery over a week old.
   const heldItem = { id: 99, project: 'q', title: 'Branch on the board', status: 'waiting_owner', run: 's-local' };
   const old = new Date(Date.now() - 8 * 24 * 3600_000).toISOString();
   const heldRuns = [...staleRuns, { id: 's-old', project: 'p', title: 'Old PR', status: 'done', created: old, ended: old, pullRequest: 'https://github.com/o/r/pull/13' }];
@@ -5084,11 +5319,15 @@ try {
     const [first, second] = called();
     const sid = first.args[first.args.indexOf('--session-id') + 1];
     expect(first.prompt.startsWith('Start here\n\n') && second?.args[second.args.indexOf('--resume') + 1] === sid && second.prompt.includes('Second message'), 'the second turn did not resume the same Claude Code session with the queued message');
-    // The manager's fixed address: the full command, with this session's id, when to use it, and that it is not in Claude Code's list.
+    // The manager's fixed address: the full command, with this session's id, when to use it, and that it is not in Claude
+    // Code's list nor reached by its ListAgents/SendMessage (refused), in the instructions every turn gets; the first
+    // message says the command once, pointing to them.
     const cli = sessions.cliCommand();
-    expect(path.isAbsolute(cli.replace(/^node "?/, '').replace(/"$/, '')) && first.prompt.includes(`${cli} chat say --from ${s.id} "<message>"`) && first.prompt.includes('report a problem')
-      && first.prompt.includes("Claude Code's session list") && first.prompt.includes(`${cli} defect report --from ${s.id}`) && first.prompt.includes('without waiting for Owner to ask'),
-      `a live session's first message lacks the manager's address or the rule to report defects: ${first.prompt}`);
+    const standing = readFileSync(second.args[second.args.indexOf('--append-system-prompt-file') + 1], 'utf8');
+    expect(path.isAbsolute(cli.replace(/^node "?/, '').replace(/"$/, '')) && first.prompt.includes(`${cli} chat say --from ${s.id} "<message>"`) && !first.prompt.includes('defect report')
+      && standing.includes(`${cli} chat say --from ${s.id} "<message>"`) && standing.includes('report a problem') && standing.includes("Claude Code's session list") && standing.includes("Claude Code's ListAgents/SendMessage do not reach the manager: use chat say")
+      && standing.includes(`${cli} defect report --from ${s.id}`) && /without waiting for \S+ to ask/.test(standing) && [first, second].every(c => c.args.includes('ListAgents') && c.args.includes('SendMessage')),
+      `a live session's instructions lack the manager's address or the rule to report defects: ${first.prompt}\n${standing}`);
     expect(first.session === s.id && second.session === s.id, "a live session's turns don't know which session they are, so a message to the manager would pass for the owner's");
     expect(first.args[first.args.indexOf('--setting-sources') + 1] === 'project,local' && first.args.includes('--strict-mcp-config') && first.args.includes('Bash') && first.args.includes('Bash(git push:*)'), "a session in the app would load the user's own configuration, lack the terminal, or push without asking");
     expect(kinds(s.id) === 'owner,say,action,owner,say,action', `the history of a session in the app is wrong: ${kinds(s.id)}`);

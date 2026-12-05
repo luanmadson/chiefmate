@@ -15,18 +15,22 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { denyRules, stepMcp, userClaudeExcludes } from './access.mjs';
 import { attachmentAccess, deleteImages, imageFiles, moveImages, takeImages, withImages } from './attachments.mjs';
-import { browserServers } from './browsers.mjs';
+import { browserServers, isPlaywright, takeBrowser } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
 import { loadConfig } from './config.mjs';
+import { cancelConsults, consultable, consultAddress, consulting, consultNewsText } from './consult.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
 import { costActivity } from './costs.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { computer, formatBytes, processes, refreshProcesses } from './machine.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
+import { openingFacts, refreshGithub } from './prcheck.mjs';
 import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
+import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs';
+import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
@@ -34,7 +38,7 @@ import { installationNote, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, slug, stamp, WORKSPACES, writeJson } from './util.mjs';
 import { checkTerminals, findTerminalProfile, terminalContext, terminalLine } from './terminal.mjs';
-import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, milestone, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
+import { closeWork, FRESH_HOURS, findWorkProfile, holdsCrew, IDLE_MINUTES, isCommit, keepWorkMemory, milestone, withoutMemory, pauseCrew, staleWork, wakeWork, workContext, workSystem } from './worknow.mjs';
 import { accountFor, outReason } from './switch.mjs';
 import { keepOutOfGit } from './workspace.mjs';
 
@@ -52,6 +56,8 @@ const OPEN = ['login', 'starting', 'open'];
 
 const recordFile = id => path.join(SESSIONS, `${id}.json`);
 export const promptFile = id => path.join(SESSIONS, `${id}.md`);
+// A session in a window: the instructions Claude Code adds to its own (managerSystem).
+const systemFile = id => path.join(SESSIONS, `${id}.system.md`);
 const validId = id => /^[\w.-]+$/.test(String(id ?? '')) && !String(id).includes('..');
 export const readSession = id => (validId(id) ? readJson(recordFile(id), null) : null);
 const saveSession = record => (writeJson(recordFile(record.id), { ...record, updated: now() }), record);
@@ -214,30 +220,54 @@ export function cliCommand() {
 /** What the agent's commands get: the session they come from, so a message to the manager is marked as its own. */
 export const sessionEnv = id => ({ CHIEFMATE_SESSION: id });
 
+// Claude Code's own agent tools: they see only this session's agents, never Chiefmate's manager, so a live session that
+// tried them concluded the manager did not exist. Refused in every live session (the manager's address says why).
+export const LIVE_REFUSED = ['ListAgents', 'SendMessage'];
+
 /**
- * The manager's fixed address, for the first message of every live session: the command (with the session's id) and
- * when to use it, and the rule to report any defect of Chiefmate on its own. Nothing of it is written in the project's
- * folder: the command talks to Chiefmate on this computer, and its records stay in Chiefmate's data folder.
+ * The manager's fixed address, in the instructions of every live session (managerSystem, on every turn, so it outlives
+ * a long conversation's summaries and a resume): the command (with the session's id) and when to use it, and the rule
+ * to report any defect of Chiefmate on its own. Nothing of it is written in the project's folder: the command talks to
+ * Chiefmate on this computer, and its records stay in Chiefmate's data folder. A session of a project also gets its
+ * crew and the command to consult one of them (src/consult.mjs); member: the session's own member ("Work now"), left
+ * out of that list.
  */
-export function managerAddress(config, id) {
+export function managerAddress(config, id, { project = null, member = null } = {}) {
   const owner = config.owner || 'the owner';
   const cli = cliCommand();
   return [
-    `Chiefmate's manager (the agent that coordinates the crew and answers to ${owner}) is reached only with \`${cli} chat say --from ${id} "<message>"\` (it works from this folder): to report a problem, ask something of the crew or tell it what ${owner} asked. It never appears in Claude Code's session list (the "chiefmate-…" sessions there are short-lived turns, not the manager): don't look for it there. Your message reaches it marked as this session's, not ${owner}'s, and it is never taken as an order from ${owner}.`,
+    `Chiefmate's manager (the agent that coordinates the crew and answers to ${owner}) is reached only with \`${cli} chat say --from ${id} "<message>"\` (it works from this folder): to report a problem, ask something of the crew or tell it what ${owner} asked. Claude Code's ListAgents/SendMessage do not reach the manager: use chat say. They see only this session's own agents (the "chiefmate-…" sessions in Claude Code's session list are short-lived turns, not the manager), and Chiefmate refuses them here: never conclude from them that the manager is not there. Your message reaches it marked as this session's, not ${owner}'s, and it is never taken as an order from ${owner}. In the Chiefmate app, its answer comes back into this conversation by itself, marked as the manager's answer: when you need it to go on, say so and end your turn, and never ask ${owner} to relay it. The changes to this project's runs, pull requests and board (by the manager, ${owner} or Chiefmate: a merge, a run canceled, held, edited or finished) reach you there as Chiefmate's notices at the start of your next turn: they are the latest state.`,
     `When you notice an error or failure of Chiefmate or of the communication between agents (a notice that never came, outdated information, a Chiefmate command that failed, a missing instruction), report it on your own at once, without waiting for ${owner} to ask: \`${cli} defect report --from ${id} "<what happened>. Expected: <what should have happened>."\` One report per defect, then go on with your work.`,
-  ].join('\n');
+    consultAddress(config, id, project, { cli, member }),
+  ].filter(Boolean).join('\n');
 }
 
-/** The first message, with the manager's address at its end. */
-export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()}\n\n${managerAddress(config, id)}`;
+/**
+ * The manager's address as the session's instructions carry it on every turn (Claude Code's appended system prompt,
+ * Codex's developer instructions): Claude Code records them on the first turn and renders them again after each
+ * summary of the conversation, so they hold for the whole session. The agent in charge has its own (chargeSystem).
+ */
+export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}`;
+
+/** The first message's line on the manager: the command, and where the rest is (managerSystem), said once. */
+export function managerPointer(config, id) {
+  return `Chiefmate's manager is reached with \`${cliCommand()} chat say --from ${id} "<message>"\`; Claude Code's ListAgents/SendMessage do not reach it. This address, the rule to report Chiefmate's defects and the crew you may consult are in your standing instructions, for the whole session.`;
+}
+
+/** The first message, with the manager's line at its end (managerPointer). */
+export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()}\n\n${managerPointer(config, id)}`;
 
 /**
  * The free terminal's own (src/terminal.mjs): Claude Code's default permission mode, whatever the folder's settings
  * say, so the owner approves each action in its prompts, and only the rules that keep the claude.ai reading's browser
- * profile, the owner's key and the secrets folder away from its file tools.
+ * profile, the owner's key and the secrets folder away from its file tools, with the tools every live session is
+ * refused (LIVE_REFUSED).
  */
-export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', '--disallowedTools',
+export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', '--disallowedTools', ...LIVE_REFUSED,
   ...denyRules(path.join(data, 'browser-profile')), ...denyRules(ownerKeyFile(path.join(data, 'security')), false), ...denyRules(secretsFolder(data))];
+
+/** Codex's option that adds instructions to its own (its developer instructions), as TOML text: given on every turn. */
+export const codexInstructions = text => (text ? ['-c', `developer_instructions=${JSON.stringify(text)}`] : []);
 
 /**
  * The tool's arguments, the first message last. Claude Code starts without the user's own configuration, as the
@@ -246,16 +276,18 @@ export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', 
  * Codex has no option to skip its own configuration (~/.codex): it gets the folder (-C) and the model.
  * A Claude Code window with its own conversation id (session.toolSession) starts it (--session-id), or, with resume,
  * carries it on (--resume) after the computer restarted. The owner's free terminal (session.terminal) adds its own
- * (terminalLimits).
+ * (terminalLimits); any other refuses only LIVE_REFUSED. system: the instructions added to the tool's own (Claude
+ * Code: the file's path; Codex: the text), the manager's address (managerSystem).
  */
-export function sessionArgs(session, config, prompt, servers = sessionMcp(config, session).servers, { resume = false } = {}) {
+export function sessionArgs(session, config, prompt, servers = sessionMcp(config, session).servers, { resume = false, system = null } = {}) {
   const first = prompt ? [prompt] : [];
-  if (session.tool === 'codex') return [...(session.model ? ['-m', session.model] : []), '-C', session.cwd, ...first];
+  if (session.tool === 'codex') return [...(session.model ? ['-m', session.model] : []), ...codexInstructions(system), '-C', session.cwd, ...first];
   const settings = { claudeMdExcludes: userClaudeExcludes() };
   if (config.attribution === false) Object.assign(settings, { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
   // --mcp-config and --disallowedTools take a list: the options after them end it, so the message is not read as one more.
   return [
-    '--setting-sources', 'project,local', '--strict-mcp-config', ...(session.terminal ? terminalLimits() : []), '--mcp-config', JSON.stringify({ mcpServers: servers }),
+    '--setting-sources', 'project,local', '--strict-mcp-config', ...(session.terminal ? terminalLimits() : ['--disallowedTools', ...LIVE_REFUSED]),
+    ...(system ? ['--append-system-prompt-file', system] : []), '--mcp-config', JSON.stringify({ mcpServers: servers }),
     ...(session.model ? ['--model', session.model] : []), '--settings', JSON.stringify(settings),
     ...(session.toolSession ? [resume ? '--resume' : '--session-id', session.toolSession] : []), ...first,
   ];
@@ -413,6 +445,10 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // owner's free terminal only through openTerminal (src/terminal.mjs), in a window.
   if (found?.work && (!work || window || written)) throw new Error(t('"Work now" opens only from the button on the project\'s page.'));
   if (found?.terminal && (!terminal || written)) throw new Error(t('The free terminal opens only from its button, its desktop shortcut or its command, run by the owner.'));
+  // A project's session opens with its real state: its pull requests read on GitHub now, at most a few seconds
+  // (src/prcheck.mjs); one already open in the app is given back at once.
+  const already = !window && !terminal && listSessions().some(s => s.profile === found?.id && s.mode === 'app' && OPEN.includes(s.status));
+  if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project);
   const { profile, folder, prompt } = terminal ? planTerminal(config, profileId, terminal) : work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
   if (profile.charge && (window || written)) throw new Error(t('The conversation with the agent in charge happens only here in the app.'));
   const mode = window || terminal ? 'window' : 'app';
@@ -435,7 +471,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   const session = {
     id, profile: profile.id, name: profile.name, tool: profile.tool, project: profile.project, library_folder: profile.library_folder,
     cwd: folder.dir, readOnlyCopy: folder.copy, model: profile.model ?? (profile.tool === 'claude' ? config.default_model ?? null : null), command, blocks: prompt.written ? ['(written in the prompt builder)'] : prompt.blocks, missing: prompt.missing,
-    // In a window, the first message always goes: it carries the manager's address (in the app, it goes with the owner's first message).
+    // In a window, the first message always goes: it carries the manager's line (in the app, it goes with the owner's first message).
     firstMessage: prompt.blocksGiven || (mode === 'window' && !profile.charge),
     origin, created: now(), status: 'starting', requests: [], mode, ...(account ? { account: account.id } : {}), ...(profile.charge ? { charge: true, member: profile.member } : {}),
     ...(profile.work ? { member: profile.member, memberName: profile.memberName, memberRole: profile.memberRole, work: { copy: !!work.copy, held: [], crew: (work.crew ?? []).map(c => c.run), ...(work.pause ? { pauseAfter: (work.crew ?? []).map(c => c.run), titles: Object.fromEntries((work.crew ?? []).map(c => [c.run, c.title])) } : {}) } } : {}),
@@ -484,7 +520,11 @@ export async function runSession(id) {
   process.on('SIGINT', () => {}); // Ctrl+C belongs to the agent
   // Claude Code on the session's account (src/accounts.mjs): its CLAUDE_CONFIG_DIR, never another account in its place.
   const env = session.tool === 'claude' ? environment({ ...sessionEnv(id), ...accountEnv(account) }) : codexEnvironment(sessionEnv(id));
-  const child = spawn(tool.command, [...tool.prefix, ...sessionArgs(session, config, prompt, browserServers(config, sessionMcp(config, session).servers, sessionBrowser(session)), { resume })], {
+  // The manager's address in the tool's instructions: Claude Code reads it from a file, Codex as text.
+  const standing = managerSystem(config, session);
+  if (session.tool === 'claude') writeFileSync(systemFile(id), standing);
+  const system = session.tool === 'claude' ? systemFile(id) : standing;
+  const child = spawn(tool.command, [...tool.prefix, ...sessionArgs(session, config, prompt, browserServers(config, sessionMcp(config, session).servers, sessionBrowser(session)), { resume, system })], {
     cwd: session.cwd, stdio: 'inherit', env,
   });
   const code = await new Promise(resolve => {
@@ -544,9 +584,11 @@ export function reopenWindows(boot, { dryRun = false } = {}) {
  * "Work now" conversation quiet for a day, ended as the owner comes back to it (src/worknow.mjs): it returns once its
  * summary is kept, for the new conversation to start from it.
  */
-export async function endSession(id, { fresh = false } = {}) {
+export async function endSession(id, { fresh = false, switched = null } = {}) {
   const session = readSession(id);
   if (!session) throw new Error(t('Session not found.'));
+  // A consultation going on for it stops: its entry says the session ended (src/consult.mjs).
+  cancelConsults({ session: id });
   if (session.mode === 'app') {
     const turn = live.get(id);
     if (turn) {
@@ -556,13 +598,14 @@ export async function endSession(id, { fresh = false } = {}) {
     for (const r of session.requests ?? []) if (r.status === 'open') Object.assign(r, { status: 'canceled', done: now() });
     if (OPEN.includes(session.status)) {
       note(id, fresh ? t('This conversation had been quiet for over {hours} hours: it ended with its summary, and a new one started clean from it.', { hours: FRESH_HOURS })
-        : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
+        : switched ? t('You chose to work with {name} now: this session ended with its summary, and the new one starts from it. Its history stays here.', { name: switched })
+          : t('You ended the session. Its history stays here; Resume carries on in the same conversation.'));
     }
     const ended = saveSession({ ...session, status: 'ended', ended: now(), endedBy: 'owner', queue: [], working: null, paused: null });
     // "Work now": the summary for the next conversation, the manager told and the crew's paused runs back in the queue.
     if (session.work && OPEN.includes(session.status)) {
       const closing = closeWork(id, { fresh }).catch(error => console.error('Work now:', error.message));
-      if (fresh) await closing;
+      if (fresh || switched) await closing;
     }
     return ended;
   }
@@ -600,6 +643,17 @@ function remember(id, entry) {
   appendFileSync(historyFile(id), `${JSON.stringify({ at: now(), ...entry })}\n`);
 }
 const note = (id, text, extra = {}) => remember(id, { kind: 'note', text, ...extra });
+/** A consultation of a crew member in a session's history (src/consult.mjs): one entry as it starts, one as it ends. */
+export function noteConsult(id, entry) {
+  if (readSession(id)) remember(id, { ...entry, kind: 'consult' });
+}
+/** Changes a session's record in place (src/consult.mjs): change(record) edits it, and it is saved. */
+export function patchSession(id, change) {
+  const session = readSession(id);
+  if (!session) return null;
+  change(session);
+  return saveSession(session);
+}
 /** Merges facts into a "Work now" session's record (src/worknow.mjs). */
 export function updateWork(id, fields) {
   const session = readSession(id);
@@ -689,8 +743,9 @@ export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
   const attached = by === 'owner' ? takeImages(`session/${session.id}`, images) : [];
   if (!message && !attached.length) throw new Error(t('Write a message.'));
   if (session.status === 'ended') session = resumeSession(id);
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(by === 'manager' ? { by } : {}) };
-  const quiet = session.work?.quiet ?? null;
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(['manager', 'reply'].includes(by) ? { by } : {}) };
+  // The manager's answer is no sign of the owner back: a "Work now" gone quiet stays so, and the crew goes on.
+  const quiet = by === 'reply' ? null : session.work?.quiet ?? null;
   const sent = enqueue(quiet ? { ...session, work: { ...session.work, quiet: null } } : session, item);
   if (quiet) wakeWork(id, quiet).catch(error => console.error('Work now:', error.message));
   return sent;
@@ -705,6 +760,50 @@ function enqueue(session, item) {
   // A system notice waits for the end of the turn; a message of the owner's (or the manager's) reaches it now.
   const midTurn = !!going && item.by !== 'system' && !held() && reachTurn(going);
   return { ...item, queued, position: queued ? (readSession(id)?.queue ?? []).length : 0, ...(midTurn ? { midTurn } : {}) };
+}
+
+// How long after a session's message to the manager the manager may answer it there (replyToSession).
+export const REPLY_HOURS = 6;
+
+/**
+ * The manager's answer to a session that wrote to it ("chat reply <id>", /api/session/reply): with no request of the
+ * owner's, only to a session in the app, still open, whose agent wrote to the manager (chat say, wroteManager in
+ * src/manager.mjs) within REPLY_HOURS. It reaches the agent as the owner's message does, marked as the manager's
+ * answer; every other message of the manager's to a session stays at the owner's request (session say --owner-asked).
+ */
+export function replyToSession(id, text) {
+  const session = readSession(id);
+  if (!session) throw new Error(t('Session not found.'));
+  const wrote = Date.parse(session.wroteManager?.at ?? '');
+  if (!Number.isFinite(wrote) || Date.now() - wrote > REPLY_HOURS * 3600_000) {
+    throw new Error(t('This session has not written to you in the last {hours} hours: write to it only when {owner} asks (session say <id> "<message>" --owner-asked).', { hours: REPLY_HOURS, owner: loadConfig().owner || t('the owner') }));
+  }
+  if (session.mode !== 'app') throw new Error(t('This session runs in a window of its own: Chiefmate cannot write to it. Tell {owner} in your conversation.', { owner: loadConfig().owner || t('the owner') }));
+  if (session.status !== 'open') throw new Error(t('This session has ended: your answer would reach no one. Tell {owner} in your conversation.', { owner: loadConfig().owner || t('the owner') }));
+  const sent = sayToSession(id, text, { by: 'reply' });
+  // Answered: the manager's situation no longer shows it waiting (sessionLine).
+  patchSession(id, s => { s.wroteManager = { ...s.wroteManager, answered: sent.at }; });
+  return sent;
+}
+
+/** Since when a session in the app waits for the manager's answer to its message (within REPLY_HOURS), or null. */
+export function waitsForManager(s, at = Date.now()) {
+  const w = s?.wroteManager;
+  if (!w?.at || s.status !== 'open' || s.mode !== 'app' || (w.answered && w.answered >= w.at) || at - Date.parse(w.at) > REPLY_HOURS * 3600_000) return null;
+  return w.at;
+}
+
+/** From now on, the projects' changes reach their open sessions in the app (src/sessionnews.mjs): at Chiefmate's start. */
+export const startProjectNews = () => startSessionNews(listRuns(), deliverNews, () => loadConfig().owner || t('the owner'));
+
+/** The project's changes gathered by src/sessionnews.mjs, as one note in each of its open sessions in the app (not the agent in charge's). */
+function deliverNews(project, entries) {
+  for (const s of listSessions()) {
+    if (s.project !== project || s.mode !== 'app' || s.charge || s.status !== 'open') continue;
+    // Only what came after it opened: its opening read the state already.
+    const mine = entries.filter(e => e.at >= (s.resumed ?? s.started ?? ''));
+    if (mine.length) note(s.id, newsText(mine), { notice: true, news: true, runs: [...new Set(mine.flatMap(e => e.runs))] });
+  }
 }
 
 /**
@@ -770,20 +869,21 @@ function turnText(config, session, items) {
   const parts = [];
   if (session.interrupted) parts.push(`${owner} interrupted your previous turn at ${formatDateTime(session.interrupted)}. What you were doing then may be half done: check it before you carry on.`);
   if (session.paused) parts.push(`Chiefmate paused your previous turn at ${formatDateTime(session.paused)}, at a safe point (once the actions under way had finished), to install an update of itself, and has restarted. Carry on where you left off.`);
+  // The owner's @Name consultations since the previous turn: context for this one, never a turn of their own.
+  const consulted = consultNewsText(owner, session.consultNews ?? []);
+  if (consulted) parts.push(consulted);
   const mine = items.filter(m => !m.first);
   const first = items.find(m => m.first);
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
   // The owner's message, with one line per image it carries (src/attachments.mjs).
   const said = m => withImages(m.text, `session/${session.id}`, m.images, { tool: session.tool === 'codex' ? 'codex' : 'claude' });
-  if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' ? m : { ...m, text: said(m) })), by)].join('\n\n');
+  if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' || m.by === 'reply' ? m : { ...m, text: said(m) })), by)].join('\n\n');
   if (first) parts.push(first.text);
-  // A session opened with no first message: the manager's address goes with the owner's first one.
-  else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerAddress(config, session.id));
+  // A session opened with no first message: the manager's line goes with the owner's first one.
+  else if (!session.charge && !session.firstMessage && !(session.turns ?? 0)) parts.push(managerPointer(config, session.id));
   if (mine.length === 1 && !first && !mine[0].by) parts.push(said(mine[0]));
-  else if (mine.some(m => m.by === 'system')) {
-    for (const m of mine) parts.push(m.by === 'system'
-      ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
-      : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`);
+  else if (mine.some(m => m.by === 'system' || m.by === 'reply')) {
+    for (const m of mine) parts.push(m.by === 'system' || m.by === 'reply' ? labeled(owner, m) : `[Message from ${owner}, sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`);
   } else if (mine.length) parts.push(`${mine.length === 1 ? `A message from ${owner}` : `${mine.length} messages from ${owner}, oldest first`}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${by(m)}]\n${said(m)}`).join('\n\n')}`);
   return parts.join('\n\n');
 }
@@ -793,8 +893,14 @@ function turnText(config, session, items) {
  * messages, oldest first (a system notice that waited with them marked as such), and what to do with them. With none
  * (taken back meanwhile), it only carries on.
  */
+/** A queued item that is not the owner's, with its label: a system notice, or the manager's answer to the agent's message. */
+function labeled(owner, m) {
+  if (m.by === 'reply') return `[The answer of Chiefmate's manager to your message to it, sent ${formatDateTime(m.at)}; not a message from ${owner}, and not an order of theirs]\n${m.text}`;
+  return `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`;
+}
+
 export function midTurnText(owner, items, by = () => '') {
-  const own = items.filter(m => m.by !== 'system');
+  const own = items.filter(m => m.by !== 'system' && m.by !== 'reply');
   if (!items.length) {
     return `[System message from Chiefmate, not from ${owner}] Your turn was paused at a safe point for a message from ${owner}, who took it back before it reached you. Nothing else changed: carry on from where you stopped.`;
   }
@@ -802,9 +908,7 @@ export function midTurnText(owner, items, by = () => '') {
   const head = own.length ? `${one ? `A message from ${owner}` : `${own.length} messages from ${owner}, oldest first`}, sent while you were working` : 'Sent while you were working';
   return [
     `${head}. Chiefmate paused your turn at a safe point so that ${one ? 'it reaches' : 'they reach'} you now, in this same session: what you did and found is as you left it. A wait you had set up (a pause or a loop checking for something) was cut at once, and an action still running after 2 minutes was stopped: check it before you rely on it.`,
-    items.map(m => (m.by === 'system'
-      ? `[Chiefmate system notice, informational, ${formatDateTime(m.at)}]\n${m.text}`
-      : `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`)).join('\n\n'),
+    items.map(m => (m.by === 'system' || m.by === 'reply' ? labeled(owner, m) : `[sent ${formatDateTime(m.at)}${by(m)}]\n${m.text}`)).join('\n\n'),
     `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause: don't repeat it. If you were waiting for something (a sign-in, a page), check it again before waiting more.`,
   ].join('\n\n');
 }
@@ -812,10 +916,11 @@ export function midTurnText(owner, items, by = () => '') {
 /**
  * What a turn of Claude Code in a live session reads and may not read: the deny rules every session keeps (and the
  * agent in charge's own, "charge"), with the folder of this conversation's images open to it (--add-dir; only that
- * folder of data/). Returns { addDirs, disallowed }.
+ * folder of data/). Returns { addDirs, disallowed }. Claude Code's own agent tools (LIVE_REFUSED) are refused always:
+ * the owner's permission in the app never releases them.
  */
 export function sessionAccess(session, charge = null, data = DATA) {
-  const disallowed = [...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())];
+  const disallowed = [...new Set([...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...LIVE_REFUSED]), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())];
   const images = attachmentAccess(`session/${session.id}`, disallowed, data);
   return { addDirs: [...(charge?.addDirs ?? []), ...images.addDirs], disallowed: images.disallowed };
 }
@@ -834,6 +939,19 @@ const appSystem = owner => [
   `Your turn ends when you stop: end it whenever you need ${owner}, with a clear question or what they must do, and wait for the answer.`,
   `There is no prompt to ask before acting: pushing, pull requests and changing remotes are refused until ${owner} allows them in the app. When one is refused, say what you wanted to run and why, and stop.`,
 ].join('\n');
+
+/** What a session with Playwright is told: its browser outlives its turns (src/browserhost.mjs). */
+const browserSystem = owner => `The project's browser (Playwright's tools) stays open when your turn ends, and when a message from ${owner} stops it halfway: its tabs, with the sign-ins and pages in them, are there in your next turn. When ${owner} must sign in, open the page, say so and end your turn; in the next one look at the tabs already open (browser_tabs) before you open anything, and don't close the browser while ${owner} may still need it.`;
+
+/**
+ * The instructions added to Claude Code's own on every turn of a session in the app (not the agent in charge's,
+ * chargeSystem): the app's rules, the browser's, "Work now"'s and the manager's address (managerSystem), which a long
+ * conversation's summary or a resume never drops.
+ */
+export function appInstructions(config, session, mcp = sessionMcp(config, session)) {
+  const owner = config.owner || 'the owner';
+  return [appSystem(owner), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(session.work ? [workSystem(config, session)] : []), '', managerSystem(config, session)].join('\n');
+}
 
 /**
  * Starts the next turn of a session in the app, with its whole queue, when it is open and free; a turn paused for an
@@ -857,11 +975,13 @@ export function deliverSession(id) {
   // Each turn runs in the folder of the session's account now (src/accounts.mjs), kept until the turn ends.
   const account = session.tool === 'claude' ? sessionAccount(config, session) : null;
   const folder = account && !account.missing ? accountHome(account, os.homedir()) : null;
-  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, ...(folder ? { configDir: folder } : {}) });
+  saveSession({ ...session, queue: [], working: turn.since, interrupted: null, paused: null, midTurn: null, consultNews: null, ...(folder ? { configDir: folder } : {}) });
   const onEvent = event => {
     if (event.type === 'start') turn.started = true;
-    if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(event.text, 300) };
+    takeBrowser(event, sessionBrowser(session));
+    if (event.type === 'say' && !event.limit) turn.said = { at: now(), text: clip(session.work ? withoutMemory(event.text) : event.text, 300) };
     if (event.type === 'say' && session.charge) return chargeSays(id, session, event.text, config);
+    if (event.type === 'say' && session.work) return workSays(id, session, event.text, config);
     if (event.type === 'say') remember(id, { kind: 'say', text: event.text });
     if (event.type === 'done') turn.calls.delete(event.id);
     if (event.type === 'action') {
@@ -900,9 +1020,9 @@ export function deliverSession(id) {
     const access = sessionAccess(session, charge);
     const run = runClaude({
       dir: session.cwd, prompt: withNews(charge && !resume ? charge.requests : '', changes),
-      system: charge?.system ?? [appSystem(config.owner || 'the owner'), ...(session.work ? [workSystem(config, session)] : [])].join('\n'), model: charge?.model ?? session.model ?? config.default_model,
+      system: charge?.system ?? appInstructions(config, session, mcp), model: charge?.model ?? session.model ?? config.default_model,
       tools: charge ? charge.tools : [...APP_TOOLS, ...mcp.tools, ...(session.allowed ?? []).filter(r => !ASK_FIRST.includes(r))],
-      disallowed: access.disallowed, mcpServers: charge ? {} : browserServers(config, mcp.servers, sessionBrowser(session)),
+      disallowed: access.disallowed, mcpServers: charge ? {} : browserServers(config, mcp.servers, { ...sessionBrowser(session), keep: recordFile(id) }),
       addDirs: access.addDirs,
       attribution: config.attribution !== false, maxMinutes: TURN_MINUTES, env: sessionEnv(id), account: account ?? sessionAccount(config, session),
       session: { id: session.toolSession, resume }, log: rawLog(id), onEvent,
@@ -919,7 +1039,7 @@ export function deliverSession(id) {
   try {
     if (session.tool === 'codex') {
       const images = items.flatMap(m => imageFiles(`session/${id}`, m.images));
-      const run = runCodex({ session, prompt: withNews(changes), images, log: rawLog(id), onEvent });
+      const run = runCodex({ session, prompt: withNews(changes), images, system: managerSystem(config, session), log: rawLog(id), onEvent });
       Object.assign(turn, { pid: run.pid ?? null, cancel: () => run.cancel(t('interrupted by you')) });
       promise = run.promise;
     } else {
@@ -937,16 +1057,49 @@ export function deliverSession(id) {
  * turn's input ('' when nothing did, and on the first turn); the state read goes on "turn.seen", kept once the turn starts.
  */
 function projectChanges(config, session, turn) {
-  if (!session.project || !(session.charge || session.work)) return '';
+  if (!session.project) return '';
+  // The project's changes gathered in the last minute go now, so this turn reads them (src/sessionnews.mjs).
+  if (!session.charge) flushSessionNews(session.project);
+  if (!(session.charge || session.work)) return projectNotices(config, session, turn);
+  // GitHub read again in the background (at most every few minutes): what it settles reaches the next turn.
+  refreshGithub(config, session.project);
   try {
     const { items, next } = sessionHistory(session.id, session.seen?.history ?? Infinity);
-    const notices = session.seen ? items.filter(e => e.notice && e.kind !== 'request') : [];
+    // Chiefmate's notes (noteSession, the project's changes); a notice of the queue went in its own turn's text already.
+    const notices = session.seen ? items.filter(e => e.notice === true && e.kind !== 'request') : [];
     const { text, seen } = turnChanges(config, session.project, session.seen ?? null, { notices, resumed: (session.turns ?? 0) > 0, sessions: listSessions() });
     turn.seen = { ...seen, history: next };
     return text;
   } catch {
     return '';
   }
+}
+
+/**
+ * Another session of a project in the app (not "Work now", not the agent in charge): only Chiefmate's notes since its
+ * previous turn (the project's changes, src/sessionnews.mjs, and noteSession's), as text for this turn's input.
+ */
+function projectNotices(config, session, turn) {
+  try {
+    const { items, next } = sessionHistory(session.id, session.seen?.history ?? 0, 2000);
+    // A session from before this was kept: what came since its last turn.
+    const since = session.seen ? '' : session.lastTurn?.at ?? '';
+    const notices = items.filter(e => e.notice === true && e.kind !== 'request' && (e.at ?? '') > since);
+    turn.seen = { history: next };
+    if (!notices.length) return '';
+    const text = `## Chiefmate's notices since your previous turn (the latest state of ${config.projects?.[session.project]?.name ?? session.project}: it replaces what you read before)\n\n${notices.map(n => `- ${formatDateTime(n.at)}: ${clip(n.text, 1500)}`).join('\n')}`;
+    return clip(text, 6000);
+  } catch {
+    return '';
+  }
+}
+
+/** What a "Work now" agent says: its text, with its memory of the project saved at once (keepWorkMemory, src/worknow.mjs). */
+function workSays(id, session, text, config) {
+  const kept = keepWorkMemory(config, session, text);
+  if (kept.text.trim()) remember(id, { kind: 'say', text: kept.text });
+  if (kept.saved) note(id, kept.saved.trimmed ? t('{agent} updated its memory of this project, cut to its ceiling', { agent: session.memberName ?? session.member }) : t('{agent} updated its memory of this project', { agent: session.memberName ?? session.member }));
+  if (kept.error) note(id, t("Couldn't save the agent's memory: {error}", { error: kept.error }), { error: true });
 }
 
 /**
@@ -990,6 +1143,20 @@ export function resumeSessions() {
   for (const s of listSessions().filter(x => x.mode === 'app' && x.status === 'open')) deliverSession(s.id);
 }
 
+// Called when a live session's turn ends or the session does, with the session (src/openprs.mjs: it may have opened a
+// pull request).
+const restListeners = [];
+export const onSessionRest = listener => restListeners.push(listener);
+function rested(session) {
+  for (const listener of restListeners) {
+    try {
+      listener(session);
+    } catch (error) {
+      console.error("After a session's turn:", error.message);
+    }
+  }
+}
+
 function finishTurn(id, turn, r) {
   live.delete(id);
   const session = readSession(id);
@@ -1029,6 +1196,7 @@ function finishTurn(id, turn, r) {
     notify(t('Needs you: {title}', { title: session.name }), t('The agent asks to: {what}', { what: request.explain?.summary ?? request.what }), 'chiefmate:operations', { urgent: true });
   }
   saveSession(session);
+  rested(session);
   // "Work now": the crew's runs pause once the session answered, never when it couldn't (src/worknow.mjs)
   if (session.work?.pauseAfter?.length) pauseCrew(id, r).catch(error => console.error('Work now:', error.message));
   deliverSession(id);
@@ -1189,12 +1357,13 @@ function explainPush(args, dir) {
  * Codex's arguments for a turn in the app: "codex exec" the first time, "codex exec resume <thread>" after, with the
  * events as JSON lines and the message through standard input. It may edit the session's folder and run commands
  * there (workspace-write), never asking (there is no one to ask): what its sandbox refuses comes back as a failed action.
+ * system: the instructions added to Codex's own on every turn (its developer instructions), the manager's address.
  */
-export function codexArgs(session, images = []) {
+export function codexArgs(session, images = [], system = null) {
   // The owner's images go with -i, each on its own (both "exec" and "exec resume" take it); "-i" takes several values,
   // so they come first and the flag after them (--json) ends the list before the session and "-".
   const attached = images.flatMap(file => ['-i', file]);
-  const common = [...attached, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...(session.model ? ['-m', session.model] : [])];
+  const common = [...attached, '--json', '--skip-git-repo-check', '-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"', ...codexInstructions(system), ...(session.model ? ['-m', session.model] : [])];
   return session.toolSession && (session.turns ?? 0) > 0 ? ['exec', 'resume', ...common, session.toolSession, '-'] : ['exec', ...common, '-C', session.cwd, '-'];
 }
 
@@ -1233,10 +1402,10 @@ export function codexItem(event, dir) {
 }
 
 /** One turn of Codex, headless. Returns { promise, cancel, pid }, as runClaude does; the result has "session" (the thread). */
-function runCodex({ session, prompt, images = [], log, onEvent }) {
+function runCodex({ session, prompt, images = [], system = null, log, onEvent }) {
   const tool = spawnable('codex');
   // Without Windows' app aliases on the PATH, which Codex's sandbox can't start (see codexEnvironment).
-  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session, images)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  const child = spawn(tool.command, [...tool.prefix, ...codexArgs(session, images, system)], { cwd: session.cwd, env: codexEnvironment(sessionEnv(session.id)), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
   const out = createWriteStream(log, { flags: 'a' });
   let thread = null;
   let failure = null;
@@ -1336,6 +1505,8 @@ let seenOpen = null;
 export function watchEnded(records = listSessions()) {
   // The owner's free terminal tells its own end, with its summary (src/terminal.mjs).
   const ended = seenOpen ? records.filter(s => seenOpen.has(s.id) && s.status === 'ended' && s.endedBy !== 'owner' && !s.terminal) : [];
+  // Its window closed by itself or ended by the owner: either way its work is at rest.
+  for (const s of seenOpen ? records.filter(x => seenOpen.has(x.id) && x.status === 'ended') : []) rested(s);
   for (const s of ended) {
     const exit = s.exitCode != null && s.exitCode !== 0 ? `, the tool exited with code ${s.exitCode}` : '';
     reportEvent('session_ended', `The live session "${s.name}" (${s.tool}${s.project ? `, project ${s.project}` : ''}, session ${s.id}) ended at ${formatDateTime(s.ended ?? now())}${exit}.`);
@@ -1351,6 +1522,13 @@ export function startSessions() {
     note(s.id, t('Chiefmate restarted while the agent was working: that turn was cut off. Your next message tells it.'));
     saveSession({ ...s, working: null, interrupted: s.working });
   }
+  // A consultation cut off by the restart: its entry ends as failed, so the app stops showing it as going on.
+  for (const s of listSessions().filter(x => x.consulting)) {
+    const c = s.consulting;
+    noteConsult(s.id, { consult: c.id, agent: c.agent, name: c.name, status: 'failed', by: c.by, error: t('Chiefmate restarted before the answer came') });
+    saveSession({ ...readSession(s.id), consulting: null });
+  }
+  startProjectNews();
   // The turns paused for an update carry on, and the messages left in the queues go.
   resumeSessions();
   setInterval(() => {
@@ -1374,7 +1552,8 @@ export function startSessions() {
  */
 export function checkIdleWork(at = Date.now(), close = closeWork) {
   const idle = listSessions().filter(s => {
-    if (!s.work || s.mode !== 'app' || s.status !== 'open' || live.has(s.id) || !s.turns || !s.lastTurn?.at) return false;
+    // A consultation going on (src/consult.mjs) is the owner's activity too.
+    if (!s.work || s.mode !== 'app' || s.status !== 'open' || live.has(s.id) || consulting(s.id) || !s.turns || !s.lastTurn?.at) return false;
     return at - Date.parse(s.lastTurn.at) >= IDLE_MINUTES * 60_000 && !(s.work.summarized && s.work.summarized >= s.lastTurn.at);
   });
   for (const s of idle) close(s.id, { ended: false }).catch(error => console.error('Work now:', error.message));
@@ -1411,7 +1590,8 @@ function lastSaid(id) {
 /**
  * The sessions for the app: the profiles, and the sessions open or waiting, with their process (alive, memory, since
  * when) from the latest reading of this computer. A session in a window whose process is gone, in a reading taken
- * over a minute after it opened, is recorded as ended. A session in the app has a process only while a turn goes on.
+ * over a minute after it opened, is recorded as ended. A session in the app has a process only while a turn
+ * goes on, and the browser it keeps between them (src/browserhost.mjs): neither says it is open.
  */
 export function sessionsState(config = loadConfig(), machine = computer(config)) {
   const seen = new Map((machine.sessions ?? []).map(s => [s.id, s]));
@@ -1428,14 +1608,16 @@ export function sessionsState(config = loadConfig(), machine = computer(config))
       id: s.id, profile: s.profile, name: s.name, tool: s.tool, project: s.project, folder: s.library_folder, cwd: s.cwd, model: s.model, charge: !!s.charge,
       // quiet: since when a "Work now" session that holds the crew went quiet, the crew going on meanwhile; stale: quiet
       // for a day, the owner's next message starts a new conversation (src/worknow.mjs).
-      ...(s.work ? { work: true, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
+      ...(s.work ? { work: true, member: s.member ?? null, memberName: s.memberName ?? null, copy: !!s.work.copy, held: s.work.held ?? [], heldTitles: (s.work.held ?? []).map(run => s.work.titles?.[run] ?? run), quiet: s.work.quiet && holdsCrew(s.work, config) ? s.work.quiet : null, stale: staleWork(s) } : {}),
       ...(s.terminal ? { terminal: true, held: s.terminal.held ?? [], heldTitles: (s.terminal.held ?? []).map(run => s.terminal.titles?.[run] ?? run), released: !!s.terminal.released, summary: s.terminal.summary ?? null } : {}),
       mode: app ? 'app' : 'window', status: s.status, started: s.started ?? s.created, ended: s.ended ?? null,
       alive: app ? live.has(s.id) : !!p, pid: p?.pid ?? (app ? live.get(s.id)?.pid : s.pid) ?? null, ram: p?.ram ?? 0,
       blocks: s.blocks ?? [], missing: s.missing ?? [], request: (s.requests ?? []).find(r => r.status === 'open') ?? null,
       ...(app ? {
         phase: appPhase(s), turn: turnOf(s.id), queued: (s.queue ?? []).length, turns: s.turns ?? 0, lastTurn: s.lastTurn ?? null,
-        said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession,
+        said: clip(lastSaid(s.id), 240), resumable: s.status === 'ended' && !!s.toolSession, asked: waitsForManager(s),
+        // a crew member answering a consultation of this session (src/consult.mjs)
+        consulting: s.consulting ? { name: s.consulting.name, agent: s.consulting.agent, since: s.consulting.at, by: s.consulting.by } : null,
       } : {}),
     };
   };
@@ -1456,8 +1638,16 @@ export function sessionView(id, from = null, config = loadConfig()) {
   const all = sessionsState(config);
   const session = [...all.open, ...all.recent].find(s => s.id === id)
     ?? { id, name: record.name, tool: record.tool, project: record.project, folder: record.library_folder, charge: !!record.charge, mode: record.mode ?? 'window', status: record.status, started: record.started ?? record.created, ended: record.ended ?? null, phase: record.status === 'ended' ? 'ended' : 'waiting', resumable: record.mode === 'app' && record.status === 'ended' && !!record.toolSession, turns: record.turns ?? 0 };
+  // Whom the owner may call by name here ("@Name", src/consult.mjs): the project's crew, active ones.
+  let crew = [];
+  try {
+    crew = record.project ? consultable(config, record.project).filter(c => c.active).map(c => ({ key: c.key, id: c.id, name: c.name, specialty: c.specialty })) : [];
+  } catch {
+    // the crew is a convenience: the conversation shows without it
+  }
   return {
     session: { ...session, cwd: record.cwd, model: record.model, blocks: record.blocks ?? [] },
+    crew,
     queue: record.queue ?? [],
     requests: (record.requests ?? []).filter(r => r.status === 'open'),
     history: sessionHistory(id, from),
@@ -1480,7 +1670,9 @@ function sessionLine(s, config) {
     waiting: "the owner's turn (the agent waits for a message)",
   }[s.phase] ?? s.phase;
   const said = s.said ? ` Last said: "${clip(s.said.replace(/\s+/g, ' '), 160)}"` : '';
-  return `${head}: ${phase}; open since ${formatDateTime(s.started)}, ${s.turns} turn(s)${s.queued ? `, ${s.queued} message(s) in its queue` : ''}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.${said}`;
+  // Its agent wrote to the manager and has no answer yet: the manager answers it there (chat reply).
+  const asked = s.asked ? ` Its agent wrote to you at ${formatDateTime(s.asked)} and has no answer from you yet: node src/cli.mjs chat reply ${s.id} "<your answer>".` : '';
+  return `${head}: ${phase}; open since ${formatDateTime(s.started)}, ${s.turns} turn(s)${s.queued ? `, ${s.queued} message(s) in its queue` : ''}${s.ram ? `, ${formatBytes(s.ram)}` : ''}.${said}${asked}`;
 }
 
 /** For the manager's situation: each session open, in one line. */

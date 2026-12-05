@@ -472,7 +472,7 @@ export function resetNotices(config = loadConfig(), { runs = listRuns(), at = Da
     const f = resetFacts(config, account, { runs, at });
     if (!f.worth || f.using || (f.settings.auto && !f.tried)) return [];
     return [{
-      id: `window-reset:${account.id}:${f.window.resets}`, level: 'urgent', kind: 'window-reset', account: account.id, view: 'usage', seenable: false,
+      id: `window-reset:${account.id}:${f.window.resets}`, level: 'urgent', kind: 'window-reset', account: account.id, view: 'usage',
       title: many ? t('The work of {account} waits for the 5-hour window', { account: account.name }) : t('Work waits for the 5-hour window'),
       text: noticeText(f),
     }];

@@ -6,10 +6,10 @@
 // the session's spending modes, the queue's fair turn and the session's spare; the manager's answer cut off by the plan's
 // usage limit; the team leads' delegated review and the crew writing to its lead first; what a step that comes back to
 // its work knows of it (its work, its log, its conversation, carried to another account); a "Work now" session gone
-// quiet, or quiet for a day.
+// quiet, or quiet for a day; a crew member consulted in real time.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -20,6 +20,7 @@ import { runInNewContext } from 'node:vm';
 import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
+import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { formatDateTime, locale } from '../src/i18n.mjs';
 import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
@@ -77,12 +78,16 @@ import './energy-ui.test.mjs';
 import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
+import { consultCardHtml, crewMatches, isLong, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from '../ui/consults.js';
 import {
   announce, blinkTitle, callKey, callLink, callLine, callOfLink, callsLayout, callsOf, callStack, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyOn, notifyState, SOUND_KEY, soundOn, waitLine,
 } from '../ui/calls.js';
 import { EVENT_TONES, eventTone, MARKS, RANK, strongest, takeMark, toneBadge, toneIcon, toneOf } from '../ui/tones.js';
 import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, parseNumber, pointLabel, tableViewHtml } from '../ui/charts.js';
 import { docImage, mdTable } from '../ui/docs.js';
+import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
+import { clamped, markMore, moreOf } from '../ui/strips.js';
+import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
 import { face } from '../ui/faces.js';
 import { KINDS } from '../ui/looks.js';
 import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
@@ -90,7 +95,8 @@ import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { codexArgs, midTurnText, planSession, sessionAccess, sessionArgs, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { LIVE_REFUSED, codexArgs, managerAddress, midTurnText, planSession, sessionAccess, sessionArgs, sessionsState, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { consultable, consultNewsText, consultOptions, consultRule, consultSection, consultSystem, holdReason, mentionOf, resolveMember } from '../src/consult.mjs';
 import {
   attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
 } from '../src/attachments.mjs';
@@ -403,6 +409,9 @@ test('app: a document in the viewer gets tables, headings by level and its image
   const chat = md(text);
   assert.match(chat, /<h4>Title<\/h4><h4>Part<\/h4><pre>\| A \| B \|/);
   assert.doesNotMatch(chat, /<img|<table/);
+  // On a phone, the table's rows as cards right after it: each value after its column's name.
+  assert.match(chat, /<\/pre><div class="md-cards"><div class="md-card"><div><span class="md-th">A<\/span> x<\/div><div><span class="md-th">B<\/span> 1<\/div><\/div><\/div>/);
+  assert.doesNotMatch(md('| not a table |' + String.fromCharCode(10) + '| at all |'), /md-cards/);
   const doc = md(text, { doc: { run: 'r1', file: 'docs/study.md' } });
   assert.match(doc, /<h2>Title<\/h2><h3>Part<\/h3><div class="doc-table"><table><thead><tr><th>A<\/th><th class="align-right">B<\/th>/);
   assert.match(doc, /<img class="doc-image" loading="lazy" src="\/api\/files\/raw\?run=r1&amp;file=docs%2Fimg%2Fc.png" alt="Chart">/);
@@ -1833,6 +1842,119 @@ test("the queue's controls: a held run keeps its place, \"Do now\" holds its pro
   assert.equal(place('r4', { top: true }), 1);
 });
 
+// ---------- A live session's browser kept open between its turns (src/browserhost.mjs) ----------
+
+test("a session's browser: the calls of each turn keep their own ids, the server is initialized once, a turn gone has its calls canceled", () => {
+  const toServer = [];
+  const wire = relay(m => toServer.push(m));
+  const [first, second] = [[], []];
+  const a = wire.connect(m => first.push(m));
+  a.receive({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
+  wire.fromServer({ jsonrpc: '2.0', id: toServer[0].id, result: { serverInfo: 'x' } });
+  a.receive({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  a.receive({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_wait_for' } });
+  wire.fromServer({ jsonrpc: '2.0', id: 'r', method: 'roots/list' }); // its own question, left unanswered
+  assert.deepEqual(first.map(m => m.id), [0, 'r']);
+  a.leave();
+  assert.deepEqual(toServer.slice(3).map(m => m.method ?? m.error?.code), ['notifications/cancelled', -32000]);
+  assert.equal(toServer[3].params.requestId, toServer[2].id);
+  const b = wire.connect(m => second.push(m));
+  b.receive({ jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
+  b.receive({ jsonrpc: '2.0', method: 'notifications/initialized' });
+  assert.equal(toServer.length, 5, 'a later turn initialized the server again');
+  assert.deepEqual(second, [{ jsonrpc: '2.0', id: 0, result: { serverInfo: 'x' } }]);
+  b.receive({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {} });
+  wire.fromServer({ jsonrpc: '2.0', id: toServer[2].id, result: 'late' }); // the answer to the turn gone
+  wire.fromServer({ jsonrpc: '2.0', id: toServer[5].id, result: 'mine' });
+  assert.deepEqual(second.slice(1), [{ jsonrpc: '2.0', id: 1, result: 'mine' }]);
+  a.receive({ jsonrpc: '2.0', id: 9, method: 'tools/call' }); // gone: nothing more from it
+  assert.equal(toServer.length, 6);
+});
+
+test("a session's browser ends with the session, with no browser open, or long after the last turn; Windows starts npx through cmd.exe", () => {
+  assert.deepEqual([{ ended: true, open: true, idle: 0 }, { open: false, idle: 0 }, { open: true, idle: KEEP_MS }, { open: true, idle: KEEP_MS - 1 }].map(hostEnds), ['ended', 'empty', 'idle', null]);
+  const on = (command, args) => program(command, args, { windows: true, env: { PATH: 'C:\\n', comspec: 'cmd.exe' }, exists: f => f.toLowerCase() === 'c:\\n\\npx.cmd' || f.toLowerCase() === 'c:\\n\\node.exe' });
+  if (process.platform === 'win32') {
+    assert.deepEqual(on('npx', ['@x/mcp@latest', 'C:\\a b\\c.json']).args, ['/d', '/s', '/c', '"C:\\n\\npx.cmd ^"@x/mcp@latest^" ^"C:\\a^ b\\c.json^""']);
+    assert.equal(on('node', ['x']).options.windowsVerbatimArguments, undefined);
+  }
+  assert.deepEqual(program('npx', ['a b'], { windows: false }), { file: 'npx', args: ['a b'], options: {} });
+});
+
+test("a session's browser outlives the turn that opened it, goes to the next turn, gives way to another task and ends with its session", { timeout: 60_000 }, async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-host-'));
+  const profile = path.join(dir, 'profile');
+  mkdirSync(profile);
+  const session = path.join(dir, 's1.json');
+  writeFileSync(session, JSON.stringify({ status: 'open' }));
+  const record = path.join(dir, 'host-session-s1-pw.json');
+  // The stand-in of Playwright's server: its "browser" is the profile's lock, kept until its input ends.
+  const server = path.join(dir, 'server.mjs');
+  writeFileSync(server, [
+    "import { rmSync, symlinkSync, writeFileSync } from 'node:fs';",
+    "import path from 'node:path';",
+    "const lock = path.join(process.argv[2], process.platform === 'win32' ? 'lockfile' : 'SingletonLock');",
+    "let n = 0, rest = '';",
+    "process.stdin.on('data', d => { const p = (rest + d).split('\\n'); rest = p.pop(); for (const l of p) { const m = JSON.parse(l);",
+    "  if (m.method === 'tools/call') { if (!n) process.platform === 'win32' ? writeFileSync(lock, '', { mode: 0o444 }) : symlinkSync('x-' + process.pid, lock); n++; }",
+    "  if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { n, pid: process.pid, secret: process.env.CLAUDE_TEST ?? null } }) + '\\n'); } });",
+    "process.stdin.on('end', () => { rmSync(lock, { recursive: true, force: true }); process.exit(0); });",
+  ].join('\n'));
+  const env = { ...process.env, CHIEFMATE_BROWSER_TICK_MS: '300', CLAUDE_TEST: 'x' };
+  const turn = () => {
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'browserhost.mjs'), 'bridge', record, session, profile, '--', process.execPath, server, profile], { env, stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    const waits = new Map();
+    let rest = '';
+    child.stdout.on('data', d => {
+      const parts = (rest + d).split('\n');
+      rest = parts.pop();
+      for (const m of parts.map(l => JSON.parse(l))) waits.get(m.id)?.(m.result);
+    });
+    const call = (id, method) => new Promise(resolve => {
+      waits.set(id, resolve);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method })}\n`);
+    });
+    // As Claude Code's turn is stopped: the whole tree under it.
+    const stop = () => (process.platform === 'win32' ? spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }) : child.kill('SIGKILL'));
+    t.after(stop);
+    return { call, stop };
+  };
+  const until = async what => {
+    for (let i = 0; i < 100 && !what(); i++) await new Promise(r => setTimeout(r, 100));
+    return what();
+  };
+  t.after(async () => {
+    rmSync(session, { force: true });
+    await until(() => !existsSync(record));
+    await new Promise(r => setTimeout(r, 500));
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  });
+  const one = turn();
+  await one.call(0, 'initialize');
+  const opened = await one.call(1, 'tools/call');
+  assert.deepEqual([opened.n, opened.secret], [1, null], "Claude Code's variables stayed in a process that outlives it");
+  one.stop();
+  await new Promise(r => setTimeout(r, 1500)); // some ticks with no turn
+  assert.ok(profileOpen(profile), 'the browser closed with the turn');
+  const two = turn();
+  await two.call(0, 'initialize');
+  const again = await two.call(1, 'tools/call');
+  assert.deepEqual([again.n, again.pid], [2, opened.pid], 'the next turn got another browser');
+  assert.equal(await askYield(record, 0), null, 'a browser in use gave way');
+  two.stop();
+  await new Promise(r => setTimeout(r, 500));
+  assert.equal(await askYield(record), null, 'a browser gave way right after the turn, the owner perhaps signing in');
+  assert.equal(await askYield(record, 0), 's1');
+  assert.ok(await until(() => !profileOpen(profile) && !existsSync(record)), 'the browser did not give way');
+  // Another turn: a new one, closed once the session ends.
+  const three = turn();
+  await three.call(0, 'initialize');
+  assert.notEqual((await three.call(1, 'tools/call')).pid, opened.pid);
+  three.stop();
+  writeFileSync(session, JSON.stringify({ status: 'ended' }));
+  assert.ok(await until(() => !profileOpen(profile) && !existsSync(record)), 'the browser outlived its session');
+});
+
 // ---------- What never goes to git: the crew's scratch folder and the pages Playwright saves ----------
 
 test("the local exclude gets the scratch folder and Playwright's once, and its repeated lines go", () => {
@@ -2465,6 +2587,60 @@ test('phones: the calls minimized in one line, with the mark, how many, who and 
   assert.match(two, />2<\/span><span class="visually-hidden">Calling you \(2\): /);
 });
 
+test('a phone folds a project crew and header into one line that says who waits for the owner', () => {
+  const ui = { t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), esc: s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
+  // The choices kept: only folds the app knows, only yes or no; the rest starts as the app says.
+  assert.deepEqual(readFolds({ top: true, 'crew:shop': false, other: true, queue: 'no', 'crew:<b>': true }), { ...FOLD_DEFAULTS, top: true, 'crew:shop': false });
+  for (const spoiled of [null, undefined, 'x', 3, []]) assert.deepEqual(readFolds(spoiled), FOLD_DEFAULTS);
+  assert.equal(isFolded(readFolds(null), 'crew:shop'), true, 'a crew starts folded');
+  assert.equal(isFolded({ 'crew:shop': false }, 'crew:shop'), false);
+  assert.equal(isFolded(readFolds(null), 'project'), true);
+  assert.equal(isFolded(readFolds(null), 'top'), false);
+
+  const crew = (pulse, more = {}) => crewLine({ project: 'shop', name: 'Sam <Shop>', agents: 3, pulse, nameOf: id => ({ dev: 'Ana', qa: 'Rui' })[id] ?? id, ...more }, ui);
+  const quiet = crew({ needs: { count: 0, urgent: 0 }, crew: [], live: [] });
+  assert.match(quiet, /^<button type="button" class="fold-line" data-fold="crew:shop" aria-expanded="false">/);
+  assert.match(quiet, /Sam &lt;Shop></);
+  assert.match(quiet, /No one at work · 3 agents/);
+  assert.doesNotMatch(quiet, /data-level|fold-line-count/);
+  assert.match(crew(null, { agents: 1 }), /No one at work · 1 agent</, 'no pulse (the connection lost): still a line');
+  const busy = crew({ needs: { count: 0 }, crew: [{ agent: 'dev' }, { agent: 'dev' }, { agent: 'qa' }], live: [{}] });
+  assert.match(busy, /At work: Ana, Rui<\/span> · 1 live session\(s\) · 3 agents/, 'each agent once');
+  const waits = crew({ needs: { count: 2, urgent: 0 }, crew: [{ agent: 'dev' }], live: [] });
+  assert.match(waits, /data-level="important"/);
+  assert.match(waits, /fold-line-count" aria-hidden="true">2<.*<strong>Needs you: 2<\/strong> · <span class="working">At work: Ana/s, 'what needs the owner comes first');
+  assert.match(crew({ needs: { count: 1, urgent: 1 }, crew: [], live: [] }), /data-level="urgent">[^]*data-urgent/);
+  assert.match(crew({ needs: { count: 0 }, crew: [], live: [] }, { proposals: 1 }), /data-level="important">[^]*1 proposal\(s\) of the manager waiting for you/);
+
+  const head = projectLine({ name: 'Shop', word: 'Needs <you>', level: 'urgent', needs: 2, urgent: true, mark: '<i>mark</i>' }, ui);
+  assert.match(head, /data-fold="project" aria-expanded="false" data-level="urgent">\s*<span class="fold-line-count" data-urgent aria-hidden="true">2<[^]*<strong>Needs &lt;you><\/strong>/);
+  assert.match(projectLine({ name: 'Shop', word: 'Idle', mark: '<i>mark</i>' }, ui), /aria-expanded="false">\s*<i>mark<\/i>[^]*fold-line-under">Idle</);
+
+  // In progress: the Focus block's projects. A project's live sessions: another session that waits stands out.
+  assert.match(projectsLine({ projects: 4, working: 2, paused: 1 }, ui), /data-fold="steer"[^]*Projects \(4\)[^]*2 at work<\/span> · 1 paused</);
+  assert.match(projectsLine({ projects: 1 }, ui), /No one at work</);
+  assert.match(sessionsLine({ open: 1, earlier: 2 }, ui), /data-fold="lives" aria-expanded="false">[^]*1 live session\(s\) · Earlier: 2</);
+  const other = sessionsLine({ open: 2, others: [{ name: 'Codex', word: 'Asks <you>', waits: true }] }, ui);
+  assert.match(other, /data-level="important">[^]*<strong>Codex: Asks &lt;you><\/strong></);
+  assert.doesNotMatch(other, /live session\(s\)/);
+});
+
+test('a long text on a phone shows "See more" only when it is cut', () => {
+  const ui = { t: text => text, esc: s => String(s).replace(/"/g, '&quot;') };
+  assert.match(clamped('plan:"1', 'a <b>text</b>', false, ui, 'secondary'), /^<span class="clamp secondary">a <b>text<\/b><\/span><button type="button" class="clamp-more" data-clamp="plan:&quot;1" aria-expanded="false" hidden>See more<\/button>$/);
+  assert.match(clamped('x', 'text', true, ui), /class="clamp whole">text<\/span>.*aria-expanded="true">See less</);
+  const text = (whole, scrollHeight) => ({ hidden: true, previousElementSibling: { classList: { contains: () => whole }, scrollHeight, clientHeight: 80 } });
+  const [short, cut, opened] = [text(false, 80), text(false, 200), text(true, 80)];
+  const strip = { dataset: {}, scrollLeft: 0, clientWidth: 300, scrollWidth: 500 };
+  markMore({ querySelectorAll: s => (s === '[data-clamp]' ? [short, cut, opened] : [strip]) });
+  assert.deepEqual([short.hidden, cut.hidden, opened.hidden, strip.dataset.more], [true, false, false, 'right']);
+});
+
+test('a box that scrolls sideways says on which side there is more', () => {
+  const box = (scrollLeft, scrollWidth = 500) => moreOf({ scrollLeft, clientWidth: 300, scrollWidth });
+  assert.deepEqual([box(0), box(100), box(200), box(0, 300), box(0, 303)], ['right', 'left right', 'left', '', '']);
+});
+
 test("a call's notification opens the app on that call, its answer ready; an answer being written is never drawn over", async () => {
   const calls = [{ id: 'a', run: 'r1' }, { id: 'b', run: 'r2' }, { id: 'c', run: 'r3' }];
   assert.equal(callKey(calls[1]), 'r2:b');
@@ -2551,7 +2727,98 @@ test("a request's text keeps its lines, cut only past its limit", () => {
 
 test("the away summary keeps a long call to 500 characters on one line", () => {
   const call = { id: 'a', status: 'open', wait: true, what: 'A line of a long request.\n'.repeat(200).slice(0, 4000) };
-  assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. List them/)?.[1].length, 500);
+  assert.equal(waitingLine([{ id: 'r1', title: 'T', project: 'p', status: 'running', requests: [call] }]).match(/still waiting\): (.*)\. Don't list them/)?.[1].length, 500);
+});
+
+// ---------- A crew member consulted in a live session (ui/consults.js): its card and the "@" list ----------
+
+const consultUi = {
+  t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]),
+  esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;'),
+  md: s => `<p>${s}</p>`,
+};
+const madeCrew = [
+  { key: 'nadia', id: 'nadia', name: 'Nádia', specialty: 'Finanças e preços' },
+  { key: 'writer@shop', id: 'writer', name: 'Writer (Stories)', specialty: 'Textos da loja' },
+  { key: 'jo', id: 'jo', name: 'Jo Lima', specialty: null },
+  { key: 'jo2', id: 'jo2', name: 'Jo Prado', specialty: 'Fotos' },
+];
+
+test('Consult picker: "@" only at the start of the message, the crew by name, key or specialty', () => {
+  assert.equal(mentionQuery('@'), '');
+  assert.equal(mentionQuery('  @Na'), 'Na');
+  assert.equal(mentionQuery('@Nádia o preço', 6), 'Nádia');
+  assert.equal(mentionQuery('@Nádia o preço'), null); // past the name: the list closes
+  assert.equal(mentionQuery('ask @Na'), null); // further on, "@" is plain text for the server
+  assert.equal(mentionQuery(''), null);
+  assert.deepEqual(crewMatches(madeCrew, '').map(c => c.key), ['nadia', 'writer@shop', 'jo', 'jo2']);
+  assert.deepEqual(crewMatches(madeCrew, 'nad').map(c => c.key), ['nadia'], 'accents and case do not matter');
+  assert.deepEqual(crewMatches(madeCrew, 'lim').map(c => c.key), ['jo'], 'any word of the name');
+  assert.deepEqual(crewMatches(madeCrew, 'fot').map(c => c.key), ['jo2'], 'the specialty, after the names');
+  assert.deepEqual(crewMatches(madeCrew, 'zz'), []);
+  assert.deepEqual(crewMatches(madeCrew, 'red', 8, x => (x === 'Writer (Stories)' ? 'Redator' : x)).map(c => c.key), ['writer@shop'], 'the name as shown, translated');
+  assert.equal(crewMatches(madeCrew, '', 2).length, 2);
+  assert.equal(mentionLabel(madeCrew, madeCrew[0]), 'Nádia');
+  assert.equal(mentionLabel(madeCrew, madeCrew[1]), 'Writer', 'the name before " ("');
+  assert.equal(mentionLabel([...madeCrew, { key: 'nadia@x', id: 'n2', name: 'Nádia' }], madeCrew[0]), 'nadia', 'a shared name: the key');
+});
+
+test('Consult picker: Send says whom a message calls, as the server reads it', () => {
+  assert.equal(mentionTarget(madeCrew, '@Nadia o frete cobre o custo?')?.key, 'nadia');
+  assert.equal(mentionTarget(madeCrew, '@nádia, o frete?')?.key, 'nadia');
+  assert.equal(mentionTarget(madeCrew, '@Writer: um título?')?.key, 'writer@shop');
+  assert.equal(mentionTarget(madeCrew, '@writer@shop um título?')?.key, 'writer@shop');
+  assert.equal(mentionTarget(madeCrew, '@Jo Prado as fotos?')?.key, 'jo2', 'the longest name that fits');
+  assert.equal(mentionTarget(madeCrew, '@Jo as fotos?')?.key, 'jo', 'a first name two members share: only a key fits');
+  assert.equal(mentionTarget(madeCrew.filter(c => c.key !== 'jo').concat({ key: 'j1', id: 'j1', name: 'Jo Lima' }), '@Jo as fotos?'), null, 'a first name two members share');
+  assert.equal(mentionTarget(madeCrew, '@Nádia'), null, 'nothing asked: a message');
+  assert.equal(mentionTarget(madeCrew, '@Nadiane oi'), null, 'a longer word is another name');
+  assert.equal(mentionTarget(madeCrew, 'oi @Nádia o frete?'), null);
+});
+
+test('Consult picker: the list marks the one under the keys, says when no one fits', () => {
+  const html = mentionListHtml(madeCrew.slice(0, 2), 1, { portrait: c => `<svg data-face="${c.key}"></svg>` }, consultUi);
+  assert.match(html, /role="listbox"/);
+  assert.equal([...html.matchAll(/role="option"/g)].length, 2);
+  assert.match(html, /id="mention-1" data-mention="1" aria-selected="true"/);
+  assert.match(html, /id="mention-0" data-mention="0" aria-selected="false"/);
+  assert.match(html, /data-face="nadia"[^]*Nádia[^]*Finanças e preços/);
+  const none = mentionListHtml([], 0, { portrait: () => '' }, consultUi);
+  assert.doesNotMatch(none, /role="option"/);
+  assert.match(none, /No one in the crew has that name: the message goes to the agent\./);
+});
+
+test('Consult card: thinking, answered, failed, a long answer folded, the owner\'s still to reach the agent', () => {
+  const base = { consult: 'c1', agent: 'nadia', name: 'Nádia', specialty: 'Finanças', question: 'O frete cobre o custo?', by: 'owner', at: '2026-12-04T10:00:00Z' };
+  const card = (e, o = {}) => consultCardHtml({ ...base, ...e }, { asker: 'You', agent: 'Claude Code', portrait: s => `<svg data-state="${s}"></svg>`, when: '10:00', since: '<span data-since></span>', ...o }, consultUi);
+  const running = card({ status: 'running' });
+  assert.match(running, /data-state="running"[^]*data-state="thinking"/);
+  assert.match(running, /Nádia is thinking…/);
+  assert.match(running, /You asked<\/span> O frete cobre o custo\?/);
+  assert.match(running, /data-since/);
+  assert.doesNotMatch(running, /data-consult-fold/);
+  const done = card({ status: 'done', answer: 'Cobre: margem de 32%.' });
+  assert.match(done, /data-state="done"[^]*data-state="still"[^]*Cobre: margem de 32%\./);
+  assert.doesNotMatch(done, /data-consult-fold|folded/, 'a short answer shows whole');
+  assert.match(done, /10:00/);
+  const failed = card({ status: 'failed', error: 'Chiefmate restarted' });
+  assert.match(failed, /data-state="failed"[^]*data-state="failed"[^]*Nádia could not answer: Chiefmate restarted/);
+  assert.match(card({ status: 'failed' }), /could not answer: no answer came/);
+  const long = 'Uma linha.\n'.repeat(12);
+  assert.ok(isLong(long) && !isLong('curta'));
+  const shut = card({ status: 'done', answer: long });
+  assert.match(shut, /consult-answer folded/);
+  assert.match(shut, /data-consult-fold="c1" aria-expanded="false"[^>]*>Show all</);
+  assert.match(shut, /consult-ask one-line/);
+  const open = card({ status: 'done', answer: long }, { open: true });
+  assert.doesNotMatch(open, /consult-answer folded|one-line/);
+  assert.match(open, /aria-expanded="true"[^>]*>Show less</);
+  assert.match(card({ status: 'done', answer: 'ok', question: 'q'.repeat(300) }), /data-consult-fold/, 'a long question folds too');
+  assert.match(card({ status: 'done', answer: 'ok', question: 'q'.repeat(120) }), /consult-ask" title/, 'a short answer: its question whole');
+  assert.match(card({ status: 'done', answer: 'ok' }, { waits: true }), /Claude Code gets this answer with your next message\./);
+  assert.doesNotMatch(card({ status: 'running' }, { waits: true }), /gets this answer/);
+  assert.match(card({ status: 'done', answer: 'ok', by: 'agent' }, { asker: 'Claude Code' }), /Claude Code asked/);
+  assert.doesNotMatch(card({ status: 'done', answer: '<b>x</b>', name: 'N<i>' }), /N<i>/, 'names escaped');
 });
 
 // ---------- What a live session asks (ui/asks.js): the compact band, its group and its folds ----------
@@ -6038,13 +6305,15 @@ test('the free terminal: Claude Code in its default permission mode, only the pr
   // The rules' list ends at the next option: the first message is never read as one more rule.
   const from = args.indexOf('--disallowedTools') + 1;
   const rules = args.slice(from, args.findIndex((a, i) => i >= from && a.startsWith('--')));
-  assert.deepEqual(rules, [...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())]);
+  assert.deepEqual(rules, [...LIVE_REFUSED, ...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())]);
   assert.deepEqual(args.slice(-3), ['--session-id', 'f00d', 'Hello']);
   assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).hooks, undefined);
   assert.ok(!args.some(a => /skip-permissions|bypassPermissions|dontAsk/.test(a)));
-  // Any other session in a window keeps its own: no permission mode given, nothing denied.
+  // Any other session in a window keeps its own: no permission mode given, only Claude Code's agent tools refused.
   const other = sessionArgs({ tool: 'claude', cwd: temp }, config, 'Hello', {});
-  assert.ok(!other.includes('--permission-mode') && !other.includes('--disallowedTools'));
+  const refused = other.indexOf('--disallowedTools');
+  assert.ok(!other.includes('--permission-mode') && refused > 0);
+  assert.deepEqual(other.slice(refused + 1, refused + 1 + LIVE_REFUSED.length + 1), [...LIVE_REFUSED, '--mcp-config']);
 });
 
 test("ending a session in a window stops its own processes, never Windows Terminal's, which may carry its words and serve other windows", () => {
@@ -6072,6 +6341,54 @@ test("this computer's reading: a session in a window is its runner and what that
   assert.deepEqual(open.byProject.get('site').map(p => p.pid), [900005]);
   // Windows Terminal left behind, serving other windows: the session is no longer open.
   assert.deepEqual(group(config, list.filter(p => ![900002, 900003].includes(p.pid))).sessions, []);
+});
+
+test("this computer's reading: the browser a session keeps between its turns is the session's, guarded, never Chiefmate's nor another task's", t => {
+  const sessions = path.join(DATA, 'sessions');
+  mkdirSync(sessions, { recursive: true });
+  const records = { s1: 'alpha', s2: null };
+  const file = id => path.join(sessions, `${id}.json`);
+  t.after(() => Object.keys(records).forEach(id => rmSync(file(id), { force: true })));
+  for (const [id, project] of Object.entries(records)) writeFileSync(file(id), JSON.stringify({ id, name: `Session ${id}`, project, mode: 'app', tool: 'claude', status: 'open', started: '2026-01-01T10:00:00Z', turns: 1 }));
+  // Chiefmate's own clone holds the installation: its source and the browsers' profiles.
+  const clone = path.join(temp, 'chiefmate-clone');
+  const [src, browsers] = [path.join(clone, 'src', 'browserhost.mjs'), path.join(clone, 'data', 'browsers')];
+  const config = { projects: { chiefmate: { local_clone: clone }, alpha: { local_clone: path.join(temp, 'alpha-clone') } } };
+  const kept = (pid, id, project, parent, quote = '') => {
+    const profile = path.join(browsers, project, 'profile');
+    return [
+      { pid, parent, name: 'node.exe', exe: 'C:/n/node.exe', cmd: `"C:/n/node.exe" ${src} host ${quote}${path.join(browsers, project, 'host-session.json')}${quote} ${quote}${file(id)}${quote} ${profile} -- npx x`, ram: 1 },
+      { pid: pid + 1, parent: pid, name: 'node.exe', exe: 'C:/n/node.exe', cmd: `node playwright --config ${path.join(browsers, project, 'config.json')}`, ram: 10 },
+      { pid: pid + 2, parent: pid + 1, name: 'chrome.exe', exe: 'C:/chrome.exe', cmd: `chrome.exe --user-data-dir=${profile}`, ram: 100 },
+    ];
+  };
+  const seen = (list, id) => group(config, list).byProject.get(id)?.map(p => [p.pid, p.guarded, p.session, p.crew, p.dev]) ?? [];
+  const ofS1 = [[900102, true, 's1', false, false], [900101, true, 's1', false, false], [900100, true, 's1', false, false]];
+  const between = kept(900100, 's1', 'alpha', 900099);
+  assert.deepEqual(seen(between, 'chiefmate'), [], "the browser counts as Chiefmate's: Stop would close it");
+  assert.deepEqual(seen(between, 'alpha'), ofS1);
+  assert.deepEqual(seen(kept(900100, 's1', 'alpha', 900099, '"'), 'alpha'), ofS1);
+  // The session's row: its memory, and no process of a turn. Idle, it is neither at work nor over.
+  const row = group(config, between).sessions;
+  assert.deepEqual(row.map(s => [s.id, s.project, s.pid, s.ram, s.processes.length]), [['s1', 'alpha', null, 111, 3]]);
+  const idle = sessionsState(config, { supported: true, measured: new Date().toISOString(), sessions: row }).open.find(s => s.id === 's1');
+  assert.deepEqual([idle.status, idle.phase, idle.alive, idle.pid, idle.ram], ['open', 'waiting', false, null, 111]);
+  // A program of the project's own is still all it may stop.
+  const own = { pid: 900200, parent: 1, name: 'node.exe', exe: '', cmd: `node ${path.join(temp, 'alpha-clone')}/server.js`, ram: 7 };
+  assert.deepEqual(seen([...between, own], 'alpha').filter(p => !p[1]), [[900200, false, null, false, false]]);
+  // The id of its gone parent, reused by a development environment or by another session's window: still its own.
+  const reused = cmd => [{ pid: 900099, parent: 1, name: 'node.exe', exe: '', cmd: `node C:/x/cli.mjs ${cmd}`, ram: 5 }, ...between];
+  assert.deepEqual(seen(reused('dev-run alpha'), 'alpha').filter(p => p[0] !== 900099), ofS1);
+  assert.deepEqual(group(config, reused('dev-run alpha')).dev, [{ project: 'alpha', pids: [900099], ram: 5 }]);
+  assert.deepEqual(seen(reused('session-run s-9'), 'alpha'), ofS1);
+  // A session of no project: a row of its own, under no project.
+  const free = group(config, kept(900300, 's2', 'folder', 900099));
+  assert.deepEqual([[...free.byProject.keys()], free.sessions.map(s => [s.id, s.project, s.ram, s.processes.every(p => p.guarded)])], [[], [['s2', null, 111, true]]]);
+  // The launch too; not a shell that mentions the host, nor a host of no session of this Chiefmate.
+  assert.equal(browserSessionOf({ name: 'node.exe', cmd: `node ${src} launch r.json "C:\\a b\\s1.json" p -- npx` }), 's1');
+  assert.equal(browserSessionOf({ name: 'bash.exe', cmd: between[0].cmd }), null);
+  assert.equal(browserSessionOf({ name: 'node.exe', cmd: `node ${src} bridge r.json ${file('s1')} p -- npx` }), null);
+  assert.deepEqual(group(config, kept(900400, 'unknown', 'alpha', 900099)).sessions, []);
 });
 
 test('the free terminal opens only its own way: its profile is no session to open with "session", and it knows its project', () => {
@@ -6760,6 +7077,8 @@ test('a pause stops the programs a step left running in the background, and the 
 
 // ---------- Each project's pulse (src/pulse.mjs): the project tabs and Operations' cards ----------
 
+const PULSE_NOW = Date.UTC(2026, 11, 1, 11); // soon after the latest activity below
+
 /** A made-up app state with one project in each state a tab shows. */
 function pulseState(change = {}) {
   const at = m => new Date(Date.UTC(2026, 11, 1, 10, m)).toISOString();
@@ -6794,25 +7113,26 @@ function pulseState(change = {}) {
 
 test("each project's pulse: one word per project, by precedence, with its live sessions, crew, queue and hold", async () => {
   const { projectPulse } = await import('../src/pulse.mjs');
-  const pulse = projectPulse(pulseState());
+  const pulse = projectPulse(pulseState(), PULSE_NOW);
   const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
+  // docs has only a proposal of Planning: a discreet count, no "Needs you"
   assert.deepEqual(Object.fromEntries(pulse.projects.map(p => [p.id, p.state])), {
-    site: 'agent_working', shop: 'agent_working', mobile: 'owner_live', docs: 'needs_owner', notes: 'queued', lab: 'idle', blog: 'paused',
+    site: 'agent_working', shop: 'agent_working', mobile: 'owner_live', docs: 'idle', notes: 'queued', lab: 'idle', blog: 'paused',
   });
-  assert.deepEqual(by.site.live, [{ id: 's1', name: 'Menu', tool: 'Claude Code', agent: null, charge: false, mode: 'app', phase: 'working', turn: 'agent', since: '2026-12-01T10:50:00.000Z' }]);
+  assert.deepEqual(by.site.live, [{ id: 's1', name: 'Menu', tool: 'Claude Code', agent: null, charge: false, mode: 'app', phase: 'working', turn: 'agent', since: '2026-12-01T10:50:00.000Z', cooled: false }]);
   assert.equal(by.mobile.live[0].turn, 'owner');
   assert.equal(by.mobile.live[0].agent, 'Sam', 'the agent in charge of the project talks in its session');
   assert.equal(by.mobile.live[0].tool, 'Codex');
   assert.deepEqual(by.shop.crew, [{ run: 'r1', title: 'Photos', agent: 'designer', step: 1, steps: 2 }]);
   assert.equal(by.notes.queued, 1);
   assert.equal(by.blog.hold, 'paused');
-  // the latest activity first; a project with none at the end
-  assert.deepEqual(pulse.projects.map(p => p.id), ['site', 'shop', 'mobile', 'docs', 'notes', 'lab', 'blog']);
+  // the latest activity first; a project with none at the end (a discreet need, docs' proposal, is no activity)
+  assert.deepEqual(pulse.projects.map(p => p.id), ['site', 'shop', 'mobile', 'notes', 'lab', 'docs', 'blog']);
   assert.equal(by.lab.lastActivity, '2026-12-01T10:02:00.000Z', 'an ended session of the project counts');
   assert.equal(by.blog.lastActivity, null);
 });
 
-test("each project's pulse: what waits for the owner adds up to the Decisions counter, the calls, the board and the sessions' requests", async () => {
+test("each project's pulse: what waits for the owner adds up to the Decisions counter, the calls and the sessions' requests", async () => {
   const { countedCard, projectPulse } = await import('../src/pulse.mjs');
   const state = pulseState({
     needs: [
@@ -6822,22 +7142,26 @@ test("each project's pulse: what waits for the owner adds up to the Decisions co
     ],
     planning: { items: [{ id: 1, project: 'docs', status: 'triaged', recommend: 'now' }, { id: 4, project: 'lab', status: 'waiting_owner', title: 'Check the panel', updated: '2026-12-01T09:00:00.000Z' }] },
   });
-  const pulse = projectPulse(state);
+  const pulse = projectPulse(state, PULSE_NOW);
   const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
-  // the docs' card to decide counts; level 1, "not now" and on hold don't (as in the Decisions counter)
-  assert.deepEqual(by.docs.needs, { count: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, item: 1 }] });
+  // the docs' card to decide counts, discreetly; level 1, "not now" and on hold don't (as in the Decisions counter)
+  assert.deepEqual(by.docs.needs, { count: 0, quiet: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, level: 'important', lights: false, item: 1 }] });
   assert.deepEqual(by.shop.needs.kinds, { call: 1 });
   assert.equal(by.shop.needs.urgent, true);
   assert.equal(by.shop.state, 'needs_owner', 'a call outranks the crew at work');
   assert.deepEqual(by.mobile.needs.kinds, { permission: 1 });
   assert.equal(by.mobile.state, 'needs_owner');
-  assert.deepEqual(by.lab.needs.kinds, { board: 1 });
+  // a board item waiting for the owner with no card is Planning's, in no count of Needs you
+  assert.deepEqual([by.lab.needs.count, by.lab.needs.quiet, by.lab.board, by.lab.state], [0, 0, 1, 'idle']);
   assert.deepEqual(pulse.other.kinds, { question: 1 }, 'a question with no project');
   const decisionsCounter = state.decisions.filter(countedCard).length;
   const calls = state.needs.filter(n => n.run && !n.deferred).length;
-  assert.equal(pulse.total, decisionsCounter + calls + 1 + 1, "Decisions + calls + the board item with no card + the session's request");
-  assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count, pulse.other.count));
-  assert.equal(pulse.board, 2, 'the board item with no card and the docs proposal (not the calls, the question or the request)');
+  assert.equal(pulse.total, decisionsCounter + calls + 1, "Decisions + calls + the session's request");
+  // the menu's mark of Needs you (needsItems in ui/app.js): the tabs' counts, lit and discreet, plus what has no project
+  assert.equal(pulse.total, pulse.projects.reduce((n, p) => n + p.needs.count + p.needs.quiet, pulse.other.count + pulse.other.quiet));
+  assert.equal(pulse.total, [...pulse.projects.map(p => p.needs), pulse.other].flatMap(n => n.items).length);
+  assert.equal(pulse.board, 1, 'the docs proposal (not the calls, the question or the request)');
+  assert.equal(pulse.boardWaiting, 1, 'the board item with no card');
 });
 
 test("each project's pulse: Planning's count of board items waiting in Needs you follows Needs you's rule", async () => {
@@ -6859,14 +7183,175 @@ test("each project's pulse: Planning's count of board items waiting in Needs you
       { id: 10, project: 'site', status: 'triaged' }, { id: 11, project: 'site', status: 'waiting_owner' },
       { id: 12, project: 'site', status: 'triaged' }, { id: 13, project: 'site', status: 'triaged' },
       { id: 14, project: 'site', status: 'waiting_owner' },
-      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: a board need, counted
+      { id: 15, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: at }, // no card: Planning's, apart
       { id: 16, project: 'site', status: 'triaged' }, // no card at all: nothing to decide in Needs you
     ] },
-  });
+  }, Date.parse(at));
   const needs = pulse.projects[0].needs;
-  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null], ['plan:15', 15]]);
-  assert.equal(pulse.board, 3);
-  assert.equal(pulse.total, 5);
+  assert.deepEqual(needs.items.map(n => [n.id, n.item]), [['decide:10', 10], ['plan:11:pr', 11], ['question:1', null], ['r1:q1', null]]);
+  assert.equal(pulse.board, 2);
+  assert.equal(pulse.boardWaiting, 1);
+  assert.equal(pulse.projects[0].board, 1);
+  assert.equal(pulse.total, 4);
+});
+
+/** The pulse of one project, "site", with only what is given. */
+async function sitePulse(change = {}, now = PULSE_NOW) {
+  const { projectPulse } = await import('../src/pulse.mjs');
+  const pulse = projectPulse({ projects: [{ id: 'site', name: 'Site' }], ...change }, now);
+  return { pulse, site: pulse.projects[0] };
+}
+const back = ms => new Date(PULSE_NOW - ms).toISOString();
+const HOURS = 3600_000;
+const siteCard = change => ({ decisions: [{ id: 'c1', kind: 'merge', project: 'site', item: null, title: 'Menu', at: back(0), level: 'important', approval: 2, seen: false, ...change }] });
+const siteSession = change => ({ sessions: { open: [{ id: 's1', name: 'Menu', tool: 'claude', project: 'site', mode: 'app', status: 'open', phase: 'waiting', started: back(40 * HOURS), ...change }], recent: [] } });
+
+test('focus: a card lights and holds its project for 3 days, an urgent one always, a proposal never', async () => {
+  const look = async change => {
+    const { site, pulse } = await sitePulse(siteCard(change));
+    assert.equal(pulse.total, 1, 'lit or not, it is counted in Needs you');
+    assert.equal(site.needs.count + site.needs.quiet, 1);
+    return [site.group, site.state, site.needs.count];
+  };
+  const lit = ['focus', 'needs_owner', 1];
+  const discreet = ['rest', 'idle', 0];
+  const days = 24 * HOURS;
+  for (const kind of ['merge', 'question', 'push', 'cleanup']) {
+    assert.deepEqual(await look({ kind }), lit, kind);
+    assert.deepEqual(await look({ kind, at: back(3 * days) }), lit, `${kind}: at the limit`);
+    assert.deepEqual(await look({ kind, at: back(3 * days + 1) }), discreet, `${kind}: just past the limit`);
+    assert.deepEqual(await look({ kind, at: back(30 * days), level: 'urgent' }), lit, `${kind}: old, but urgent`);
+  }
+  assert.deepEqual(await look({ kind: 'decision' }), discreet, 'a proposal, even a new one');
+  assert.deepEqual(await look({ kind: 'decision', level: 'urgent' }), lit, 'anything urgent lights');
+  assert.deepEqual(await look({ level: 'info' }), discreet, "someone else's review only informs");
+  for (const at of [null, undefined, 'not a date']) assert.deepEqual(await look({ at }), lit, `no date (${at}): it never cools nor breaks`);
+  assert.deepEqual(await look({ at: back(-HOURS) }), lit, 'a clock ahead');
+  // a call and a session's request are always urgent, however old or with no date
+  for (const need of [{ id: 'q', run: 'r1' }, { id: 'q', session: 's9' }]) {
+    for (const at of [back(90 * days), null]) {
+      const { site } = await sitePulse({ needs: [{ ...need, project: 'site', title: 'A call', at }] });
+      assert.deepEqual([site.group, site.state, site.needs.urgent], ['focus', 'needs_owner', true]);
+    }
+  }
+});
+
+test('focus: a discreet need is no activity', async () => {
+  assert.equal((await sitePulse(siteCard({ kind: 'decision' }))).site.lastActivity, null);
+  assert.equal((await sitePulse(siteCard({ at: back(80 * HOURS) }))).site.lastActivity, null);
+  assert.equal((await sitePulse(siteCard({}))).site.lastActivity, back(0));
+});
+
+test('focus: a board item waiting for the owner neither holds the tab nor lights it; with a card, the card decides', async () => {
+  const planning = { items: [{ id: 4, project: 'site', status: 'waiting_owner', title: 'Check the panel', updated: back(0) }] };
+  const alone = await sitePulse({ planning });
+  assert.deepEqual([alone.site.group, alone.site.state, alone.site.needs.count, alone.site.needs.quiet, alone.site.board, alone.site.lastActivity], ['rest', 'idle', 0, 0, 1, null]);
+  assert.deepEqual([alone.pulse.total, alone.pulse.board, alone.pulse.boardWaiting], [0, 0, 1]);
+  const live = await sitePulse({ planning, ...siteSession({ lastTurn: { at: back(HOURS) } }) });
+  assert.deepEqual([live.site.group, live.site.state, live.site.board], ['focus', 'owner_live', 1], 'the live session holds the tab, not the item');
+  const delivery = await sitePulse({ planning, ...siteCard({ item: 4 }) });
+  assert.deepEqual([delivery.site.group, delivery.site.needs.count, delivery.site.board, delivery.pulse.board], ['focus', 1, 0, 1]);
+  const old = await sitePulse({ planning, ...siteCard({ item: 4, at: back(73 * HOURS) }) });
+  assert.deepEqual([old.site.group, old.site.needs.quiet, old.site.board], ['rest', 1, 0]);
+  // an item of a project out of the settings is still counted by Planning
+  assert.equal((await sitePulse({ planning: { items: [{ id: 5, project: 'gone', status: 'waiting_owner' }] } })).pulse.boardWaiting, 1);
+});
+
+test('focus: a live session cools, stays open and comes back with its next turn', async () => {
+  const look = async (change, more = {}) => {
+    const { site } = await sitePulse({ ...siteSession(change), ...more });
+    assert.equal(site.live.length, 1, 'open all the same');
+    return [site.group, site.state, site.live[0].cooled];
+  };
+  const warm = ['focus', 'owner_live', false];
+  const cooled = ['rest', 'cooled', true];
+  assert.deepEqual(await look({ lastTurn: { at: back(12 * HOURS) } }), warm, "the owner's turn, at the limit");
+  assert.deepEqual(await look({ lastTurn: { at: back(12 * HOURS + 1) } }), cooled, "the owner's turn, just past it");
+  assert.deepEqual(await look({ lastTurn: { at: back(50 * HOURS) }, started: back(HOURS) }), warm, 'opened again a while ago');
+  assert.deepEqual(await look({ started: null }), warm, 'no date: it never cools');
+  // a turn going on or the session opening: never, whatever its age
+  assert.deepEqual(await look({ phase: 'working' }), ['focus', 'agent_working', false]);
+  assert.deepEqual(await look({ status: 'starting' }), ['focus', 'agent_working', false]);
+  assert.deepEqual(await look({ lastTurn: { at: back(30 * HOURS) }, phase: 'working', turn: { since: back(0) } }), ['focus', 'agent_working', false], 'its next turn brings it back');
+  // in its own window: 24 hours from its start
+  const own = { mode: 'window', phase: undefined, alive: true };
+  assert.deepEqual(await look({ ...own, started: back(24 * HOURS) }), warm);
+  assert.deepEqual(await look({ ...own, started: back(24 * HOURS + 1) }), cooled);
+  assert.deepEqual(await look({ ...own, alive: false, started: back(HOURS) }), ['focus', 'agent_working', false], 'opening');
+  assert.deepEqual(await look({ ...own, alive: false, started: back(25 * HOURS) }), cooled, 'a window that never opened');
+  // a cooled session with the crew at work, a need, a queue or a pause
+  const running = [{ id: 'r1', project: 'site', title: 'Photos', agent: 'designer', steps: [{}] }];
+  assert.deepEqual(await look({}, { running }), ['focus', 'agent_working', true]);
+  assert.deepEqual(await look({}, siteCard({})), ['focus', 'needs_owner', true]);
+  assert.deepEqual(await look({}, { queue: [{ id: 'r2', project: 'site' }] }), ['queued', 'queued', true]);
+  assert.deepEqual(await look({}, { steer: { projects: [{ id: 'site', hold: 'paused' }] } }), ['rest', 'paused', true]);
+});
+
+test('focus: the crew at work holds the tab; a queue is the second group unless held; paused and idle have no tab', async () => {
+  const look = async change => {
+    const { site } = await sitePulse(change);
+    return [site.group, site.state];
+  };
+  const running = [{ id: 'r1', project: 'site', title: 'Photos', agent: null, steps: [{}] }];
+  const queue = [{ id: 'r2', project: 'site', created: back(0) }];
+  const held = [{ ...queue[0], hold: { by: 'owner' } }];
+  const steer = hold => ({ projects: [{ id: 'site', hold }] });
+  assert.deepEqual(await look({ running }), ['focus', 'agent_working']);
+  assert.deepEqual(await look({ running, steer: steer('paused') }), ['focus', 'agent_working'], 'it finishes what it is doing');
+  assert.deepEqual(await look({ queue }), ['queued', 'queued']);
+  for (const hold of ['paused', 'focus', 'all']) assert.deepEqual(await look({ queue, steer: steer(hold) }), ['rest', 'paused'], hold);
+  assert.deepEqual(await look({ queue: held }), ['rest', 'paused'], 'its only queued run is held');
+  assert.deepEqual(await look({ queue: [...held, ...queue] }), ['queued', 'queued'], 'one of two is held');
+  assert.deepEqual(await look({ steer: steer('paused') }), ['rest', 'paused']);
+  assert.deepEqual(await look({ history: [{ id: 'r0', project: 'site', status: 'done', ended: back(0) }] }), ['rest', 'idle'], 'a finished project leaves by itself');
+});
+
+test('focus: the strip shows the urgent first, then the latest activity; the project on screen always has a tab', () => {
+  const p = (id, group, urgent = false) => ({ id, group, needs: { urgent } });
+  const list = [p('a', 'focus'), p('b', 'rest'), p('c', 'queued'), p('d', 'focus', true), p('e', 'rest'), p('f', 'focus')]; // the latest activity first
+  const ids = g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map(x => x.id).join(' ')]));
+  assert.deepEqual(ids(tabGroups(list)), { focus: 'd a f', queued: 'c', current: '', more: 'b e' });
+  assert.deepEqual(ids(tabGroups(list, 'e')), { focus: 'd a f', queued: 'c', current: 'e', more: 'b' });
+  for (const on of ['a', 'c', 'other']) assert.deepEqual(ids(tabGroups(list, on)), ids(tabGroups(list)), 'it has a tab already, or is no project');
+  assert.deepEqual(ids(tabGroups([], null)), { focus: '', queued: '', current: '', more: '' });
+});
+
+test('focus: while the owner reaches for a tab or a row, none moves; what it says is of now', () => {
+  const p = (id, group, urgent = false) => ({ id, group, needs: { urgent } });
+  const ids = g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map(x => x.id).join(' ')]));
+  const places = { focus: ['a', 'f'], queued: ['c'], current: [], more: ['b', 'e', 'h'] };
+  // f became urgent, c started, e has activity, h is gone from the settings, g is new
+  const now = [p('e', 'focus'), p('f', 'focus', true), p('c', 'focus'), p('a', 'rest'), p('g', 'rest'), p('b', 'rest')];
+  const groups = tabGroups(now);
+  assert.equal(heldGroups(now, groups, places), groups, 'no one reaching: as they are now');
+  assert.equal(heldGroups(now, groups, null, { tabs: true, list: true }), groups, 'nothing drawn yet');
+  assert.deepEqual(ids(heldGroups(now, groups, places, { tabs: true })), { focus: 'a f', queued: 'c', current: 'e', more: 'g b' }, 'the tabs in their places, the new one last; one that left stays while it lasts');
+  assert.deepEqual(ids(heldGroups(now, groups, places, { list: true })), { focus: 'f e c', queued: '', current: '', more: 'b e a g' }, 'the rows in their places, the new ones last');
+  assert.deepEqual(ids(heldGroups(now, groups, places, { tabs: true, list: true })), { focus: 'a f', queued: 'c', current: 'e', more: 'b e g' });
+  assert.equal(heldGroups(now, groups, places, { tabs: true }).focus[1].needs.urgent, true, 'what a held tab says is of now');
+  assert.deepEqual(ids(groups), { focus: 'f e c', queued: '', current: '', more: 'a g b' }, 'nothing of the given ones is changed');
+});
+
+test('focus: the tabs and the rows of More, their counts never by color alone, and labels that say what is seen', () => {
+  const ui = { t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (_, k) => v[k]), esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
+  const p = (needs = {}, more = {}) => ({ id: 'a b', name: '<Shop>', state: 'idle', group: 'rest', board: 0, needs: { count: 0, quiet: 0, urgent: false, ...needs }, ...more });
+  const look = ['needs', 'Needs you', '<Shop>: Needs you: 2'];
+  const lit = tabHtml(p({ count: 2, quiet: 1 }), look, { current: true, esc: ui.esc });
+  assert.match(lit, /class="ptab-count" aria-hidden="true">2</);
+  assert.match(lit, /class="ptab-quiet" aria-hidden="true">1</);
+  assert.match(lit, /href="#project\/a%20b"/);
+  assert.match(lit, /aria-current="page"/);
+  assert.ok(!lit.includes('<Shop>'), 'escaped');
+  const urgent = tabHtml(p({ count: 1, urgent: true }), look, { esc: ui.esc });
+  assert.match(urgent, /class="ptab-count" data-urgent aria-hidden="true"><svg/, 'a triangle, not only the red');
+  assert.ok(!/ptab-quiet|aria-current/.test(urgent));
+  const row = moreRow(p({ quiet: 3 }, { board: 12 }), ['idle', 'Idle', '<Shop>: In Needs you, no hurry: 3; On the board, waiting for you: 12'], { when: '2 days ago', ...ui });
+  assert.match(row, /In Needs you, no hurry: <span class="ptab-quiet">3<\/span>/, 'the number once, outlined in its sentence');
+  assert.match(row, /On the board, waiting for you: <span class="ptab-quiet">12<\/span>/);
+  assert.match(row, /aria-label="[^"]*no hurry: 3; On the board, waiting for you: 12; last activity 2 days ago"/);
+  assert.match(row, /class="pmore-when" aria-hidden="true">2 days ago</);
+  assert.ok(!/pmore-when|last activity|pmore-quiet/.test(moreRow(p(), ['idle', 'Idle', 'Shop: Idle'], ui)));
+  assert.match(noneHtml(ui.t, ui.esc), /Nothing active now.*shows up here when/);
 });
 
 test("each project's pulse: whose turn it is in a live session", async () => {
@@ -6877,4 +7362,430 @@ test("each project's pulse: whose turn it is in a live session", async () => {
   assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: true }), null, 'a window: its turn is not seen');
   assert.equal(sessionTurn({ mode: 'window', status: 'open', alive: false }), 'opening');
   assert.equal(sessionTurn({ mode: 'window', status: 'login' }), 'owner');
+});
+
+test('Needs you: one button per outcome, the recommended one marked, each saying what happens (ui/outcomes.js)', async () => {
+  const { callOutcomes, cardOutcomes, notNowLine, recommendedAction } = await import('../ui/outcomes.js');
+  const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);
+  // Every button of a card, a question's free options one by one.
+  const buttons = rows => rows.flatMap(r => (r.options ? r.options.map(o => ({ ...o, action: 'answer', label: o.option, line: r.line })) : [r]));
+  const marked = rows => buttons(rows).filter(b => b.recommended);
+  const primary = rows => buttons(rows).filter(b => b.style === 'primary');
+  // A proposal: Do now, Later (back to Planning) and Discard, whatever is recommended; the recommended one alone in brass.
+  for (const [advice, action] of [['now', 'approve'], ['later', 'postpone'], ['discard', 'discard']]) {
+    const rows = cardOutcomes({ kind: 'decision', advice }, t);
+    assert.deepEqual(rows.map(r => r.action), ['approve', 'postpone', 'discard'], 'no Not now on a proposal: its Later says it all');
+    assert.deepEqual([marked(rows).map(r => r.action), primary(rows).map(r => r.action)], [[action], [action]]);
+    assert.equal(rows.find(r => r.action === 'postpone').label, 'Later');
+    assert.match(rows.find(r => r.action === 'postpone').line, /Planning.*nothing is lost/);
+  }
+  assert.deepEqual(primary(cardOutcomes({ kind: 'decision' }, t)).map(r => r.action), ['approve'], 'with no recommendation, Do now is the main one');
+  // A delivery: Approve, Discard and Not now; "Do not approve" points to Discard; with no verdict nothing is tagged.
+  const delivery = { kind: 'merge', approve: true, url: 'https://github.com/ana/shop/pull/7' };
+  assert.deepEqual(cardOutcomes(delivery, t).map(r => r.action), ['approve', 'discard', 'later']);
+  assert.deepEqual(marked(cardOutcomes({ ...delivery, advice: 'discard' }, t)).map(r => r.action), ['discard']);
+  assert.deepEqual([marked(cardOutcomes(delivery, t)).length, primary(cardOutcomes(delivery, t)).map(r => r.action)], [0, ['approve']]);
+  assert.deepEqual(cardOutcomes({ ...delivery, seen: true }, t).map(r => r.action), ['approve', 'discard'], 'left for later already: no Not now again');
+  assert.deepEqual(cardOutcomes({ ...delivery, approve: false, hold: { retry: true } }, t).map(r => r.action), ['retry', 'discard', 'later']);
+  assert.deepEqual(cardOutcomes({ kind: 'merge', thirdParty: true }, t).map(r => r.label), ['Hide']);
+  // A main-branch push and a cleanup: allowed once or refused, no Not now.
+  assert.deepEqual(cardOutcomes({ kind: 'push' }, t).map(r => r.label), ['Allow push', 'Refuse']);
+  assert.deepEqual(cardOutcomes({ kind: 'cleanup' }, t).map(r => r.label), ['Allow once', 'Refuse']);
+  // A question: its options (the recommended one tagged), Close unanswered and Not now; a request of an agent in
+  // charge, a rank and a restart have their own "no" among the options, each with its effect, and no Close.
+  const question = { kind: 'question', question: 1, options: ['Monday', 'Friday'], recommend: 'Friday' };
+  assert.deepEqual(marked(cardOutcomes(question, t)).map(b => b.label), ['Friday']);
+  assert.deepEqual(buttons(cardOutcomes(question, t)).map(b => b.label), ['Monday', 'Friday', 'Close unanswered', 'Not now']);
+  const request = { kind: 'question', question: 2, request: 9, options: ['Authorize', 'Wait', 'Refuse'], recommend: 'Wait' };
+  const asked = cardOutcomes(request, t);
+  assert.deepEqual([asked.map(r => r.label), marked(asked).map(r => r.label)], [['Authorize', 'Wait', 'Refuse', 'Not now'], ['Wait']]);
+  assert.equal(new Set(asked.map(r => r.line)).size, 4, 'each of its options says its own effect');
+  assert.deepEqual(cardOutcomes({ kind: 'question', question: 3, rank: { name: 'Ana' }, options: ['Approve', 'Keep as is'], recommend: 'Approve' }, t).map(r => r.line.slice(0, 10)), ["Ana's rank", 'The rank s', notNowLine(t).slice(0, 10)]);
+  const restart = cardOutcomes({ kind: 'question', question: 4, restartYes: 'Restart', options: ['Restart', "Don't restart"], recommend: 'Restart' }, t);
+  assert.deepEqual([restart.map(r => r.label), marked(restart).map(r => r.label)], [['Restart', "Don't restart", 'Not now'], ['Restart']]);
+  // What the manager asks you to do, an action card's own buttons and a session's spare usage.
+  assert.deepEqual(cardOutcomes({ kind: 'action', question: 5, options: ['Done'], later: true }, t).map(r => r.label), ['I did it', 'Not now', "Won't do it"]);
+  const paused = cardOutcomes({ kind: 'action', action: 'paused', acts: ['resume', 'resume-past', 'cancel'], later: true }, t);
+  assert.deepEqual([paused.map(r => r.act ?? r.action), primary(paused).map(r => r.act)], [['resume', 'resume-past', 'cancel', 'later'], ['resume']]);
+  assert.deepEqual(cardOutcomes({ kind: 'action', action: 'spare', acts: ['spend'] }, t).map(r => r.act), ['spend', 'spare-later']);
+  // A step's call: its options or I did it, and Not now.
+  assert.deepEqual(buttons(callOutcomes({ options: ['Yes', 'No'], recommend: 'No' }, t)).map(b => [b.label, !!b.recommended]), [['Yes', false], ['No', true], ['Not now', false]]);
+  assert.deepEqual(callOutcomes({}, t).map(r => r.label), ['I did it', 'Not now']);
+
+  // The rule, on every kind: every recommendation has its button, marked alone; every button says what happens (but a
+  // link that only opens a page); "Later" is only ever a proposal's, back to Planning, and Not now never says "Later".
+  const every = [
+    ...['now', 'later', 'discard', undefined].map(advice => ({ kind: 'decision', advice })),
+    ...['approve', 'discard', null].map(advice => ({ ...delivery, advice })), { ...delivery, sessionPr: true, advice: 'approve' },
+    { kind: 'merge', approve: true, advice: 'discard' }, { ...delivery, approve: false, hold: { retry: false }, advice: 'approve' }, { kind: 'merge', thirdParty: true },
+    { kind: 'push' }, { kind: 'cleanup' }, question, request, { ...request, recommend: 'Authorize' }, { kind: 'action', question: 5, options: ['Done'], later: true },
+    { kind: 'action', action: 'paused', acts: ['resume', 'resume-past', 'cancel'], later: true }, { kind: 'action', action: 'login', acts: ['sign-in', 'open'] },
+    { kind: 'action', action: 'window-reset', acts: ['window-reset', 'open'], later: true }, { kind: 'action', action: 'manager-failing', acts: ['engineering', 'open'] },
+  ];
+  for (const c of every) {
+    const rows = cardOutcomes(c, t);
+    const why = JSON.stringify(c);
+    assert.ok(marked(rows).length <= 1, `two recommended: ${why}`);
+    const advised = recommendedAction(c);
+    // A held merge has no Approve: its recommendation can't point there.
+    if (advised && (advised !== 'approve' || c.approve !== false)) assert.deepEqual(marked(rows).map(b => b.action), [advised], `the recommendation has no button: ${why}`);
+    if (c.recommend) assert.deepEqual(marked(rows).map(b => b.label), [c.recommend], `the recommended option is not marked: ${why}`);
+    if (marked(rows).length) assert.deepEqual(primary(rows), marked(rows).filter(b => b.style), `another button looks recommended: ${why}`);
+    for (const b of buttons(rows)) {
+      if (!['open', 'pull-request'].includes(b.act)) assert.ok(b.line, `a button with no line: ${b.label ?? b.act} of ${why}`);
+      if (b.label === 'Later') assert.equal(b.action, 'postpone', `a "Later" that is not the board's: ${why}`);
+    }
+  }
+  for (const c of [{}, { options: ['A', 'B'] }]) assert.ok(buttons(callOutcomes(c, t)).every(b => b.label !== 'Later' && b.line));
+
+  // The app draws them (ui/app.js): no phone label turns Not now into "Later" any more.
+  const app = appJs;
+  assert.match(app, /outcomesHtml\(cardOutcomes\(c, t\)/);
+  assert.match(app, /outcomesHtml\(callOutcomes\(c, t\)/);
+  assert.doesNotMatch(app, /t\('Not now'\)\)\}<\/span><span class="short">\$\{esc\(t\('Later'\)\)|label\(t\('Not now'\), t\('Later'\)\)/);
+});
+
+test('Needs you: one list, its line and the place kept (ui/needs.js)', async () => {
+  const { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } = await import('../ui/needs.js');
+  const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);
+  const esc = x => String(x).replace(/</g, '&lt;');
+  const merge = (id, more = {}) => ({ id, kind: 'merge', level: 'important', ...more });
+  assert.deepEqual([merge('a'), merge('a', { sessionPr: true }), merge('a', { thirdParty: true }), { kind: 'decision' }, { kind: 'push' }].map(kindOf), ['delivery', 'session-pr', 'third-party', 'proposal', 'push']);
+  // The urgent first, then by kind; a run's and a session's deliveries together, as they came; what is on hold apart.
+  const { now, held } = needsOrder([
+    { id: 'proposal', kind: 'decision', level: 'important' }, { id: 'question', kind: 'question', level: 'important' }, merge('run'), merge('session', { sessionPr: true }),
+    merge('conflict', { hold: { kind: 'conflict' } }), { id: 'todo', kind: 'action', level: 'important' }, { id: 'push', kind: 'push', level: 'urgent' }, { id: 'paused', kind: 'action', level: 'urgent' },
+  ]);
+  assert.deepEqual(now.map(c => c.id), ['paused', 'push', 'todo', 'run', 'session', 'question', 'proposal']);
+  assert.deepEqual(held.map(c => c.id), ['conflict']);
+  for (const kind of ['call', 'permission', 'action', 'push', 'session-pr', 'delivery', 'question', 'proposal', 'third-party']) {
+    assert.ok(kindWord(kind, t), `${kind} has its word`);
+    assert.match(kindIcon(kind), /aria-hidden="true".*<path d="M/);
+  }
+  assert.equal(new Set(['call', 'action', 'session-pr', 'delivery', 'question', 'proposal'].map(k => kindIcon(k))).size, 6, 'each its own icon');
+  assert.equal(kindIcon('delivery', true), kindIcon('session-pr', true), 'on hold, one mark');
+  assert.equal(refOf({ kind: 'merge', url: 'https://github.com/a/b/pull/34' }), 'PR #34');
+  assert.equal(refOf({ kind: 'decision', item: 7 }), '#7');
+  assert.equal(refOf({ kind: 'question', item: 7 }), '');
+  assert.equal(signsHtml([], esc), '');
+  assert.equal(signsHtml([{ state: 'warn', text: 'Nobody <b>' }], esc), '<ul class="need-signs"><li data-state="warn">Nobody &lt;b></li></ul>');
+  // The line: how many, how many urgent, and of each kind, in the list's order.
+  assert.equal(needsLine([], { t, esc }), '');
+  assert.match(needsLine([{ kind: 'question' }], { t, esc }), /^<strong>1 matter waits for you<\/strong>\s+<span class="needs-kinds">1 question</);
+  const line = needsLine([{ kind: 'question' }, { kind: 'call', urgent: true }, { kind: 'call', urgent: true }, { kind: 'cleanup' }], { t, esc });
+  assert.match(line, /4 matters wait for you.*2 of them urgent[\s\S]*2 calls · 1 cleanup · 1 question/);
+  // A card that left: the next one takes its place, or the last when it was the last.
+  assert.deepEqual(nextPlace({ card: 'b', before: ['a', 'b', 'c'], after: ['a', 'b'] }), { keep: 'b' });
+  assert.deepEqual(nextPlace({ card: 'b', before: ['a', 'b', 'c'], after: ['a', 'c'] }), { next: 'c' });
+  assert.deepEqual(nextPlace({ card: 'c', before: ['a', 'b', 'c'], after: ['a', 'b'] }), { next: 'b' });
+  assert.deepEqual(nextPlace({ card: 'a', before: ['a'], after: [] }), { next: null });
+  assert.deepEqual(closedMeanwhile(['question:1', 'question:2', 'question:3'], ['question:1'], new Set(['question:2'])), ['question:3']);
+});
+
+// ---------- Consulting a crew member in real time (src/consult.mjs) ----------
+
+// A made-up installation: a project with a crew of its own (two "Ana"s, the shorter name first; an inactive member), another project.
+const consultConfig = () => ({
+  owner: 'Lia', language: 'en', agent_memory: false,
+  projects: {
+    acme: {
+      name: 'Acme', about: 'A made-up shop.', notes: 'Prices in BRL.', lead: { name: 'Bruna (Lead)' },
+      crew: {
+        analyst: { agent: 'generalist', name: 'Sérgio', specialty: 'personal finance', model: 'claude-sonnet-5-5', effort: 'low', extra_instructions: 'Think in cash flow.' },
+        ana: { agent: 'generalist', name: 'Ana' }, writer: { name: 'Ana Lúcia' }, idle: { agent: 'generalist', name: 'Otto', status: 'inactive' },
+      },
+    },
+    other: { name: 'Other', crew: { rui: { agent: 'writer', name: 'Rui' } } },
+  },
+});
+
+test('consulting the crew: who can be consulted, by name or key, and who is refused', () => {
+  const config = consultConfig();
+  const keyOf = asked => resolveMember(config, 'acme', asked).member?.key ?? null;
+  const errorOf = (asked, self = null) => resolveMember(config, 'acme', asked, { self }).error ?? '';
+  // by key, name, name without accents or case, first name when it is the only one, the general crew's roles
+  assert.deepEqual(['analyst@acme', 'Sérgio', 'SERGIO', '@sergio', 'Ana Lúcia', 'ana lucia', 'Ana', 'lead@acme', 'Bruna', 'designer'].map(keyOf),
+    ['analyst@acme', 'analyst@acme', 'analyst@acme', 'analyst@acme', 'writer@acme', 'writer@acme', 'ana@acme', 'lead@acme', 'lead@acme', 'designer']);
+  assert.ok(resolveMember(config, 'acme', 'designer').member.general && !resolveMember(config, 'acme', 'Sérgio').member.general);
+  // another project's member, the manager, someone unknown, the caller itself, an inactive member, no one
+  assert.match(errorOf('rui@other'), /not in the crew of Acme/);
+  assert.match(errorOf('Rui'), /No one in the crew of Acme is called "Rui"\. The crew: .*Sérgio \[analyst@acme\]/);
+  assert.ok(!/Otto/.test(errorOf('Rui')), 'an inactive member offered');
+  assert.match(errorOf('manager'), /No one in the crew/);
+  assert.match(errorOf('Ana Lúcia', 'writer@acme'), /Ana Lúcia is you/);
+  assert.match(errorOf('Otto'), /Otto is inactive/);
+  assert.match(errorOf('  '), /Whom do you want to consult/);
+  assert.ok(!consultable(config, 'acme').some(c => c.id === 'manager'));
+  assert.deepEqual(consultable(config, 'nowhere'), []);
+});
+
+test("consulting the crew: the owner's \"@Name\" in a session, the longest name first, accents and case ignored", () => {
+  const config = consultConfig();
+  const of = text => {
+    const m = mentionOf(config, 'acme', text);
+    return m ? [m.member.key, m.question] : null;
+  };
+  assert.deepEqual(of('@Sérgio, is the price right?'), ['analyst@acme', 'is the price right?']);
+  assert.deepEqual(of('  @sergio: and the rent?'), ['analyst@acme', 'and the rent?']);
+  assert.deepEqual(of('@Ana Lúcia can you check the title?'), ['writer@acme', 'can you check the title?']);
+  assert.deepEqual(of('@ANA LUCIA - hi'), ['writer@acme', 'hi']);
+  assert.deepEqual(of('@Ana what now?'), ['ana@acme', 'what now?']);
+  assert.deepEqual(of('@analyst@acme why?'), ['analyst@acme', 'why?']);
+  // an unknown name, a name glued to more letters, nothing asked, no "@" first: a message like any other
+  for (const text of ['@Nobody hello', '@Sérgiox hello', '@Sérgio', '@Sérgio  ,', 'hello @Sérgio, there', '', null]) assert.equal(of(text), null, String(text));
+  assert.equal(mentionOf(config, 'nowhere', '@Sérgio hi'), null);
+  // the app's Send reads a message the same way (ui/consults.js), from the crew the session gives it
+  const crew = consultable(config, 'acme').map(c => ({ key: c.key, id: c.id, name: c.name, specialty: c.specialty }));
+  for (const text of ['@Sérgio, is the price right?', '  @sergio: and the rent?', '@Ana Lúcia can you check the title?', '@ANA LUCIA - hi', '@Ana what now?', '@analyst@acme why?', '@Nobody hello', '@Sérgiox hello', '@Sérgio', 'hello @Sérgio, there']) {
+    assert.equal(mentionTarget(crew, text)?.key ?? null, of(text)?.[0] ?? null, text);
+  }
+});
+
+test("consulting the crew: what a live session's agent and a step are told, rendered whole", async () => {
+  const config = consultConfig();
+  const text = managerAddress(config, 's-unit', { project: 'acme', member: 'writer' });
+  const consult = text.slice(text.indexOf('You can consult'));
+  const cli = text.match(/`(\S+ \S+) chat say/)[1];
+  const crew = consult.split('\n').slice(2);
+  assert.equal(consult, [
+    `You can consult another member of Acme's crew in real time: \`${cli} consult --from s-unit <member> "<question>"\` (it works from this folder), with your command tool's timeout at 600000 ms. It waits for the answer, usually a minute or two, and prints it. The member answers in one short turn, reading only (this folder, the project's documentation and the web), with its own instructions, memory and notes, and remembers what it already told you in this session. Use it for a view you lack (a specialist's judgment, a second opinion on a choice), not for routine questions you can settle by reading; one at a time, at most 10 an hour. Relay the answer to Lia naming who gave it ("Ana says: ..."). Lia may also call a member by name, starting a message with @ and its name: the answer shows in the app, and you get it with Lia's next message.`,
+    'The crew you can consult (name [key]: specialty):',
+    ...crew,
+  ].join('\n'));
+  assert.deepEqual(crew.map(l => /^- [^\n[]+ \[([^\]]+)\](?:: .+)?$/.exec(l)?.[1]), consultable(config, 'acme').filter(c => c.active && c.key !== 'writer@acme').map(c => c.key));
+  assert.ok(consult.includes('- Sérgio [analyst@acme]: personal finance') && consult.includes('- Bruna (Lead) [lead@acme]') && !consult.includes('[writer@acme]') && !consult.includes('Otto'));
+  // a session with no project is told nothing of it
+  assert.ok(!/consult/.test(managerAddress(config, 's-unit')));
+  // a step's crew rules: one line, without the step's own member; none in the final review
+  const run = { id: 'r-unit', kind: 'task', project: 'acme', title: 'Price page', branch: 'b', steps: [{ agent: 'writer', part: 'Write it', status: 'pending' }], review: { agent: 'manager', part: 'Review', status: 'pending' } };
+  const { promptParts } = await import('../src/runs.mjs');
+  const prompt = args => promptParts({ run, previous: [], changes: '', traces: [], config, libraries: [], base: 'main', access: { addDirs: [], denied: [], docs: null }, built: null, agents: {}, project: config.projects.acme, ...args }).flatMap(p => p.lines).join('\n');
+  const rule = prompt({ step: run.steps[0], finalReview: false }).split('\n').filter(l => l.includes(' consult <member> '));
+  assert.equal(rule.length, 1);
+  assert.match(rule[0], /^- To get a specialist's view from another member of this project's crew \(Bruna \(Lead\) \[lead@acme\], Sérgio \[analyst@acme\], Ana \[ana@acme\], Generalist \[generalist\].*\), run `\S+ \S+ consult <member> "<question>"` with the Bash tool's timeout at 600000 ms: .* at most 10 an hour\. Name who answered when you use it in your work or report\.$/);
+  assert.ok(!rule[0].includes('[writer@acme]') && !rule[0].includes('Otto'));
+  assert.ok(!prompt({ step: run.review, finalReview: true }).includes(' consult <member> '));
+  assert.equal(consultRule(config, 'acme', 'cli', 'writer@acme'), rule[0].replace(/`\S+ \S+ consult/, '`cli consult'));
+});
+
+test("consulting the crew: the member's instructions and what its turn may do", async () => {
+  const { claudeArgs } = await import('../src/claude.mjs');
+  const config = consultConfig();
+  const sergio = resolveMember(config, 'acme', 'Sérgio').member;
+  const system = consultSystem(config, 'acme', sergio, { label: 'Ana Lúcia', kind: 'session' });
+  assert.ok(system.startsWith(sergio.member.instructionParts[0].text.trim().slice(0, 40)), 'not its own instructions first');
+  for (const part of ['Think in cash flow.', '## Your role here: consulted by another agent of Acme', 'Ana Lúcia is working with Lia on Acme and consults you, Sérgio (personal finance)',
+    'in English', "the current folder (Lia's session folder)", 'You never edit, write, commit, run commands, queue work, propose board items, call Lia or consult anyone else',
+    "other projects' files are out of reach", '## The project: Acme', 'A made-up shop.', '### Notes for the crew\n\nPrices in BRL.']) assert.ok(system.includes(part), part);
+  assert.ok(consultSystem(config, 'acme', sergio, { label: 'X', kind: 'step' }).includes("the current folder (the run's working copy)"));
+  // the team lead answers as itself, never with its lead's role
+  const lead = resolveMember(config, 'acme', 'lead@acme').member;
+  assert.ok(!consultSystem(config, 'acme', lead, { label: 'X', kind: 'session' }).includes('## Your role here: team lead of'));
+  assert.ok(lead.member.instructionParts.some(p => p.key === 'lead-role'), 'the test lost its point: the lead has no lead-role part');
+
+  const cwd = path.join(temp, 'consult-session');
+  const otherClone = path.join(temp, 'other-clone');
+  const caller = { kind: 'session', cwd };
+  const cloneOf = p => (p === config.projects.other ? otherClone : null);
+  const o = consultOptions(config, 'acme', sergio, caller, { account: { id: 'max' }, cloneOf });
+  assert.deepEqual(o.tools, ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch']);
+  for (const tool of ['Edit', 'Write', 'Bash', 'Agent', 'Task', 'NotebookEdit']) assert.ok(o.disallowed.includes(tool), tool);
+  assert.ok(o.disallowed.some(r => r.includes('other-clone')), 'another project\'s clone not refused');
+  assert.deepEqual([o.dir, o.model, o.effort, o.maxMinutes, o.mcpServers, o.session.resume], [cwd, 'claude-sonnet-5-5', 'low', 5, {}, false]);
+  const general = consultOptions(config, 'acme', resolveMember(config, 'acme', 'generalist').member, caller, { cloneOf });
+  assert.deepEqual([general.model, general.effort], ['claude-opus-5-5', 'high']);
+  // the conversation is resumed when the caller has one with this member, on the same account
+  const resumed = c => consultOptions(config, 'acme', sergio, caller, { conversation: c, account: { id: 'max' }, cloneOf }).session;
+  assert.deepEqual(resumed({ toolSession: 'conv-1', turns: 2, account: 'max' }), { id: 'conv-1', resume: true });
+  for (const c of [{ toolSession: 'conv-1', turns: 0, account: 'max' }, { toolSession: 'conv-1', turns: 2, account: 'other' }, null]) {
+    const s = resumed(c);
+    assert.ok(!s.resume && s.id !== 'conv-1' && /^[0-9a-f-]{36}$/.test(s.id), JSON.stringify(c));
+  }
+  const args = claudeArgs({ ...o, session: resumed({ toolSession: 'conv-1', turns: 1, account: 'max' }) });
+  const rest = flag => args.slice(args.indexOf(flag) + 1);
+  assert.deepEqual([args[args.indexOf('--model') + 1], args[args.indexOf('--effort') + 1], args[args.indexOf('--resume') + 1]], ['claude-sonnet-5-5', 'low', 'conv-1']);
+  assert.deepEqual(rest('--allowedTools'), o.tools);
+  assert.ok(rest('--disallowedTools').includes('Bash') && rest('--disallowedTools').includes('Edit'));
+});
+
+test('consulting the crew: none while Chiefmate holds new work or the account cannot answer', () => {
+  const account = { id: 'max', name: 'Max' };
+  const session = { kind: 'session', account };
+  const free = { pausing: () => false, out: () => null };
+  assert.equal(holdReason(session, free), null);
+  assert.match(holdReason(session, { ...free, pausing: () => true }), /Chiefmate is pausing/);
+  assert.match(holdReason({ kind: 'session', account: null }, free), /No Claude account/);
+  assert.match(holdReason({ kind: 'session', account: { id: 'x', name: 'x', missing: true } }, free), /No Claude account/);
+  assert.match(holdReason(session, { ...free, out: () => ({ why: 'signed_out' }) }), /The Claude account Max has no one signed in/);
+  assert.match(holdReason({ kind: 'session', account: { id: 'api', name: 'Api', api: {} } }, free), /API account/);
+  // a step: the pause set in Usage, as its next step would wait for it
+  const step = blocked => ({ kind: 'step', account, limitsConfig: {}, blocking: () => blocked });
+  const limits = () => ({});
+  assert.match(holdReason(step(true), { ...free, limits, usageOf: () => ({}) }), /at the pause set in Usage/);
+  assert.equal(holdReason(step(false), { ...free, limits, usageOf: () => ({}) }), null);
+});
+
+test("consulting the crew: what the session's agent hears of the owner's, and a step's report", async () => {
+  const at = '2026-12-04T10:00:00.000Z';
+  const news = consultNewsText('Lia', [
+    { at, agent: 'analyst@acme', name: 'Sérgio', question: 'Is it cheap?', status: 'done', answer: 'Yes, by 10%.' },
+    { at, agent: 'ana@acme', name: 'Ana', question: 'A title?', status: 'failed', error: 'the session ended' },
+  ]);
+  assert.match(news, /^Since your previous turn, Lia consulted members of the crew directly, by name in the app \(Chiefmate ran it; you did not; Lia already read the answers\):\n- Lia asked Sérgio \[analyst@acme\] \([^)]+\): "Is it cheap\?"\n {2}Sérgio answered: "Yes, by 10%\."\n- Lia asked Ana \[ana@acme\]: "A title\?"; it could not answer \(the session ended\)\.$/);
+  assert.equal(consultNewsText('Lia', []), '');
+  const run = { consults: [{ step: 1, name: 'Sérgio', question: 'Q1', status: 'done', answer: 'A1' }, { step: 2, name: 'Ana', question: 'Q2', status: 'failed', error: 'timed out' }, { step: 1, name: 'Ana', question: 'Q3', status: 'running' }] };
+  assert.equal(consultSection(run, 1), '\n\n---\n**Consultations of the crew during this step**\n- Sérgio was consulted: "Q1". Answer: "A1"\n- Ana was consulted: "Q3" (no answer: it did not end)');
+  assert.equal(consultSection(run, 3), '');
+  const c = await import('../src/consumption.mjs');
+  assert.ok(c.PURPOSES.includes('consult'));
+  assert.deepEqual((({ purpose, project, agent, caller }) => ({ purpose, project, agent, caller }))(c.spendEntry({ spend: { purpose: 'consult', project: 'acme', agent: 'analyst@acme', caller: 'writer@acme' }, result: {} })),
+    { purpose: 'consult', project: 'acme', agent: 'analyst@acme', caller: 'writer@acme' });
+});
+
+test('consulting the crew, end to end with a made-up Claude Code: recorded, resumed, one at a time, capped, and the owner\'s "@Name"', () => {
+  const data = path.join(temp, 'consult-data');
+  const fake = path.join(temp, 'fake-consult-claude.mjs');
+  const slow = path.join(temp, 'consult-slow');
+  // It answers with what it was started with; while the "slow" file is there, it takes its time.
+  writeFileSync(fake, [
+    "import { existsSync } from 'node:fs';",
+    "let input = '';",
+    "process.stdin.on('data', d => (input += d)).on('end', () => {",
+    '  const a = process.argv.slice(2);',
+    "  const v = f => (a.includes(f) ? a[a.indexOf(f) + 1] : null);",
+    "  const say = o => console.log(JSON.stringify(o));",
+    "  const id = v('--resume') ?? v('--session-id');",
+    "  const text = JSON.stringify({ model: v('--model'), effort: v('--effort'), resume: v('--resume'), args: a.join(' '), consult: process.env.CHIEFMATE_CONSULT ?? null, prompt: input });",
+    "  const answer = () => {",
+    "    say({ type: 'system', subtype: 'init', model: v('--model'), session_id: id });",
+    "    say({ type: 'assistant', message: { id: 'm1', model: v('--model'), usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text }] } });",
+    "    say({ type: 'result', subtype: 'success', num_turns: 1, result: text, total_cost_usd: 0, session_id: id, usage: { input_tokens: 10, output_tokens: 5 } });",
+    '  };',
+    `  if (existsSync(${JSON.stringify(slow)})) setTimeout(answer, 60_000); else answer();`,
+    '});',
+  ].join('\n'));
+  const config = { ...consultConfig(), accounts: [{ id: 'max', name: 'Max', config_dir: path.join(temp, 'consult-account') }] };
+  const mod = name => JSON.stringify(pathToFileURL(path.join(ROOT, 'src', name)).href);
+  const code = `
+    import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+    import path from 'node:path';
+    import { cancelConsults, consulting, consultNow, consultSection, ownerMention, recordConsult, startConsult, waitConsult } from ${mod('consult.mjs')};
+    import { readRun, saveRun } from ${mod('store.mjs')};
+    import { readSession, sessionHistory, sessionTurnText } from ${mod('sessions.mjs')};
+    import { readSpend } from ${mod('consumption.mjs')};
+    import { DATA } from ${mod('util.mjs')};
+    const config = ${JSON.stringify(config)};
+    const out = {};
+    const sessions = path.join(DATA, 'sessions');
+    mkdirSync(sessions, { recursive: true });
+    const open = (id, more = {}, history = []) => {
+      const cwd = path.join(DATA, 'cwd-' + id);
+      mkdirSync(cwd, { recursive: true });
+      writeFileSync(path.join(sessions, id + '.json'), JSON.stringify({ id, name: 'Prices', project: 'acme', cwd, tool: 'claude', mode: 'app', account: 'max', ...more }));
+      writeFileSync(path.join(sessions, id + '.jsonl'), history.map(e => JSON.stringify(e) + '\\n').join(''));
+    };
+    const error = async f => { try { await f(); return null; } catch (e) { return e.message; } };
+    const from = session => ({ session });
+
+    // Two questions to the same member: the second resumes the first's conversation.
+    open('s-one', { member: 'writer', memberName: 'Ana Lúcia' });
+    out.first = await consultNow({ from: from('s-one'), member: 'sergio', question: 'Is the price right?', config });
+    out.kept1 = readSession('s-one').consults;
+    out.second = await consultNow({ from: from('s-one'), member: 'Sérgio', question: 'And the rent?', config });
+    out.kept2 = readSession('s-one').consults;
+    out.history = sessionHistory('s-one').items.filter(e => e.kind === 'consult').map(e => [e.agent, e.status, e.by, e.question]);
+    out.self = await error(() => consultNow({ from: from('s-one'), member: 'Ana Lúcia', question: 'Me?', config }));
+    out.empty = await error(() => consultNow({ from: from('s-one'), member: 'Sérgio', question: '  ', config }));
+    out.other = await error(() => consultNow({ from: from('s-one'), member: 'rui@other', question: 'Hi', config }));
+
+    // The owner's "@Name": no turn of the agent; its next message carries the answer.
+    out.notOne = await ownerMention('s-one', '@Nobody hello', { config });
+    out.mention = (await ownerMention('s-one', '@sergio what about taxes?', { config })).consult;
+    out.mentionEnd = await waitConsult(from('s-one'), out.mention.consult, 20000, config);
+    out.news = readSession('s-one').consultNews?.length ?? 0;
+    out.turn = sessionTurnText(config, readSession('s-one'), [{ id: 'm', text: 'Go on', at: new Date().toISOString() }]);
+
+    // One at a time: the same question attaches, another waits; the session's end stops it.
+    open('s-two');
+    writeFileSync(${JSON.stringify(slow)}, '');
+    const going = await startConsult({ from: from('s-two'), member: 'Ana', question: 'A title?', config });
+    out.consulting = consulting('s-two');
+    out.attached = (await startConsult({ from: from('s-two'), member: 'ana', question: 'A title?', config })).attached;
+    out.busy = await error(() => startConsult({ from: from('s-two'), member: 'Sérgio', question: 'Other?', config }));
+    out.running = readSession('s-two').consulting?.agent ?? null;
+    out.cancelled = cancelConsults({ session: 's-two' });
+    out.cancelledEnd = await going.promise;
+    out.afterCancel = [consulting('s-two'), readSession('s-two').consulting ?? null];
+    rmSync(${JSON.stringify(slow)});
+
+    // At most 10 of the agent's own an hour; the owner's are not counted.
+    const at = new Date().toISOString();
+    const earlier = (n, by) => Array.from({ length: n }, (_, i) => ({ kind: 'consult', consult: by + i, agent: 'analyst@acme', status: 'running', by, at }));
+    open('s-three', {}, [...earlier(9, 'agent'), ...earlier(5, 'owner'), { kind: 'consult', status: 'running', by: 'agent', at: '2020-01-01T00:00:00.000Z' }]);
+    out.ninth = (await consultNow({ from: from('s-three'), member: 'Sérgio', question: 'Q', config })).status;
+    out.capped = await error(() => consultNow({ from: from('s-three'), member: 'Sérgio', question: 'Q again', config }));
+    out.ownerPasses = (await ownerMention('s-three', '@Sérgio still?', { config })) ? true : false;
+    out.noProject = await error(() => consultNow({ from: from('s-none'), member: 'Sérgio', question: 'Q', config }));
+
+    // A step's consultation: one row in the run, its conversation kept; ended after its run did, the run as saved since.
+    const run = { id: 'r-unit', project: 'acme', title: 'Prices', status: 'running', steps: [{ agent: 'writer', status: 'running' }] };
+    saveRun(run);
+    const step = { kind: 'step', id: 'r-unit', step: 1, record: run, current: () => null };
+    const asked = { consult: 'c-unit', at, agent: 'analyst@acme', name: 'Sérgio', question: 'Cheap?', status: 'running', by: 'agent' };
+    recordConsult(step, asked, 'start');
+    saveRun({ ...readRun('r-unit'), status: 'done' });
+    recordConsult(step, { ...asked, at: new Date(Date.now() + 1000).toISOString(), status: 'done', answer: 'Yes.' }, 'end', { key: 'analyst@acme', conversation: { toolSession: 't-unit', turns: 1 } });
+    const saved = readRun('r-unit');
+    out.run = { status: saved.status, consults: saved.consults.map(c => [c.step, c.status, c.at === at, !!c.ended, c.answer]), kept: saved.consultSessions['analyst@acme'].toolSession, section: consultSection(saved, 1) };
+
+    out.ledger = readSpend({ since: 0 }).filter(e => e.purpose === 'consult').map(e => [e.project, e.agent, e.caller]);
+    console.log(JSON.stringify(out));
+    process.exit();`;
+  const env = { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake };
+  const out = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', code], { env, encoding: 'utf8', windowsHide: true, timeout: 120_000 }).trim().split('\n').at(-1));
+  const said = entry => JSON.parse(entry.answer);
+
+  // the member's own model and effort, read-only tools, Chiefmate's mark, and the question as it reads it
+  const first = said(out.first);
+  assert.equal(out.first.status, 'done');
+  assert.deepEqual([first.model, first.effort, first.resume, first.consult], ['claude-sonnet-5-5', 'low', null, '1']);
+  assert.match(first.args, /--allowedTools Read Glob Grep WebSearch WebFetch$/);
+  assert.match(first.args, /--disallowedTools Edit MultiEdit Write NotebookEdit Bash Agent Task TodoWrite /);
+  assert.match(first.prompt, /^\[Ana Lúcia asks you, [^\]]+\]\n\nIs the price right\?$/);
+  assert.equal(existsSync(path.join(data, 'consults', 'session_s-one--analyst@acme.jsonl.instructions.md')), true, 'its instructions file');
+  assert.match(readFileSync(path.join(data, 'consults', 'session_s-one--analyst@acme.jsonl.instructions.md'), 'utf8'), /Think in cash flow\.[\s\S]*## Your role here: consulted by another agent of Acme/);
+  // the conversation is kept and resumed
+  assert.deepEqual([out.kept1['analyst@acme'].turns, out.kept1['analyst@acme'].account], [1, 'max']);
+  assert.equal(said(out.second).resume, out.kept1['analyst@acme'].toolSession);
+  assert.deepEqual([out.kept2['analyst@acme'].turns, out.kept2['analyst@acme'].toolSession], [2, out.kept1['analyst@acme'].toolSession]);
+  assert.deepEqual(out.history.slice(0, 4), [
+    ['analyst@acme', 'running', 'agent', 'Is the price right?'], ['analyst@acme', 'done', 'agent', 'Is the price right?'],
+    ['analyst@acme', 'running', 'agent', 'And the rent?'], ['analyst@acme', 'done', 'agent', 'And the rent?'],
+  ]);
+  assert.match(out.self, /Ana Lúcia is you/);
+  assert.match(out.empty, /Write the question for Sérgio/);
+  assert.match(out.other, /not in the crew of Acme/);
+  // the owner's "@Name"
+  assert.equal(out.notOne, null);
+  assert.deepEqual([out.mention.status, out.mention.by, out.mention.agent, out.mention.question], ['running', 'owner', 'analyst@acme', 'what about taxes?']);
+  assert.equal(out.mentionEnd.status, 'done');
+  assert.match(said(out.mentionEnd).prompt, /^\[Lia asks you directly, from the app \(in their session with Ana Lúcia\)/);
+  assert.equal(out.news, 1);
+  assert.match(out.turn, /Lia consulted members of the crew directly[\s\S]*Lia asked Sérgio \[analyst@acme\][^\n]*"what about taxes\?"\n {2}Sérgio answered: [\s\S]*Go on/);
+  // one at a time, and the session's end
+  assert.deepEqual([out.consulting, out.attached, out.running], [true, true, 'ana@acme']);
+  assert.match(out.busy, /Ana is still answering a question of this conversation/);
+  assert.equal(out.cancelled, true);
+  assert.deepEqual([out.cancelledEnd.status, /session ended/.test(out.cancelledEnd.error)], ['failed', true]);
+  assert.deepEqual(out.afterCancel, [false, null]);
+  // the cap
+  assert.equal(out.ninth, 'done');
+  assert.match(out.capped, /You already consulted the crew 10 times in the last hour/);
+  assert.equal(out.ownerPasses, true);
+  assert.match(out.noProject, /Session not found/);
+  // the ledger: each turn under "consult", with its project, member and caller
+  assert.ok(out.ledger.length >= 4, JSON.stringify(out.ledger));
+  assert.deepEqual(out.ledger[0], ['acme', 'analyst@acme', 'writer@acme']);
+  // a step's, in its run and its report
+  assert.deepEqual(out.run, { status: 'done', consults: [[1, 'done', true, true, 'Yes.']], kept: 't-unit', section: '\n\n---\n**Consultations of the crew during this step**\n- Sérgio was consulted: "Cheap?". Answer: "Yes."' });
 });

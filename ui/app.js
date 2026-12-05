@@ -6,14 +6,21 @@ import { resetLabel, spare } from './countdown.js';
 import { energyControls } from './energy.js';
 import { Dictation, recognizer } from './voice.js';
 import { asksHtml, keepFolds, newFolds, toggleFold } from './asks.js';
+import { consultCardHtml, crewMatches, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from './consults.js';
 import {
   announce, blinkTitle, callKey, callLine, callOfLink, callsLayout, callStack, callsOf, chime, keepChoice, keepsAnswer, NOTIFY_KEY, notifyCalls, notifyState, SOUND_KEY, soundOn, waitLine,
 } from './calls.js';
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
+import { clamped, markMore, STRIPS } from './strips.js';
+import { discreet, heldGroups, moreRow, noneHtml, REACH_MS, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
+import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
+import { callOutcomes, cardOutcomes } from './outcomes.js';
+import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
+import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -190,9 +197,9 @@ const UNDO_MS = 10_000;
 
 /** A decision's state in words, for the undo band and the history. */
 const decisionWord = code => ({
-  pending: t('pending'), open: t('open'), later: t('left for later'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
+  pending: t('pending'), open: t('open'), later: t('left for later'), postponed: t('back to Planning, as Future'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
   answered: t('answered'), done: t('done'), allowed: t('allowed'), refused: t('refused'), merged: t('merged'), future: t('later'),
-  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'),
+  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'),
 }[code] ?? code);
 
 /**
@@ -230,6 +237,15 @@ function undoLater(ms) {
   });
 }
 
+/**
+ * After a switch in the app (away mode, the focus, the usage modes, the autopilot, a hold): the band with its Undo,
+ * which puts back the state before it (src/modeundo.mjs); with no Undo (nothing changed), the toast.
+ */
+function doneUndo(r, what, fallback = what) {
+  if (r?.undo) showUndo(r.undo, what);
+  else toast(fallback);
+}
+
 document.addEventListener('click', async event => {
   const button = event.target.closest('[data-undo]');
   if (!button) return;
@@ -238,7 +254,7 @@ document.addEventListener('click', async event => {
   let back = null;
   try {
     back = await api('/api/undo', { id: button.dataset.undo });
-    toast({ request: t('Undone: the call is open again, at the top of the page.'), plan: t('Undone: the item is back on the board as it was.') }[back.kind] ?? t('Undone: it is back for your decision.'));
+    toast({ request: t('Undone: the call is open again, at the top of the page.'), plan: t('Undone: the item is back on the board as it was.'), mode: t('Undone: back to how it was before.') }[back.kind] ?? t('Undone: it is back for your decision.'));
   } catch (error) {
     toast(error.message);
   }
@@ -318,7 +334,8 @@ function md(text, { doc = null } = {}) {
     list = null;
   };
   const closeTable = () => {
-    if (table) parts.push(docTableHtml(doc && mdTable(table), doc) ?? `<pre>${esc(table.join('\n'))}</pre>`);
+    const read = table && mdTable(table);
+    if (table) parts.push(docTableHtml(doc && read, doc) ?? `<pre>${esc(table.join('\n'))}</pre>${read ? tableCards(read) : ''}`);
     table = null;
   };
   for (const line of String(text ?? '').replace(/\r/g, '').split('\n')) {
@@ -371,6 +388,9 @@ function md(text, { doc = null } = {}) {
   closeParagraph(); closeList(); closeTable();
   return parts.join('');
 }
+
+/** A table of a message as cards, one per row, each value after its column's name: on phones, in the fixed text's place. */
+const tableCards = table => `<div class="md-cards">${table.rows.map(r => `<div class="md-card">${r.map((c, i) => (c.trim() ? `<div><span class="md-th">${inline(table.head[i])}</span> ${inline(c)}</div>` : '')).join('')}</div>`).join('')}</div>`;
 
 /** A document's table (mdTable in ui/docs.js) in a box of its own that scrolls sideways on a narrow screen; null: none. */
 function docTableHtml(table, doc) {
@@ -534,8 +554,34 @@ function draw(selector, signature, html, { force = false } = {}) {
     again.focus({ preventScroll: true });
     again.setSelectionRange(typing.start, typing.end);
   }
+  moreSoon();
   return true;
 }
+
+// Phones (ui/strips.js): the boxes that scroll sideways say where there is more, and a long text cut to its first lines
+// gets "See more" under it. Looked at after a drawing, a scroll of such a box or another width.
+let moreFrame = 0;
+function moreSoon() {
+  moreFrame ||= requestAnimationFrame(() => {
+    moreFrame = 0;
+    markMore();
+  });
+}
+document.addEventListener('scroll', event => event.target.matches?.(STRIPS) && moreSoon(), { capture: true, passive: true });
+window.addEventListener('resize', moreSoon);
+new MutationObserver(moreSoon).observe($('#viewer-body'), { childList: true, subtree: true });
+const readWhole = new Set(); // the long texts opened whole, by key
+const longText = (key, html, kind = '') => clamped(key, html, readWhole.has(key), { t, esc }, kind);
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-clamp]');
+  if (!button) return;
+  const whole = !readWhole.delete(button.dataset.clamp);
+  if (whole) readWhole.add(button.dataset.clamp);
+  button.previousElementSibling.classList.toggle('whole', whole);
+  button.setAttribute('aria-expanded', String(whole));
+  button.textContent = whole ? t('See less') : t('See more');
+  if (!whole) button.previousElementSibling.scrollIntoView({ block: 'nearest' });
+});
 
 function meter(label, value, text, extra = '') {
   const v = Math.min(1, Math.max(0, value ?? 0));
@@ -761,6 +807,12 @@ function passText(p) {
   const what = p.step ? t('only step {n} runs past the limits', { n: p.step }) : t('only the step it resumes runs past the limits');
   return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
 }
+/** A run whose agent is in a live conversation with you (src/talk.mjs), in a line of its own: brass while it waits for your message. */
+function liveTalkLine(r) {
+  if (!r?.liveTalk) return '';
+  const [words, level] = liveTalkLook(r.liveTalk.state) ?? [t('Working on the task'), 'info'];
+  return `<div class="live-talk-line">${stateHtml([`${t('Live conversation')} · ${words}`, level])}</div>`;
+}
 /** A run going past the limits this once: its tag, the facts in its title. */
 const passTag = r => (r?.pastLimits ? `<span class="tag past-limits" title="${esc(passText(r.pastLimits))}">${esc(t('Past the limits'))}</span>` : '');
 /** The same facts in a line of their own, for where a title can't be read (a phone). */
@@ -808,7 +860,10 @@ const enterSends = event => event.key === 'Enter' && !event.shiftKey && !event.i
 function drawPlaceholders() {
   const touch = touchScreen() || phoneQuery.matches || (navigator.maxTouchPoints > 0 && matchMedia('(hover: none)').matches);
   $('#message').placeholder = touch ? t('Write to the manager.') : t('Write to the manager. Enter sends; Shift+Enter starts a new line.');
-  $('#live-text').placeholder = touch ? t('Write to the agent.') : t('Write to the agent. Enter sends; Shift+Enter starts a new line.');
+  // a session of a project: "@" calls someone in its crew (ui/consults.js)
+  const crew = (liveChat.data?.crew ?? []).length > 0;
+  $('#live-text').placeholder = crew ? (touch ? t('Write to the agent, or @ and a name.') : t('Write to the agent, or @ and a name to ask someone in the crew. Enter sends; Shift+Enter starts a new line.'))
+    : touch ? t('Write to the agent.') : t('Write to the agent. Enter sends; Shift+Enter starts a new line.');
   $('#agent-form').text.placeholder = touch ? t('Write to the agent.') : t('Write to the agent. Enter sends, Shift+Enter breaks the line.');
 }
 /** Phones: the bottom bar holds the main sections, and "More" opens the others above it. */
@@ -849,18 +904,18 @@ $('#focus-bar').addEventListener('click', event => {
 // line) becomes one thin line with the manager's state and the marks of what needs you. "queue": the messages waiting
 // for the manager, or for a live session's agent, become one line, "N in the queue", until opened. "calls": the call
 // bar, on every page, becomes one line until opened (callLine in ui/calls.js). The field to write never folds.
+// Elsewhere (ui/folds.js): "project", a project's header inside its tabs; "crew:<id>", a project's crew in the Crew section;
+// "steer", the Focus panel's cards; "lives", a project's list of live sessions.
 const FOLDS_KEY = 'chiefmate.folds';
-const FOLD_DEFAULTS = { top: false, queue: true, calls: true };
-const folds = { ...FOLD_DEFAULTS };
+let folds = { ...FOLD_DEFAULTS };
 try {
-  const saved = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? '{}');
-  for (const name of Object.keys(FOLD_DEFAULTS)) if (typeof saved?.[name] === 'boolean') folds[name] = saved[name];
+  folds = readFolds(JSON.parse(localStorage.getItem(FOLDS_KEY) ?? '{}'));
 } catch {
   // no storage, or a value spoiled by hand: the defaults
 }
 function applyFolds() {
   for (const name of Object.keys(FOLD_DEFAULTS)) document.documentElement.classList.toggle(`fold-${name}`, folds[name]);
-  for (const toggle of document.querySelectorAll('[data-fold]')) toggle.setAttribute('aria-expanded', String(!folds[toggle.dataset.fold]));
+  for (const toggle of document.querySelectorAll('[data-fold]')) toggle.setAttribute('aria-expanded', String(!isFolded(folds, toggle.dataset.fold)));
 }
 function setFold(name, on) {
   folds[name] = on;
@@ -877,7 +932,8 @@ document.addEventListener('click', event => {
   const toggle = event.target.closest('[data-fold]');
   if (!toggle) return;
   const name = toggle.dataset.fold;
-  setFold(name, !folds[name]);
+  setFold(name, !isFolded(folds, name));
+  if (toggle.matches('.fold-line')) toggle.scrollIntoView({ block: 'nearest' }); // closed from the middle of its block
   // The control may go with its block: the focus moves to the one that brings it back.
   if (document.activeElement === toggle && !toggle.offsetParent) [...document.querySelectorAll(`[data-fold="${name}"]`)].find(x => x.offsetParent)?.focus();
 });
@@ -916,6 +972,7 @@ function drawChatTop() {
   draw('#chat-top', html, html);
 }
 
+let logTop = 0; // where the Log's list was, on a phone, when a run was opened from it
 function showView() {
   const view = currentView();
   if (view === 'usage' && started) drawProjectCosts();
@@ -940,8 +997,17 @@ function showView() {
   setNavMore(false);
   // Another page: the call bar folds back to its first call (an answer being written keeps its draft).
   [callsOpen, callAnswer] = [false, null];
+  if (phoneQuery.matches) attnOpen = false; // and, on a phone, the notices to their line
+  // A run's page on a phone takes the list's place, from its top ("All runs" goes back to it).
+  const log = $('#view-log');
+  if (phoneQuery.matches && log.classList.contains('run-open') !== !!run) {
+    if (run) logTop = log.scrollTop;
+    log.classList.toggle('run-open', !!run);
+    requestAnimationFrame(() => (log.scrollTop = run ? 0 : logTop)); // once it is on the screen
+  } else log.classList.toggle('run-open', !!run);
   if (state) drawAlerts();
   if (state) drawProjectStrip();
+  moreSoon();
   // Not on a touch screen: the keyboard would cover half of it at every visit.
   if (view === 'manager' && !touchScreen()) setTimeout(() => $('#message').focus(), 0);
   if (view === 'project' && state) {
@@ -1001,18 +1067,7 @@ phoneQuery.addEventListener('change', () => {
 const projectLink = (id, label = projectName(id)) =>
   state?.projects.some(p => p.id === id) ? `<a class="project-link" href="#project/${encodeURIComponent(id)}" title="${esc(t("Open the project's page"))}">${esc(label)}</a>` : esc(label);
 
-// ---------- The project tabs: one per project under the title bar, each with its pulse (src/pulse.mjs) ----------
-
-// Each state's mark, in line art on a 12 px grid; never the color alone: the tab also says it in words.
-const TAB_MARKS = {
-  needs: '<rect x="1.5" y="1.5" width="9" height="9" fill="currentColor"/><path d="M6 3.4v3.6M6 8.2v.6" stroke="var(--on-accent)" stroke-width="1.5"/>',
-  yours: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.4"/>',
-  working: '<circle cx="6" cy="6" r="3.6" fill="currentColor"/>',
-  queued: '<path d="M1.5 3.2h9M1.5 6h9M1.5 8.8h5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>',
-  paused: '<path d="M4 2.2v7.6M8 2.2v7.6" fill="none" stroke="currentColor" stroke-width="1.7"/>',
-  idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
-};
-const OPEN_STATES = ['needs_owner', 'owner_live', 'agent_working'];
+// ---------- The project tabs under the title bar: what is in focus, each with its pulse (src/pulse.mjs) ----------
 
 /**
  * A project's tab in words: [the mark, the short word on the tab, the whole sentence for its label and title]. The mark
@@ -1020,8 +1075,10 @@ const OPEN_STATES = ['needs_owner', 'owner_live', 'agent_working'];
  * count the tab shows apart.
  */
 function tabLook(p) {
-  const working = p.live.filter(agentsTurn);
-  const yours = p.live.filter(s => !agentsTurn(s));
+  const warm = p.live.filter(s => !s.cooled);
+  const working = warm.filter(agentsTurn);
+  const yours = warm.filter(s => !agentsTurn(s));
+  const cooled = p.live.length - warm.length;
   const crew = p.crew.map(r => (r.agent ? agentName(r.agent, p.id) : t('preparing')));
   const doing = [
     ...yours.map(liveLine),
@@ -1030,54 +1087,117 @@ function tabLook(p) {
   ];
   const waits = p.queued ? t('In the queue: {count}', { count: p.queued }) : '';
   const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
-  const needs = p.needs.count ? t('Needs you: {count}', { count: p.needs.count }) : '';
-  const word = p.needs.count ? t('Needs you')
+  const needs = p.needs.count ? (p.needs.urgent ? t('Needs you, urgent: {count}', { count: p.needs.count }) : t('Needs you: {count}', { count: p.needs.count })) : '';
+  const word = p.needs.count ? (p.needs.urgent ? t('Urgent') : t('Needs you'))
     : yours.some(s => s.turn === 'owner') ? t('Your turn')
       // a session in its own window (turn null): Chiefmate can't see whose turn it is
       : yours.length ? t('Live session')
       : working.length ? t("Agent's turn")
         : crew.length ? t('Crew: {who}', { who: crew.join(', ') })
-          : p.queued ? waits
+          : p.group === 'queued' ? waits
             : p.hold ? held
-              : t('Idle');
-  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.queued ? 'queued' : p.hold ? 'paused' : 'idle';
-  const sentence = [needs, ...doing, doing.length ? '' : waits, held].filter(Boolean).join('; ') || t('Idle');
+              : p.queued ? t('Queue on hold')
+                : cooled ? t('Session idle')
+                  : t('Idle');
+  const mark = yours.length ? 'yours' : working.length || crew.length ? 'working' : p.needs.count ? 'needs' : p.group === 'queued' ? 'queued' : p.hold || p.queued ? 'paused' : cooled ? 'cooled' : 'idle';
+  const sentence = [needs, ...doing, cooled ? t('Session open, idle for a long time: {count}', { count: cooled }) : '', doing.length ? '' : waits, p.queued && p.queued === p.queuedHeld ? t('Queue on hold') : '', held, ...discreet(p, t).map(([text]) => text)].filter(Boolean).join('; ') || t('Idle');
   return [mark, word, `${p.name}: ${sentence}`];
 }
 
-function tabHtml(p) {
-  const [mark, word, sentence] = tabLook(p);
-  const current = pageProject() === p.id;
-  const count = p.needs.count ? `<span class="ptab-count"${p.needs.urgent ? ' data-urgent' : ''} aria-hidden="true">${p.needs.count}</span>` : '';
-  return `<a class="ptab" href="#project/${encodeURIComponent(p.id)}" data-tab-project="${esc(p.id)}" data-state="${p.state}" data-mark="${mark}"${p.needs.urgent ? ' data-urgent' : ''}${current ? ' aria-current="page"' : ''} aria-label="${esc(sentence)}" title="${esc(sentence)}">
-      <svg class="ptab-mark" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>
-      <span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(p.name)}</span><span class="ptab-state">${esc(word)}</span></span>${count}
-    </a>`;
+/** What the strip drew last (the places of each project, the project on screen) and when the owner last reached for it. */
+const tabStrip = { places: null, here: null, touched: 0 };
+
+/** Draws a list of projects again, the keyboard's focus kept on the same project (else on "after"). */
+function drawTabs(selector, html, after) {
+  const held = $(selector).contains(document.activeElement) ? document.activeElement.dataset.tabProject : null;
+  const drawn = draw(selector, html, html);
+  if (drawn && held) ([...$(selector).querySelectorAll('[data-tab-project]')].find(x => x.dataset.tabProject === held) ?? after).focus({ preventScroll: true });
+  return drawn;
 }
 
 /**
- * The tabs: what is open (something waits for you, your live session, an agent or the crew at work) first, the latest
- * activity first (the pulse's order); then the others; "All projects" at the end opens the Projects section.
+ * The strip (tabGroups in ui/tabs.js): the projects in focus, the urgent first, then the queued ones and the one on
+ * screen; the others under "More (N)", a list of its own; "All projects" opens the Projects section (on a phone, the
+ * last row of More's list: the bar below has Projects). Each part is drawn apart, so a reading of the app never closes
+ * the list nor takes the focus off its button; while the owner reaches for a tab or a row, none moves (heldGroups).
  */
 function drawProjectStrip() {
   const pulse = online ? state.pulse : null;
   const strip = $('#project-strip');
   strip.hidden = !pulse?.projects.length;
-  if (strip.hidden) return;
-  const open = pulse.projects.filter(p => OPEN_STATES.includes(p.state));
-  const rest = pulse.projects.filter(p => !OPEN_STATES.includes(p.state));
-  const html = `<div class="pstrip-tabs">${open.map(tabHtml).join('')}${open.length && rest.length ? '<span class="pstrip-sep" aria-hidden="true"></span>' : ''}${rest.map(tabHtml).join('')}</div>
-    <a class="pstrip-all" href="#projects"${currentView() === 'projects' ? ' aria-current="page"' : ''}><span class="long">${esc(t('All projects'))}</span><span class="short">${esc(t('All'))}</span></a>`;
-  if (draw('#project-strip', JSON.stringify([pulse.projects, pageProject(), currentView(), language()]), html)) showCurrentTab();
+  if (strip.hidden) return setTabList(false);
+  const here = pageProject();
+  const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
+  const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
+  const tabs = list => list.map(p => tabHtml(p, tabLook(p), { current: p.id === here, esc })).join('');
+  const first = focus.length ? tabs(focus) : noneHtml(t, esc);
+  const then = [queued, current].filter(list => list.length).map(list => `<span class="pstrip-sep" aria-hidden="true"></span>${tabs(list)}`).join('');
+  const button = $('#pstrip-more-button');
+  // the button first: its width is the tabs' room
+  const label = t('More ({count})', { count: more.length });
+  if (draw('#pstrip-more-button', label, `<span aria-hidden="true">${esc(label)}</span>`)) {
+    const said = `${label}: ${t('projects with nothing active now')}`;
+    button.setAttribute('aria-label', said);
+    button.title = said;
+  }
+  $('#pstrip-more').hidden = !more.length;
+  strip.classList.toggle('with-more', !!more.length);
+  if (currentView() === 'projects') $('#pstrip-all').setAttribute('aria-current', 'page');
+  else $('#pstrip-all').removeAttribute('aria-current');
+  const moved = tabStrip.here !== here;
+  const seen = moved || currentTabSeen();
+  if (drawTabs('#pstrip-tabs', first + then, $('#pstrip-all')) && seen) showCurrentTab();
+  const all = `<li class="pmore-all"><a class="pmore-row" href="#projects">${esc(t('All projects'))}</a></li>`;
+  drawTabs('#pstrip-list', more.map(p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc })).join('') + all, more.length ? button : $('#pstrip-all'));
+  if (!more.length) setTabList(false);
+  const ids = list => list.map(p => p.id);
+  Object.assign(tabStrip, { here, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
 }
 
-/** The current project's tab in view, when the strip scrolls sideways (a phone, many projects). */
-function showCurrentTab() {
-  const tab = $(`#project-strip .ptab[aria-current="page"]`);
+/** More's list, opened and closed; "back": the focus returns to its button. */
+function setTabList(open, { back = false } = {}) {
+  const list = $('#pstrip-list');
+  if (list.hidden === !open) return;
+  if (back) $('#pstrip-more-button').focus({ preventScroll: true });
+  list.hidden = !open;
+  $('#pstrip-more-button').setAttribute('aria-expanded', String(open));
+  if (open) list.scrollTop = 0;
+}
+$('#pstrip-more-button').addEventListener('click', () => setTabList($('#pstrip-list').hidden));
+$('#pstrip-list').addEventListener('click', event => event.target.closest('a') && setTabList(false));
+document.addEventListener('pointerdown', event => event.target.closest?.('#pstrip-more') || setTabList(false));
+$('#pstrip-more').addEventListener('focusout', event => event.relatedTarget && !$('#pstrip-more').contains(event.relatedTarget) && setTabList(false));
+// before the other Esc (focus mode, an agent's panel): it closes only the list
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('#pstrip-list').hidden) return;
+  event.stopPropagation();
+  event.preventDefault();
+  setTabList(false, { back: true });
+}, { capture: true });
+window.addEventListener('hashchange', () => setTabList(false));
+// the owner reaches for a tab: a move of the pointer, a finger, a slide or the keyboard on the strip
+for (const type of ['pointermove', 'pointerdown', 'touchmove', 'wheel', 'keydown', 'focusin']) $('#project-strip').addEventListener(type, () => (tabStrip.touched = Date.now()), { passive: true });
+window.addEventListener('resize', () => showCurrentTab());
+
+/** The current project's tab, its strip, and where it is in it. */
+function currentTab() {
+  const tab = $('#pstrip-tabs .ptab[aria-current="page"]');
   const box = tab?.parentElement;
-  if (!tab || !box) return;
+  if (!box) return null;
   const left = tab.offsetLeft - box.offsetLeft;
-  if (left < box.scrollLeft || left + tab.offsetWidth > box.scrollLeft + box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
+  return { box, left, right: left + tab.offsetWidth };
+}
+/** Whether it is whole in view (or there is none): the owner may have slid the strip away from it. */
+const currentTabSeen = () => {
+  const c = currentTab();
+  return !c || (c.left >= c.box.scrollLeft - 1 && c.right <= c.box.scrollLeft + c.box.clientWidth + 1);
+};
+/** Brings it into view, when the strip scrolls sideways (a phone, many projects), as little as it takes. */
+function showCurrentTab() {
+  const c = currentTab();
+  if (!c || currentTabSeen()) return;
+  const { box, left, right } = c;
+  box.scrollLeft = Math.max(0, left < box.scrollLeft || right - left > box.clientWidth ? left - 24 : Math.min(left - 8, right - box.clientWidth + 24));
 }
 
 // ---------- Fixed parts: presence, counters and the status bar ----------
@@ -1140,10 +1260,10 @@ $('#away').addEventListener('click', async () => {
   const button = $('#away');
   button.disabled = true;
   try {
-    await api('/api/away', { on });
-    if (on) toast(t('You are away. The team keeps working as configured, and the manager holds notices for your return.'));
+    const r = await api('/api/away', { on });
+    if (on) doneUndo(r, t('Away mode on'), t('You are away. The team keeps working as configured, and the manager holds notices for your return.'));
     else {
-      toast(t('Welcome back: the manager is writing the summary of the time away.'));
+      doneUndo(r, t("Away mode off: you're back"), t('Welcome back: the manager is writing the summary of the time away.'));
       location.hash = '#manager';
     }
     await refresh();
@@ -1161,6 +1281,7 @@ $('#away-pace').addEventListener('change', async event => {
   }
   pendingAwayPace = event.target.value;
   try {
+    // "Spend all" asks first; refused, the list shows the pace in force again (drawAway)
     await setAutopilotMode(pendingAwayPace);
     await refresh();
   } catch (error) {
@@ -1372,8 +1493,11 @@ function steerState(p, act) {
 function steerCard(p) {
   const act = steerActivity(p.id);
   const [label, level, kind] = steerState(p, act);
-  // what waits for you there, as its tab says: a way to Needs you
-  const needs = pulseOf(p.id)?.needs.count ?? 0;
+  // what waits for you there, as its tab says: a way to Needs you, and to Planning for the board's items
+  const pulse = pulseOf(p.id);
+  const needs = pulse?.needs.count ?? 0;
+  const quiet = pulse?.needs.quiet ? `<a class="steer-needs quiet" href="#needs-you">${esc(t('In Needs you, no hurry: {count}', { count: pulse.needs.quiet }))}</a>` : '';
+  const board = pulse?.board ? `<a class="steer-needs quiet" href="#planning">${esc(t('On the board, waiting for you: {count}', { count: pulse.board }))}</a>` : '';
   const who = act.runs.map(a => {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
@@ -1396,7 +1520,7 @@ function steerCard(p) {
   return `<article class="steer-card" data-state="${kind}">
     <div class="steer-card-head"><span class="steer-name">${projectLink(p.id)}</span><span class="state state-${level}">${esc(label)}</span></div>
     ${who}
-    ${needs ? `<a class="steer-needs" href="#needs-you">${esc(t('Needs you: {count}', { count: needs }))}</a>` : ''}
+    ${needs ? `<a class="steer-needs" href="#needs-you">${esc(t('Needs you: {count}', { count: needs }))}</a>` : ''}${quiet}${board}
     <div class="steer-meta hint">${meta.map(esc).join(' · ')}</div>
     <div class="steer-options" role="group" aria-label="${esc(t('{project}: active, paused or in focus', { project: projectName(p.id) }))}">${buttons}</div>
   </article>`;
@@ -1429,12 +1553,16 @@ function drawSteer() {
     <div class="steer-controls"><div class="steer-modes" role="group" aria-label="${esc(t('Which projects may work'))}">${modes}</div>
     <label class="steer-until"><span class="hint">${esc(t('Until when'))}</span><select id="steer-until">${until}</select></label></div>${pick}`;
   // three parts drawn apart, so the memory read every few seconds never redraws the controls in use
-  if (draw('#steer', 'on', '<div id="steer-top"></div><div id="steer-cards" class="steer-cards"></div><div id="steer-foot"></div>')) {
-    for (const key of ['#steer-top', '#steer-cards', '#steer-foot']) delete signatures[key];
+  if (draw('#steer', 'on', '<div id="steer-top"></div><div id="steer-line"></div><div id="steer-cards" class="steer-cards"></div><div id="steer-foot"></div>')) {
+    for (const key of ['#steer-top', '#steer-line', '#steer-cards', '#steer-foot']) delete signatures[key];
   }
   draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight()]), top);
+  // Phones: the projects in one line until opened, so what is running is not far down the page (ui/folds.js).
+  const busy = new Set(going().map(a => a.project));
+  const folded = projectsLine({ projects: s.projects.length, working: s.projects.filter(p => busy.has(p.id)).length, paused: s.projects.filter(p => p.control === 'paused').length }, { t, esc });
+  if (draw('#steer-line', folded, folded)) applyFolds();
   const cards = s.projects.map(steerCard).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count, p.needs.quiet, p.board]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -1451,7 +1579,9 @@ async function changeSteer(body) {
       full.running = choice;
     }
     const r = await api('/api/steer', full);
-    toast(r.paused.length ? t('{line}. The work going on pauses at a safe point.', { line: r.steer.line }) : r.steer.line);
+    const line = r.paused.length ? t('{line}. The work going on pauses at a safe point.', { line: r.steer.line }) : r.steer.line;
+    // the band says the new state in a few words (the latest change first, src/steer.mjs steerView)
+    doneUndo(r, r.steer.changes[0]?.text ?? r.steer.line, line);
     steerPick.open = false;
     refresh();
   } catch (error) {
@@ -1629,6 +1759,8 @@ document.addEventListener('input', event => {
   const key = event.target.dataset?.reply;
   if (!key) return;
   replyDrafts.set(key, event.target.value);
+  // the same answer's field in another place (the call bar, Needs you) shows it too
+  for (const x of document.querySelectorAll('[data-reply]')) if (x !== event.target && x.dataset.reply === key) x.value = event.target.value;
   fitField(event.target); // phones: it grows with the text, up to five lines
 });
 
@@ -1652,9 +1784,11 @@ const requestWhy = q => (q?.options?.length && (q.recommend || q.why)
   : '');
 
 /** A request's buttons: a step's (requestButtons), "I did it" (Codex to sign in), or Allow and See (a session's permission). */
-function needsButtons(n, size) {
+function needsButtons(n, size, card = false) {
   if (n.kind === 'permission') {
-    return `<span class="compose-buttons"><a class="button secondary${size}" href="${esc(sessionHash({ id: n.session, project: n.project }))}">${esc(t('See'))}</a><button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('Allow'))}</button></span>`;
+    const see = `<a class="button secondary${size}" href="${esc(sessionHash({ id: n.session, project: n.project }))}">${esc(card ? t('Open the session') : t('See'))}</a>`;
+    const allow = `<button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('Allow'))}</button>`;
+    return card ? allow + see : `<span class="compose-buttons">${see}${allow}</span>`;
   }
   if (n.session) return `<button type="button" class="button${size}" data-needs-session="${esc(n.session)}" data-request="${esc(n.id)}">${esc(t('I did it'))}</button>`;
   return requestButtons(n.run, n, size);
@@ -1678,7 +1812,8 @@ function permissionFacts(x, id = '') {
 
 const LEVELS = ['urgent', 'important', 'info'];
 const levelName = level => ({ urgent: t('Urgent'), important: t('Important'), info: t('For your information') })[level] ?? '';
-const attnItems = () => (online ? state?.attention?.items ?? [] : []);
+// A notice whose matter another one's card already shows ("covered", src/attention.mjs) is never shown besides it.
+const attnItems = () => (online ? (state?.attention?.items ?? []).filter(i => !i.covered) : []);
 const unseen = list => list.filter(i => !i.seen);
 const topLevel = list => LEVELS.find(l => list.some(i => i.level === l && !i.seen)) ?? null;
 const ofProject = (id, name) => i => i.project === id || (name && i.project === name);
@@ -1695,7 +1830,7 @@ function attnMark(list, label = '', count = false) {
 /** A notice's assisted sign-in of its account: in its own folder, or in a folder of its own for one on the terminal's. */
 function assistButton(i) {
   const shared = (state.accounts ?? []).find(a => a.id === i.account)?.login?.folder === 'shared';
-  const label = shared ? t('Move to a folder of its own') : i.kind === 'login' && /signed_out$/.test(i.id) ? t('Sign in') : t('Renew the sign-in');
+  const label = shared ? t('Move to a folder of its own') : i.signedOut ? t('Sign in') : t('Renew the sign-in');
   return `<button type="button" class="button small" data-account-assist="${esc(i.account)}"${shared ? ' data-move' : ''}>${esc(label)}</button>`;
 }
 
@@ -1721,16 +1856,9 @@ function attnNotice(i, brief = false) {
     : r && brief && r.options?.length ? `<a class="button small" href="#${esc(i.view)}">${esc(t('Answer'))}</a>`
     : r ? needsButtons({ ...r, project: i.project }, ' small')
     : decide ? `<a class="button small" href="#decisions">${esc(t('Decide'))}</a>`
-    // the session renewing with usage to spare (src/spending.mjs): spend all until then, or not now
-    : i.kind === 'spare' ? `<button type="button" class="button small" data-session-boost="on"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Spend all until {time}', { time: clockTime(i.until) }))}</button><button type="button" class="button secondary small" data-spending-dismiss${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Not now'))}</button>`
-    // the manager's answers failing (src/manager.mjs): "Work now" on Chiefmate's own project, with the error in its context
-    : i.kind === 'manager-failing' && i.project ? `<button type="button" class="button small" data-call-engineering="${esc(i.project)}">${esc(t('Call engineering'))}</button>${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(t('Open'))}</a>`}`
-    // an account's work waiting for its 5-hour window while a window reset would give it back (src/windowreset.mjs): use one now
-    : i.kind === 'window-reset' && i.account ? `<button type="button" class="button small" data-window-reset-use="${esc(i.account)}">${esc(t('Use one window reset now'))}</button>`
-    // an account's sign-in to make or renew (src/claude.mjs), and one on the terminal's folder to move: its assisted
-    // sign-in (src/signin.mjs), on this computer
-    : (i.kind === 'login' || i.id.startsWith('account-shared:')) && i.account && offered('account-assist') ? `${assistButton(i)}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
-    : `${i.kind === 'reader-login' ? `<button type="button" class="button small" data-reader="login"${i.account ? ` data-account="${esc(i.account)}"` : ''}>${esc(t('Open the sign-in window'))}</button>` : ''}${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(['account', 'account-switch'].includes(i.kind) ? t('See the account') : t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
+    // an account on the terminal's folder to move: its assisted sign-in (src/signin.mjs), on this computer
+    : i.id.startsWith('account-shared:') && i.account && offered('account-assist') ? `${assistButton(i)}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`
+    : `${currentView() === i.view ? '' : `<a class="button secondary small" ${open}>${esc(['account', 'account-switch'].includes(i.kind) ? t('See the account') : t('Open'))}</a>`}${i.seenable && !i.seen ? `<button type="button" class="button secondary small" data-attn-seen="${esc(i.id)}">${esc(t('Mark as seen'))}</button>` : ''}`;
   return `<div class="attn" data-level="${i.level}"${i.seen ? ' data-seen' : ''}>
       <span class="attn-level"><span class="attn-mark" data-level="${i.level}" aria-hidden="true"></span>${esc(i.seen ? t('Seen') : levelName(i.level))}</span>
       <div class="attn-text">${faceChip(r?.agent, i.project)}<span class="attn-title">${esc(i.title)}</span> ${esc(i.text)}${brief ? '' : requestWhy(r)}${brief || !r?.run ? '' : requestReply(r.run, r, ' small')}${where || links.length ? `<span class="hint">${[esc(where), ...links].filter(Boolean).join(' · ')}</span>` : ''}${brief ? '' : permissionFacts(r?.explain, r?.id)}</div>
@@ -1826,7 +1954,7 @@ function callHtml(c, count) {
     `<button type="button" class="button secondary small" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}">${esc(t('Open'))}</button>`,
     question ? '' : `<button type="button" class="button small" data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}">${esc(t('I did it'))}</button>`,
     `<button type="button" class="button${question && !answering ? '' : ' secondary'} small" data-call-answer="${esc(key)}" aria-expanded="${answering}">${esc(t('Answer here'))}</button>`,
-    `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in the In progress section for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
+    `<button type="button" class="button secondary small" data-call-later="${esc(c.run)}" data-request="${esc(c.id)}" title="${esc(t('It stays in Needs you for later; the agent stops waiting and goes on with what it can.'))}">${esc(t('Not now'))}</button>`,
   ].join('');
   // A long text shows its first lines; "See more" (shown by markLongCalls when the text is cut) opens it whole.
   const whole = callsWhole.has(key);
@@ -1847,10 +1975,14 @@ function callHtml(c, count) {
 /** Phones: the call bar in one line, unless opened: by the fold, by a call to answer or by "See all". */
 const callsFolded = () => phoneQuery.matches && folds.calls && !callAnswer && !callsOpen;
 
+/** The page that lists the calls itself (drawDecisions), in view: not while the conversation alone is (focus mode). */
+const callsListed = () => currentView() === 'decisions' && !focusMode();
+
 /** The call bar, or '' with no call: the first call in full, then how many more (who and where), opening into all. */
 function callsBar() {
   const calls = callsNow();
-  if (!calls.length) return '';
+  // Needs you lists them whole, with their buttons and answer: never twice on one screen.
+  if (!calls.length || callsListed()) return '';
   const { shown, more, count } = callsLayout(calls, callsOpen, callAnswer);
   const who = c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ');
   const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 22) });
@@ -1863,8 +1995,9 @@ function callsBar() {
     </section>`;
 }
 
-/** The notices the call bar shows: a crew step's call not left for later. */
+/** The notices the call bar shows: a crew step's call not left for later. One left for later waits in Needs you. */
 const inCallBar = i => i.kind === 'needs' && !!i.request?.run && !i.request.deferred;
+const callLater = i => i.kind === 'needs' && !!i.request?.run && !!i.request.deferred;
 
 // The calls already announced in this page (null before the first reading, whose calls the bar shows unannounced).
 let knownCalls = null;
@@ -1909,6 +2042,9 @@ function openCall(key) {
   else [callsOpen, callAnswer] = [false, key];
   if (agentPanel.run) closeAgentPanel(); // the bar would stay under it
   if (state) drawAlerts(true);
+  if (!state || !callsListed()) return;
+  drawDecisions(); // the call just read may not be in the list yet
+  showCard(key === 'all' ? null : `call:${key}`);
 }
 navigator.serviceWorker?.addEventListener('message', event => event.data?.type === 'chiefmate-call' && openCall(event.data.call));
 
@@ -1927,6 +2063,7 @@ document.addEventListener('click', event => {
   const on = event.target.closest('[data-calls-fold]')?.dataset.callsFold;
   if (!on) return;
   [callsOpen, callAnswer] = [false, null];
+  if (on !== '1') attnOpen = false; // the calls and the notices open one at a time on a phone (see data-attn-more)
   setFold('calls', on === '1');
   drawAlerts(true);
   document.querySelector('#alerts [data-calls-fold]')?.focus({ preventScroll: true });
@@ -1949,9 +2086,10 @@ function drawAlerts(force = false) {
 function markLongCalls() {
   for (const what of document.querySelectorAll('#alerts .call-what')) {
     const more = what.nextElementSibling;
+    const head = phoneQuery.matches ? what.previousElementSibling : what; // on a phone, who calls and where are cut too
     if (more?.dataset.callMore === undefined) continue;
     const cuts = !what.closest('.call').querySelector('.call-answer') || document.documentElement.classList.contains('typing-call');
-    more.hidden = !cuts || (!what.classList.contains('whole') && what.scrollHeight <= what.clientHeight + 1);
+    more.hidden = !cuts || (!what.classList.contains('whole') && ![what, head].some(x => x.scrollHeight > x.clientHeight + 1));
   }
 }
 window.addEventListener('resize', markLongCalls);
@@ -1986,15 +2124,17 @@ function bandItems(view = currentView()) {
   const phone = phoneQuery.matches;
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
-  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && ownerNeed(i)) || (view === 'project' && ofProject(pageProject())(i)));
-  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !(phone && i.level === 'info') && !skip(i));
+  const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && (ownerNeed(i) || boardWait(i))) || (view === 'project' && ofProject(pageProject())(i)));
+  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !callLater(i) && !(phone && i.level === 'info') && !skip(i));
 }
 
 /**
- * A notice listed in Needs you with no card: a call or a live session's request (not left for later), or a board item
- * waiting for your action. In Progress and Planning leave them there; the call bar still shows the calls everywhere.
+ * A notice listed in Needs you with no card: a call (left for later or not) or a live session's request. In Progress
+ * leaves them there; the call bar still shows the calls everywhere.
  */
-const ownerNeed = i => (i.kind === 'needs' && !(i.request?.run && i.request.deferred)) || (i.view === 'planning' && i.kind !== 'decision');
+const ownerNeed = i => i.kind === 'needs';
+/** A board item waiting for you with no card: Planning counts it; Needs you lists it, not counted. */
+const boardWait = i => i.view === 'planning' && i.kind !== 'decision';
 
 /** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
@@ -2007,8 +2147,8 @@ function navSections() {
     const view = a.dataset.view;
     const name = a.firstElementChild?.textContent ?? '';
     // Needs you counts everything that waits for you, as the projects' tabs do (the pulse's needs, src/pulse.mjs): the
-    // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls,
-    // a live session's requests and the board's items waiting for your action. Planning's own notices are there.
+    // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls
+    // and a live session's requests, discreet or not. The board's items waiting for your action count in Planning.
     const items = view === 'decisions' ? needsItems() : list.filter(i => i.view === view && !ownerNeed(i));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
@@ -2018,7 +2158,7 @@ function navSections() {
 function needsItems() {
   const pulse = online ? state?.pulse : null;
   if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
-  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items].map(n => ({ ...n, level: n.urgent ? 'urgent' : 'important' }));
+  return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items];
 }
 
 /** A mark beside each section in the menu: the color of its most urgent notice and how many there are (urgent pulses). */
@@ -2097,26 +2237,28 @@ function drawClock() {
 
 // ---------- Decisions: what waits for your decision, as cards ----------
 // Built by the server (src/decisions.mjs) from the notices: a pull request or branch to merge, a proposal the manager
-// triaged, a question the manager asked. They have a tab of their own (Decisions), as compact cards: what it is, where,
-// the recommendation's verdict and the buttons; what changes, the risk and the rest folded under Details. "Not now"
-// fades a card to the end, under "Left for later".
+// triaged, a question the manager asked, something only you can do. They have a tab of their own (Decisions), as compact cards: what it is, where,
+// the recommendation's verdict and one button per outcome, each with its line of what happens (ui/outcomes.js); what
+// changes, the risk and the rest folded under Details. "Not now" fades a card to the end, under "Left for later"; a
+// proposal's "Later" sends its item back to Planning as later.
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
-const decisionKind = c => ({
-  merge: c.thirdParty ? t('Waiting for a third-party review') : t('Merge'), decision: t('Proposal'), question: t('Question'), push: t('Push'),
-  cleanup: { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action],
-})[c.kind] ?? '';
-// A main-branch push or a cleanup the manager asks is allowed (once) or refused: no "Not now".
-const allowOrRefuse = c => ['push', 'cleanup'].includes(c.kind);
+const decisionKind = c => (c.kind === 'cleanup'
+  ? { archive: t('Archive repository'), private: t('Make private'), delete: t('Delete repository'), trash: t('Folder to the Recycle Bin') }[c.action] ?? ''
+  : c.sessionPr && !c.bySession ? t('Pull request with no task') : kindWord(kindOf(c), t));
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
-// fix of a conflict whose work you already approved is the manager's to merge too.
-const managerSettles = c => c.approval === 1 || !!c.approvedBefore;
+// fix of a conflict whose work you already approved is the manager's to merge too. A question asked to you, or a pull
+// request that is no task's, is yours whatever its level (the same rule as managerSettles in src/pulse.mjs).
+const managerSettles = c => (c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore;
 const approvalBadge = c => {
+  if (c.kind === 'action') return ''; // not an approval: nothing to settle
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
   // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
+  // With no level given it says nothing: being in this section is already what it means.
   const text = c.hold ? t('Level {level} · on hold', { level: c.approval ?? '?' })
-    : { 1: t('Level 1 · the manager settles it'), 2: t('Level 2 · needs you'), 3: t('Level 3 · only you') }[c.approval] ?? t('Level ?');
-  return `<span class="decision-approval" data-approval="${esc(c.approval ?? 'none')}">${esc(text)}</span>`;
+    : { 1: managerSettles(c) ? t('Level 1 · the manager settles it') : t('Level 1'), 2: t('Level 2'), 3: t('Level 3 · only you') }[c.approval] ?? '';
+  if (!text || (c.hold && !c.approval)) return '';
+  return `<span class="decision-approval" data-approval="${esc(c.approval)}"${c.approval === 1 && !managerSettles(c) && !c.hold ? ' data-yours' : ''}>${esc(text)}</span>`;
 };
 
 // A merge card with no Approve (its "hold": an Approve that failed, or a conflict found first): where the fix of its
@@ -2124,10 +2266,109 @@ const approvalBadge = c => {
 function fixProgress(h) {
   const label = {
     queued: t('Fix queued'), running: t('Fix in progress'), ready: t('Fix ready'), merged: t('Fix merged'),
-    stopped: t('Fix stopped; waiting for the manager'),
+    stopped: t('Fix stopped; waiting for the manager'), session: t('Waiting for its session'),
   }[h.progress] ?? t('Waiting for the manager');
   const link = h.fix ? `: <a href="#log" data-select="${esc(h.fix.run)}">${esc(h.fix.title)}</a>` : '';
   return `<span class="decision-progress" data-state="${esc(h.progress)}"><span>${esc(label)}${link}</span></span>`;
+}
+
+/** A question's card: what changed since it was asked; nothing when nothing did. */
+const changedHtml = c => (c.changed?.length
+  ? `<div class="decision-changed"><span>${esc(t('Since it was asked'))}</span><ul>${c.changed.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '');
+
+/** An action card's button ("act", src/actions.mjs): the app's own for it, with its confirmation; '' when it has none here. */
+function actButton(c, act, kind) {
+  const account = c.account ? ` data-account="${esc(c.account)}"` : '';
+  const button = (attributes, text, kind) => `<button type="button" class="button${kind}" ${attributes}>${esc(text)}</button>`;
+  const make = {
+    resume: kind => button(`data-resume="${esc(c.run)}"`, t('Resume'), kind),
+    'resume-past': () => button(`data-resume="${esc(c.run)}" data-ignore`, t('Resume past the limit'), ' secondary'),
+    cancel: () => button(`data-cancel="${esc(c.run)}"${c.shelved ? ' data-shelved="1"' : ''}`, t('Cancel'), ' danger'),
+    spend: kind => button(`data-session-boost="on"${account}`, t('Spend all until {time}', { time: clockTime(c.until) }), kind),
+    'window-reset': kind => button(`data-window-reset-use="${esc(c.account)}"`, t('Use one window reset now'), kind),
+    'reset-used': kind => (c.reset ? button(`data-reset-used="${esc(c.reset)}"`, t('Mark used'), kind) : ''),
+    'sign-in': () => (c.account && offered('account-assist') ? assistButton(c) : ''),
+    'reader-login': kind => button(`data-reader="login"${account}`, t('Open the sign-in window'), kind),
+    engineering: kind => (c.project ? button(`data-call-engineering="${esc(c.project)}"`, t('Call engineering'), kind) : ''),
+    'pull-request': kind => (c.url ? `<a class="button${kind}" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : ''),
+    open: kind => (c.view ? `<a class="button${kind}" href="#${esc(c.view)}">${esc(c.action === 'account' ? t('See the account') : t('Open'))}</a>` : ''),
+    'spare-later': kind => button(`data-spending-dismiss${account}`, t('Not now'), kind),
+  };
+  return make[act]?.(kind) ?? '';
+}
+
+/**
+ * A card's outcomes (ui/outcomes.js): one row per button, with its line of what happens beside it; the recommended one
+ * in brass with its tag. "button(row, kind)" draws a row's button; a question's free options share one row and line.
+ */
+function outcomesHtml(rows, button, top = '') {
+  const tag = `<span class="need-choice-tag">${esc(t('Recommended'))}</span>`;
+  const kindOfStyle = style => ({ primary: '', danger: ' danger' })[style] ?? ' secondary';
+  // An action card's main button the app can't draw here (a sign-in not offered) hands its brass to the next one.
+  let carry = false;
+  const html = rows.map(r => {
+    if (r.options) {
+      const options = r.options.map(o => `<span class="need-choice-pick">${button({ option: o.option, label: o.option, recommended: o.recommended }, o.recommended ? '' : ' secondary')}${o.recommended ? tag : ''}</span>`).join('');
+      return `<div class="need-choice need-choice-options"><span class="need-choice-picks">${options}</span><span class="need-choice-line">${esc(r.line)}</span></div>`;
+    }
+    const style = carry && r.act ? 'primary' : r.style;
+    const made = button(r, kindOfStyle(style));
+    if (r.act) carry = !made && style === 'primary';
+    if (!made) return '';
+    return `<div class="need-choice"${r.recommended ? ' data-recommended' : ''}>${made}${r.line || r.recommended ? `<span class="need-choice-line">${r.recommended ? tag : ''}${esc(r.line ?? '')}</span>` : ''}</div>`;
+  }).join('');
+  return html || top ? `<div class="need-choices">${top}${html}</div>` : '';
+}
+
+/** When a card came, brought up to date without drawing it again (agesNow). */
+const ageHtml = (at, asked = false) => (at ? `<time data-age="${esc(at)}"${asked ? ' data-asked' : ''} title="${esc(shortDate(at))}">${esc(asked ? t('asked {when}', { when: relative(at) }) : relative(at))}</time>` : '');
+function agesNow(box) {
+  for (const x of box.querySelectorAll('[data-age]')) {
+    const text = 'asked' in x.dataset ? t('asked {when}', { when: relative(x.dataset.age) }) : relative(x.dataset.age);
+    if (x.textContent !== text) x.textContent = text;
+  }
+}
+
+/** A card's head: its kind at a glance (icon and word), whose it is, its project and what it is about, when it came. */
+const needHead = ({ kind, word, hold = false, face: chip = '', about = [], age = '', badge = '', tag = '' }) => `<div class="decision-head">${kindIcon(kind, hold)}${chip}<span class="decision-kind">${esc(word)}</span>${badge}${tag}<span class="decision-about">${[...about.filter(Boolean).map((x, i) => (i ? esc(x) : `<strong>${esc(x)}</strong>`)), age].filter(Boolean).join(' · ')}</span></div>`;
+
+/** A crew's call in Needs you, with the call bar's buttons and the field to answer. */
+function callCardHtml(c) {
+  const key = callKey(c);
+  const question = !!c.options?.length;
+  const who = c.agent ? memberLabel(c.agent, c.project) : t('A step');
+  const address = c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  // One row per outcome, with what it does: the agent's options (its recommended one tagged) or I did it, and Not now.
+  const on = `data-request="${esc(c.id)}"`;
+  const outcomes = outcomesHtml(callOutcomes(c, t), (r, kind) => (r.option != null
+    ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on} data-answer="${esc(r.option)}"${r.recommended ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : ''}>${esc(r.option)}</button>`
+    : r.act === 'done' ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on}>${esc(r.label)}</button>`
+      : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`));
+  const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
+  return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
+      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 24), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
+      <div class="decision-title call-text">${longText(`call:${key}`, esc(c.what))}</div>
+      ${question ? requestWhy(c) : ''}
+      <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
+      ${outcomes}
+      <div class="decision-buttons">${buttons}</div>
+      ${replyField(`req:${c.id}`, `data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}"`, '', question ? undefined : t('Your answer to the agent'))}
+    </article>`;
+}
+
+/** A live session's request in Needs you: a permission with its facts, never allowed unread, or a sign-in. */
+function requestCardHtml(i) {
+  const r = i.request;
+  const permission = r.kind === 'permission';
+  const word = permission ? t('Permission') : t('To do');
+  const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  return `<article class="decision" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}">
+      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 24), about: [i.project ? projectName(i.project) : t('Live session')], age: ageHtml(i.at) })}
+      <div class="decision-title">${esc(i.text)}</div>
+      ${permissionFacts(r.explain, r.id)}
+      ${address || r.openError ? `<div class="need-meta">${[address, esc(r.openError ?? '')].filter(Boolean).join(' · ')}</div>` : ''}
+      <div class="decision-buttons">${needsButtons({ ...r, project: i.project }, '', true)}</div>
+    </article>`;
 }
 
 function decisionCardHtml(c) {
@@ -2141,93 +2382,151 @@ function decisionCardHtml(c) {
     c.run ? `<a href="#log" data-select="${esc(c.run)}">${esc(t('See the run'))}</a>` : '',
     c.item ? `<a href="#planning">${esc(t('See on the board'))}</a>` : '',
   ].filter(Boolean);
-  // A label with a short form, shown on phones instead: "Not now" becomes "Later".
+  // A label with a short form, shown on phones instead ("Talk about this" becomes "Talk").
   const label = (long, short = long) => (short === long ? esc(long) : `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`);
-  const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${extra}>${text}</button>`;
-  const choices = c.kind === 'question'
-    ? c.options.map(o => button('answer', esc(o), o === c.recommend ? '' : ' secondary', ` data-option="${esc(o)}"${o === c.recommend ? ` title="${esc(t('Recommended by the manager'))}"` : ''}`)).join('')
-    : c.hold ? fixProgress(c.hold) + (c.hold.retry ? button('retry', label(t('Try again')), ' secondary') : '')
-      : c.approve ? button('approve', label({ push: t('Allow push'), cleanup: t('Allow once') }[c.kind] ?? t('Approve'))) : '';
-  const buttons = [
-    choices,
-    // Someone else's review only informs: "Hide" sends it to the archive. A main-branch push or a cleanup the manager
-    // asks is allowed or refused.
-    c.seen || allowOrRefuse(c) ? '' : button('later', c.thirdParty ? label(t('Hide')) : label(t('Not now'), t('Later')), ' secondary'),
-    c.thirdParty ? '' : button('discard', label(allowOrRefuse(c) ? t('Refuse') : t('Discard')), ' danger'),
-    button('talk', label(t('Talk about this'), t('Talk')), ' secondary'),
-  ].join('');
+  // The click carries what the card showed (a question's revision, a pull request's commit): an old one is refused.
+  const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
+  const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
+  // One row per outcome (ui/outcomes.js), each with its line of what happens; the recommended one in brass, tagged.
+  // A merge card with no Approve shows where its fix stands first, in the place of the button.
+  const outcomes = outcomesHtml(cardOutcomes(c, t), (r, kind) => {
+    if (r.act) return actButton(c, r.act, kind);
+    const option = r.option != null ? ` data-option="${esc(r.option)}"` : '';
+    const marked = r.recommended && r.option != null ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : '';
+    return button(r.action ?? 'answer', esc(r.label), kind, option + marked);
+  }, c.hold ? `<div class="need-choice">${fixProgress(c.hold)}</div>` : '');
+  const buttons = button('talk', label(t('Talk about this'), t('Talk')), ' secondary');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
-  const reply = c.kind === 'question' ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"`) : '';
-  const about = [esc(c.label), c.at ? esc(relative(c.at)) : ''].filter(Boolean).join(' · ');
-  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details.
+  const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
+  // Where: the project and the number (with neither, what the server calls it), and when it came.
+  const ref = refOf(c);
+  const about = c.project && (ref || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ref] : [c.label];
+  const age = ageHtml(c.created ?? c.at, c.kind === 'question');
+  // What it is in one sentence, under the title; a long one is cut there and whole under Details.
+  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) ? c.what : '';
+  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
+  // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
   const detail = [
-    c.what && c.what !== c.title ? `<p class="decision-what">${esc(c.what)}</p>` : '',
+    c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
+    c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
     facts.length ? `<dl class="decision-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '',
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
   // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
-  const mark = c.hold ? '<span class="decision-hold-mark" aria-hidden="true">!</span>' : `<span class="attn-mark" data-level="${esc(c.level)}" aria-hidden="true"></span>`;
-  const kind = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
-  return `<article class="decision" data-level="${esc(c.level)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''}>
-      <div class="decision-head">${mark}${faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true })}${approvalBadge(c)}<span class="decision-kind">${esc(kind)}</span><span class="decision-about">${about}</span>${c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : ''}</div>
+  const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
+  return `<article class="decision" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kindOf(c))}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}">
+      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
+      ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
+      ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
+      ${signsHtml(c.signs, esc)}
+      ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(t('Recommends: {what}', { what: verdict }))}</div>` : ''}
+      ${verdict ? `<div class="decision-verdict">${esc(c.hold && !(c.approve && !c.hold.retry) ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
       ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
+      ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${reply}
       ${detail ? `<details class="decision-detail" data-detail="${esc(c.id)}"><summary>${esc(t('Details'))}</summary>${detail}</details>` : ''}
     </article>`;
 }
 
+// The owner's place in the section: the button focused, kept when the cards are drawn again (its card gone, the next
+// card takes it). Never a field: focusing one by script would bring a phone's keyboard up. The cards decided here.
+let needsPlace = null; // { card, index, text }
+const needsMine = new Set();
+const needsButtonsOf = card => [...card.querySelectorAll('button, a[href], summary')];
+// The cards in sight: one moved into a closed fold (left for later) has left the list.
+const inSight = card => !card.closest('details:not([open])');
+const cardIds = box => [...box.querySelectorAll('.decision')].filter(inSight).map(x => x.dataset.card);
+$('#decisions').addEventListener('focusin', ({ target }) => {
+  const card = target.closest('.decision');
+  needsPlace = !card || target.matches('textarea, input') ? null : { card: card.dataset.card, index: needsButtonsOf(card).indexOf(target), text: target.textContent };
+});
+for (const type of ['focusin', 'pointerdown']) document.addEventListener(type, ({ target }) => { if (!target.closest?.('#decisions, dialog')) needsPlace = null; });
+
+/** A card brought into view with the focus on it, or the section's top. */
+function showCard(id) {
+  const card = id && [...document.querySelectorAll('#decisions .decision')].find(x => x.dataset.card === id);
+  card?.focus({ preventScroll: true });
+  (card ?? $('#view-decisions .view-header')).scrollIntoView({ block: 'start' });
+}
+
+/** The focus back where it was before the cards were drawn again. */
+function keepPlace(box, before) {
+  const away = document.activeElement;
+  if (!needsPlace || currentView() !== 'decisions' || document.querySelector('dialog[open]') || (away !== document.body && !box.contains(away))) return;
+  const { keep, next } = nextPlace({ card: needsPlace.card, before, after: cardIds(box) });
+  const card = [...box.querySelectorAll('.decision')].find(x => x.dataset.card === (keep ?? next) && inSight(x));
+  const button = keep && card && needsButtonsOf(card)[needsPlace.index];
+  const to = button && button.textContent === needsPlace.text ? button : card ?? $('#needs-line');
+  to.focus({ preventScroll: true });
+}
+
+/** A question closed by the manager, or by itself, with your answer half written: said with its reason, not lost in silence. */
+function tellClosed(cards) {
+  const drafts = [...replyDrafts].filter(([key, text]) => key.startsWith('card:') && text.trim()).map(([key]) => key.slice(5));
+  for (const id of closedMeanwhile(drafts, cards.map(c => c.id), needsMine)) {
+    const closed = decisionLogNow().find(e => e.kind === 'question' && e.ref === id && e.to === 'closed');
+    replyDrafts.delete(`card:${id}`);
+    if (closed) toast(t('The question you were answering was closed: {reason}', { reason: closed.answer ?? '' }));
+  }
+}
+
 /**
- * The Decisions tab: the cards that need you not decided yet, the ones left for later (folded), then the ones of level 1,
- * the manager's to settle (folded).
+ * The Needs you section: one list, the most urgent first (the crew's calls, the live sessions' requests, then the cards,
+ * needsOrder in ui/needs.js), what waits for a fix, then the folds: left for later (the calls too), the level 1 ones,
+ * the manager's to settle, and the board's items waiting for your action (not counted).
  */
 function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
   const yours = cards.filter(c => !managerSettles(c));
-  // What you can decide first, the urgent ones on top; then the cards with no Approve now (a failed Approve, a conflict), which wait for a fix.
-  const now = yours.filter(c => !c.seen && !c.hold);
-  const fresh = [...now.filter(c => c.level === 'urgent'), ...now.filter(c => c.level !== 'urgent'), ...yours.filter(c => !c.seen && c.hold)];
+  const { now: fresh, held } = needsOrder(yours.filter(c => !c.seen));
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
-  const fold = (key, title, list) => (list.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${list.map(decisionCardHtml).join('')}</details>` : '');
-  const rest = fold('later', t('Left for later ({count})', { count: later.length }), later)
+  const laterCalls = attnItems().filter(callLater);
+  const fold = (key, title, list, notices = []) => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
+  const rest = fold('later', t('Left for later ({count})', { count: later.length + laterCalls.length }), later, laterCalls)
     + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
   const log = decisionLogNow();
-  // With no card: a live session's request (urgent, on top), the board's items waiting for your action (under the cards);
-  // the crew's calls are in the call bar above, said in one line.
   const carded = cardedIds();
-  const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i));
-  const calls = attnItems().filter(inCallBar).length;
-  const urgent = others.filter(i => i.level === 'urgent');
-  const after = others.filter(i => i.level !== 'urgent');
-  const callLine = calls ? `<p class="needs-calls hint">${esc(t('{count} call(s) from the crew: in the bar at the top of the page.', { count: calls }))}</p>` : '';
-  const nothing = !fresh.some(c => !c.hold) && !others.length && !calls;
-  const html = callLine + attnList(urgent, t('Requests')) + (cards.length
-    ? `${nothing ? `<div class="panel empty">${esc(t('Nothing needs your decision now.'))}</div>` : ''}${fresh.map(decisionCardHtml).join('')}`
-    : nothing ? `<div class="panel empty">${esc(t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>` : '')
-    + attnList(after, t('Also waiting for you')) + (cards.length ? rest : '')
+  const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
+  const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
+  const calls = callsNow();
+  const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('');
+  const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || board.length
+    ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
+  const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
+  const html = (online ? list + empty + waits : '') + rest
+    + fold('board', t('On the board, waiting for your action ({count})', { count: board.length }), [], board)
     + decisionHistoryHtml(log);
+  // How many wait, above: read out when it changes.
+  const line = needsLine(needsItems().map(n => {
+    const c = cards.find(x => x.id === n.id);
+    return { kind: c ? kindOf(c) : n.kind, urgent: n.urgent ?? n.level === 'urgent' };
+  }), { t, esc });
+  draw('#needs-line', line, line);
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
-  const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project))];
-  if (draw('#decisions', JSON.stringify([cards, others, calls, log, language(), chips]), html)) {
+  const before = cardIds(box);
+  if (online) tellClosed(cards);
+  const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project)), ...calls.map(c => faceChip(c.agent ?? 'manager', c.project))];
+  if (draw('#decisions', JSON.stringify([online, cards, others, board, calls, laterCalls, log, language(), chips]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
-  }
+    keepPlace(box, before);
+  } else agesNow(box);
 }
 
 // Your recent decisions (src/decisions.mjs, recentDecisions), under the cards: each on record (when, what, from what to
 // what, who and where), with Undo or Change answer while it has had no effect, else why not.
 
 const decisionLogNow = () => (online ? state?.decisionLog ?? [] : []);
-const decisionBy = e => ({ owner: t('you'), manager: t('the manager'), autopilot: t('the autopilot') })[e.by] ?? e.by;
-const decisionVia = e => ({ app: t('in the app'), remote: t('through the remote access'), cli: t('from the command line') })[e.via] ?? e.via;
+const decisionBy = e => ({ owner: t('you'), manager: t('the manager'), autopilot: t('the autopilot'), chiefmate: t('Chiefmate, by itself') })[e.by] ?? e.by;
+const decisionVia = e => ({ app: t('in the app'), remote: t('through the remote access'), cli: t('from the command line'), auto: t('automatically') })[e.via] ?? e.via;
 const undoBlockWord = block => ({
   final: t("can't be undone"), undone: t('undone'), read: t('already read'), started: t('its task started'), used: t('permission used'),
   expired: t('expired'), ended: t('the run ended'), changed: t('changed since'), gone: t('no longer exists'),
@@ -2284,9 +2583,10 @@ $('#decisions').addEventListener('click', async event => {
   if (action === 'talk') return talkAbout(c);
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
-  if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), `${c.label}: ${c.title}. ${how}`, t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
+  if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), [`${c.label}: ${c.title}. ${how}`, c.sessionPr ? t('Nobody of the crew reviewed it.') : '', c.checksFailed ? c.risk : ''].filter(Boolean).join(' '), t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
-  const closes = c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
+  const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
+    : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
   if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
   // Allowing a main-branch push is confirmed too: it lets the manager send that branch to GitHub once, with its risk.
   // The permission can be taken back until it is used; what is sent stays sent.
@@ -2307,10 +2607,11 @@ $('#decisions').addEventListener('click', async event => {
   // What the owner wrote goes with the answer; "Send" needs something written.
   const note = action === 'answer' ? replyText(`card:${c.id}`) : '';
   if (button.hasAttribute('data-reply-send') && !note) return toast(t('Write your answer first.'));
+  needsMine.add(c.id);
   const card = button.closest('.decision');
   for (const b of card.querySelectorAll('button')) b.disabled = true;
   try {
-    const r = await api('/api/decide', { card: c.id, action, option: button.dataset.option, note });
+    const r = await api('/api/decide', { card: c.id, action, option: button.dataset.option, note, rev: button.dataset.rev, head: button.dataset.head });
     if (r.done === 'answered') replyDrafts.delete(`card:${c.id}`);
     // What can be undone gets the band ("Done: … Undo"); the rest (a merge, a discard, a restart) only the toast.
     const answer = [r.answer, r.note].filter(Boolean).join(' — ');
@@ -2319,9 +2620,10 @@ $('#decisions').addEventListener('click', async event => {
     else {
       toast({
         merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: t('Discarded.'),
-        already_merged: t('Branch already merged'), branch_deleted: t('Local branch deleted'),
-        waiting_fix: t('Already approved: nothing was merged again. The card shows how its fix goes.'),
-        approved: t('Approved: it becomes a task for its agent, in its turn.'),
+        already_merged: c.sessionPr ? t('It was already merged.') : t('Branch already merged'), branch_deleted: t('Local branch deleted'),
+        already_closed: t('It was already closed on GitHub.'), changed: t('It changed since it was shown: nothing was merged. Look at it again.'),
+        waiting_fix: c.sessionPr ? t('Nothing was merged: see why on the card.') : t('Already approved: nothing was merged again. The card shows how its fix goes.'),
+        approved: t('Approved: it becomes a task for its agent, in its turn.'), postponed: t('Back to Planning, as Future: nothing was lost.'),
         allowed: t('Allowed: the manager may send it once now.'),
         refused: t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
       }[r.done] ?? word);
@@ -2344,7 +2646,7 @@ const newsEvent = kind => ({
   away: t('away mode on'), back: t('back from away mode'), owner_decided: t('your decision'), push_allowed: t('push allowed'), cleanup_allowed: t('cleanup allowed'), owner_request: t('request from an agent in charge'), power: t('power mode'),
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
-  conflict: t('pull request in conflict'),
+  conflict: t('pull request in conflict'), question_closed: t('question closed by itself'),
   lead_forward: t('passed on by a team lead'), window_reset: t('window reset'),
 }[kind] ?? kind);
 
@@ -2999,9 +3301,11 @@ document.addEventListener('keydown', event => {
 });
 
 /** Sends a change to the queue (the owner's key goes with it) and shows the queue as it is now. */
-async function changeQueue(body, done) {
-  await api('/api/queue', body);
-  if (done) toast(done);
+async function changeQueue(body, done, band = null) {
+  const r = await api('/api/queue', body);
+  // a hold or a release: the band with its Undo ("band": the action and the run's title)
+  if (band && r?.undo) showUndo(r.undo, ...band);
+  else if (done) toast(done);
   await refresh();
 }
 
@@ -3016,11 +3320,11 @@ document.addEventListener('click', async event => {
       if (where !== 'top') queueFocus = { id, where, at: Date.now() };
       await changeQueue(body, where === 'top' ? t('“{title}” is now at the top of the queue.', { title: r?.title ?? '' }) : '');
     } else if (action === 'release') {
-      await changeQueue({ action: 'release', id }, t('Released: “{title}” waits for its turn again.', { title: r?.title ?? '' }));
+      await changeQueue({ action: 'release', id }, t('Released: “{title}” waits for its turn again.', { title: r?.title ?? '' }), [t('released'), r?.title ?? '']);
     } else if (action === 'hold' && r) {
       const reason = await holdChoice(r);
       if (reason === null) return;
-      await changeQueue({ action: 'hold', id, reason }, t('Held: “{title}” keeps its place until you release it.', { title: r.title }));
+      await changeQueue({ action: 'hold', id, reason }, t('Held: “{title}” keeps its place until you release it.', { title: r.title }), [t('held'), r.title]);
     } else if (action === 'do-now' && r) {
       const scope = await doNowChoice(r);
       if (!scope) return;
@@ -3110,6 +3414,7 @@ function liveCard(a, key) {
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
         ${passLine(a, 'div')}
+        ${liveTalkLine(a)}
       </div>
       <div class="live-clock"><span class="label">${esc(t('Elapsed'))}</span><strong>${ticking(a.started)}</strong></div>
       <div class="live-speech" id="${key}-speech"></div>
@@ -3160,7 +3465,7 @@ function drawRun(a) {
   if (block && block.dataset.level !== (a.needsYou ? 'urgent' : '')) block.dataset.level = a.needsYou ? 'urgent' : '';
   const statuses = a.steps.map(s => s.status);
   const working = a.agent ? member(a.agent, a.project) : null;
-  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits]), liveCard(a, k))) {
+  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits, a.liveTalk?.state]), liveCard(a, k))) {
     delete signatures[`#${k}-last`];
     delete signatures[`#${k}-speech`];
   }
@@ -3252,6 +3557,8 @@ function sessionState(x) {
   if (x.status === 'login') return [t('Waiting for you to sign in'), 'warn'];
   // A wait the agent set up (a sign-in, a page): how long, at a glance.
   if (x.mode === 'app' && x.phase === 'working' && x.turn?.waiting) return [t('Waiting for {time}', { time: elapsed(x.turn.waiting.since) }), 'warn'];
+  // a member of the crew answering a question of this conversation (src/consult.mjs)
+  if (x.mode === 'app' && x.consulting && ['working', 'waiting'].includes(x.phase)) return [t('{name} is answering', { name: x.consulting.name }), 'info'];
   if (x.mode === 'app') {
     return {
       working: [t('Working'), 'info'], paused: [t('Paused for an update'), 'info'], permission: [t('Asks your permission'), 'warn'], waiting: [t('Your turn'), 'ok'], ended: [t('Ended'), 'neutral'],
@@ -3267,7 +3574,7 @@ const sessionWhere = x => (x.project ? projectName(x.project) : x.folder ?? x.cw
 /** The messages waiting in a session's queue, as a tag beside its state ('' with none). */
 const queueTag = x => (x.queued ? ` <span class="tag">${esc(t('{count} in the queue', { count: x.queued }))}</span>` : '');
 // What the draw keys need so a session's wait shows its minutes as they pass.
-const waitKey = x => (x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching);
+const waitKey = x => [x.turn?.waiting ? [x.turn.waiting.since, elapsed(x.turn.waiting.since), !!x.turn.reaching] : !!x.turn?.reaching, x.consulting?.name ?? null];
 
 /** What the owner's free terminal does to the crew of its project (src/terminal.mjs), in one line, or ''. */
 function terminalCrewLine(x) {
@@ -3278,9 +3585,14 @@ function terminalCrewLine(x) {
   return `<span class="secondary">${esc(text)}</span>`;
 }
 
-/** Who is in a session of a project's own agent: its conversation with the one in charge, or "Work now". */
-const sessionAgent = x => ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
+/**
+ * Who is in a session of a project's own agent: its conversation with the one in charge, or "Work now" (the member the
+ * owner chose; an older session, the agent in charge).
+ */
+const sessionAgent = x => (x.work && x.member) || ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
 const sessionChip = (x, size = 22, named = false) => faceChip(sessionAgent(x), x.project, size, { named });
+/** The agent of a "Work now" session, by its first name. */
+const workerName = x => (x.memberName ? t(x.memberName) : agentName(sessionAgent(x), x.project)).split(' (')[0];
 
 /** The sessions open, as a table (or a line saying there is none): in the app (with its conversation) or in a window. */
 function sessionTable(open) {
@@ -3318,7 +3630,8 @@ function drawSessions() {
 // ---------- A live session's conversation, in the app ----------
 
 // The conversation shown: its session, its history (read in pieces, from "next" on) and the timer that follows it.
-const liveChat = { id: null, items: [], next: 0, data: null, timer: null, loading: false, scrolled: false, firstOpen: false };
+// opened: the consultations whose long answer is unfolded; mention: the "@" list, while it shows ({ list, active }).
+const liveChat = { id: null, items: [], next: 0, data: null, timer: null, loading: false, scrolled: false, firstOpen: false, opened: new Set(), mention: null };
 
 const sessionHash = x => (!x.project || !state?.projects.some(p => p.id === x.project) ? `#session/${encodeURIComponent(x.id)}`
   : x.charge ? `#project/${encodeURIComponent(x.project)}/charge` : `#project/${encodeURIComponent(x.project)}/live/${encodeURIComponent(x.id)}`);
@@ -3335,7 +3648,8 @@ function placeLive(home) {
 
 function stopLive() {
   clearInterval(liveChat.timer);
-  Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, scrolled: false, firstOpen: false });
+  Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, scrolled: false, firstOpen: false, opened: new Set() });
+  closeMention();
   $('#live-body').hidden = true;
 }
 
@@ -3343,9 +3657,10 @@ function stopLive() {
 function openLive(id) {
   if (liveChat.id !== id) {
     clearInterval(liveChat.timer);
-    Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false });
+    Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false, opened: new Set() });
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
     $('#live-text').value = '';
+    closeMention();
     clearImages('live'); // they were for the other session's conversation
     liveChat.timer = setInterval(pollLive, 1500);
     pollLive();
@@ -3382,6 +3697,8 @@ function livePhaseLine(x) {
     return t('The agent has been waiting for {time}: "{why}". If it waits for you (a sign-in, for example), do it and say so here: your message reaches it at once.', { time: elapsed(turn.waiting.since), why: why.length > 200 ? `${why.slice(0, 199)}…` : why });
   }
   if (turn.reaching) return t('Your message is on its way: it reaches the agent as soon as the action under way finishes, in this same turn. If that action passes 2 minutes, it is interrupted.');
+  // Your own "@Name" question going on: the agent waits for you meanwhile.
+  if (x.consulting && x.phase === 'waiting') return t('{name} is answering your question: the answer shows in the conversation. Meanwhile you can write to the agent.', { name: x.consulting.name });
   return {
     working: x.tool === 'codex' ? t('The agent is working. Your messages wait in the queue and go when it finishes this turn.') : t('The agent is working. A message you send reaches it at its next safe point, once the action under way finishes.'),
     paused: t('Paused at a safe point for an update of Chiefmate: the agent carries on by itself after the restart. Your messages wait in the queue.'),
@@ -3392,14 +3709,20 @@ function livePhaseLine(x) {
 }
 
 function liveFeedHtml(x) {
-  const agent = (x.charge || x.work) && state.charge?.[x.project] ? t(state.charge[x.project].name) : toolName(x.tool);
+  // the agent's name on its messages: a "Work now" session's own member (the one the owner chose), else the agent in charge
+  const agent = x.work && x.memberName ? t(x.memberName) : (x.charge || x.work) && state.charge?.[x.project] ? t(state.charge[x.project].name) : toolName(x.tool);
   let html = '';
   let actions = [];
   const flush = () => {
     if (actions.length) html += `<div class="live-actions">${actions.join('')}</div>`;
     actions = [];
   };
-  for (const e of liveChat.items) {
+  // A consultation of a crew member has an entry as it starts and one as it ends: once ended, only the second shows.
+  const ended = new Set(liveChat.items.filter(e => e.kind === 'consult' && e.status !== 'running').map(e => e.consult));
+  // The owner's own consultations reach the agent with their next message: until then, the card says so.
+  const lastOwner = liveChat.items.findLastIndex(e => e.kind === 'owner');
+  for (const [i, e] of liveChat.items.entries()) {
+    if (e.kind === 'consult' && e.status === 'running' && ended.has(e.consult)) continue;
     if (e.kind === 'action') {
       actions.push(`<div class="live-action${e.failed ? ' failed' : ''}"><time>${esc(clockTime(e.at))}</time><span>${esc(e.text)}</span></div>`);
       continue;
@@ -3408,9 +3731,11 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
+      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : e.by === 'reply' ? t("Manager's answer to the agent") : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
       html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+    } else if (e.kind === 'consult') {
+      html += consultHtml(e, x, agent, e.by === 'owner' && i > lastOwner && x.status !== 'ended');
     } else if (e.kind === 'request') {
       html += e.status && e.status !== 'pending' ? requestAnswerHtml(e, x.project) : `<div class="msg system ask">${esc(e.text)}</div>`;
     } else if (e.kind === 'permission') {
@@ -3418,6 +3743,9 @@ function liveFeedHtml(x) {
       html += `<div class="msg system ask">${esc(said)}</div>`;
     } else if (e.by === 'system') {
       html += `<div class="msg system${e.error ? ' error' : ''}">${esc(t('Chiefmate system notice'))} · ${esc(e.text)}</div>`;
+    } else if (e.news) {
+      // The project's changes while the session is open (src/sessionnews.mjs): the agent reads them with its next turn.
+      html += `<div class="msg system news">${esc(t('Project update'))} · ${esc(e.text)}</div>`;
     } else {
       html += `<div class="msg system${e.error ? ' error' : ''}">${esc(e.text)}</div>`;
     }
@@ -3430,6 +3758,113 @@ function liveFeedHtml(x) {
     html += `<div class="msg manager typing"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(wait ? t('waiting…') : t('working…'))} · ${ticking(wait?.since ?? x.turn?.since)}</span></div><div class="live-last"><span class="label">${esc(t('Last action'))}</span><time>${esc(last ? clockTime(last.at) : '')}</time><span class="text">${esc(last ? last.text : t('No action yet: reading your message.'))}</span></div></div>`;
   }
   return html;
+}
+
+/** A member of a session's crew, as the app draws it (its portrait): from the crew the session gives, by its key. */
+function crewMember(key, project, name) {
+  const c = (liveChat.data?.crew ?? []).find(m => m.key === key);
+  const id = c?.id ?? String(key ?? '').split('@')[0];
+  const found = member(id, project);
+  return found.look || found.color ? found : { id: key, name: name ?? id };
+}
+
+/**
+ * A consultation of a crew member in a session (src/consult.mjs), as its own card (ui/consults.js): the member's portrait
+ * and name, who asked and what, then its answer, "thinking" while it goes on, or why it failed. agent: the session's
+ * agent, in words; waits: the owner's consultation, not yet with the agent.
+ */
+function consultHtml(e, x, agent, waits) {
+  const who = crewMember(e.agent, x.project, e.name);
+  return consultCardHtml(e, {
+    asker: e.by === 'owner' ? t('You') : agent, agent, waits, open: liveChat.opened.has(e.consult),
+    portrait: state => face(who, state, 30), when: clockTime(e.at), since: ticking(e.at),
+  }, { t, esc, md });
+}
+
+// ---------- The "@" list of a live session's field: whom of the crew to ask (ui/consults.js) ----------
+
+function closeMention() {
+  liveChat.mention = null;
+  const box = $('#mention-list');
+  if (!box) return;
+  box.hidden = true;
+  box.innerHTML = '';
+  const field = $('#live-text');
+  field.setAttribute('aria-expanded', 'false');
+  field.removeAttribute('aria-activedescendant');
+}
+
+/** Opens, filters or closes the list after what is written before the cursor: "@" at the start of the message. */
+function updateMention() {
+  const field = $('#live-text');
+  const crew = liveChat.data?.crew ?? [];
+  const query = crew.length && document.activeElement === field && field.selectionStart === field.selectionEnd ? mentionQuery(field.value, field.selectionStart) : null;
+  if (query === null) {
+    if (liveChat.mention) closeMention();
+    return;
+  }
+  const list = crewMatches(crew, query, 8, t);
+  const was = liveChat.mention;
+  const kept = was ? list.findIndex(c => c.key === was.list[was.active]?.key) : -1; // the crew is read again every 1.5 s
+  const active = Math.max(0, kept);
+  liveChat.mention = { list, active };
+  drawMention();
+}
+
+function drawMention() {
+  const m = liveChat.mention;
+  if (!m) return;
+  const box = $('#mention-list');
+  const x = liveChat.data?.session;
+  box.innerHTML = mentionListHtml(m.list, m.active, { portrait: c => face(crewMember(c.key, x?.project, c.name), 'still', 28) }, { t, esc })
+    + (x?.consulting ? `<p class="mention-busy">${esc(t('{name} is still answering: ask again once the answer comes.', { name: x.consulting.name }))}</p>` : '');
+  box.hidden = false;
+  placeMention();
+  const field = $('#live-text');
+  field.setAttribute('aria-expanded', 'true');
+  if (m.list.length) {
+    field.setAttribute('aria-activedescendant', `mention-${m.active}`);
+    box.querySelector(`#mention-${m.active}`)?.scrollIntoView({ block: 'nearest' });
+  } else field.removeAttribute('aria-activedescendant');
+}
+
+/** The list as tall as the room between the top of what shows (the conversation's or the keyboard's) and the field. */
+function placeMention() {
+  const box = $('#mention-list');
+  if (box.hidden) return;
+  const top = Math.max($('#live-feed').getBoundingClientRect().top, window.visualViewport?.offsetTop ?? 0);
+  box.style.maxHeight = `${Math.round(Math.max(120, Math.min(340, $('#live-form').getBoundingClientRect().top - top - 4)))}px`;
+}
+window.visualViewport?.addEventListener('resize', () => liveChat.mention && placeMention());
+window.visualViewport?.addEventListener('scroll', () => liveChat.mention && placeMention());
+
+/** The member chosen: "@Name " in place of what was written after "@", the cursor after it. */
+function pickMention(i) {
+  const m = liveChat.mention;
+  const c = m?.list[i];
+  if (!c) return;
+  const field = $('#live-text');
+  const at = field.value.indexOf('@');
+  const end = field.selectionStart;
+  const label = `@${mentionLabel(liveChat.data?.crew ?? [], c)} `;
+  field.value = field.value.slice(0, at) + label + field.value.slice(end).replace(/^\S*\s?/, '');
+  field.focus({ preventScroll: true });
+  field.setSelectionRange(at + label.length, at + label.length);
+  closeMention();
+  fitField(field);
+  drawLiveSend();
+}
+
+/** Send says where the message goes: to the member it calls by name, to the queue, or to the agent. */
+function drawLiveSend() {
+  const x = liveChat.data?.session;
+  if (!x) return;
+  const send = $('#live-send');
+  const called = !attachments.live.list.length ? mentionTarget(liveChat.data?.crew ?? [], $('#live-text').value) : null;
+  const queue = liveChat.data?.queue ?? [];
+  send.textContent = called ? t('Ask {name}', { name: t(called.name).split(' (')[0] })
+    : x.phase === 'working' || queue.length || x.status === 'login' ? t('Add to the queue') : x.status === 'ended' ? t('Resume and send') : t('Send');
+  if (!phoneQuery.matches) $('#live-hint').textContent = called ? t("It goes straight to {name}, with no turn of the agent; the agent gets the answer with your next message.", { name: t(called.name) }) : x.phase === 'working' ? t('Interrupt stops the agent now; the conversation goes on.') : '';
 }
 
 // The folds of the band of what the session asks (ui/asks.js), kept while its conversation is shown.
@@ -3469,7 +3904,7 @@ function drawLive() {
 
   const box = $('#live-feed');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x)]), liveFeedHtml(x))) {
+  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x))) {
     if (atBottom || !liveChat.scrolled) {
       box.scrollTop = box.scrollHeight;
       liveChat.scrolled = !!d;
@@ -3493,9 +3928,14 @@ function drawLive() {
 
   const working = x.phase === 'working';
   $('#live-send').disabled = !online;
-  $('#live-send').textContent = working || queue.length || x.status === 'login' ? t('Add to the queue') : ended ? t('Resume and send') : t('Send');
+  drawLiveSend();
   $('#live-interrupt').hidden = !online || !working;
-  $('#live-hint').textContent = working ? t('Interrupt stops the agent now; the conversation goes on.') : '';
+  const crew = (d?.crew ?? []).length > 0;
+  if (crew !== liveChat.crewShown) {
+    liveChat.crewShown = crew;
+    drawPlaceholders();
+  }
+  if (liveChat.mention) drawMention();
 }
 
 /** A project's Live tab: its sessions in the app, a new one with each tool, and the conversation of the one chosen. */
@@ -3506,16 +3946,19 @@ function drawProjectLive(id) {
   const chosen = sessions.find(x => x.id === pageLiveSession()) ?? open[0] ?? null;
   const profiles = (state.sessions?.profiles ?? []).filter(p => p.project === id && !open.some(x => x.profile === p.id));
   const noClone = noCloneAttr(projectPage.data?.id === id ? projectPage.data : null);
+  // A "Work now" session says whose it is: the agent's face and name.
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
-      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
+      <span class="primary">${x.work ? `${sessionChip(x)}${esc(`${t('Work now with {name}', { name: workerName(x) })} · ${toolName(x.tool)}`)}` : esc(toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
-  const html = `<div class="live-list">
+  // Phones: with a session on the screen, the list is one line until opened; another session's state shows in it.
+  const line = chosen ? sessionsLine({ open: open.length, earlier: earlier.length, others: open.filter(x => x !== chosen).map(x => ({ name: x.work ? workerName(x) : toolName(x.tool), word: sessionState(x)[0], waits: sessionState(x)[1] === 'warn' })) }, { t, esc }) : '';
+  const html = `${line}<div class="live-list">
       ${open.map(card).join('')}
       ${profiles.map(p => `<button type="button" class="button secondary" data-session-open="${esc(p.id)}"${noClone} title="${esc(p.name)}">${esc(t('New session: {tool}', { tool: toolName(p.tool) }))}</button>`).join('')}
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
     ${sessions.length ? '' : `<p class="hint">${esc(t("A conversation with Claude Code or Codex here in the app, in your clone of the project: you see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."))}</p>`}`;
-  draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language()]), html);
+  if (draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language(), line]), html) && line) applyFolds();
   if (!chosen) {
     stopLive();
     return;
@@ -3556,7 +3999,9 @@ async function sendLive() {
       location.hash = sessionHash(m.session);
       return;
     }
-    if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
+    // "@Name ...": a member of the crew was asked, with no turn of the agent (src/consult.mjs).
+    if (m.consult) toast(t('Asked {name}: the answer shows here, and the agent gets it with your next message.', { name: m.consult.name }));
+    else if (m.midTurn) toast(t('On its way: it reaches the agent at its next safe point, in the middle of its work.'));
     else if (m.queued) toast(t('In the queue: it goes when the agent finishes this turn.'));
     await pollLive();
     refresh();
@@ -3651,7 +4096,10 @@ function teamLead(a, project, bubbles = false) {
     a.delegated ? t('final review of level 1 runs') : t('first review only'),
     a.open ? t('{count} open from the crew', { count: a.open }) : '',
   ];
-  return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 34)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
+  // the team lead has no card: its Work now (or Talk with, on its task) sits under its facts
+  const info = state.projects.find(p => p.id === project);
+  const work = online ? cardActionHtml(callableAgent(callableOf(state, project), a.key ?? a.id), project, { t, esc, noClone: info?.clone === false ? noCloneAttr(info) : '' }) : '';
+  return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 34)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}${work ? `<div class="actions left">${work}</div>` : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
 }
 
 /** A member's row as it was before the agents had cards: for one the state does not list among the agents. */
@@ -3710,8 +4158,8 @@ function proposalHtml(a) {
       <div class="label">${esc(t("The manager's proposal"))}</div>
       <p>${esc(ranks.indexOf(p.to) > ranks.indexOf(p.from) ? t('Promote {name} from {from} to {to}.', values) : t('Move {name} down from {from} to {to}.', values))} <span class="hint">${esc(p.why)}</span></p>
       <div class="actions left">
-        <button type="button" class="button small" data-agent-decide="${esc(p.card)}" data-option="${esc(p.options?.[0] ?? '')}">${esc(t('Approve'))}</button>
-        <button type="button" class="button secondary small" data-agent-decide="${esc(p.card)}" data-option="${esc(p.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button>
+        <button type="button" class="button small" data-agent-decide="${esc(p.card)}" data-rev="${esc(p.rev ?? 1)}" data-option="${esc(p.options?.[0] ?? '')}">${esc(t('Approve'))}</button>
+        <button type="button" class="button secondary small" data-agent-decide="${esc(p.card)}" data-rev="${esc(p.rev ?? 1)}" data-option="${esc(p.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button>
       </div>
     </div>`;
 }
@@ -3751,7 +4199,12 @@ function agentCard(a, m, project) {
   ];
   const latest = a.record.latest ?? [];
   const mark = x => stateHtml(x.status === 'failed' ? runState('failed') : x.corrected ? [t('Corrected'), 'warn'] : x.clean ? [t('No correction'), 'ok'] : runState(x.status));
+  // Work now with it in this project (or Talk with it on its task, or back to its session): an active agent the owner
+  // can call there (state.charge.<project>.work.agents); the button is off with no clone of the owner's, as on the project's page.
+  const info = state.projects.find(p => p.id === project);
+  const work = inactive || !online ? '' : cardActionHtml(callableAgent(callableOf(state, project), a.key), project, { t, esc, noClone: info?.clone === false ? noCloneAttr(info) : '' });
   const actions = [
+    work,
     online && m?.runs?.[0] ? `<button type="button" class="button secondary small" data-agent-run="${esc(m.runs[0])}">${esc(t('Watch live'))}</button>` : '',
     inactive ? '' : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}" data-assign-project="${esc(project)}">${esc(t('Assign a task'))}</button>`,
     `<button type="button" class="button secondary small" data-agent-adjust="${esc(a.key)}">${esc(t('Adjust'))}</button>`,
@@ -3864,7 +4317,7 @@ function drawTeamSummary() {
   const html = `<div class="panel team-summary">
       <div class="team-counts">${esc(counts)}</div>
       ${waiting.map(a => `<div class="team-proposal"><strong>${esc(t(a.name))}</strong> ${rankMark(a.proposal.from)} → ${rankMark(a.proposal.to)} <span class="hint">${esc(a.proposal.why)}</span>
-        <span class="actions"><button type="button" class="button small" data-agent-decide="${esc(a.proposal.card)}" data-option="${esc(a.proposal.options?.[0] ?? '')}">${esc(t('Approve'))}</button><button type="button" class="button secondary small" data-agent-decide="${esc(a.proposal.card)}" data-option="${esc(a.proposal.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button></span></div>`).join('')}
+        <span class="actions"><button type="button" class="button small" data-agent-decide="${esc(a.proposal.card)}" data-rev="${esc(a.proposal.rev ?? 1)}" data-option="${esc(a.proposal.options?.[0] ?? '')}">${esc(t('Approve'))}</button><button type="button" class="button secondary small" data-agent-decide="${esc(a.proposal.card)}" data-rev="${esc(a.proposal.rev ?? 1)}" data-option="${esc(a.proposal.options?.[1] ?? '')}">${esc(t('Keep as is'))}</button></span></div>`).join('')}
       ${advised.length ? `<p class="hint">${esc(t('The records suggest (the manager proposes, you decide): {list}.', { list: advised.map(a => `${t(a.name)} → ${rankLabel(a.advice.to)}`).join('; ') }))}</p>` : ''}
       <details class="rank-rules" data-keep-open="rank-rules"><summary>${esc(t('How the ranks work'))}</summary>${rankRulesHtml(v)}</details>
       <div class="actions left"><button type="button" class="button small" data-agent-hire>${esc(t('Hire an agent'))}</button></div>
@@ -3992,7 +4445,7 @@ document.addEventListener('click', async event => {
     if (b.dataset.agentHire !== undefined) return await openAgentDialog();
     if (b.dataset.agentAdjust) return await openAgentDialog(b.dataset.agentAdjust);
     if (b.dataset.agentDecide) {
-      await api('/api/decide', { card: b.dataset.agentDecide, action: 'answer', option: b.dataset.option });
+      await api('/api/decide', { card: b.dataset.agentDecide, action: 'answer', option: b.dataset.option, rev: b.dataset.rev });
       toast(t('Answered: the manager hears of it.'));
       return await refresh();
     }
@@ -4012,10 +4465,11 @@ function drawTeams() {
   const teams = state.teams ?? [];
   const html = `<div class="teams">${teams.map(team => `
     <div class="team">
-      <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
+      ${crewLine({ project: team.project, name: team.name, agents: team.members.length + (team.lead ? 1 : 0), pulse: online ? state.pulse?.projects.find(p => p.id === team.project) : null, proposals: (state.agents?.list ?? []).filter(a => a.proposal && a.projects.includes(team.project)).length, nameOf: a => agentName(a, team.project) }, { t, esc })}
+      <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><a class="team-open" href="${esc(projectHash(team.project))}">${esc(t("Open the project's page"))}</a><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}
     </div>`).join('')}</div>`;
-  if (!pickingEffort('#teams')) draw('#teams', html, html);
+  if (!pickingEffort('#teams') && draw('#teams', html, html)) applyFolds();
 }
 
 /** This browser's notification of the calls (ui/calls.js): "on", "off", "ask", "blocked", "windows" or "none". */
@@ -4525,8 +4979,7 @@ function drawSpending() {
 
 async function setSession(body, message) {
   try {
-    await api('/api/spending', body);
-    toast(message);
+    doneUndo(await api('/api/spending', body), message);
     refresh();
   } catch (error) {
     toast(error.message);
@@ -4576,9 +5029,18 @@ const AUTOPILOT_MODES = () => [
   ['all', t('Spend all'), t("No week's pace: only the 5-hour window and a used-up week stop it.")],
 ];
 
+/**
+ * "Spend all" asks first, for the week or the session: it starts more work and may use the plan up (false: refused).
+ * The other modes go at once, with an Undo.
+ */
+function confirmSpendAll(which, about) {
+  return confirmDialog(which === 'week' ? t('Spend all this week') : t('Spend all in this session'), `${about} ${t('You can go back to Save usage or Normal at any time.')}`, t('Spend all'));
+}
+
 async function setAutopilotMode(mode) {
-  await api('/api/autopilot', { mode });
-  toast(t('Spending mode: {mode}.', { mode: AUTOPILOT_MODES().find(m => m[0] === mode)?.[1] ?? mode }));
+  if (mode === 'all' && !(await confirmSpendAll('week', AUTOPILOT_MODES()[2][2]))) return;
+  const name = AUTOPILOT_MODES().find(m => m[0] === mode)?.[1] ?? mode;
+  doneUndo(await api('/api/autopilot', { mode }), t('Spending mode for the week: {mode}', { mode: name }), t('Spending mode: {mode}.', { mode: name }));
 }
 
 /** Who changed the autopilot ("by" in src/autopilot.mjs, recordChange). */
@@ -4700,7 +5162,7 @@ const expanded = new Set();
 function projectState(p) {
   if (p.agent) return [p.running ? t('Crew at work, and running on this computer') : t('Crew at work'), 'info'];
   if (p.running) return [t('Running on this computer'), 'ok'];
-  // a live session in the app has a process only while a turn goes on: its pulse says it is open
+  // a live session in the app may have no process between its turns: its pulse says it is open
   if (p.session || liveOf(p.id).length) return [t('Live session'), 'info'];
   if (p.queued) return [t('In the queue'), 'neutral'];
   return [t('Stopped'), 'neutral'];
@@ -4725,7 +5187,7 @@ function liveLine(s) {
 function processTable(p) {
   const flag = x => (x.crew ? t('crew') : x.session ? t('session') : x.dev ? t('development environment') : x.guarded ? t('kept') : '');
   const rows = p.processes.map(x =>
-    `<tr><td>${esc(x.name)}${flag(x) ? ` <span class="hint">· ${esc(flag(x))}</span>` : ''}</td><td class="num">${x.pid}</td><td class="num">${bytes(x.ram)}</td><td class="command">${esc(x.command)}</td></tr>`);
+    `<tr><td>${esc(x.name)}${flag(x) ? ` <span class="hint">· ${esc(flag(x))}</span>` : ''}</td><td class="num" data-th="PID">${x.pid}</td><td class="num" data-th="${esc(t('Memory'))}">${bytes(x.ram)}</td><td class="command">${esc(x.command)}</td></tr>`);
   return `<table class="table inner"><thead><tr><th>${esc(t('Process'))}</th><th>PID</th><th>${esc(t('Memory'))}</th><th>${esc(t('Command line'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
 
@@ -4768,7 +5230,7 @@ function drawComputer() {
     const open = has && expanded.has(p.id);
     const canStop = p.processes.some(x => !x.crew && !x.guarded);
     return `<tr class="${has ? 'clickable' : ''}${open ? ' selected' : ''}"${has ? ` data-expand="${esc(p.id)}"` : ''}>
-      <td><span class="primary">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
+      <td><span class="primary${has ? ' opens' : ''}">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
       <td>${stateHtml(projectState(p))}</td>
       <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
@@ -4816,7 +5278,7 @@ async function refreshProjectPage() {
   if (pageProject() === id && state) drawProjectPage();
 }
 
-const PAGE_PARTS = ['#project-title', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-team', '#project-runs', '#project-history', '#project-planning', '#project-computer', '#project-sessions', '#project-live-list', '#project-charge-top'];
+const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-team', '#project-runs', '#project-history', '#project-planning', '#project-computer', '#project-sessions', '#project-live-list', '#project-charge-top'];
 // Each tab and the part of the page it shows.
 const TAB_PARTS = { overview: '#project-overview', charge: '#project-charge', live: '#project-live', manager: '#project-manager', crew: '#project-crew', tasks: '#project-tasks', planning: '#project-planning', files: '#project-files', context: '#project-context', builder: '#project-builder' };
 
@@ -4859,6 +5321,7 @@ function drawProjectPage() {
   draw('#project-title', title, title);
   const system = openSystem(info ? info.dev?.url : p.devUrl);
   draw('#project-system', system, system);
+  drawProjectLine(id, p);
   drawProjectStatus(id, info);
   drawProjectActions(id, info);
   drawProjectMore(id, info);
@@ -4878,6 +5341,7 @@ function drawProjectPage() {
     if (open) strip.scrollLeft = open.offsetLeft - strip.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
   }
   for (const [key, part] of Object.entries(TAB_PARTS)) $(part).hidden = key !== tab;
+  $('#view-project').classList.toggle('in-tab', tab !== 'overview');
   if (tab !== 'manager') placeChat();
   $('#view-project').dataset.filesProject = id; // the paths on its page are looked for in its folders
   if (tab === 'files') drawProjectFiles(id);
@@ -4909,6 +5373,16 @@ function drawProjectPage() {
     drawProjectFacts(info);
     drawProjectComputer(id, info);
   }
+}
+
+/** Phones, inside a tab: the header in one line, the name and the situation (the project tabs' own word), opened with a tap. */
+function drawProjectLine(id, p) {
+  const pulse = online ? state.pulse?.projects.find(x => x.id === id) : null;
+  const [mark, word] = pulse ? tabLook(pulse) : ['idle', online ? t('Idle') : t('No connection to Chiefmate')];
+  const level = !pulse ? '' : pulse.needs.count ? (pulse.needs.urgent ? 'urgent' : 'important') : '';
+  const svg = `<svg class="ptab-mark" data-mark="${mark}" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true">${TAB_MARKS[mark]}</svg>`;
+  const html = `<div role="heading" aria-level="1">${projectLine({ name: p.name ?? id, word, level, mark: svg, needs: pulse?.needs.count ?? 0, urgent: !!pulse?.needs.urgent }, { t, esc })}</div>`;
+  if (draw('#project-line', html, html)) applyFolds();
 }
 
 /** One line under the name: whether the crew is working on it, in the queue or stopped; its memory; your branch. */
@@ -4950,13 +5424,34 @@ const terminalOf = id => (state?.sessions?.open ?? []).find(x => x.terminal && x
  */
 function drawProjectActions(id, info) {
   const noClone = noCloneAttr(info);
-  const big = (attrs, title, hint, kind = '') => `<button type="button" class="action-big${kind}" ${attrs}><span class="action-title">${esc(title)}</span><span class="action-hint">${esc(hint)}</span></button>`;
+  const big = (attrs, title, hint, kind = '', chip = '') => `<button type="button" class="action-big${kind}" ${attrs}><span class="action-title">${chip}${esc(title)}</span><span class="action-hint">${esc(hint)}</span></button>`;
   const c = state.charge?.[id];
   const agent = c ? t(c.name) : t('The agent in charge');
   const work = workSession(id);
+  // the open session's agent: the member the owner chose, else the agent in charge
+  const worker = work ? workerName(work) : agent;
+  // A task of the crew going on (or paused in the middle of its step): "Work now" is the live conversation with its own
+  // agent, which knows what the task did (src/talk.mjs); the separate session with the agent in charge comes second.
+  const tasks = state.taskTalk?.[id] ?? { targets: [], queued: [] };
+  const ready = tasks.targets.filter(x => !x.fallback);
+  const taskTitle = x => `<span class="action-task">"${esc(x.title)}"</span>`;
+  const talkNow = !ready.length ? ''
+    : ready.length === 1
+      ? `<button type="button" class="action-big primary" data-task-talk="${esc(ready[0].run)}" title="${esc(`"${ready[0].title}" · ${talkHint(ready[0])}`)}"><span class="action-title">${faceChip(ready[0].agent, id)}${esc(t('Talk with {agent}', { agent: agentName(ready[0].agent, id) }))}</span><span class="action-hint">${taskTitle(ready[0])} · ${esc(talkHint(ready[0]))}</span></button>`
+      : big('data-task-talk=""', t('Talk with an agent at work'), t('{count} tasks going on here: choose one; its agent knows what it did', { count: ready.length }), ' primary');
+  const apart = ready.length ? t('{name} in your clone, apart from the task; the manager is told', { name: agent }) : null;
+  // no agent to talk with: one plain line why the session is separate (a task on Codex or Grok, at its team lead's step, or queued)
+  const other = tasks.targets[0];
+  const waits = ready.length ? ''
+    : other?.fallback === 'tool' ? t('The task at work runs on Codex or Grok, with no live session to talk in: this session is separate from it')
+      : other?.fallback === 'lead' ? t("The task is at its team lead's step, which only reads: this session is separate from it")
+        : tasks.queued.length ? t('A task of this project is in the queue, not started yet: this session is separate from it') : '';
   const workNow = !c ? ''
-    : work ? big(`data-work-open="${esc(work.id)}"`, t('Back to your session'), `${agent} · ${sessionState(work)[0]}`, ' primary')
-      : big(`data-work-now="claude"${noClone}`, t('Work now'), t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
+    : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session with {name}', { name: worker }), `${worker} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary', sessionChip(work))
+      : ready.length ? big(`data-work-now="claude" data-separate="1"${noClone}`, t('Open a separate session'), apart)
+        : big(`data-work-now="claude"${noClone}`, t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
+  // "with whom": any agent of the project's crew, in a list (pickAgent); the agent in charge stays Work now's own
+  const pick = c ? pickButtonHtml(callableOf(state, id), { t, esc }) : '';
   const term = terminalOf(id);
   const terminal = !offered('terminal-open') ? ''
     : !term ? big(`data-terminal-open${noClone}`, t('Open in terminal'), t('Claude Code in a window of its own, free: you approve each action'))
@@ -4966,8 +5461,17 @@ function drawProjectActions(id, info) {
   const talk = big('data-project-manager', t('Talk to {name} (manager)', { name: manager }), t('Here, without leaving the project'));
   const lead = c ? big(`data-charge-open="${esc(id)}"`, c.lead ? t('Talk to the team lead') : t('Talk to the agent in charge'), t('{name} plans with you; the manager authorizes', { name: agent })) : '';
   const crew = big('data-project-task', t('Ask the crew to do it'), t('It goes to the queue; you approve the result'));
-  const html = [workNow, terminal, talk, lead, crew].join('');
+  const html = [talkNow, workNow, pick, terminal, talk, lead, crew].join('');
   draw('#project-actions', html, html);
+}
+
+/** The line under "Talk with <agent>", after the task's title: where the task is, in plain words. */
+function talkHint(x) {
+  if (x.on) return t('Your live conversation is open');
+  if (x.state === 'parked') return t('Paused waiting for you; your message resumes it');
+  if (x.state === 'waiting') return t("Paused at its account's limit; the answer comes once it can go on");
+  if (x.state === 'paused') return t('Paused; your message resumes it in the same session');
+  return t('Knows what the task did; answers you and waits, then the task goes on');
 }
 
 // ---------- The project's agent in charge: the conversation and its requests to the manager ----------
@@ -5077,11 +5581,13 @@ function drawProjectMore(id, info) {
 }
 
 /**
- * What waits for you in this project, above the tabs: its notices (requests, failures, pull requests, the board's
- * items), folded into one line so the tabs and the conversation stay where they are.
+ * What else waits for you in this project, above the tabs: its notices (failures, the board's items, tasks finished),
+ * folded into one line so the tabs and the conversation stay where they are. What has a card or is a call is in Needs
+ * you, which the project's tab counts.
  */
 function drawProjectNeeds(id, p) {
-  const html = attnFold(attnItems().filter(ofProject(id, p.name)), t('Waiting for you'), `needs-${id}`);
+  const carded = cardedIds();
+  const html = attnFold(attnItems().filter(i => ofProject(id, p.name)(i) && !carded.has(i.id) && !ownerNeed(i)), t('Waiting for you'), `needs-${id}`);
   draw('#project-needs', html, html);
 }
 
@@ -5239,7 +5745,7 @@ function drawProjectPlanning(id, p) {
   const items = planItemsNow().filter(i => openItem(i) && (i.project === id || i.project === p.name));
   const rows = items.map(i => `<tr>
       <td class="num">#${i.id}</td>
-      <td><span class="primary">${faceChip(i.agent, i.project, 20, { named: true })}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}</td>
+      <td><span class="primary">${faceChip(i.agent, i.project, 20, { named: true })}${esc(i.title)}</span>${i.description ? longText(`plan:${i.id}`, esc(i.description), 'secondary plan-description') : ''}</td>
       <td>${esc(priorityLabel(i.priority))}</td>
       <td>${stateHtml(planState(i.status))}</td>
       <td>${planLinks(i)}</td>
@@ -5766,32 +6272,158 @@ function placeBuilder(inProject) {
  * "Work now": opens (or brings back) the project's session with its agent in charge at once, in your clone. When the
  * crew is working on the project, "work_now_mode" decides: its task pauses (the default) or you work in a separate
  * copy; only with "ask" do you choose first. extra: more for the session's context ({ incident: 'manager' }, from
- * "Call engineering": the manager's error).
+ * "Call engineering": the manager's error), or { member } (the agent the owner chose: pickAgent, the Crew view's card).
+ * With another agent's session open, the owner says first whether it ends (its summary kept) or goes back to it.
  */
 async function workNow(id, tool, button, extra = {}) {
   button.disabled = true;
   try {
-    let r = await api('/api/work-now', { project: id, tool, ...extra });
+    let r = await inTime(api('/api/work-now', { project: id, tool, ...extra }));
+    // Several tasks of the crew going on: which agent to talk with, or the separate session.
+    if (r.choose) {
+      const run = await chooseTask(r.choose, id);
+      if (!run) return;
+      r = await inTime(api('/api/work-now', { project: id, tool, ...extra, ...(run === 'separate' ? { separate: true } : { run }) }));
+    }
+    // Another agent's session is open: back to it, or end it and open with this one.
+    let wait = inTime;
+    if (r.switch) {
+      const answer = await switchChoice(r.switch);
+      if (answer === 'back') {
+        const open = allSessions().find(s => s.id === r.switch.id);
+        location.hash = open ? sessionHash(open) : projectHash(id, 'live');
+        return;
+      }
+      if (answer !== 'switch') return;
+      // ending writes its summary first: longer than a usual answer
+      wait = request => inTime(request, SWITCH_MS, t('Chiefmate did not answer in {seconds} seconds: the summary may still be on its way. Check the Live tab, then try again.', { seconds: SWITCH_MS / 1000 }));
+      extra = { ...extra, switch: true };
+      toast(t("Ending {name}'s session: its summary is written, then the new one opens.", { name: t(r.switch.memberName ?? r.switch.member ?? '').split(' (')[0] }));
+      r = await wait(api('/api/work-now', { project: id, tool, ...extra }));
+    }
+    // A task going on: the live conversation with its own agent, in its panel.
+    if (r.talk) {
+      openAgentPanel(r.talk.run);
+      // short: on a phone the toast sits over the panel's top while it shows; the strip says the rest
+      toast(t('Live conversation with {agent}: write below.', { agent: agentName(r.talk.agent, id) }));
+      refresh();
+      return;
+    }
+    if (r.notes?.length) toast(r.notes.join(' '));
     if (r.conflict) {
-      const choice = await workChoice(r.conflict);
+      const choice = await workChoice(r.conflict, id);
       if (!choice) return;
-      r = await api('/api/work-now', { project: id, tool, choice, ...extra });
+      r = await wait(api('/api/work-now', { project: id, tool, choice, ...extra }));
     }
     const held = r.work?.pauseAfter?.length ? ` ${t("The crew's task pauses once the agent answers, and resumes when you end or after 30 minutes with no activity.")}` : '';
-    const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.') : t('Session open: the agent reads the project and answers in a moment.');
-    toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
+    const who = r.memberName ? t(r.memberName).split(' (')[0] : '';
+    const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.')
+      : r.replaced && who ? t('The other session ended with its summary; {name} reads the project and answers in a moment.', { name: who })
+        : who ? t('Session open with {name}: it reads the project and answers in a moment.', { name: who })
+          : t('Session open: the agent reads the project and answers in a moment.');
+    if (!r.notes?.length) toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
     location.hash = sessionHash(r);
+  } catch (error) {
+    toast(error.message);
   } finally {
     button.disabled = false;
   }
 }
 
+/**
+ * A request to Chiefmate with no answer in 15 seconds (ms) fails with a plain message (late), so no control stays
+ * frozen.
+ */
+function inTime(request, ms = 15_000, late = null) {
+  let timer;
+  const gone = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(late ?? t('Chiefmate did not answer in 15 seconds: check that it is running, then try again.'))), ms);
+  });
+  return Promise.race([request, gone]).finally(() => clearTimeout(timer));
+}
+
+// Ending another agent's "Work now" session for a new one waits for its summary (src/sessions.mjs endSession).
+const SWITCH_MS = 120_000;
+
+/**
+ * Another agent's "Work now" session is open in the project ({ switch } from /api/work-now): "switch" (end it, its
+ * summary kept, and open with the one chosen), "back" (to it, nothing ended) or '' (cancel).
+ */
+function switchChoice(sw) {
+  const dialog = $('#switch-dialog');
+  const said = switchTexts(sw, { t });
+  $('#switch-title').textContent = said.title;
+  $('#switch-text').textContent = said.text;
+  $('#switch-back').textContent = said.back;
+  $('#switch-yes').textContent = said.yes;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
+}
+
+/** "Work with another agent" (a project's page): the key of the agent chosen among those the owner can call, or '' (cancel). */
+function pickAgent(project) {
+  const dialog = $('#pick-dialog');
+  const list = callableOf(state, project);
+  const info = projectPage.data?.id === project ? projectPage.data : state.projects.find(p => p.id === project);
+  const chip = a => `<span class="face-chip" aria-hidden="true">${face(a, 'still', 28)}</span>`;
+  $('#pick-dialog-list').innerHTML = pickListHtml(list, { t, esc, chip, noClone: noCloneAttr(info) });
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    const pick = event => {
+      const button = event.target.closest('[data-pick-agent]');
+      if (button && !button.disabled) dialog.close(button.dataset.pickAgent);
+    };
+    $('#pick-dialog-list').addEventListener('click', pick);
+    dialog.addEventListener('close', () => {
+      $('#pick-dialog-list').removeEventListener('click', pick);
+      resolve(dialog.returnValue);
+    }, { once: true });
+  });
+}
+
+/**
+ * "Work now" with the agent the owner chose (its key): back to its session when it is open, else Chiefmate decides
+ * (src/worknow.mjs openWork): the task's conversation when it is at work on one, a new session in the clone, or the
+ * question before ending another agent's.
+ */
+async function workWith(project, key, button) {
+  const a = callableAgent(callableOf(state, project), key);
+  const open = a?.session ? allSessions().find(s => s.id === a.session) : null;
+  if (open) {
+    location.hash = sessionHash(open);
+    return;
+  }
+  await workNow(project, 'claude', button, { member: key });
+}
+
+/** "Work now" with several tasks going on: the run chosen, "separate" (the separate session) or '' (cancel). */
+function chooseTask(tasks, project) {
+  const dialog = $('#task-dialog');
+  $('#task-dialog-list').innerHTML = tasks.map(x => `<button type="button" class="action-big" data-choose-task="${esc(x.run)}"><span class="action-title">${faceChip(x.agent, project)}${esc(t('Talk with {agent}', { agent: agentName(x.agent, project) }))}</span><span class="action-hint"><span class="action-task">"${esc(x.title)}"</span> · ${esc(talkHint(x))}</span></button>`).join('');
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    const pick = event => {
+      const button = event.target.closest('[data-choose-task]');
+      if (!button) return;
+      dialog.close(button.dataset.chooseTask);
+    };
+    $('#task-dialog-list').addEventListener('click', pick);
+    dialog.addEventListener('close', () => {
+      $('#task-dialog-list').removeEventListener('click', pick);
+      resolve(dialog.returnValue);
+    }, { once: true });
+  });
+}
+
 /** The owner's choice when the crew is working on the project: "pause", "copy" or '' (cancel). */
-function workChoice(runs) {
+function workChoice(runs, project = pageProject()) {
   const dialog = $('#work-dialog');
   $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end, or after 30 minutes with no activity), or work in a separate copy of your clone while it goes on.');
-  $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${faceChip(r.agent, pageProject())}${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, pageProject()))}</span>` : ''}</li>`).join('');
+  $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${faceChip(r.agent, project)}${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, project))}</span>` : ''}</li>`).join('');
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
@@ -6266,7 +6898,7 @@ function planRow(i) {
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
     <td class="num">#${i.id}</td>
-    <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? `<span class="secondary plan-description">${esc(i.description)}</span>` : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
+    <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? longText(`plan:${i.id}`, esc(i.description), 'secondary plan-description') : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
     <td>${projectLink(i.project)}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
     <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
@@ -6295,8 +6927,10 @@ function drawPlanning(force = false) {
   const items = planItemsNow();
   const deciding = decisionItems();
   const approved = approvedItems();
-  // The board's items waiting for you, counted as Needs you counts them (the pulse: not level 1, "not now" or on hold).
+  // The board's items waiting for you: with a card, counted as Needs you counts them (the pulse: not level 1, "not now"
+  // or on hold); with none, here.
   const needs = (online ? state.pulse?.board : null) ?? needsItems().filter(n => n.item != null).length;
+  const here = (online ? state.pulse?.boardWaiting : null) ?? 0;
 
   // The proposals in your order, which you can drag; each is decided by its card in Needs you.
   const decision = i => `<li class="plan-decision" data-item="${i.id}" draggable="true" title="${esc(t('Drag to change the order'))}">
@@ -6306,7 +6940,7 @@ function drawPlanning(force = false) {
           <span class="primary">#${i.id} ${esc(i.title)}</span>
           ${i.description ? `<span class="secondary">${esc(firstLine(i.description))}</span>` : ''}
           <span class="hint">${projectLink(i.project)} · ${esc(t('for {agent}', { agent: agentName(i.agent, i.project) }))} · ${esc(priorityLabel(i.priority))}</span>
-          <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('Manager: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
+          <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('The manager recommends: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
         </div>
       </li>`;
   // What waits for you on the board is decided in Needs you: here one line that leads there and, with two proposals or
@@ -6319,7 +6953,10 @@ function drawPlanning(force = false) {
   const line = needs
     ? `<p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
     : '';
-  const decisions = line || order ? `<div class="panel plan-decisions">${line}${order}</div>` : '';
+  const hereLine = here
+    ? `<p class="plan-needs plan-here">${esc(t('{count} item(s) wait for your action here, on the board.', { count: here }))} <button type="button" class="button secondary small" data-plan-quick="waiting_owner">${esc(t('Show them'))}</button></p>`
+    : '';
+  const decisions = line || hereLine || order ? `<div class="panel plan-decisions">${line}${hereLine}${order}</div>` : '';
   const turn = approved.length
     ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">#${i.id}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';
@@ -6374,13 +7011,16 @@ $('#planning-filters').addEventListener('change', event => {
   drawPlanning(true);
 });
 
-$('#planning-quick').addEventListener('click', event => {
-  const button = event.target.closest('[data-plan-quick]');
-  if (!button) return;
-  planFilter.status = button.dataset.planQuick;
-  delete signatures['#planning-filters'];
-  drawPlanning(true);
-});
+for (const box of ['#planning-quick', '#planning-waiting']) {
+  $(box).addEventListener('click', event => {
+    const button = event.target.closest('[data-plan-quick]');
+    if (!button) return;
+    planFilter.status = button.dataset.planQuick;
+    if (box === '#planning-waiting') planFilter.project = planFilter.priority = ''; // every project's, as the line counts
+    delete signatures['#planning-filters'];
+    drawPlanning(true);
+  });
+}
 
 $('#planning-waiting').addEventListener('dragstart', event => {
   const row = event.target.closest('.plan-decision[draggable]');
@@ -6626,10 +7266,14 @@ $('#plan-form').addEventListener('submit', async event => {
 // ---------- The agent's panel: live, and the direct talk ----------
 
 // The run whose agent the panel shows, the step it reads and where its log was read up to.
-const agentPanel = { run: null, step: null, next: null, timer: null, loading: false };
+const agentPanel = { run: null, step: null, next: null, timer: null, loading: false, liveOn: false };
 
 function openAgentPanel(id) {
-  Object.assign(agentPanel, { run: id, step: null, next: null });
+  // another agent's panel replaces this one: a live conversation open here ends, as on Close
+  if (agentPanel.run && agentPanel.run !== id && agentPanel.liveOn) closeAgentPanel();
+  Object.assign(agentPanel, { run: id, step: null, next: null, liveOn: agentPanel.run === id && agentPanel.liveOn });
+  $('#agent-convo').hidden = true;
+  delete signatures['#agent-convo'];
   $('#agent-feed').innerHTML = '';
   for (const key of ['#agent-head', '#agent-talk']) delete signatures[key];
   $('#agent-panel').hidden = false;
@@ -6642,6 +7286,11 @@ function openAgentPanel(id) {
 
 function closeAgentPanel() {
   clearInterval(agentPanel.timer);
+  // Closing a live conversation ends it: the task goes on with it in its context (src/talk.mjs).
+  if (agentPanel.run && agentPanel.liveOn) {
+    inTime(api('/api/run/talk-live', { run: agentPanel.run, action: 'end', why: 'closed' })).then(() => toast(t('Conversation closed: the task goes on, with it in its context.')), error => toast(error.message));
+  }
+  agentPanel.liveOn = false;
   agentPanel.run = null;
   $('#agent-panel').hidden = true;
   stopDictation($('#agent-form').text);
@@ -6666,27 +7315,119 @@ function appendFeed(f, first) {
 
 function drawAgentHead(f) {
   const who = f.agent ? member(f.agent, f.project) : member('manager');
-  const look = online ? stepFace({ status: f.stepStatus, review: f.review }) : 'offline';
-  const status = f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status);
+  // a live conversation open: its state (waiting for your message, answering…) in the face and the tag
+  const talking = f.liveTalk?.on ? liveTalkLook(f.liveTalk.state) : null;
+  const look = !online ? 'offline' : talking ? talking[2] : stepFace({ status: f.stepStatus, review: f.review });
+  const status = talking ?? (f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status));
   const where = [projectName(f.project), t('Step {n} of {total}', { n: f.step, total: f.total })].join(' · ');
   const html = `${face(who, look, 64)}<div style="min-width:0">
       <div class="name">${esc(f.agent ? agentName(f.agent, f.project) : t('Chiefmate, preparing the working copy'))}</div>
-      <div class="hint" title="${esc([f.title, f.summary].filter(Boolean).join(' · '))}">${esc(f.title)}</div>
-      ${f.live && f.doing ? `<div class="hint">${esc(t('Now: {what}', { what: f.doing }))}</div>` : ''}
+      <div class="hint" title="${esc([f.title, f.summary].filter(Boolean).join(' · '))}">${longText(`panel:${f.run}`, esc(f.title), 'agent-title')}</div>
+      ${f.live && f.doing ? `<div class="hint agent-doing">${esc(t('Now: {what}', { what: f.doing }))}</div>` : ''}
       <div class="hint">${esc(where)}${f.live && f.stepStatus === 'running' && f.stepStarted ? ` · ${ticking(f.stepStarted)}` : ''}</div>
       ${stateHtml(status)}
     </div>`;
-  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, face(who, look, 64)]), html);
-  $('#agent-form').querySelector('button').disabled = !f.talking;
-  $('#agent-form-hint').textContent = f.talking
-    ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
-    : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
+  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, status, face(who, look, 64)]), html);
+  // A task paused in the middle of its step can be written to as well: the message resumes it (src/talk.mjs).
+  const lt = f.liveTalk;
+  const resumable = !!lt && !lt.fallback && lt.paused;
+  $('#agent-form').querySelector('button').disabled = !f.talking && !resumable;
+  // a live conversation open: its strip above says what happens next
+  $('#agent-form-hint').textContent = lt?.on ? ''
+    : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
+      : resumable ? t('The task is paused: your message resumes it in the same session, and the agent answers you.')
+        : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
 }
+
+/**
+ * A live conversation's state (src/talk.mjs) at a glance: [words, level, face]. Waiting for your message is the one
+ * that needs you, in brass; the rest are the agent's.
+ */
+const liveTalkLook = state => ({
+  starting: [t('Resuming the task'), 'info', 'working'],
+  pending: [t('Waiting for a safe point'), 'info', 'working'],
+  answering: [t('Answering you'), 'info', 'thinking'],
+  waiting: [t('Waiting for your message'), 'accent', 'waiting'],
+  working: [t('Working on the task'), 'info', 'working'],
+})[state] ?? null;
+
+/**
+ * The live conversation's strip (src/talk.mjs): its state at a glance (the task resuming, your message waiting for a
+ * safe point, the agent answering, the agent waiting for you, the task going on), one line of what happens next and
+ * its one button: "Talk live" to open it, "Let the task go on" to end it. Why there is none (a Codex or Grok step, a
+ * team lead's) in one line. Send stays the panel's one brass button: these are secondary.
+ */
+function drawAgentLive(f) {
+  const lt = f.liveTalk;
+  const box = $('#agent-convo');
+  const name = lt?.agent ? agentName(lt.agent, f.project) : t('The agent');
+  let state = null;
+  let text = '';
+  let button = '';
+  if (!lt) {
+    const ended = [...(f.talk ?? [])].reverse().find(m => m.kind === 'talk-end');
+    const why = { done: t('The run finished: the live conversation is over.'), failed: t('The run failed: the live conversation is over.'), canceled: t('The run was canceled: the live conversation is over.') }[f.status];
+    if (ended && why) [state, text] = [[t('Conversation over'), 'neutral'], why];
+  } else if (lt.fallback) {
+    state = [t('No live conversation'), 'neutral'];
+    text = lt.fallback === 'tool' ? t('This step runs on Codex or Grok, with no live session to talk in: your message goes at a safe point, and the agent goes on.')
+      : t("This is a team lead's step (planning or review), which only reads: your message goes at a safe point, and it goes on.");
+  } else if (!lt.on) {
+    state = lt.paused ? [t('Task paused'), 'warn'] : [t('Live conversation'), 'neutral'];
+    text = lt.paused ? t('Your message resumes the task in the same session; {agent} answers and waits for you.', { agent: name })
+      : t('{agent} stops at a safe point, answers you and waits for your next message; the task goes on when you are done.', { agent: name });
+    button = `<button type="button" class="button secondary small" data-live-open>${esc(t('Talk live'))}</button>`;
+  } else {
+    state = liveTalkLook(lt.state);
+    text = {
+      starting: f.note ? t('Your message goes as soon as the task resumes. {note}', { note: f.note }) : t('Your message goes as soon as the task resumes, in the same session.'),
+      pending: t('{agent} reads your message once the action under way finishes.', { agent: name }),
+      answering: t('{agent} is answering, and may act on what you asked.', { agent: name }),
+      waiting: t('Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.'),
+      working: t('Write: {agent} stops at a safe point, answers you and waits.', { agent: name }),
+    }[lt.state] ?? '';
+    button = `<button type="button" class="button secondary small" data-live-end>${esc(t('Let the task go on'))}</button>`;
+  }
+  const html = text ? `<div class="agent-convo-top">${state ? stateHtml(state) : ''}${button}</div><div class="hint agent-convo-text">${esc(text)}</div>` : '';
+  box.hidden = !html;
+  box.dataset.level = state?.[1] ?? 'neutral';
+  box.toggleAttribute('data-on', !!lt?.on);
+  draw('#agent-convo', html, html);
+}
+
+/** Opens or ends the live conversation from the panel; a request with no answer leaves the button usable (inTime). */
+async function liveAction(button, action) {
+  const run = agentPanel.run;
+  if (!run) return;
+  button.disabled = true;
+  try {
+    await inTime(api('/api/run/talk-live', { run, action, ...(action === 'end' ? { why: 'owner' } : {}) }));
+    toast(action === 'end' ? t('The task goes on now, with your conversation in its context.') : t('Live conversation open: write below.'));
+    if (action === 'open') $('#agent-form').text.focus();
+    pollAgent();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+$('#agent-convo').addEventListener('click', event => {
+  const button = event.target.closest('[data-live-open],[data-live-end]');
+  if (button) liveAction(button, button.dataset.liveEnd !== undefined ? 'end' : 'open');
+});
 
 function drawAgentTalk(f) {
   const open = new Map(f.requests.map(r => [r.id, r]));
   const entries = f.talk.map(m => {
     const meta = [clockTime(m.at), t('step {n}', { n: m.step })];
+    // Chiefmate's lines: the live conversation opened, and why it ended
+    if (m.who === 'system') {
+      const said = m.kind === 'talk-open' ? t('Live conversation opened: {agent} answers, then waits for you.', { agent: agentName(m.agent, f.project) })
+        : m.why === 'ended' ? t('Live conversation ended: the task stopped.')
+          : t('Live conversation ended ({why}): the task goes on.', { why: liveEndWords(m.why) });
+      // one line between the messages, its time first: Chiefmate's, not the agent's nor yours
+      return `<div class="talk system"><time>${esc(clockTime(m.at))}</time><span class="talk-text">${esc(said)}</span></div>`;
+    }
     if (m.who === 'owner' || m.who === 'manager') {
       const status = { pending: t('waiting for a safe point'), delivered: m.via === 'request' ? t('delivered as the answer to the request') : t('delivered'), undelivered: t('not delivered') }[m.status];
       // The manager's guidance (cli.mjs guide) shows on your side, with its name.
@@ -6704,6 +7445,9 @@ function drawAgentTalk(f) {
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
   if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;
 }
+
+/** Why a live conversation ended, in words (as endWords in src/talk.mjs). */
+const liveEndWords = why => (why === 'idle' ? t('30 minutes with no message') : why === 'closed' ? t('you closed it') : t('you let the task go on'));
 
 async function pollAgent() {
   const id = agentPanel.run;
@@ -6727,6 +7471,8 @@ async function pollAgent() {
     appendFeed(f, first);
     drawAgentHead(f);
     drawAgentTalk(f);
+    drawAgentLive(f);
+    agentPanel.liveOn = !!f.liveTalk?.on;
   } catch (error) {
     $('#agent-form-hint').textContent = error.message;
   } finally {
@@ -7332,10 +8078,47 @@ $('#live-form').addEventListener('submit', event => {
   sendLive();
 });
 $('#live-text').addEventListener('keydown', event => {
+  // The "@" list open: arrows move in it, Enter or Tab picks, Escape closes it.
+  const m = liveChat.mention;
+  if (m && !event.isComposing) {
+    const n = m.list.length;
+    if (n && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault();
+      m.active = (m.active + (event.key === 'ArrowDown' ? 1 : n - 1)) % n;
+      drawMention();
+      return;
+    }
+    if (n && (event.key === 'Tab' || (event.key === 'Enter' && !event.shiftKey))) {
+      event.preventDefault();
+      pickMention(m.active);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeMention();
+      return;
+    }
+  }
   if (enterSends(event)) {
     event.preventDefault();
     sendLive();
   }
+});
+for (const kind of ['input', 'click', 'keyup', 'focus']) {
+  $('#live-text').addEventListener(kind, event => {
+    if (kind === 'keyup' && ['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(event.key)) return;
+    updateMention();
+    if (kind === 'input') drawLiveSend();
+  });
+}
+// Leaving the field closes the list (a tap on it keeps the focus in the field: pointerdown below).
+$('#live-text').addEventListener('blur', () => setTimeout(() => {
+  if (document.activeElement !== $('#live-text')) closeMention();
+}, 150));
+$('#mention-list').addEventListener('pointerdown', event => event.preventDefault());
+$('#mention-list').addEventListener('click', event => {
+  const option = event.target.closest('[data-mention]');
+  if (option) pickMention(Number(option.dataset.mention));
 });
 $('#live-feed').addEventListener('toggle', event => {
   if (event.target.matches?.('[data-live-first]')) liveChat.firstOpen = event.target.open;
@@ -7356,6 +8139,15 @@ $('#live-interrupt').addEventListener('click', () => interruptLive($('#live-inte
 $('#live-body').addEventListener('click', async event => {
   const stop = event.target.closest('[data-live-interrupt]');
   if (stop && liveChat.id) return interruptLive(stop);
+  // A consultation's long answer, unfolded or folded again; the focus stays on its button, drawn again.
+  const consult = event.target.closest('[data-consult-fold]')?.dataset.consultFold;
+  if (consult) {
+    if (liveChat.opened.has(consult)) liveChat.opened.delete(consult);
+    else liveChat.opened.add(consult);
+    drawLive();
+    $(`#live-feed [data-consult-fold="${CSS.escape(consult)}"]`)?.focus({ preventScroll: true });
+    return;
+  }
   // The band of asks: the group or an ask's details fold and unfold; the focus stays on the toggle drawn again.
   const fold = event.target.closest('[data-ask-fold]')?.dataset.askFold;
   if (fold) {
@@ -7456,7 +8248,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7472,7 +8264,20 @@ document.addEventListener('click', async event => {
       await workLive(pageProject());
       return;
     } else if (target.dataset.workNow) {
-      await workNow(pageProject(), target.dataset.workNow, target);
+      await workNow(pageProject(), target.dataset.workNow, target, target.dataset.separate ? { separate: true } : {});
+      return;
+    } else if (target.hasAttribute('data-work-pick')) {
+      // "Work with another agent": whom, then Work now with that one
+      const key = await pickAgent(pageProject());
+      if (key) await workWith(pageProject(), key, target);
+      return;
+    } else if (target.dataset.workMember) {
+      // an agent's own button on its card (Crew view): Work now with it, or Talk with it on its task
+      await workWith(target.dataset.workProject, target.dataset.workMember, target);
+      return;
+    } else if (target.dataset.taskTalk !== undefined) {
+      // the live conversation with a task's agent (one task, or the choice among several)
+      await workNow(pageProject(), 'claude', target, target.dataset.taskTalk ? { run: target.dataset.taskTalk } : {});
       return;
     } else if (target.dataset.callEngineering) {
       // "Call engineering", on the notice of the manager failing: "Work now" on Chiefmate's own project, with the
@@ -7582,7 +8387,11 @@ document.addEventListener('click', async event => {
       $('#task-form').instruction.focus();
     } else if (target.dataset.select) {
       selectedRun = target.dataset.select;
-      if (pageRun()) history.replaceState(null, '', `#log/${encodeURIComponent(selectedRun)}`);
+      // On a phone, the run's page has its own address, so going back leads to the list.
+      if (phoneQuery.matches) {
+        event.preventDefault();
+        location.hash = `#log/${encodeURIComponent(selectedRun)}`;
+      } else if (pageRun()) history.replaceState(null, '', `#log/${encodeURIComponent(selectedRun)}`);
       drawLog();
       await refreshDetail(true);
     } else if (target.dataset.cancel) {
@@ -7602,6 +8411,8 @@ document.addEventListener('click', async event => {
       toast([message, done.copiesNote].filter(Boolean).join(' '));
       if (selectedRun === target.dataset.merge) await refreshDetail(true);
     } else if (target.dataset.resume) {
+      // past the limit spends what the owner's limits keep: it asks first
+      if (target.hasAttribute('data-ignore') && !(await confirmDialog(t('Resume past the limit'), t('The run goes back to the queue and runs even though the usage limit you set was reached: it uses the plan beyond that limit.'), t('Resume past the limit')))) return;
       await api('/api/resume', { id: target.dataset.resume, ignoreLimits: target.hasAttribute('data-ignore') });
       toast(t('Back in the queue.'));
     } else if (target.dataset.suggestion) {
@@ -7672,13 +8483,19 @@ document.addEventListener('click', async event => {
       const r = await api('/api/needs-you/later', { run: target.dataset.callLater, id: target.dataset.request });
       // "Not now" can be taken back from the band: the call is back in the bar (src/needs.mjs, reopenRequest).
       if (r?.logged) showUndo(r.logged, decisionWord('later'), firstLine(r.what ?? ''));
-      else toast(t('Left for later: it stays in the In progress section, and the agent goes on with what it can.'));
+      else toast(t('Left for later: it stays in Needs you, and the agent goes on with what it can.'));
     } else if (target.hasAttribute('data-calls-more')) {
       callsOpen = !callsOpen;
+      if (callsOpen && phoneQuery.matches) attnOpen = false;
       drawAlerts(true);
       return;
     } else if (target.hasAttribute('data-attn-more')) {
       attnOpen = !attnOpen;
+      // A phone has room for one: with the notices open, the calls go back to their line (an answer keeps its draft).
+      if (attnOpen && phoneQuery.matches && callsNow().length) {
+        [callsOpen, callAnswer] = [false, null];
+        setFold('calls', true);
+      }
       drawAlerts(true);
     } else if (target.dataset.sessionOpen) {
       target.disabled = true;
@@ -7712,8 +8529,7 @@ document.addEventListener('click', async event => {
       toast(status.ok ? (library ? t('Document updated from the library.') : t('Prompt builder copied.')) : status.error);
     } else if (target.dataset.autopilot) {
       const on = target.dataset.autopilot === 'on';
-      await api('/api/autopilot', { enabled: on });
-      toast(on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
+      doneUndo(await api('/api/autopilot', { enabled: on }), on ? t('Autopilot on') : t('Autopilot off'), on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
     } else if (target.dataset.autopilotMode) {
       await setAutopilotMode(target.dataset.autopilotMode);
     } else if (target.dataset.accountAssist) {
@@ -7724,12 +8540,15 @@ document.addEventListener('click', async event => {
       toast(t('A sign-in window opened on this computer: sign in with the account of {account} in the private window and click Authorize. Chiefmate checks it by itself.', { account: (state.accounts ?? []).find(a => a.id === id)?.name ?? id }));
     } else if (target.dataset.sessionMode) {
       // the session's shortcuts fill both settings (src/spending.mjs), of one account when the button names it
-      await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
-      toast(t('Session mode: {mode}.', { mode: SESSION_MODES().find(m => m[0] === target.dataset.sessionMode)?.[1] ?? target.dataset.sessionMode }));
+      const mode = SESSION_MODES().find(m => m[0] === target.dataset.sessionMode);
+      if (target.dataset.sessionMode === 'all' && !(await confirmSpendAll('session', mode?.[2] ?? ''))) return;
+      const r = await api('/api/spending', { mode: target.dataset.sessionMode, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
+      doneUndo(r, t('Session mode: {mode}', { mode: mode?.[1] ?? target.dataset.sessionMode }), t('Session mode: {mode}.', { mode: mode?.[1] ?? target.dataset.sessionMode }));
     } else if (target.dataset.sessionBoost) {
       const on = target.dataset.sessionBoost === 'on';
-      await api('/api/spending', { boost: on, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
-      toast(on ? t('Spending all until the session renews; then your mode holds again.') : t('Back to your mode now.'));
+      if (on && !(await confirmDialog(target.textContent.trim(), t('Until the session renews, {about} Then your mode holds again by itself.', { about: SESSION_MODES()[2][2] }), t('Spend all')))) return;
+      const r = await api('/api/spending', { boost: on, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
+      doneUndo(r, on ? t('Spending all until the session renews') : t('Back to your mode'), on ? t('Spending all until the session renews; then your mode holds again.') : t('Back to your mode now.'));
     } else if (target.hasAttribute('data-spending-dismiss')) {
       await api('/api/spending', { dismiss: true, ...(target.dataset.account ? { account: target.dataset.account } : {}) });
       toast(t('Not now: no more offers until the session renews.'));
@@ -8113,7 +8932,8 @@ document.addEventListener('keydown', event => {
 // messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
 // keyboard is open when the visible area is well shorter than the screen. Should it not be recognized (the app opened
 // with it already there, for one), the visible area alone decides what gives way to the field (html.short, --box-h: the
-// strip of projects, then the calls, the queue and the messages; ui/style.css).
+// strip of projects, then the calls, the queue and the messages; ui/style.css), and a field being written in that short
+// area is typing mode too: in a live session and an agent's panel as in the manager's conversation, Send stays in sight.
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');
 const screenSize = { width: 0, height: 0 }; // the tallest visible area seen at this width: the screen without the keyboard
@@ -8135,7 +8955,8 @@ let typingFrom = null; // the screen and its scroll before typing in a conversat
 let givenBack = null;
 function fitTyping() {
   const field = document.activeElement;
-  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && keyboardOpen();
+  const already = phoneQuery.matches && root.classList.contains('short'); // the keyboard there as the app opened
+  const typing = (touchScreen() || phoneQuery.matches) && typingField(field) && (keyboardOpen() || already);
   const places = Object.entries(TYPING_PLACES).map(([name, where]) => [name, typing && !!field.closest(where)]);
   if (root.classList.contains('typing') === typing && places.every(([name, on]) => root.classList.contains(name) === on)) return;
   const view = $('.view.active');
@@ -8201,6 +9022,12 @@ new ResizeObserver(([entry]) => {
 }).observe($('#manager-form'));
 document.addEventListener('focusin', fitTyping);
 document.addEventListener('focusout', () => setTimeout(fitTyping, 0));
+// A keyboard already there on a taller phone (the area is not short): nothing is folded, and the browser brings only the
+// field into view; its buttons come with it. Once a keyboard would have opened, so the place before the typing stays.
+document.addEventListener('focusin', ({ target }) => {
+  const box = phoneQuery.matches && typingField(target) && target.closest('.compose');
+  if (box) setTimeout(() => document.activeElement === target && !root.classList.contains('typing') && box.scrollIntoView({ block: 'nearest' }), 400);
+});
 
 // A conversation whose box changes height (the keyboard, the field growing) keeps the same last line in view.
 const feedBottoms = new WeakMap();

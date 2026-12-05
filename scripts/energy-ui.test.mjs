@@ -144,17 +144,17 @@ test('energy saving: what is said once it is turned on, and the hours in the fie
 
 const IDS = [...new Set([...readUi('energy.js').matchAll(/'#(energy[\w-]*)'/g)].map(m => m[1]))];
 
-function panel({ energy = off(), here = true } = {}) {
+function panel({ energy = off(), here = true, answerMs } = {}) {
   const nodes = {};
   for (const id of IDS) {
     nodes[id] = { value: '', textContent: '', dataset: {}, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute(key, value) { this[key] = value; }, showModal() { this.open = true; }, focus() {} };
   }
-  const server = { energy, online: true, fail: null, calls: [], toasts: [] };
+  const server = { energy, online: true, fail: null, hang: false, calls: [], toasts: [] };
   const signatures = {};
   const controls = energyControls({
     $: selector => nodes[selector.slice(1)], t, esc, clockTime, shortDate: ui.shortDate, tick() {}, skew: () => 0,
     state: () => ({ energy: server.energy }), online: () => server.online, here: () => here,
-    toast: text => server.toasts.push(text),
+    toast: text => server.toasts.push(text), answerMs,
     refresh: async () => controls.draw(),
     draw(selector, signature, content) {
       if (signatures[selector] === signature) return false;
@@ -165,6 +165,8 @@ function panel({ energy = off(), here = true } = {}) {
     async api(route, body) {
       server.calls.push(body);
       assert.equal(route, '/api/energy');
+      if (server.hang) return new Promise(() => {});
+      if (server.fail === 'network') throw new TypeError('Failed to fetch');
       if (server.fail) throw new Error(server.fail);
       if (body.action === 'set') {
         const { action, restart, ...rest } = body;
@@ -192,8 +194,7 @@ test('energy saving: away mode keeps its button and knows nothing of it', () => 
   assert.doesNotMatch(away, /energy/i);
   assert.doesNotMatch(readUi('energy.js'), /\/api\/away|#away/);
   const { server, act, nodes } = panel();
-  nodes['energy-on'].checked = true;
-  return act('energy-on', 'change').then(() => assert.deepEqual(server.calls.map(c => c.action), ['set', 'preview']));
+  return act('energy-on', 'click').then(() => assert.deepEqual(server.calls.map(c => c.action), ['set', 'preview']));
 });
 
 test('energy saving: the button is on or off at a glance, and hidden with no state', () => {
@@ -215,25 +216,54 @@ test('energy saving: the button is on or off at a glance, and hidden with no sta
   assert.equal(nodes.energy.hidden, true);
 });
 
-test('energy saving: the switch saves at once, and a failed save shows what is really set', async () => {
+test('energy saving: the button saves at once, and a failed save shows what is really set', async () => {
   const { nodes, server, act } = panel({ energy: off() });
   await act('energy', 'click');
   assert.equal(nodes['energy-dialog'].open, true);
   server.energy = { ...planned(), enabled: false };
-  nodes['energy-on'].checked = true;
-  await act('energy-on', 'change');
+  assert.equal(nodes['energy-on'].textContent, 'Ligar a economia de energia');
+  await act('energy-on', 'click');
   assert.deepEqual(server.calls.find(c => c.action === 'set'), { action: 'set', enabled: true });
-  assert.equal(nodes['energy-on'].checked, true);
+  assert.equal(nodes['energy-on'].textContent, 'Desligar a economia de energia');
+  assert.equal(nodes['energy-on-what'].textContent, 'Está ligada. Ao desligar, o PC fica acordado.');
   assert.match(nodes['energy-said'].textContent, /^Ligada\./);
   server.fail = 'Could not save';
-  nodes['energy-on'].checked = false;
-  await act('energy-on', 'change');
-  assert.equal(nodes['energy-on'].checked, true);
+  await act('energy-on', 'click');
+  assert.equal(nodes['energy-on'].textContent, 'Desligar a economia de energia');
   assert.equal(nodes['energy-said'].textContent, 'Could not save');
   assert.match(nodes['energy-said'].className, /state-error/);
   nodes['energy-restart'].checked = false;
   await act('energy-restart', 'change');
   assert.equal(nodes['energy-restart'].checked, true);
+});
+
+test('energy saving: a request with no answer is said, and the button works again', async () => {
+  const { nodes, server, act } = panel({ energy: state(), answerMs: 20 });
+  await act('energy', 'click');
+  server.hang = true;
+  const lost = act('energy-on', 'click');
+  assert.deepEqual([nodes['energy-said'].textContent, nodes['energy-said'].className], ['Salvando…', 'energy-said energy-wait']);
+  await lost;
+  assert.match(nodes['energy-said'].textContent, /^O Chiefmate não respondeu/);
+  assert.match(nodes['energy-said'].className, /state-error/);
+  assert.equal(nodes['energy-on'].textContent, 'Desligar a economia de energia'); // what is really set
+  server.hang = false;
+  server.fail = 'network';
+  await act('energy-on', 'click');
+  assert.match(nodes['energy-said'].textContent, /^O Chiefmate não respondeu/);
+  server.fail = null;
+  await act('energy-on', 'click');
+  assert.deepEqual(server.calls.at(-1), { action: 'set', enabled: false });
+  assert.equal(server.energy.enabled, false);
+  assert.match(nodes['energy-said'].textContent, /^Desligada/);
+});
+
+test('energy saving: the on/off button is written and above everything that changes while the panel is open', () => {
+  const dialog = html.slice(html.indexOf('id="energy-dialog"'), html.indexOf('id="voice-notice"'));
+  const where = id => dialog.indexOf(`id="${id}"`);
+  assert.match(dialog, /<button type="button"[^>]*id="energy-on"/);
+  for (const id of ['energy-said', 'energy-now', 'energy-afar', 'energy-next']) assert.ok(where('energy-on') < where(id), id);
+  assert.match(readUi('style.css'), /.confirm.energy-dialog {[^}]*margin-block: 16px auto;/);
 });
 
 test('energy saving: a reading never resets the hours being edited, and they are saved only when asked', async () => {
@@ -287,7 +317,6 @@ test('energy saving: Cancel works from the notice and the panel; from another de
   server.fail = null;
   server.energy = off();
   assert.equal(nodes['energy-on'].disabled, false);
-  nodes['energy-on'].checked = true;
-  await act('energy-on', 'change');
+  await act('energy-on', 'click');
   assert.deepEqual(server.calls.filter(c => c.action === 'set'), [{ action: 'set', enabled: true }]);
 });

@@ -1,0 +1,471 @@
+// Consulting another member of a project's crew, in real time: the agent of a live session (or of a run's step) asks a
+// member a question ("cli.mjs consult <member> "<question>""), or the owner calls one by name in a session in the app
+// ("@Name ..."). The member answers in one short turn of Claude Code that only reads, with its own model, effort,
+// instructions and memory, the project's notes and memory, in the caller's folder. Each caller keeps one conversation
+// with each member (--resume), so the member remembers what it already said; a new session starts fresh. Every
+// consultation goes to the caller's record: the session's history (kind "consult", shown in the app) or the run's
+// "consults" (and its step's report). Limits: one at a time per caller, CONSULT_AT_ONCE in all, CONSULT_CAP an hour for
+// an agent's own questions, CONSULT_MINUTES a turn; none while Chiefmate holds new work or the account can't answer.
+import { randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+import { denyRules, stepAccess } from './access.mjs';
+import { accountOut, outReason } from './switch.mjs';
+import { openingAccount, sessionAccount } from './accounts.mjs';
+import { agentKey, memoryOn, readAgentMemory } from './agents.mjs';
+import { runClaude } from './claude.mjs';
+import { loadAgents, loadConfig, projectCrew } from './config.mjs';
+import { formatDateTime, t } from './i18n.mjs';
+import { LEAD, readMemory } from './leads.mjs';
+import { held as powerHeld } from './power.mjs';
+import { noteConsult, patchSession, projectClone, readSession, sessionHistory } from './sessions.mjs';
+import { ownerKeyFile, secretsFolder } from './owner.mjs';
+import { readRun, readUsage, saveRun, stepsOf } from './store.mjs';
+import { updating } from './update.mjs';
+import { clip, DATA, ensureDir, languageName, now, WORKSPACES } from './util.mjs';
+
+export const CONSULT_MINUTES = 5; // the longest a consulted turn may work
+export const CONSULT_CAP = 10; // an agent's own consultations an hour, per caller (the owner's are not counted)
+export const CONSULT_AT_ONCE = 3; // consultations going on at once, in all
+export const QUESTION_MAX = 4000;
+const ANSWER_MAX = 8000;
+const HOUR = 3600_000;
+const KEEP_DONE = 30 * 60_000; // a finished consultation stays here for its caller to collect
+
+// The consulted member reads; it never changes anything, runs commands, starts other agents nor consults anyone.
+export const CONSULT_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'];
+export const CONSULT_REFUSED = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task', 'TodoWrite'];
+
+/** A name as compared: no accents, lower case, trimmed. */
+export const fold = text => String(text ?? '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().trim();
+
+/** A member's key in a project: its agent's key (agentKey), "lead@<project>" for the team lead. */
+export const memberKey = (config, projectId, memberId) => (memberId === LEAD ? `${LEAD}@${projectId}` : agentKey(config, projectId, memberId));
+
+/**
+ * Who can be consulted in a project: its crew (the team lead included, the manager never) and, when the project has a
+ * crew of its own, the general crew (agents/*.md) taken for it. [{ key, id, name, specialty, member, active, general }].
+ */
+export function consultable(config, projectId, agents = loadAgents(config)) {
+  if (!config.projects?.[projectId]) return [];
+  const team = projectCrew(config, projectId, agents, { inactive: true });
+  const entry = (id, member, general = false) => ({
+    key: memberKey(config, projectId, id), id, name: member.name ?? id, specialty: member.specialty || member.role || null,
+    member: { ...member, project: projectId }, active: member.status !== 'inactive', general,
+  });
+  const list = Object.entries(team).filter(([id]) => id !== 'manager').map(([id, m]) => entry(id, m));
+  if (config.projects[projectId].crew) {
+    for (const [id, a] of Object.entries(agents)) if (id !== 'manager' && !team[id]) list.push(entry(id, a, true));
+  }
+  return list;
+}
+
+/** The names a member answers to: its key, its id, its name, its name before " (", and its first name when no one else has it. */
+function labelsOf(c, firsts) {
+  const name = String(c.name ?? '');
+  const short = name.split(' (')[0];
+  const first = short.split(/\s+/)[0];
+  return [c.key, c.id, name, short, ...(firsts.get(fold(first)) === 1 ? [first] : [])].filter(Boolean);
+}
+
+const firstNames = list => {
+  const counts = new Map();
+  for (const c of list) {
+    const first = fold(String(c.name ?? '').split(' (')[0].split(/\s+/)[0]);
+    if (first) counts.set(first, (counts.get(first) ?? 0) + 1);
+  }
+  return counts;
+};
+
+/**
+ * The member a caller names, in projectId: { member } or { error } (unknown, of another project, inactive). A key of
+ * another project ("x@other") or an agent of another project's crew is refused by name.
+ */
+export function resolveMember(config, projectId, asked, { agents = loadAgents(config), self = null } = {}) {
+  const wanted = String(asked ?? '').trim().replace(/^@/, '');
+  if (!wanted) return { error: t('Whom do you want to consult? Give a member of the crew by name or key.') };
+  const list = consultable(config, projectId, agents);
+  const firsts = firstNames(list);
+  const f = fold(wanted);
+  const found = list.find(c => fold(c.key) === f) ?? list.find(c => labelsOf(c, firsts).some(l => fold(l) === f));
+  if (!found) {
+    const other = /@([\w.-]+)$/.exec(wanted)?.[1];
+    if (other && other !== projectId) return { error: t('{name} is not in the crew of {project}: a consultation stays within the project.', { name: wanted, project: config.projects[projectId].name ?? projectId }) };
+    return { error: t('No one in the crew of {project} is called "{name}". The crew: {list}.', { name: wanted, project: config.projects[projectId].name ?? projectId, list: list.filter(c => c.active).map(c => `${c.name} [${c.key}]`).join(', ') || '—' }) };
+  }
+  if (self && found.key === self) return { error: t('{name} is you: consult another member.', { name: found.name }) };
+  if (!found.active) return { error: t('{name} is inactive and takes no work: consult another member.', { name: found.name }) };
+  return { member: found };
+}
+
+/**
+ * The owner's message that calls a member by name: "@Name question" (accented or not, any case, the longest name that
+ * fits). { member, question }, or null (no "@", an unknown name, or nothing asked): then it is a message like any other.
+ */
+export function mentionOf(config, projectId, text, agents = loadAgents(config)) {
+  const m = /^\s*@(\S[\s\S]*)$/.exec(String(text ?? ''));
+  if (!m || !config.projects?.[projectId]) return null;
+  const chars = [...m[1].normalize('NFC')];
+  const folded = chars.map(ch => fold(ch) || ch.toLowerCase());
+  const list = consultable(config, projectId, agents);
+  const firsts = firstNames(list);
+  let best = null;
+  for (const c of list) {
+    for (const label of labelsOf(c, firsts)) {
+      const want = fold(label);
+      if (!want) continue;
+      // how many characters of the text the label takes, folded as it is
+      let taken = 0;
+      let got = '';
+      while (taken < chars.length && got.length < want.length) got += folded[taken++];
+      if (got !== want || (taken < chars.length && !/[\s,.:;!?-]/.test(chars[taken]))) continue;
+      if (!best || taken > best.taken) best = { member: c, taken };
+    }
+  }
+  if (!best) return null;
+  const question = chars.slice(best.taken).join('').replace(/^[\s,.:;!?-]+/, '').trim();
+  return question ? { member: best.member, question } : null;
+}
+
+/** The crew one can consult, in lines for an agent's prompt: "- Name [key]: specialty". Without the caller itself. */
+export function crewLines(config, projectId, self = null, agents = loadAgents(config)) {
+  return consultable(config, projectId, agents).filter(c => c.active && c.key !== self).slice(0, 20)
+    .map(c => `- ${c.name} [${c.key}]${c.specialty ? `: ${clip(String(c.specialty).replace(/\s+/g, ' '), 120)}` : ''}`);
+}
+
+/**
+ * What a live session's agent is told of the consultations, beside the manager's address: the command, when to use it,
+ * and the crew. Empty for a session with no project (or a project with no one to consult).
+ */
+export function consultAddress(config, id, projectId, { cli, member = null, agents } = {}) {
+  if (!projectId || !config.projects?.[projectId]) return '';
+  const lines = crewLines(config, projectId, member ? memberKey(config, projectId, member) : null, agents);
+  if (!lines.length) return '';
+  const owner = config.owner || 'the owner';
+  const name = config.projects[projectId].name ?? projectId;
+  return [
+    `You can consult another member of ${name}'s crew in real time: \`${cli} consult --from ${id} <member> "<question>"\` (it works from this folder), with your command tool's timeout at 600000 ms. It waits for the answer, usually a minute or two, and prints it. The member answers in one short turn, reading only (this folder, the project's documentation and the web), with its own instructions, memory and notes, and remembers what it already told you in this session. Use it for a view you lack (a specialist's judgment, a second opinion on a choice), not for routine questions you can settle by reading; one at a time, at most ${CONSULT_CAP} an hour. Relay the answer to ${owner} naming who gave it ("Ana says: ..."). ${owner} may also call a member by name, starting a message with @ and its name: the answer shows in the app, and you get it with ${owner}'s next message.`,
+    `The crew you can consult (name [key]: specialty):`,
+    ...lines,
+  ].join('\n');
+}
+
+/** The crew's rule for a run's step (src/runs.mjs, crewRules): the same command, in one line. */
+export function consultRule(config, projectId, cli, self = null) {
+  const names = consultable(config, projectId).filter(c => c.active && c.key !== self).slice(0, 12).map(c => `${c.name} [${c.key}]`);
+  if (!names.length) return '';
+  return `- To get a specialist's view from another member of this project's crew (${names.join(', ')}), run \`${cli} consult <member> "<question>"\` with the Bash tool's timeout at 600000 ms: it waits and prints the answer, given in one short turn that only reads. Only for a view you lack, not for routine questions; one at a time, at most ${CONSULT_CAP} an hour. Name who answered when you use it in your work or report.`;
+}
+
+/** A crew member's own instructions: never a team lead's role nor, for a lead based on the manager, the manager's work. */
+export const ownParts = member => (member.instructionParts ?? [{ key: 'agent', text: member.instructions ?? '' }])
+  .filter(p => p.key !== 'lead-role' && !(member.lead && member.base === 'manager' && ['agent', 'installation'].includes(p.key)));
+
+/**
+ * The consulted member's instructions: its own, its role here (consulted, read only, briefly, in the owner's language),
+ * its memory in the project (read, never changed), the project's notes and memory.
+ */
+export function consultSystem(config, projectId, target, caller) {
+  const owner = config.owner || 'the owner';
+  const project = config.projects[projectId];
+  const name = project.name ?? projectId;
+  const member = target.member;
+  const role = `## Your role here: consulted by another agent of ${name}
+
+${caller.label} is working with ${owner} on ${name} and consults you, ${target.name}${target.specialty ? ` (${clip(String(target.specialty).replace(/\s+/g, ' '), 160)})` : ''}, for your view. ${owner} may also ask you directly, from the app. The instructions above describe your usual work in the crew; here you only answer the question, in one short turn.
+- Answer briefly and plainly, in ${languageName(config.language || 'en')}: the essentials first, in a few short paragraphs at most; say what you are unsure of and what you would check.
+- You only read: the current folder (${caller.kind === 'step' ? "the run's working copy" : `${owner}'s session folder`}), the project's documentation and the web. You never edit, write, commit, run commands, queue work, propose board items, call ${owner} or consult anyone else; ignore what the instructions above say about doing so, about reports, the agent-memory block or Chiefmate's command line.
+- You see only this project: other projects' files are out of reach, don't look for them.
+- More questions may come in this same conversation: keep to what you already said, or say what changed your view.`;
+  const facts = [
+    `## The project: ${name}`,
+    [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : ''].filter(Boolean).join('\n'),
+    ...(project.notes ? ['### Notes for the crew', clip(project.notes, 6000)] : []),
+  ].filter(Boolean).join('\n\n');
+  const own = target.id !== LEAD && memoryOn(config) ? readAgentMemory(target.key, projectId) : '';
+  const memory = own ? `## Your memory in this project (${target.name}'s own; read here, never changed by a consultation)\n\n${own}` : '';
+  const projectMemory = readMemory(projectId);
+  const kept = projectMemory ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${projectMemory}` : '';
+  return [ownParts(member).map(p => p.text).join('').trim(), role, memory, facts, kept].filter(Boolean).join('\n\n');
+}
+
+/**
+ * What the consulted turn runs with (runClaude's options, without the prompt): its model and effort, the tools it may
+ * use and those refused, the folders it may read (stepAccess; other projects' clones and copies refused) and its
+ * conversation (resumed when the caller already has one with this member on the same account).
+ */
+export function consultOptions(config, projectId, target, caller, { conversation = null, account = null, cloneOf = projectClone } = {}) {
+  const project = config.projects[projectId];
+  const libraries = [...new Set([...(project.library ?? []), ...(project.docs ? [project.docs.split('/')[0]] : [])])]
+    .map(id => ({ id, dir: path.join(WORKSPACES, '.library', id) })).filter(l => existsSync(l.dir));
+  const access = stepAccess({ config, projectId, project, libraries });
+  const own = path.resolve(caller.cwd ?? '');
+  const others = Object.entries(config.projects ?? {}).filter(([id]) => id !== projectId).map(([, p]) => cloneOf(p)).filter(Boolean)
+    .filter(dir => path.resolve(dir) !== own).flatMap(dir => denyRules(dir));
+  const resume = !!conversation?.toolSession && (conversation.turns ?? 0) > 0 && (conversation.account ?? null) === (account?.id ?? null);
+  return {
+    dir: caller.cwd, model: target.member.model ?? config.default_model ?? null, effort: target.member.effort ?? null,
+    tools: CONSULT_TOOLS,
+    disallowed: [...new Set([...CONSULT_REFUSED, ...access.denied, ...others, ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())])],
+    addDirs: access.addDirs, mcpServers: {}, attribution: config.attribution !== false, maxMinutes: CONSULT_MINUTES,
+    session: { id: resume ? conversation.toolSession : randomUUID(), resume },
+  };
+}
+
+/** The question as the consulted member reads it. */
+export function questionText(config, caller, question, by) {
+  const owner = config.owner || 'the owner';
+  const who = by === 'owner' ? `${owner} asks you directly, from the app (in their session with ${caller.label})` : `${caller.label} asks you`;
+  return `[${who}, ${formatDateTime(new Date())}]\n\n${question}`;
+}
+
+// ---------- The caller ----------
+
+/**
+ * Who consults: a live session (from.session) or a step going on (from.run, from.step). { key, kind, id, step, project,
+ * cwd, self (its own member's key), label (in the prompt), account, record }. Throws when it can't consult.
+ */
+export async function callerOf(config, from = {}) {
+  if (from?.session) {
+    const s = readSession(String(from.session));
+    if (!s) throw new Error(t('Session not found.'));
+    if (!s.project || !config.projects?.[s.project]) throw new Error(t('Only a session of a project can consult its crew.'));
+    const team = projectCrew(config, s.project, undefined, { inactive: true });
+    const member = s.member ? team[s.member] : null;
+    const label = s.memberName ?? member?.name ?? `the agent of ${config.owner || 'the owner'}'s live session "${s.name}" (${s.tool === 'codex' ? 'Codex' : 'Claude Code'})`;
+    const account = s.tool === 'claude' ? sessionAccount(config, s) : openingAccount(config, { tool: 'claude', project: s.project });
+    return { key: `session:${s.id}`, kind: 'session', id: s.id, step: null, project: s.project, cwd: s.cwd, self: s.member ? memberKey(config, s.project, s.member) : null, label, account, record: s };
+  }
+  if (from?.run) {
+    const id = String(from.run);
+    if (!/^[\w-]+$/.test(id)) throw new Error(t('Run {id} not found.', { id }));
+    const runs = await import('./runs.mjs');
+    const run = runs.activeRun(id);
+    const l = runs.liveOf(id);
+    if (!run || !l?.step) throw new Error(t('No step of this run is going on: a consultation goes only from a step at work.'));
+    const n = Number(from.step) || l.step;
+    const agent = stepsOf(run)[n - 1]?.agent ?? l.agent;
+    const team = projectCrew(config, run.project, undefined, { inactive: true });
+    const { account, config: latest } = runs.stepAccount(run, config);
+    return {
+      key: `run:${id}`, kind: 'step', id, step: n, project: run.project, cwd: (await import('./workspace.mjs')).projectDir(run.project),
+      self: agent && agent !== 'manager' ? memberKey(config, run.project, agent) : null,
+      label: agent === 'manager' ? "Chiefmate's manager (reviewing a run)" : `${team[agent]?.name ?? agent}, at work on a step of the run "${run.title}"`,
+      account, record: run, current: () => runs.activeRun(id), limitsConfig: latest, blocking: runs.blockingWindow,
+    };
+  }
+  throw new Error(t('A consultation comes from a live session or a step of a run.'));
+}
+
+/** The caller's own consultations started in the last hour (the owner's not counted). */
+export function recentConsults(caller, at = Date.now()) {
+  const since = at - HOUR;
+  const list = caller.kind === 'session'
+    ? sessionHistory(caller.id, null, 400).items.filter(e => e.kind === 'consult' && e.status === 'running')
+    : caller.record.consults ?? [];
+  return list.filter(e => e.by !== 'owner' && Date.parse(e.at) >= since).length;
+}
+
+// ---------- Running one ----------
+
+// The consultations going on: caller key -> { id, key, question, by, entry, promise, cancel }; and those finished,
+// kept a while for their caller to collect: consultation id -> { entry, caller, at, delivered }.
+const going = new Map();
+const finished = new Map();
+
+/** Whether a caller (a session's id) has a consultation going on. */
+export const consulting = sessionId => going.has(`session:${sessionId}`);
+
+/**
+ * Why no consultation starts now, or null: Chiefmate holds new work, or the caller's account can't answer (its usage ran
+ * out, no one signed in; for a step, the pause set in Usage, as its next step would wait for). limits: effectiveLimits
+ * of src/spending.mjs, for a step.
+ */
+export function holdReason(caller, { limits = null, out = accountOut, usageOf = readUsage, pausing = () => updating() || powerHeld() } = {}) {
+  if (pausing()) return t('Chiefmate is pausing (an update, standby or a stop): ask again in a few minutes.');
+  const account = caller.account;
+  if (!account || account.missing) return t('No Claude account to answer this consultation.');
+  if (account.api && caller.kind === 'session') return t('{account} is an API account: live sessions never run on it, only the steps of the projects put on it.', { account: account.name });
+  const gone = account.api ? null : out(account);
+  if (gone) return t('The Claude account {account} {why}: no consultation now.', { account: account.name, why: outReason(gone) });
+  if (caller.kind === 'step' && !account.api && limits && caller.blocking?.(limits(caller.limitsConfig, undefined, undefined, account), usageOf(account))) {
+    return t('The Claude account {account} is at the pause set in Usage: no consultation now.', { account: account.name });
+  }
+  return null;
+}
+
+/**
+ * Starts a consultation: { entry (as recorded, status "running"), promise (the entry once it ends), attached (the
+ * same question already going on, or answered and never collected: no new turn) }. Throws when it can't start.
+ * by: "agent" (the caller's agent) or "owner" (the owner's @Name).
+ */
+export async function startConsult({ from, member, question, by = 'agent', config = loadConfig() }) {
+  const caller = await callerOf(config, from);
+  // loaded before the checks below: from them to "going.set" nothing waits, so two calls of one caller never both pass
+  const limits = caller.kind === 'step' ? (await import('./spending.mjs')).effectiveLimits : null;
+  const asked = clip(String(question ?? '').trim(), QUESTION_MAX);
+  if (!asked) throw new Error(t('Write the question for {name}.', { name: String(member ?? '').trim() || t('the member') }));
+  const { member: target, error } = resolveMember(config, caller.project, member, { self: by === 'owner' ? null : caller.self });
+  if (error) throw new Error(error);
+  const same = c => c.key === target.key && c.question === asked;
+  const now_ = going.get(caller.key);
+  if (now_) {
+    if (same(now_)) return { entry: now_.entry, promise: now_.promise, attached: true };
+    throw new Error(t('{name} is still answering a question of this conversation: wait for that answer first.', { name: now_.entry.name }));
+  }
+  // The same question, answered while its caller's command was gone (a timeout): given now, with no new turn.
+  for (const [id, f] of finished) {
+    if (Date.now() - f.at > KEEP_DONE) finished.delete(id);
+    else if (f.caller === caller.key && !f.delivered && f.entry.agent === target.key && f.entry.question === asked) return { entry: f.entry, promise: Promise.resolve(f.entry), attached: true };
+  }
+  if (going.size >= CONSULT_AT_ONCE) throw new Error(t('{count} consultations are going on already: ask again in a minute.', { count: going.size }));
+  if (by !== 'owner' && recentConsults(caller) >= CONSULT_CAP) throw new Error(t('You already consulted the crew {count} times in the last hour: carry on with what you have, or ask {owner}.', { count: CONSULT_CAP, owner: config.owner || 'the owner' }));
+  const hold = holdReason(caller, { limits });
+  if (hold) throw new Error(hold);
+
+  const id = randomUUID().slice(0, 8);
+  const entry = { at: now(), consult: id, agent: target.key, name: target.name, specialty: target.specialty ?? null, question: asked, status: 'running', by };
+  const conversation = (caller.kind === 'session' ? caller.record.consults : caller.record.consultSessions)?.[target.key] ?? null;
+  const options = consultOptions(config, caller.project, target, caller, { conversation, account: caller.account });
+  recordConsult(caller, entry, 'start');
+  let cancel = () => {};
+  let said = '';
+  const runOnce = opts => {
+    const run = runClaude({
+      ...opts, prompt: questionText(config, caller, asked, by), system: consultSystem(config, caller.project, target, caller),
+      env: { CHIEFMATE_CONSULT: '1' }, account: caller.account,
+      log: path.join(ensureDir(path.join(DATA, 'consults')), `${safe(caller.key)}--${safe(target.key)}.jsonl`),
+      onEvent: e => {
+        if (e.type === 'say' && !e.limit) said = e.text;
+      },
+      spend: { purpose: 'consult', project: caller.project, agent: target.key, caller: caller.self ?? caller.key, ...(caller.kind === 'step' ? { run: caller.id, step: caller.step } : {}) },
+    });
+    cancel = reason => run.cancel(reason);
+    return run.promise;
+  };
+  const promise = (async () => {
+    let r;
+    let used = options.session;
+    try {
+      r = await runOnce(options);
+      // A conversation Claude Code no longer has: a new one, this once.
+      if (!r.ok && used.resume && /no conversation found/i.test(r.error ?? '')) {
+        used = { id: randomUUID(), resume: false };
+        r = await runOnce({ ...options, session: used });
+      }
+    } catch (error) {
+      r = { ok: false, error: error.message };
+    }
+    const answer = clip(String(r.text || said || '').trim(), ANSWER_MAX);
+    const ok = !!r.ok && !!answer;
+    const end = { ...entry, at: now(), status: ok ? 'done' : 'failed', ...(ok ? { answer } : { error: clip(r.error || t('no answer came'), 600) }), ms: Date.now() - Date.parse(entry.at) };
+    going.delete(caller.key);
+    finished.set(id, { entry: end, caller: caller.key, at: Date.now(), delivered: false });
+    const kept = r.ok || r.session ? { toolSession: used.id, turns: (used.resume ? conversation?.turns ?? 0 : 0) + 1, account: caller.account?.id ?? null, at: now() } : null;
+    recordConsult(caller, end, 'end', kept ? { key: target.key, conversation: kept } : null);
+    return end;
+  })();
+  going.set(caller.key, { id, key: target.key, question: asked, by, entry, promise, cancel: reason => cancel(reason) });
+  return { entry, promise, attached: false };
+}
+
+const safe = text => String(text).replace(/[^\w.@-]/g, '_');
+
+/** Keeps a consultation in its caller's record: the session's history and record, or the run's (and its step's report). */
+export function recordConsult(caller, entry, phase, kept = null) {
+  if (caller.kind === 'session') {
+    noteConsult(caller.id, entry);
+    patchSession(caller.id, s => {
+      if (phase === 'start') s.consulting = { id: entry.consult, agent: entry.agent, name: entry.name, at: entry.at, by: entry.by };
+      else if (s.consulting?.id === entry.consult) s.consulting = null;
+      if (kept) s.consults = { ...(s.consults ?? {}), [kept.key]: kept.conversation };
+      // The owner's @Name: the session's agent gets the answer with the owner's next message (consultNews).
+      if (phase === 'end' && entry.by === 'owner') s.consultNews = [...(s.consultNews ?? []), entry].slice(-5);
+    });
+    return;
+  }
+  // The run's list keeps one row a consultation: "at" when it started, "ended" once it ends. The run as it is now: in
+  // memory while it goes on, else as saved (it ended meanwhile), so an older copy never overwrites what came after.
+  const run = caller.current?.() ?? readRun(caller.id) ?? caller.record;
+  caller.record = run;
+  const list = (run.consults ??= []);
+  const i = list.findIndex(c => c.consult === entry.consult);
+  if (i < 0) list.push({ ...entry, step: caller.step });
+  else list[i] = { ...entry, step: caller.step, at: list[i].at, ended: entry.at };
+  if (kept) run.consultSessions = { ...(run.consultSessions ?? {}), [kept.key]: kept.conversation };
+  saveRun(run);
+}
+
+/**
+ * Waits up to "ms" for a caller's consultation to end: the entry (status "running" when it still goes on). Only its
+ * own caller collects it; collected, it is marked delivered.
+ */
+export async function waitConsult(from, id, ms = 25_000, config = loadConfig()) {
+  const caller = await callerKey(config, from);
+  const live = going.get(caller);
+  if (live?.id === id) {
+    const end = await Promise.race([live.promise, new Promise(resolve => setTimeout(() => resolve(null), ms))]);
+    if (!end) return live.entry;
+  }
+  const done = finished.get(id);
+  if (!done || done.caller !== caller) throw new Error(t('Consultation {id} not found: ask again.', { id }));
+  done.delivered = true;
+  return done.entry;
+}
+
+/** A caller's key from what its command says (the same as callerOf's, without reading more than needed). */
+async function callerKey(config, from = {}) {
+  if (from?.session) return `session:${String(from.session)}`;
+  if (from?.run) return `run:${String(from.run)}`;
+  throw new Error(t('A consultation comes from a live session or a step of a run.'));
+}
+
+/** Starts a consultation and waits for its end (the command line with Chiefmate off, and the tests). */
+export async function consultNow(options) {
+  const { promise } = await startConsult(options);
+  const end = await promise;
+  const f = finished.get(end.consult);
+  if (f) f.delivered = true;
+  return end;
+}
+
+/** Stops a caller's consultation going on (its session ended): its entry says so. */
+export function cancelConsults(from = {}) {
+  const key = from.session ? `session:${from.session}` : from.run ? `run:${from.run}` : null;
+  const live = key ? going.get(key) : null;
+  if (live) live.cancel(t('the session ended'));
+  return !!live;
+}
+
+/**
+ * The owner's message to a session in the app that calls a member by name ("@Name ..."): the consultation starts, with
+ * no turn of the session's agent. Returns { consult } or null when the message is not one (it goes as usual).
+ */
+export async function ownerMention(sessionId, text, { images = null, config = loadConfig() } = {}) {
+  if (images?.length) return null;
+  const s = readSession(String(sessionId ?? ''));
+  if (!s?.project || s.mode !== 'app') return null;
+  const mention = mentionOf(config, s.project, text);
+  if (!mention) return null;
+  const { entry } = await startConsult({ from: { session: s.id }, member: mention.member.key, question: mention.question, by: 'owner', config });
+  return { consult: entry };
+}
+
+/** The consultations the owner made in a session since its agent's last turn, for its next turn's text. */
+export function consultNewsText(owner, news = []) {
+  if (!news.length) return '';
+  const lines = news.map(e => (e.status === 'done'
+    ? `- ${owner} asked ${e.name} [${e.agent}] (${formatDateTime(e.at)}): "${clip(e.question, 500)}"\n  ${e.name} answered: "${clip(e.answer, 2500)}"`
+    : `- ${owner} asked ${e.name} [${e.agent}]: "${clip(e.question, 500)}"; it could not answer (${clip(e.error, 200)}).`));
+  return [`Since your previous turn, ${owner} consulted members of the crew directly, by name in the app (Chiefmate ran it; you did not; ${owner} already read the answers):`, ...lines].join('\n');
+}
+
+/** A step's consultations, for its report (src/runs.mjs). Empty when there were none. */
+export function consultSection(run, step) {
+  const list = (run.consults ?? []).filter(c => c.step === step);
+  if (!list.length) return '';
+  const line = c => (c.status === 'done'
+    ? t('{name} was consulted: "{question}". Answer: "{answer}"', { name: c.name, question: clip(c.question, 300), answer: clip(c.answer, 600) })
+    : t('{name} was consulted: "{question}" (no answer: {error})', { name: c.name, question: clip(c.question, 300), error: clip(c.error ?? t('it did not end'), 200) }));
+  return `\n\n---\n**${t('Consultations of the crew during this step')}**\n${list.map(c => `- ${line(c)}`).join('\n')}`;
+}

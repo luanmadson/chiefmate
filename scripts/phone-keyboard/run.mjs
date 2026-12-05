@@ -11,7 +11,9 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
-import { clonesOf, config, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
+import { seedWide, seedWideRuns, stretch, wideState } from './seed-wide.mjs';
+import { clonesOf, config, consultScene, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
+import { needsParts, needsState, seedNeeds, seedNeedsRuns } from './seed-needs.mjs';
 import { FLOWS } from './flows.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -67,16 +69,24 @@ async function startServer(scene) {
   const port = await freePort();
   copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
-  seedBase(DATA, { charge: scene !== 'projects' });
+  seedBase(DATA, { charge: scene !== 'projects' && !needsParts(scene), consult: consultScene(scene), workNow: scene === 'task-talk' });
   if (scene === 'projects') seedProjects(DATA);
+  if (needsParts(scene)) seedNeeds(DATA, needsParts(scene)); // the Needs you section, its matters as the scene asks
   rmSync(CLONES, { recursive: true, force: true });
   // the deliveries scene: its clones and finished runs, there before the index is first built
   const delivered = scene === 'deliveries' ? seedDeliveries(DATA, CLONES) : null;
   if (scene === 'images') seedImages(DATA); // made-up prints in the conversations
+  if (scene === 'wide') seedWide(DATA, CLONES);
+  // the task-talk scene: the shop's clone, an empty repository, where Work now's separate session opens
+  if (scene === 'task-talk') {
+    mkdirSync(path.join(CLONES, 'loja'), { recursive: true });
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: path.join(CLONES, 'loja') });
+  }
   // the accounts scene: a stand-in Claude Code that only says who is signed in to each made-up folder
   const stand = scene === 'accounts' ? seedAccounts(DATA, HOMES) : null;
   const env = {
     ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: stand ?? path.join(DATA, 'no-claude.exe'),
+    GH_CONFIG_DIR: path.join(DATA, 'no-gh'), GH_TOKEN: '', GITHUB_TOKEN: '', // GitHub is never asked
     CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '',
   };
   const child = spawn(process.execPath, [path.join(APP, 'src', 'cli.mjs'), 'server'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
@@ -94,7 +104,7 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, scene === 'long' ? 'quiet' : scene, path.join(APP, 'workspaces')));
+  const runs = delivered ?? (scene === 'none' || scene === 'images' ? null : needsParts(scene) ? seedNeedsRuns(DATA, needsParts(scene)) : scene === 'wide' ? seedWideRuns(DATA) : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, ['long', 'task-talk'].includes(scene) ? 'quiet' : scene, path.join(APP, 'workspaces')));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
@@ -304,6 +314,8 @@ async function capture(page, file) {
 // here); each project's pulse made again from the state so changed, when the app's version has one (src/pulse.mjs).
 let pulseOf = null;
 async function patchState(state) {
+  if (needsParts(server?.scene)) needsState(state, DATA);
+  if (server?.scene === 'wide' && server.runs) wideState(state, server.runs, id => JSON.parse(readFileSync(path.join(DATA, 'runs', `${id}.json`), 'utf8')));
   if (!['accounts', 'projects'].includes(server?.scene) || !server.runs?.going) return;
   const id = server.runs.going;
   if (!(state.running ?? []).some(r => r.id === id)) {
@@ -317,6 +329,14 @@ async function patchState(state) {
   if (server.scene !== 'projects') return;
   const live = (state.sessions?.open ?? []).find(s => s.id === server.runs.session);
   if (live) Object.assign(live, { phase: 'working', turn: { since: new Date(Date.now() - 60_000).toISOString(), last: { text: 'Editando o cabeçalho do site' } } });
+  // the same projects at another moment, as the flow asks (variant)
+  const old = new Date(Date.now() - 2 * 24 * 3600_000).toISOString();
+  if (server.variant === 'calm') { // no one at work, the sessions idle for long
+    state.running = [];
+    state.queue = [];
+    for (const s of state.sessions?.open ?? []) Object.assign(s, { phase: 'waiting', turn: null, started: old, lastTurn: { at: old } });
+  }
+  if (server.variant === 'swap') for (const s of state.sessions?.open ?? []) if (['mobile', 'agenda'].includes(s.project)) s.lastTurn = { at: new Date().toISOString() }; // activity in two others
   pulseOf ??= await import(pathToFileURL(path.join(APP, 'src', 'pulse.mjs')).href).then(m => m.projectPulse, () => false);
   if (pulseOf) state.pulse = pulseOf(state);
 }
@@ -335,7 +355,7 @@ process.on('SIGINT', () => stop().then(() => process.exit(130)));
 try {
   const proxyPort = await freePort();
   const base = `http://phone.test:${proxyPort}`;
-  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA, patchState });
+  proxy = await startProxy({ port: proxyPort, target: () => server?.port, data: DATA, patchState, patchAll: () => (['wide', 'needs-long'].includes(server?.scene) ? stretch : null) });
   browser = await launch({ profile: PROFILE, args: [`--host-resolver-rules=MAP phone.test 127.0.0.1`, `--unsafely-treat-insecure-origin-as-secure=${base}`] });
   painter = await newPage(browser.cdp);
   for (const screen of screens) {
@@ -346,6 +366,15 @@ try {
       const page = await phonePage(browser.cdp, model, base);
       await browser.cdp.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'local_storage' }, page.sessionId); // no choice of the phone before
       const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: (hash, o) => open(page, hash, o), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), zoom: scale => zoom(page, scale), measure: o => measure(page, o), sleep };
+      // the projects scene at another moment: "calm" and "swap" (patchState), "urgent" (the shop's agent asks something)
+      ctx.variant = async name => {
+        server.variant = name;
+        const file = path.join(DATA, 'runs', `${server.runs.going}.json`);
+        const request = { id: 'foto01', step: 1, agent: 'designer', what: 'Escolha a foto da capa: a da praia ou a do estúdio?', url: null, wait: true, check: null, status: 'open', at: new Date(Date.now() - 120_000).toISOString() };
+        writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), requests: name === 'urgent' ? [request] : [] }, null, 2));
+        await afterReading(page);
+        await afterReading(page);
+      };
       ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${names[model] ?? model}.png`));
       let result;
       try {

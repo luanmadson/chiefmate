@@ -1,6 +1,8 @@
 // The screens walked on each phone, as the owner would. Each flow says which made-up data it needs ("scene": the
 // request to act first in the call bar, the question first, or no call) and returns what it measured.
 // ctx: { page, model, server, open(hash), tap(selector), type(lines), measure({ field, send }), capture(name), sleep(ms) }
+import { lookAll, sideways, width } from './width.mjs';
+
 const REFRESH = 3200; // the app reads Chiefmate every 2.5 s while in view: a bit more than one reading
 
 const replyField = '.call-bar .call-answer textarea[data-reply]';
@@ -55,9 +57,111 @@ const overPanel = (page, selector) => page.eval(`(() => {
 // The call bar whole: on a phone it starts minimized into one line (an older app has no such line).
 const openBar = page => page.eval("document.querySelector('.call-line')?.click()");
 
+/**
+ * The live conversation with a task's agent (src/talk.mjs), made up in the page: no step runs here. asked: { run (the
+ * shop's run), project, agent, title, state: "offer" (a task at work, no conversation yet), "pending", "answering",
+ * "waiting", "back" (just ended: the task goes on), "ended" (the run canceled), "parked" (paused waiting for the owner),
+ * "resuming", "tool" (a Codex step), "lead", "queued", "several" }. Runs in the page (toString), so it stands alone.
+ */
+function taskTalk(asked, at) {
+  const { run, project = 'loja', agent = 'designer', title = 'Frete no checkout', state } = asked;
+  const on = ['pending', 'answering', 'waiting', 'resuming'].includes(state);
+  const paused = ['parked', 'resuming'].includes(state);
+  const target = { run, title, step: 1, agent, state: paused ? 'parked' : 'working', on, fallback: { tool: 'tool', lead: 'lead' }[state] ?? null, tool: state === 'tool' ? 'codex' : 'claude' };
+  const other = { run: `${run}-b`, title: 'Fotos da coleção de verão', step: 2, agent: 'generalist', state: 'paused', on: false, fallback: null, tool: 'claude' };
+  const minute = n => new Date(Date.parse(at) - n * 60_000 + 60_000).toISOString();
+  const said = [];
+  if (['pending', 'answering', 'waiting', 'back'].includes(state)) {
+    said.push({ id: 'lt-open', at: minute(6), who: 'system', kind: 'talk-open', step: 1, agent });
+    said.push({ id: 'lt-o1', at: minute(5), who: 'owner', step: 1, text: 'Antes de seguir: o frete grátis vai valer só para o Sul e o Sudeste. Ajuste o texto do checkout para dizer isso.', status: state === 'pending' ? 'pending' : 'delivered' });
+  }
+  if (['waiting', 'back'].includes(state)) {
+    said.push({ id: 'lt-a1', at: minute(3), who: 'agent', kind: 'answer', step: 1, agent, text: 'Feito: o checkout agora diz "Frete grátis para o Sul e o Sudeste" e mostra o valor fixo para as outras regiões. Ajustei o teste e fiz o commit na branch da tarefa. Quer mudar mais alguma coisa antes de eu voltar aos testes do frete?' });
+  }
+  if (state === 'back') said.push({ id: 'lt-end', at: minute(1), who: 'system', kind: 'talk-end', why: 'owner', step: 1, agent });
+  if (state === 'ended') said.push({ id: 'lt-end', at: minute(1), who: 'system', kind: 'talk-end', why: 'ended', step: 1, agent });
+  if (state === 'parked') said.push({ id: 'lt-req', at: minute(12), who: 'agent', kind: 'request', step: 1, agent, text: 'Confirme no painel da transportadora o valor fixo do frete para o Norte.', request: 'frete02' });
+  return {
+    run,
+    // what Chiefmate answers when the app opens the conversation or lets the task go on
+    reply(path) {
+      // the app before this change: Work now opened a separate session (seed.mjs "loja-agora"), as Chiefmate answered then
+      if (asked.before) return path.includes('/api/work-now') ? { id: 'loja-agora', project, status: 'open' } : null;
+      if (path.includes('/api/work-now')) return state === 'several' && !asked.chosen ? { choose: [target, other] } : { talk: { run, agent, title, step: 1 } };
+      if (path.includes('/api/run/talk-live')) return { ok: true };
+      return null;
+    },
+    state(d) {
+      d.taskTalk = { ...(d.taskTalk ?? {}), [project]: state === 'queued' ? { targets: [], queued: [{ run, title }] } : { targets: state === 'several' ? [target, other] : [target], queued: [] } };
+      // the run at work, as the server shows one going on (the made-up run has no process here)
+      const going = !paused && !['ended', 'queued', 'several'].includes(state);
+      if (going && !(d.running ?? []).some(r => r.id === run)) {
+        d.running = [...(d.running ?? []), {
+          id: run, kind: 'task', project, title, summary: title, status: 'running', origin: 'app', branch: `chiefmate/${run}`, created: minute(30), started: minute(28),
+          steps: [{ agent, status: 'running', instruction: title, started: minute(28) }], step: 1, agent, stepStarted: minute(28), context: null, actions: [], talking: true,
+          doing: 'Rodando os testes do frete', pastLimits: null, speech: null,
+        }];
+      }
+      for (const r of d.running ?? []) if (r.id === run) r.liveTalk = on ? { agent, step: 1, state: state === 'resuming' ? 'starting' : state } : null;
+    },
+    feed(f) {
+      f.talk = [...(f.talk ?? []), ...said];
+      if (state === 'ended') Object.assign(f, { status: 'canceled', live: false, talking: false, stepStatus: 'canceled', doing: null, liveTalk: null });
+      else if (paused) Object.assign(f, { status: 'paused', live: false, talking: false, stepStatus: 'paused', doing: null, note: null });
+      if (state === 'parked') f.requests = [{ id: 'frete02', step: 1, agent, what: said.at(-1).text, wait: true, status: 'open', at: minute(12) }];
+      if (state !== 'ended' && state !== 'queued') f.liveTalk = { step: 1, agent, fallback: target.fallback, paused, on, state: on ? (state === 'resuming' ? 'starting' : state) : null, since: on ? minute(6) : null };
+    },
+  };
+}
+const TASK_TALK = taskTalk.toString();
+
+/**
+ * "Work now" with an agent the owner chooses (ui/workwith.js), made up in the page over what the server lists
+ * (state.charge.<project>.work.agents): asked: { project, task (the member at work on the shop's task), open (the member
+ * whose "Work now" session, "loja-agora", is open), names ({ member: made-up name }) }. /api/work-now answers { switch }
+ * for another member while one is open, the session once the owner says to end it. Runs in the page (toString).
+ */
+function workWith(asked) {
+  const { project = 'loja', task = null, open = null, names = {}, run = '2026-11-29-0905-designer', title = 'Frete no checkout' } = asked;
+  const named = a => (names[a.member] ? { ...a, name: names[a.member] } : a);
+  let agents = [];
+  return {
+    reply(path, body) {
+      if (!path.includes('/api/work-now')) return null;
+      const who = agents.find(a => a.key === body.member || a.member === body.member);
+      if (open && who && who.member !== open && !body.switch) {
+        const was = agents.find(a => a.member === open);
+        return { switch: { id: 'loja-agora', member: open, memberName: was?.name ?? open, to: who.member, toName: who.name } };
+      }
+      return { id: 'loja-agora', project, status: 'open', work: true, member: who?.member ?? null, memberName: who?.name ?? null, ...(body.switch ? { replaced: 'loja-agora' } : {}) };
+    },
+    state(d) {
+      const work = d.charge?.[project]?.work;
+      if (!work) return;
+      work.agents = (work.agents ?? []).map(a => named({ ...a, tasks: a.member === task ? [{ run, title, state: 'working', talk: true }] : [], session: a.member === open ? 'loja-agora' : null }));
+      agents = work.agents;
+      // an older app's server lists no agents: the session's own member, by its made-up name
+      const mine = agents.find(a => a.member === open) ?? (open ? { member: open, name: names[open] ?? open } : null);
+      if (!mine) return;
+      Object.assign(work, { session: 'loja-agora', member: mine.member, memberName: mine.name });
+      for (const x of d.sessions?.open ?? []) if (x.id === 'loja-agora') Object.assign(x, { work: true, member: mine.member, memberName: mine.name, name: `Loja virtual: ${mine.name}, trabalhando com você` });
+    },
+  };
+}
+const WORK_WITH = workWith.toString();
+/** In the page: the made-up clone's real folder written as D:/loja; whether a path of this computer's users is still shown. */
+function tidyPaths() {
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const clone = /[A-Za-z]:[\\/]\S*?clones[\\/]loja/g;
+  while (w.nextNode()) w.currentNode.nodeValue = w.currentNode.nodeValue.replace(clone, 'D:/loja');
+  for (const x of document.querySelectorAll('[title]')) x.title = x.title.replace(clone, 'D:/loja');
+  return /[\\/]Users[\\/]/i.test(document.body.innerText);
+}
+const TIDY = `(${tidyPaths})()`;
+
 // A made-up state in the page (no Claude Code runs here): what the app reads, changed as "phone-check" (localStorage)
 // says, from the next load. { work: the manager and the live sessions at work, with three messages in each queue;
-// calls: false, no call from the crew; coarse: false, a phone whose touch screen the browser doesn't tell;
+// calls: false, no call from the crew; project: the live sessions are this project's; coarse: false, a phone whose touch screen the browser doesn't tell;
 // unseen: the app opened with the keyboard already there, so nothing tells it is open }
 const MADE_UP = `(() => {
   const asked = JSON.parse(localStorage.getItem('phone-check') ?? '{}');
@@ -69,13 +173,30 @@ const MADE_UP = `(() => {
   const at = new Date(Date.now() - 60000).toISOString();
   const line = (id, text) => ({ id, at, text });
   const queue = [line('q1', 'Confira também o frete para Porto Alegre.'), line('q2', 'E veja o prazo da coleção nova.'), line('q3', 'Depois me mande o resumo do dia.')];
+  const talk = asked.talk ? (${TASK_TALK})(asked.talk, at) : null;
+  const who = asked.who ? (${WORK_WITH})(asked.who) : null;
   window.fetch = async (url, ...rest) => {
-    const r = await real(url, ...rest);
     const path = String(url?.url ?? url);
+    let body = {};
+    try { body = JSON.parse(rest[0]?.body ?? '{}'); } catch {}
+    const reply = talk?.reply(path) ?? who?.reply(path, body);
+    if (reply) return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
+    const r = await real(url, ...rest);
     const state = path.includes('/api/state'), session = path.includes('/api/session/') && !path.includes('/api/session/say');
-    if (!r.ok || !(state || session)) return r;
+    const feed = !!talk && path.includes(\`/api/run/\${talk.run}/feed\`);
+    if (!r.ok || !(state || session || feed)) return r;
     const d = await r.json();
+    if (feed) talk.feed(d);
+    if (state && talk) talk.state(d);
+    if (state && who) who.state(d);
     if (state && asked.calls === false) d.needs = [];
+    // A question closed by the manager while the owner writes an answer (the needs-use screen), read at each answer.
+    const closing = JSON.parse(localStorage.getItem('phone-check') ?? '{}').closeQuestion;
+    if (state && closing) {
+      d.decisions = d.decisions.filter(c => c.id !== closing);
+      d.decisionLog = [{ at, kind: 'question', ref: closing, title: 'Pergunta', from: 'pending', to: 'closed', answer: 'O PR foi fechado: a pergunta perdeu o sentido.', by: 'manager' }, ...(d.decisionLog ?? [])];
+    }
+    if (asked.project) for (const x of [...(d.sessions?.open ?? []), d.session]) if (x) x.project = asked.project;
     if (asked.work) {
       const turn = { since: at, last: { text: 'Comparando os fretes' } };
       if (state) {
@@ -101,8 +222,8 @@ async function openAs({ page, open }, hash, { folds = {}, focus = false, ...made
 }
 
 // The field and Send as the owner sees them: each one's height whole in the visible area, most of its width, and nothing
-// over it at five points of what shows.
-const inSight = page => page.eval(`(() => {
+// over it at five points of what shows. list: a list opened over the field too (the "@" list of a live session).
+const inSight = (page, { field, send, list = null }) => page.eval(`(() => {
   const vv = visualViewport;
   const box = { top: vv.offsetTop, bottom: vv.offsetTop + vv.height, left: vv.offsetLeft, right: vv.offsetLeft + vv.width };
   const name = x => (x ? x.id || String(x.className).trim().split(/\\s+/)[0] || x.tagName : 'nothing');
@@ -118,12 +239,28 @@ const inSight = page => page.eval(`(() => {
     }
     return { whole, over: [...over], top: Math.round(r.top - box.top), bottom: Math.round(r.bottom - box.top) };
   };
-  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look('#message'), send: look('#send') };
+  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look(${JSON.stringify(field)}), send: look(${JSON.stringify(send)}), ...(${JSON.stringify(list)} ? { list: look(${JSON.stringify(list)}) } : {}) };
 })()`);
 // What a pinch with no keyboard must leave as it was.
 const layoutOf = page => page.eval(`JSON.stringify(['.app', '.titlebar', '.view.active', '#message', '#send', '.nav'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; }).concat([[document.documentElement.className]]))`);
 const OPEN = { top: false, queue: false, calls: false };
-/** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded. */
+const TALKING = { run: '2026-11-29-0905-designer', state: 'waiting' }; // the shop's run (seed.mjs), its agent waiting for the owner
+/** Where the keyboard is measured: a field and its Send, where they are and what is tapped first to have them. */
+const PLACES = {
+  manager: { field: '#message', send: '#send', hash: '#manager' },
+  live: { field: '#live-text', send: '#live-send', hash: '#session/pesquisa-embalagens' },
+  'project live': { field: '#live-text', send: '#live-send', hash: '#project/loja/live/pesquisa-embalagens' },
+  // a live session of the shop where the crew was consulted (seed.mjs), "@" typed: the crew's list over the field
+  consult: { field: '#live-text', send: '#live-send', list: '#mention-list', hash: '#project/loja/live/loja-consultas', text: '@' },
+  'needs call': { field: '.decision[data-kind="call"] textarea', send: '.decision[data-kind="call"] [data-reply-send]', hash: '#decisions', inList: true },
+  'needs to do': { field: '.decision[data-kind="action"] textarea', send: '.decision[data-kind="action"] [data-reply-send]', hash: '#decisions', inList: true },
+  'needs question': { field: '.decision[data-kind="question"] textarea', send: '.decision[data-kind="question"] [data-reply-send]', hash: '#decisions', inList: true },
+  panel: { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#operations', bar: true, tap: '.call-bar [data-call-open]' },
+  // Work now on the shop with its task going on: the live conversation with the task's agent, waiting for the owner (taskTalk)
+  'task talk': { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#project/loja', tap: '[data-task-talk]' },
+};
+/** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded, then a live
+    session and an agent's panel ("at"). */
 const KEYBOARD_STATES = {
   plain: { calls: false },
   'manager answering': { calls: false, work: true },
@@ -144,23 +281,122 @@ const KEYBOARD_STATES = {
   'keyboard already there, the call bar folded': { coarse: false, unseen: true },
   'keyboard already there, the call bar open': { coarse: false, unseen: true, folds: { calls: false } },
   'keyboard already there, everything open': { coarse: false, unseen: true, work: true, folds: OPEN },
+  'a live session': { at: 'live', calls: false },
+  'a live session, keyboard not recognized': { at: 'live', coarse: false },
+  'a live session, keyboard already there': { at: 'live', coarse: false, unseen: true },
+  'a live session at work, its queue and the call bar open, keyboard already there': { at: 'live', coarse: false, unseen: true, work: true, folds: OPEN },
+  "a project's live session, keyboard already there": { at: 'project live', project: 'loja', coarse: false, unseen: true },
+  'a live session, the @ list open': { at: 'consult', calls: false },
+  'a live session, the @ list open, keyboard not recognized': { at: 'consult', coarse: false },
+  'a live session, the @ list open, zoom 1.1': { at: 'consult', calls: false, zoom: 1.1 },
+  "an agent's panel": { at: 'panel' },
+  "an agent's panel, keyboard not recognized": { at: 'panel', coarse: false },
+  "an agent's panel, keyboard already there": { at: 'panel', coarse: false, unseen: true },
+  "a task's live conversation": { at: 'task talk', calls: false, talk: TALKING },
+  "a task's live conversation, keyboard not recognized": { at: 'task talk', coarse: false, talk: TALKING },
+  "a task's live conversation, zoom 1.1": { at: 'task talk', calls: false, zoom: 1.1, talk: TALKING },
 };
 
-// What the owner would stumble on in a screen: scrolling sideways, text cut without saying so, taps under 44 px.
+/** The same over Needs you's answer fields: a call's, a thing to do's and a question's, near the end of the list. */
+const NEEDS_STATES = Object.fromEntries(['needs call', 'needs to do', 'needs question'].flatMap(at => [
+  [at, { at, shot: `keyboard-${at.replace(/ /g, '-')}` }], [`${at}, keyboard not recognized`, { at, coarse: false }], [`${at}, keyboard already there`, { at, coarse: false, unseen: true }], [`${at}, zoom 1.1`, { at, zoom: 1.1 }],
+]));
+
+// The keyboard opened, closed and opened again over a field in each state of a list.
+async function keyboardStates(ctx, list) {
+  const { tap, type, sleep, page, zoom } = ctx;
+  const states = {};
+  const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
+  for (const [name, { at = 'manager', hash = PLACES[at].hash, zoom: before, zoomTyping, shot, ...as }] of Object.entries(list)) {
+    if (!only.test(name)) continue;
+    const out = (states[name] = {});
+    const place = PLACES[at];
+    const { field } = place;
+    try {
+      await openAs(ctx, hash, as);
+      await page.eval('document.activeElement?.blur()'); // the field focused at the opening, as on a computer
+      await sleep(500);
+      if (before) await zoom(before);
+      if (place.bar) await openBar(page);
+      if (place.tap) await tap(place.tap);
+      if (place.tap) {
+        await sleep(800);
+        if (!as.unseen) await page.eval('document.activeElement?.blur()'); // the panel's field focused as it opens
+        await sleep(500);
+      }
+      const el = `document.querySelector(${JSON.stringify(field)})`;
+      if (hash !== '#manager') await page.eval(`${el}.scrollIntoView({ block: ${at === 'manager' ? "'center'" : "'nearest'"} })`); // the owner scrolls to it
+      const were = await placeOf(page, field);
+      await tap(field);
+      out.expected = place.text ?? 'Pode adiantar a revisão?';
+      await type([out.expected], { fast: true });
+      if (zoomTyping) await zoom(zoomTyping);
+      await sleep(500);
+      out.typing = await inSight(page, place);
+      if (shot) await ctx.capture(shot); // as the owner sees it, typing
+      out.value = await page.eval(`${el}.value`);
+      if (zoomTyping) await zoom(1);
+      await page.eval(`${el}.value = ''; ${el}.dispatchEvent(new Event('input', { bubbles: true }))`);
+      const closed = await closeKeyboard(ctx, { field, before: were });
+      // opened shorter, its place before says nothing; a field in a list stays where the list was scrolled to show it
+      out.moved = as.unseen ? [] : closed.moved.filter(x => !(place.inList && ['viewScroll', 'fieldTop'].includes(x)));
+      await tap(field);
+      await sleep(300);
+      out.again = await inSight(page, { ...place, list: null }); // the field empty again: no list
+      await page.eval('document.activeElement.blur()');
+      await sleep(300);
+      await zoom(1);
+    } catch (error) {
+      out.error = error.message;
+    }
+  }
+  return states;
+}
+
+// What the owner would stumble on in a screen: scrolling sideways (width.mjs), text cut without saying so, taps under 44 px.
 const faults = async ({ page, measure }) => page.eval(`(() => {
   const name = x => (x.id ? '#' + x.id : x.tagName.toLowerCase() + (typeof x.className === 'string' && x.className.trim() ? '.' + x.className.trim().split(/\\s+/).join('.') : ''));
-  const out = { sideways: [], cut: [] };
+  const cut = [];
   for (const x of document.querySelectorAll('.app *, dialog[open] *, .agent-panel:not([hidden]) *')) {
     const r = x.getBoundingClientRect();
     if (!r.width || !r.height || x.closest('svg')) continue;
     const s = getComputedStyle(x);
-    if (r.right > innerWidth + 1 && !x.closest('.pstrip-tabs, .tabs, .suggestions, .table, pre')) out.sideways.push(name(x) + ' ' + Math.round(r.left) + '..' + Math.round(r.right));
-    if (['hidden', 'clip'].includes(s.overflowX) && x.scrollWidth > x.clientWidth + 1 && x.textContent.trim() && s.clipPath === 'none') out.cut.push(name(x) + ' "' + x.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) + '"' + (s.textOverflow === 'ellipsis' ? ' …' : ''));
+    if (['hidden', 'clip'].includes(s.overflowX) && x.scrollWidth > x.clientWidth + 1 && x.textContent.trim() && s.clipPath === 'none') cut.push(name(x) + ' "' + x.textContent.trim().replace(/\\s+/g, ' ').slice(0, 60) + '"' + (s.textOverflow === 'ellipsis' ? ' …' : ''));
   }
-  return { sideways: out.sideways.slice(0, 6), cut: [...new Set(out.cut)].slice(0, 12) };
-})()`).then(async x => ({ ...x, small: (await measure({})).small }));
+  return { cut: [...new Set(cut)].slice(0, 12) };
+})()`).then(async x => ({ sideways: (await sideways(page)).map(f => `${f.block}: ${f.what}${f.by ? ` (${f.by})` : ''}`), ...x, small: (await measure({})).small }));
+
+// The Needs you section in a scene of seed-needs.mjs: as it opens, then whole (the screen made as tall as it needs), with
+// what the owner would stumble on.
+const needsFlow = name => ({
+  scene: `needs-${name}`,
+  desktop: true,
+  async run(ctx) {
+    const { page, sleep, capture, afterReading } = ctx;
+    const { width, height } = page.phone;
+    await openAs(ctx, '#decisions');
+    await page.eval("fetch('/api/attention/seen', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1' }, body: JSON.stringify({ ids: ['question:44'] }) }).then(r => r.status)"); // left for later
+    await afterReading();
+    await afterReading();
+    await capture(`needs-${name}`);
+    const seen = await faults(ctx);
+    const more = await page.eval("(() => { const v = document.querySelector('.view.active'); return v.scrollHeight - v.clientHeight; })()");
+    if (more > 4) {
+      page.phone = { ...page.phone, height: Math.min(height + more, 7000) };
+      await page.send('Emulation.setDeviceMetricsOverride', { width, height: page.phone.height, deviceScaleFactor: 1, mobile: !page.phone.desktop, screenWidth: width, screenHeight: page.phone.height });
+      await sleep(500);
+      await capture(`needs-${name}-whole`);
+    }
+    return { ...seen, ...(await faults(ctx)), screens: Math.round((10 * (height + more)) / height) / 10 };
+  },
+});
 
 export const FLOWS = {
+  ...Object.fromEntries(['few', 'each', 'states', 'many', 'long', 'empty'].map(name => [`needs-${name}`, needsFlow(name)])),
+  // Every screen with long paths, links, words, tables and code: what scrolls sideways (width.mjs, scripts/phone-width.test.mjs).
+  width: { ...width, run: ctx => width.run(ctx, { openAs }) },
+  // Every screen of the width check, captured whole: to look at them one by one.
+  look: { ...lookAll, run: ctx => lookAll.run(ctx, { openAs, faults }) },
   // Every section of the app from the top, whole (the screen made as tall as it needs): what an audit of the phone looks at.
   audit: {
     scene: 'projects',
@@ -225,7 +461,7 @@ export const FLOWS = {
       }
       // The Undo band, after a proposal put off; then the message it leaves once undone.
       await open('#decisions');
-      const later = "[...document.querySelectorAll('#view-decisions .decision-buttons button')].find(b => /Depois|Later/.test(b.textContent))";
+      const later = "document.querySelector('#view-decisions :is([data-decide=later], [data-decide=postpone])')";
       if (await page.eval(`(() => { const b = ${later}; if (b) b.id = 'audit-later'; return Boolean(b); })()`)) {
         await tap('#audit-later');
         await sleep(600);
@@ -244,39 +480,8 @@ export const FLOWS = {
   'keyboard-states': {
     scene: 'action',
     async run(ctx) {
-      const { tap, type, sleep, page, zoom } = ctx;
-      const states = {};
-      const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
-      for (const [name, { hash = '#manager', zoom: before, zoomTyping, ...as }] of Object.entries(KEYBOARD_STATES)) {
-        if (!only.test(name)) continue;
-        const out = (states[name] = {});
-        try {
-          await openAs(ctx, hash, as);
-          await page.eval('document.activeElement?.blur()'); // the field focused at the opening, as on a computer
-          await sleep(500);
-          if (before) await zoom(before);
-          if (hash !== '#manager') await page.eval("document.querySelector('#message').scrollIntoView({ block: 'center' })"); // the owner scrolls to it
-          const place = await placeOf(page, '#message');
-          await tap('#message');
-          await type(['Pode adiantar a revisão?'], { fast: true });
-          if (zoomTyping) await zoom(zoomTyping);
-          await sleep(500);
-          out.typing = await inSight(page);
-          out.value = await page.eval("document.querySelector('#message').value");
-          if (zoomTyping) await zoom(1);
-          await page.eval("document.querySelector('#message').value = ''; document.querySelector('#message').dispatchEvent(new Event('input', { bubbles: true }))");
-          const closed = await closeKeyboard(ctx, { field: '#message', before: place });
-          out.moved = as.unseen ? [] : closed.moved; // opened shorter: its place before says nothing
-          await tap('#message');
-          await sleep(300);
-          out.again = await inSight(page);
-          await page.eval('document.activeElement.blur()');
-          await sleep(300);
-          await zoom(1);
-        } catch (error) {
-          out.error = error.message;
-        }
-      }
+      const { sleep, page, zoom } = ctx;
+      const states = await keyboardStates(ctx, KEYBOARD_STATES);
       const pinch = {};
       for (const [name, as] of Object.entries({ folded: { work: true }, open: { work: true, folds: OPEN } })) {
         await openAs(ctx, '#manager', as);
@@ -294,6 +499,110 @@ export const FLOWS = {
         pinch[`${name}, back`] = (await layoutOf(page)) === before;
       }
       return { states, pinch };
+    },
+  },
+  // The keyboard over the answer fields of Needs you, one card of each kind in it.
+  'keyboard-needs': { scene: 'needs-each', desktop: false, run: async ctx => ({ states: await keyboardStates(ctx, NEEDS_STATES) }) },
+  // Click safety (docs/design-review/2026-12-04-click-safety): a proposal's Later and its Undo band, a delivery's Discard
+  // asking first, Away mode on with its Undo band, and Spend all asking first. On an older app, what it showed instead.
+  'click-safety': {
+    scene: 'needs-each',
+    desktop: true,
+    async run(ctx) {
+      const { page, sleep, capture, tap, visible, open, afterReading } = ctx;
+      const out = {};
+      const mark = (selector, id) => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); if (!b) return false; b.id = ${JSON.stringify(id)}; b.scrollIntoView({ block: 'center' }); return true; })()`);
+      const seen = () => page.eval(`(() => { const b = document.querySelector('#undo-bar'), t = document.querySelector('#toast'), d = document.querySelector('dialog[open]'); return { undo: b && !b.hidden ? b.textContent.trim() : '', toast: t.classList.contains('visible') ? t.textContent : '', dialog: d ? d.textContent.replace(/\\s+/g, ' ').trim().slice(0, 200) : '' }; })()`);
+      const clear = async () => {
+        await page.eval(`(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); document.querySelector('#undo-bar').hidden = true; document.querySelector('#toast').classList.remove('visible'); })()`);
+        await sleep(300);
+      };
+      const undo = async () => {
+        if (!(await visible('#undo-bar [data-undo]'))) return null;
+        await tap('#undo-bar [data-undo]');
+        await sleep(900);
+        return seen();
+      };
+      await openAs(ctx, '#decisions');
+      await sleep(800);
+      if (await mark('.decision[data-kind="proposal"] [data-decide="postpone"]', 'cs-later')) {
+        await sleep(300);
+        await tap('#cs-later');
+        await sleep(900);
+        out.later = await seen();
+        await capture('safety-later');
+        out.laterUndone = await undo();
+      }
+      await clear();
+      if (await mark('.decision[data-kind="delivery"] [data-decide="discard"]', 'cs-discard')) {
+        await sleep(300);
+        await tap('#cs-discard');
+        await sleep(700);
+        out.discard = await seen();
+        await capture('safety-discard');
+      }
+      await clear();
+      await open('#operations');
+      await afterReading();
+      if (await visible('#away')) {
+        await tap('#away');
+        await sleep(1200);
+        out.away = await seen();
+        await capture('safety-away');
+        out.awayUndone = await undo();
+      }
+      await clear();
+      await open('#usage');
+      await afterReading();
+      if (await mark('[data-session-mode="all"], [data-autopilot-mode="all"]', 'cs-spend')) {
+        await sleep(300);
+        await tap('#cs-spend');
+        await sleep(900);
+        out.spend = await seen();
+        await capture('safety-spend');
+      }
+      await clear();
+      return out;
+    },
+  },
+  // Needs you in use: Later pressed with the keyboard (the focus goes to the next card), a question closed by the manager
+  // while its answer is half written (said in a toast), and a call's notification tapped there (its card shown).
+  'needs-use': {
+    scene: 'needs-each',
+    desktop: true,
+    async run(ctx) {
+      const { page, sleep, capture } = ctx;
+      const key = code => ['keyDown', 'keyUp'].map(type => page.send('Input.dispatchKeyEvent', { type, key: code, code, windowsVirtualKeyCode: { Enter: 13, Tab: 9 }[code], ...(type === 'keyDown' && code === 'Enter' ? { text: '\r' } : {}) }));
+      const focused = () => page.eval(`(() => { const x = document.activeElement, c = x?.closest('.decision'); return { card: c?.dataset.card ?? null, kind: c?.dataset.kind ?? null, tag: x?.tagName, text: x?.textContent.trim().slice(0, 40) }; })()`);
+      await openAs(ctx, '#decisions');
+      await sleep(800);
+      const out = {};
+      out.left = await page.eval(`(() => { const c = document.querySelector('.decision[data-kind="delivery"]'); c.querySelector('[data-decide="later"]').focus(); return c.dataset.card; })()`);
+      for (const step of key('Enter')) await step;
+      await sleep(300);
+      await sleep(2500);
+      out.after = await focused();
+      out.leftShown = await page.eval(`!![...document.querySelectorAll('.decision')].find(x => x.dataset.card === ${JSON.stringify(out.left)} && !x.closest('details:not([open])'))`);
+      for (const step of key('Tab')) await step;
+      out.tabbed = await focused();
+      await capture('needs-use-focus');
+      const question = await page.eval(`(() => { const c = document.querySelector('.decision[data-kind="question"]'), f = c.querySelector('textarea'); f.value = 'Prefiro esperar o fim do mês'; f.dispatchEvent(new Event('input', { bubbles: true })); f.blur(); return c.dataset.card; })()`);
+      await page.eval(`localStorage.setItem('phone-check', JSON.stringify({ ...JSON.parse(localStorage.getItem('phone-check') ?? '{}'), closeQuestion: ${JSON.stringify(question)} }))`);
+      for (let i = 0; i < 20 && !out.toast; i++) {
+        await sleep(500);
+        out.toast = await page.eval(`(() => { const x = document.querySelector('#toast'); return x.classList.contains('visible') ? x.textContent : ''; })()`);
+      }
+      await capture('needs-use-closed');
+      await page.eval(`localStorage.setItem('phone-check', '{}')`);
+      // A call's notification tapped (the app opened by its address, as ui/sw.js does): its card in view, focused.
+      const call = await page.eval(`[...document.querySelectorAll('.decision[data-kind="call"]')].at(-1).dataset.card`);
+      await page.eval(`location.href = '/?call=' + encodeURIComponent(${JSON.stringify(call.replace(/^call:/, ''))}) + '#decisions'`);
+      await sleep(3000);
+      out.call = call;
+      out.opened = await focused();
+      out.inView = await page.eval(`(() => { const r = document.activeElement.getBoundingClientRect(); return r.top >= 0 && r.top < innerHeight; })()`);
+      out.bar = await page.eval(`!!document.querySelector('.call-bar .call')`);
+      return out;
     },
   },
   // The call bar: "Answer here" on a request to act, three lines typed, then a reading of Chiefmate.
@@ -345,6 +654,203 @@ export const FLOWS = {
       const after = await measure({ field: replyField, send: replySend });
       await capture('call-question-reading');
       return { opened, typed, afterReading: after, closed: await closeKeyboard(ctx, { before, shot: 'call-question-closed' }) };
+    },
+  },
+  // "Work now" on the shop with its task going on (seed.mjs, the shop's run; the conversation made up in the page,
+  // taskTalk): the project page, then the conversation with the task's agent in each state, the reply typed while it
+  // waits, the choice among two tasks and the lines when there is no one to talk with. On an older app (--app-from),
+  // "Work now" as it was: the separate session, and the agent's panel.
+  'task-talk': {
+    scene: 'task-talk',
+    desktop: true,
+    async run(ctx) {
+      const { tap, type, capture, sleep, page, afterReading, visible } = ctx;
+      const run = '2026-11-29-0905-designer';
+      // this computer's folders out of the captures: the shop's made-up clone shows as D:/loja; anything else of this
+      // computer still in sight is noted (leaks), so the captures can go in the repository
+      const leaks = new Set();
+      const shoot = async name => {
+        if (await page.eval(TIDY)) leaks.add(name);
+        await capture(name);
+      };
+      const field = '#agent-form textarea';
+      const send = '#agent-form button[type=submit]';
+      const found = {};
+      const actionsInSight = () => page.eval("document.querySelector('#project-actions')?.scrollIntoView({ block: 'center' })");
+      const at = async (state, extra = {}) => {
+        await openAs(ctx, '#project/loja', { calls: false, talk: { run, state, ...extra } });
+        await afterReading();
+        await actionsInSight();
+        await sleep(300);
+      };
+      const panel = async (state, shot) => {
+        await at(state);
+        if (!(await visible('[data-task-talk]'))) return (found[state] = 'no talk button');
+        await tap('[data-task-talk]');
+        await sleep(600);
+        const toast = await overPanel(page, '#toast'); // "Live conversation with …": off the panel's field, Send and Close
+        await afterReading();
+        await page.eval("document.querySelector('#toast')?.classList.remove('visible'); document.activeElement?.blur()");
+        await sleep(300);
+        found[state] = { toast, ...(await faults(ctx)), strip: await page.eval("document.querySelector('#agent-convo')?.hidden === false ? document.querySelector('#agent-convo').innerText.replace(/\\s+/g, ' ') : null") };
+        await shoot(shot);
+      };
+      await at('offer');
+      found.project = await faults(ctx);
+      await shoot('task-talk-project');
+      const old = !(await visible('[data-task-talk]'));
+      if (old) {
+        // the app before this change: Work now opens the separate session; the agent's panel answers once and goes on
+        await openAs(ctx, '#project/loja', { calls: false, talk: { run, state: 'offer', before: true } });
+        await afterReading();
+        await actionsInSight();
+        await tap('.action-big[data-work-now]');
+        await sleep(1500);
+        found.said = await page.eval("document.querySelector('#toast')?.textContent ?? null");
+        found.at = await page.eval('location.hash');
+        await afterReading();
+        await shoot('task-talk-separate');
+        await ctx.open('#operations');
+        await afterReading();
+        await page.eval("document.querySelector('#view-operations [data-agent-run]')?.click()");
+        await sleep(800);
+        await afterReading();
+        await shoot('task-talk-panel');
+        return { ...found, leaks: [...leaks] };
+      }
+      await panel('offer', 'task-talk-offer');
+      await panel('pending', 'task-talk-pending');
+      await panel('answering', 'task-talk-answering');
+      await panel('waiting', 'task-talk-waiting');
+      // the owner's next message, typed while the agent waits: the field and Send above the keyboard
+      const before = await placeOf(page, field);
+      await tap(field);
+      await type(['Só isso. Pode voltar aos testes do frete.'], { fast: true });
+      await sleep(500);
+      found.typing = await inSight(page, { field, send });
+      await shoot('task-talk-typing');
+      await page.eval(`const f = document.querySelector('${field}'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true }))`);
+      found.closed = await closeKeyboard(ctx, { field, before });
+      // In progress, while the agent waits for the owner: its card says so
+      await openAs(ctx, '#operations', { calls: false, talk: { run, state: 'waiting' } });
+      await afterReading();
+      await page.eval("document.querySelector('#view-operations .panel.live')?.scrollIntoView({ block: 'center' })");
+      await sleep(300);
+      found.operations = await page.eval("document.querySelector('#view-operations .live-label')?.innerText.replace(/\\s+/g, ' ') ?? null");
+      await shoot('task-talk-operations');
+      await panel('back', 'task-talk-back');
+      await panel('ended', 'task-talk-ended');
+      await panel('parked', 'task-talk-parked');
+      await at('parked');
+      await shoot('task-talk-project-parked');
+      await panel('resuming', 'task-talk-resuming');
+      await at('several');
+      await tap('[data-task-talk]');
+      await sleep(700);
+      found.several = await faults(ctx);
+      await shoot('task-talk-choose');
+      await page.eval("document.querySelector('#task-dialog').close('')");
+      for (const state of ['tool', 'queued']) {
+        await at(state);
+        found[state] = await page.eval("document.querySelector('#project-actions').innerText.replace(/\\s+/g, ' ').slice(0, 300)");
+        await shoot(`task-talk-${state}`);
+      }
+      return { ...found, leaks: [...leaks] };
+    },
+  },
+  // "Work with another agent" (ui/workwith.js) on the shop's page, made up in the page (workWith): the page with its
+  // button, the list (the default, one at work on a task, one with its session open), the question before ending
+  // another agent's session and going back to it, the page and the Live tab saying whose the session is, then the Crew
+  // view's agent card with its own button. Local folders shown as D:/loja; leaks lists any capture with a personal path.
+  'work-with': {
+    scene: 'task-talk',
+    desktop: true,
+    async run(ctx) {
+      const { tap, capture, sleep, page, afterReading, visible } = ctx;
+      const leaks = new Set();
+      // each capture with where its marked parts are (fractions of the screen), for the before-and-after page
+      const rects = {};
+      const shoot = async (name, marks = []) => {
+        if (await page.eval(TIDY)) leaks.add(name);
+        rects[name] = await page.eval(`(${JSON.stringify(marks)}).map(s => {
+          const x = [...document.querySelectorAll(s)].find(e => e.getClientRects().length && e.getBoundingClientRect().height > 0);
+          if (!x) return null;
+          const r = x.getBoundingClientRect();
+          return { s, top: r.top / innerHeight, left: r.left / innerWidth, width: r.width / innerWidth, height: r.height / innerHeight };
+        })`);
+        await capture(name);
+      };
+      const names = { generalist: 'Rui (Desenvolvedor)', designer: 'Marina (Designer)', writer: 'Davi (Redator)', curator: 'Lia (Curadora)', promoter: 'Caio (Audiência)' };
+      const found = {};
+      const at = async (hash, who) => {
+        await openAs(ctx, hash, { calls: false, who: { names, ...who } });
+        await afterReading();
+        await page.eval("document.querySelector('#project-actions')?.scrollIntoView({ block: 'center' })");
+        await sleep(300);
+      };
+      // the page as it opens: Work now with the agent in charge, and the choice beside it
+      await at('#project/loja', {});
+      found.button = await page.eval("document.querySelector('[data-work-pick]')?.innerText.replace(/\\s+/g, ' ') ?? null");
+      found.project = await faults(ctx);
+      await shoot('work-with-project', ['#project-actions .action-big[data-work-now], #project-actions .action-big[data-work-open]', '[data-work-pick]']);
+      // an older app (--app-from) has no choice: its page with a session open, its Live tab and Crew, for the captures before
+      const old = !(await visible('[data-work-pick]'));
+      if (old) {
+        await at('#project/loja', { task: 'designer', open: 'writer' });
+        found.page = await page.eval("document.querySelector('#project-actions').innerText.replace(/\\s+/g, ' ').slice(0, 400)");
+        await shoot('work-with-open', ['#project-actions [data-work-open]', '#project-actions [data-charge-open]', '#project-status .project-status-run']);
+        await openAs(ctx, '#project/loja/live/loja-agora', { calls: false, who: { names, task: 'designer', open: 'writer' } });
+        await afterReading();
+        found.live = await page.eval("[...document.querySelectorAll('#project-live-list .live-card .primary')].map(x => x.innerText.replace(/\\s+/g, ' '))");
+        await shoot('work-with-live', ['#project-live-list .live-card', '#live-head .live-title', '#live-feed .msg.manager .msg-head']);
+      }
+      if (!old) {
+        await tap('[data-work-pick]');
+        await sleep(500);
+        found.list = await page.eval("[...document.querySelectorAll('#pick-dialog [data-pick-agent]')].map(b => b.innerText.replace(/\\s+/g, ' '))");
+        found.pick = await faults(ctx);
+        await shoot('work-with-pick', ['#pick-dialog .task-choices']);
+        await page.eval("document.querySelector('#pick-dialog').close('')");
+        // one at work on the shop's task, another's session open
+        await at('#project/loja', { task: 'designer', open: 'writer' });
+        found.page = await page.eval("document.querySelector('#project-actions').innerText.replace(/\\s+/g, ' ').slice(0, 400)");
+        await shoot('work-with-open', ['#project-actions [data-work-open]', '#project-actions [data-charge-open]', '#project-status .project-status-run']);
+        await tap('[data-work-pick]');
+        await sleep(500);
+        found.marks = await page.eval("[...document.querySelectorAll('#pick-dialog [data-pick-agent]')].map(b => (b.dataset.mark ?? '') + ': ' + b.innerText.replace(/\\s+/g, ' '))");
+        found.pickMarks = await faults(ctx);
+        await shoot('work-with-pick-marks', ['#pick-dialog [data-mark="open"]', '#pick-dialog [data-mark="task"]']);
+        // another member while the writer's session is open: the question
+        await tap('#pick-dialog [data-pick-agent="curator"]');
+        await sleep(700);
+        found.switch = await page.eval("document.querySelector('#switch-dialog[open]') ? document.querySelector('#switch-dialog').innerText.replace(/\\s+/g, ' ') : null");
+        found.switchFaults = await faults(ctx);
+        await shoot('work-with-switch', ['#switch-dialog']);
+        // back to the writer: nothing ended, its session shown
+        if (found.switch) await tap('#switch-back');
+        await sleep(900);
+        await afterReading();
+        found.back = await page.eval('location.hash');
+        found.live = await page.eval("[...document.querySelectorAll('#project-live-list .live-card .primary')].map(x => x.innerText.replace(/\\s+/g, ' '))");
+        found.head = await page.eval("document.querySelector('#live-head .live-title')?.innerText.replace(/\\s+/g, ' ') ?? null");
+        await page.eval("document.querySelector('#project-live-list')?.scrollIntoView({ block: 'start' })");
+        await shoot('work-with-live', ['#project-live-list .live-card', '#live-head .live-title', '#live-feed .msg.manager .msg-head']);
+      }
+      // the Crew view: the shop's crew open, the designer's card (Talk with, at work) and the curator's (Work now with)
+      await openAs(ctx, '#crew', { calls: false, folds: { 'crew:loja': false }, who: { names, task: 'designer', open: 'writer' } });
+      await afterReading();
+      await page.eval(`(() => {
+        for (const key of ['designer', 'curator']) {
+          const d = [...document.querySelectorAll('#teams details.agent-row')].find(x => x.dataset.keepOpen === 'agent:loja:' + key);
+          if (d) d.open = true;
+        }
+        document.querySelector('#teams details.agent-row[open] .agent-card .actions')?.scrollIntoView({ block: 'center' });
+      })()`);
+      await sleep(500);
+      found.cards = await page.eval("[...document.querySelectorAll('#teams [data-work-member]')].map(b => b.dataset.workProject + ' ' + b.dataset.workMember + ': ' + b.innerText.trim() + (b.disabled ? ' (off)' : ''))");
+      found.crew = await faults(ctx);
+      await shoot('work-with-card', ['#teams .agent-card [data-work-member]', '#teams details.agent-row[open] .agent-card .actions']);
+      return { ...found, rects, leaks: [...leaks] };
     },
   },
   // "Open" in the call bar: the agent's panel; then a tap on its field and a line typed; Enter on a touch screen.
@@ -437,6 +943,60 @@ export const FLOWS = {
       const typed = await measure({ field: '#live-text', send: '#live-send' });
       await capture('live-session');
       return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'live-session-closed' }) };
+    },
+  },
+  // A live session where members of the crew were consulted (seed.mjs "loja-consultas"): the cards as they open, the long
+  // answer unfolded, then "@" typed (the crew's list above the keyboard), a name picked by touch and a question.
+  consult: {
+    desktop: true,
+    async run(ctx) {
+      const { open, tap, type, capture, sleep, page } = ctx;
+      const field = '#live-text';
+      const send = '#live-send';
+      await open('#project/loja/live/loja-consultas');
+      await sleep(1200);
+      // the conversation in sight, from its first consultation (the agent's), then at its end (the owner's, one going on)
+      const feedAt = which => page.eval(`(() => {
+        document.querySelector('#live-form').scrollIntoView({ block: 'end' });
+        const f = document.querySelector('#live-feed');
+        const c = ${JSON.stringify(which)} === 'end' ? null : document.querySelector(${JSON.stringify(which)});
+        f.scrollTop = c ? f.scrollTop + c.getBoundingClientRect().top - f.getBoundingClientRect().top - 8 : f.scrollHeight;
+      })()`);
+      await feedAt('#live-feed .msg.consult, #live-feed .msg[data-state]');
+      await sleep(400);
+      const seen = await faults(ctx);
+      await capture('consult');
+      await feedAt('end');
+      await sleep(400);
+      await capture('consult-end');
+      await page.eval("document.querySelector('[data-consult-fold]')?.click()");
+      await sleep(400);
+      const unfolded = await page.eval("!!document.querySelector('.consult .consult-answer:not(.folded) ~ .consult-more[aria-expanded=true]')");
+      await feedAt('.consult:has(.consult-more[aria-expanded=true])');
+      await sleep(300);
+      await capture('consult-open');
+      await page.eval("document.querySelector('#live-form').scrollIntoView({ block: 'end' })"); // the field and its buttons
+      await sleep(300);
+      const before = await placeOf(page, field);
+      await tap(field);
+      await type(['@']);
+      await sleep(600);
+      const list = await inSight(page, { field, send, list: '#mention-list' });
+      const options = await page.eval("[...document.querySelectorAll('#mention-list .mention-option')].map(x => x.querySelector('.mention-name').textContent)");
+      await capture('consult-list');
+      await type(['te'], { fast: true });
+      await sleep(400);
+      const filtered = await page.eval("[...document.querySelectorAll('#mention-list .mention-option')].map(x => x.querySelector('.mention-name').textContent)");
+      await tap('#mention-list .mention-option');
+      await sleep(400);
+      const picked = await page.eval(`({ value: document.querySelector('${field}').value, focused: document.activeElement?.id, open: !document.querySelector('#mention-list').hidden })`);
+      await type(['o cupom soma com o frete grátis?']);
+      await sleep(400);
+      const asking = await page.eval(`document.querySelector('${send}').textContent`);
+      const typed = await inSight(page, { field, send });
+      await capture('consult-ask');
+      await page.eval(`const f = document.querySelector('${field}'); f.value = ''; f.dispatchEvent(new Event('input', { bubbles: true }))`);
+      return { ...seen, unfolded, list, options, filtered, picked, asking, typed, closed: await closeKeyboard(ctx, { field, before, shot: 'consult-closed' }) };
     },
   },
   // The answer sent from the bar: the call closes, the undo band shows where it can be seen, the other call stays.
@@ -876,7 +1436,73 @@ export const FLOWS = {
   'project-tabs': {
     scene: 'projects',
     desktop: true,
-    async run({ open, measure, capture, sleep, page, afterReading }) {
+    /** More's list (with an app that has it): opened, kept open by a reading of the app, closed by Esc and by a tap outside. */
+    async more({ page, tap, measure, capture, sleep, afterReading, visible }) {
+      if (!(await visible('#pstrip-more-button'))) return null;
+      const now = () => page.eval(`(() => {
+        const list = document.querySelector('#pstrip-list');
+        const button = document.querySelector('#pstrip-more-button');
+        const r = list.getBoundingClientRect();
+        const rows = [...list.querySelectorAll('.pmore-row')];
+        const row = rows[0]?.getBoundingClientRect();
+        const top = row && document.elementFromPoint(row.left + 20, row.top + row.height / 2);
+        return {
+          open: !list.hidden, said: button.getAttribute('aria-expanded'), focus: document.activeElement === button, rows: rows.map(x => x.innerText.replace(/\\s+/g, ' ').trim()),
+          seen: list.hidden || (r.left >= 0 && r.right <= innerWidth + 1 && r.bottom <= innerHeight && rows.length > 0 && list.contains(top)),
+          low: rows.map(x => x.getBoundingClientRect().height).filter(h => h && h < 44),
+        };
+      })()`);
+      const key = async k => { for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: { Escape: 27, Enter: 13 }[k], ...(k === 'Enter' && type === 'keyDown' ? { text: '\r' } : {}) }); await sleep(200); };
+      const problems = [];
+      const must = (ok, what) => ok || problems.push(what);
+      await tap('#pstrip-more-button');
+      await sleep(300);
+      const opened = await now();
+      must(opened.open && opened.said === 'true' && opened.seen && !opened.low.length, `not open, cut, covered or under 44 px: ${JSON.stringify(opened)}`);
+      const { small } = await measure({});
+      await capture('more-open');
+      await afterReading();
+      await sleep(3000);
+      must((await now()).open, 'a reading of the app closed the list');
+      await key('Escape');
+      const closed = await now();
+      must(!closed.open && closed.said === 'false' && closed.focus, `Esc did not close it, or lost the focus: ${JSON.stringify(closed)}`);
+      await key('Enter');
+      must((await now()).open, 'Enter on its button did not open it');
+      await tap('.view.active h1');
+      await sleep(300);
+      must(!(await now()).open, 'a tap outside did not close it');
+      return { rows: opened.rows, small, problems };
+    },
+    /** While the owner reaches (the pointer over the tabs, More open, the keyboard on a row), nothing moves; then all is of now. */
+    async still({ page, open, sleep, afterReading, variant, visible }) {
+      if (!(await visible('#pstrip-more-button'))) return null;
+      const look = () => page.eval(`({
+        tabs: [...document.querySelectorAll('#pstrip-tabs .ptab')].map(x => x.dataset.tabProject), rows: [...document.querySelectorAll('#pstrip-list [data-tab-project]')].map(x => x.dataset.tabProject),
+        open: !document.querySelector('#pstrip-list').hidden, on: document.activeElement?.dataset.tabProject ?? document.activeElement?.id,
+      })`);
+      const problems = [];
+      const must = (ok, what, seen) => ok || problems.push(`${what}: ${JSON.stringify(seen)}`);
+      const before = await look();
+      await page.eval(`document.querySelector('#pstrip-more-button').click(); document.querySelectorAll('#pstrip-list .pmore-row')[2].focus(); window.__reach = setInterval(() => document.querySelector('#project-strip').dispatchEvent(new PointerEvent('pointermove')), 500)`);
+      const on = (await look()).on;
+      await variant('swap');
+      await afterReading();
+      const held = await look();
+      must(before.tabs.every((id, i) => held.tabs[i] === id), 'a tab moved', [before.tabs, held.tabs]);
+      must(String(held.rows) === String(before.rows) && held.open && held.on === on, 'a row moved, or the list or the focus was lost', [before, held]);
+      await page.eval(`clearInterval(window.__reach); document.activeElement.blur(); document.querySelector('#pstrip-more-button').click()`);
+      await sleep(5000);
+      await afterReading();
+      const after = await look();
+      must(after.tabs[0] === 'agenda' || after.tabs[0] === 'mobile', 'the order is not of now', after);
+      must(after.tabs.includes('agenda') && !after.rows.includes('agenda'), 'the session with activity has no tab', after);
+      await variant(null);
+      await open('#operations');
+      return problems;
+    },
+    async run(ctx) {
+      const { open, measure, capture, sleep, page, afterReading, variant } = ctx;
       const small = [];
       const shot = async (name, hash, at = null) => {
         await open(hash);
@@ -888,6 +1514,8 @@ export const FLOWS = {
       };
       await open('#operations');
       await afterReading();
+      const more = await this.more(ctx);
+      const still = await this.still(ctx);
       // the switcher unfolded as a list (a select's own menu is not drawn in a capture)
       const switcher = await page.eval(`(() => {
         const s = document.querySelector('#project-jump');
@@ -916,7 +1544,27 @@ export const FLOWS = {
       await shot('planning', '#planning');
       await shot('projects', '#projects');
       await shot('project', '#project/site');
-      return { switcher, small: [...new Set(small)] };
+      // a project out of the strip, on screen: its tab is there
+      await shot('project-idle', '#project/agenda');
+      if (more) {
+        small.push(...more.small);
+        const whole = await page.eval(`(() => { const x = document.querySelector('#pstrip-tabs [data-tab-project="agenda"][aria-current]'); if (!x) return 'no tab'; const r = x.getBoundingClientRect(), b = x.parentElement.getBoundingClientRect(); return r.left >= b.left - 1 && r.right <= b.right + 1 ? '' : 'its tab is cut'; })()`);
+        if (whole) more.problems.push(`the project on screen: ${whole}`);
+      }
+      const tabs = await page.eval(`[...document.querySelectorAll('#project-strip .ptab')].map(x => x.getAttribute('aria-label'))`);
+      // a project with only a board item; an urgent call; nothing active, More closed and open
+      await shot('project-board', '#project/portal');
+      await variant('urgent');
+      await shot('urgent', '#operations');
+      await variant('calm');
+      await shot('calm', '#manager');
+      if (more) {
+        await page.eval(`document.querySelector('#pstrip-more-button').click()`);
+        await sleep(300);
+        await capture('calm-more');
+      }
+      await variant(null);
+      return { switcher, more: more && { rows: more.rows, problems: [...more.problems, ...(still ?? [])] }, tabs, small: [...new Set(small)] };
     },
   },
 };

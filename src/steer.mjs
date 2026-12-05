@@ -151,6 +151,30 @@ export function changeSteer(body = {}, { config = loadConfig(), by = 'owner', at
   return { steer: saved, paused: asked };
 }
 
+/** The state the app's Undo puts back (src/modeundo.mjs): the mode, its projects, since, by, until and its return. */
+export function steerSnapshot(at = Date.now()) {
+  const s = readSteer(at);
+  return { ...core(s), since: s.since ?? null, by: s.by ?? null, until: s.until ?? null, previous: s.previous ?? null };
+}
+
+/**
+ * The app's Undo of a focus change: "before" (steerSnapshot) comes back exactly, its return included. The runs a pause
+ * stopped go on by themselves once their project may work again.
+ */
+export function restoreSteer(before, { config = loadConfig(), by = 'owner', at = new Date() } = {}) {
+  const s = readSteer(at.getTime());
+  const who = clip(String(by || 'owner'), 120);
+  const saved = {
+    ...core(before), since: before.since ?? null, by: before.by ?? null, until: before.until ?? null, previous: before.previous ?? null,
+    changes: [...(s.changes ?? []), { at: at.toISOString(), by: who, ...core(before), until: before.until ?? null }].slice(-MAX_CHANGES),
+  };
+  saveState({ ...readState(), steer: saved });
+  const name = id => config.projects?.[id]?.name ?? id;
+  if (who !== 'manager') reportEvent('focus', `${config.owner || 'The owner'} undid their last focus change in the app: back to ${managerHead(saved, name)}${saved.until ? `, until ${formatDateTime(saved.until)}` : ''}.`, { config });
+  changed(saved);
+  return saved;
+}
+
 const list = names => (names.length > 1 ? t('{list} and {last}', { list: names.slice(0, -1).join(', '), last: names.at(-1) }) : names[0] ?? '');
 
 /** The time of a change: its hour today, else its date and hour. */

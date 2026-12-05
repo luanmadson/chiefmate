@@ -19,7 +19,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said'];
+const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -181,6 +181,13 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 for the manager to turn it into a project; "later" leaves it in study
   node src/cli.mjs chat [n]                     the conversation with the manager: the last n messages (10), what it is
                                                 doing now and the messages waiting in the queue
+  node src/cli.mjs consult <member> "<question>" [--from <session id>]
+                                                for a live session's agent (CHIEFMATE_SESSION or --from) or a step of a
+                                                run (CHIEFMATE_RUN and CHIEFMATE_STEP): asks a member of the project's
+                                                crew (name or key; the general crew too), who answers in one short
+                                                turn that only reads, with its own model, effort, instructions and
+                                                memory; it waits and prints the answer. One at a time, at most 10 an
+                                                hour; the same member remembers what it told this caller
   node src/cli.mjs chat say "<message>"         writes to the manager; while it answers, yours reaches it at its next
                                                 safe point, in the same answer. From a live session or a step, it goes
                                                 as that agent's message (CHIEFMATE_SESSION, --from <session id>, or the
@@ -200,6 +207,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 can't wait for the lead's next step
   node src/cli.mjs chat edit <id> "<message>"   changes a message still in the queue (chat remove <id> takes it out)
   node src/cli.mjs chat interrupt               ends the current answer (the conversation goes on); the queue goes next
+  node src/cli.mjs chat reply <session> "<answer>"
+                                                the manager's answer to a live session in the app that wrote to it
+                                                (chat say) in the last 6 hours, while it is open: it lands there
   node src/cli.mjs session [<profile>] [--window] [--dry-run]
                                                 opens a live session (the profiles are in "sessions" in the settings):
                                                 a conversation in the app with Claude Code or Codex (--window: in a
@@ -246,10 +256,22 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
                                                 it becomes a proposal on the planning board. gap list; gap close <n>
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
-                            [--level 1|2|3]
+                            [--level 1|2|3] [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
                                                 per option and a field to write; the answer (the option, what the owner
-                                                wrote, or both) comes back as "owner_decided" news
+                                                wrote, or both) comes back as "owner_decided" news. --plan, --run, --pr:
+                                                what it is about; once that is settled, it closes by itself
+  node src/cli.mjs ask-owner "<what to do>" --todo [--context "..."] [--project <id>] [--plan <n>] [--run <id>] [--pr <...>]
+                                                something only the owner can do, outside the app: a card with "I did it"
+                                                and a field to write; linked, it closes by itself as a question does
+  node src/cli.mjs ask-owner list               the questions still open, with what changed since each was asked
+  node src/cli.mjs ask-owner edit <id> [--question "..."] [--context "..."] [--options "A|B"] [--recommend <option>|none]
+                            [--level 1|2|3] [--project <id>|none]
+                                                for the manager: changes an open question; a click on the card as it was
+                                                is refused, and the card shows what changed
+  node src/cli.mjs ask-owner close <id> --reason "<why>"
+                                                for the manager: closes an open question that no longer needs the owner,
+                                                on record in the recent decisions
   node src/cli.mjs request [list] [--project <id>] [--all]
                                                 the requests the agents in charge of the projects sent from their talk
                                                 with the owner (--all: answered ones too)
@@ -272,7 +294,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 the same for a pull request that is no run's (one a live session opened;
                                                 its address works too): shows it and the --head to use; with --yes, and
                                                 only as it was shown, Chiefmate merges it. Only the owner's own, in a
-                                                project's repository
+                                                project's repository. It has its own card in Needs you too
+  node src/cli.mjs merge --pr <account>/<repository>#<n> [--summary "..."] [--recommend "..."] [--level 1|2|3]
+                                                for the manager: what its card says, in plain words; merges nothing
   node src/cli.mjs calls                        for the manager: the owner's open calls (needs-you) of the runs, oldest
                                                 first, with the parked runs
   node src/cli.mjs calls done <run> <request> --owner-said "<the owner's words>"
@@ -612,6 +636,34 @@ async function inboxCommand() {
   if (!shown) console.log(has('--all') ? 'Nothing written to the team leads.' : 'Nothing open with the team leads.');
 }
 
+/**
+ * "consult": an agent (a live session's, or a step's) asks a member of its project's crew, who answers in one short turn
+ * that only reads (src/consult.mjs). Through the running Chiefmate, asking again until the answer comes; with Chiefmate
+ * off, here (a session only: a step runs only while Chiefmate does). Exit code 3 when it is still answering.
+ */
+async function consultCommand() {
+  // A consulted member has no shell; were one to come through anyway, it consults no one.
+  if (process.env.CHIEFMATE_CONSULT) throw new Error('A consulted member never consults anyone: answer with what you know.');
+  const [member, ...words_] = words();
+  const question = words_.join(' ');
+  const from = agentFrom();
+  if (!from) throw new Error('consult is for a live session\'s agent (CHIEFMATE_SESSION or --from <session id>) or a step of a run. In the app, call a member by writing @<name> in the session.');
+  if (!member || !question.trim()) throw new Error('Use: node src/cli.mjs consult <member> "<question>"');
+  let entry = await apiOr('/api/consult', { from, member, question }, async () => (await import('./consult.mjs')).consultNow({ from, member, question }).then(consult => ({ consult })))
+    .then(r => r.consult);
+  // Asked again until it ends (each wait is short), for at most the turn's time and a minute.
+  const { CONSULT_MINUTES } = await import('./consult.mjs');
+  const until = Date.now() + (CONSULT_MINUTES + 1) * 60_000;
+  while (entry.status === 'running' && Date.now() < until) entry = (await api('/api/consult', { from, action: 'wait', id: entry.consult })).consult;
+  if (entry.status === 'running') {
+    console.log(`${entry.name} is still answering. Run the same command again to get the answer: it is not asked twice.`);
+    process.exitCode = 3;
+    return;
+  }
+  if (entry.status !== 'done') throw new Error(`${entry.name} could not answer: ${entry.error ?? 'no answer came'}`);
+  console.log(`${entry.name} [${entry.agent}] answers:\n\n${entry.answer}\n\n(When you pass it on, say it is ${entry.name}'s view.)`);
+}
+
 /** "chat": the conversation with the manager, through the running Chiefmate. */
 async function chatCommand() {
   const [action, ...args] = rest;
@@ -631,6 +683,18 @@ async function chatCommand() {
       else if (m.midAnswer) console.log(`Sent (id ${m.id}): it reaches the manager at its next safe point, in the answer going on. Until then you can still edit or remove it.`);
       else console.log(m.queued ? `Queued (${m.position} waiting, id ${m.id}): it goes when the manager finishes its answer.` : 'Sent. The manager is answering: node src/cli.mjs chat');
       if (from) console.log("Marked as an agent's message, not the owner's.");
+      // A live session in the app: the manager answers it there (chat reply), with no one relaying it.
+      if (from?.session && !m.lead) console.log("In the app, the manager's answer comes back into this session by itself: when you need it to go on, end your turn.");
+      return;
+    }
+    case 'reply': {
+      // The manager's answer to a live session that wrote to it (src/sessions.mjs, replyToSession): no request of the
+      // owner's needed, only to that session, while it is open and for a few hours after its message.
+      if (!process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager answers a session with chat reply. To write to a session yourself, do it in the app or with: node src/cli.mjs session say <id> "<message>"');
+      const [id, ...text] = words().slice(1);
+      if (!id || !text.join(' ').trim()) throw new Error('Use: node src/cli.mjs chat reply <session id> "<your answer>"');
+      const m = await api('/api/session/reply', { id, text: text.join(' '), by: 'manager' });
+      console.log(m.midTurn ? `Your answer reaches session ${id} at its next safe point, in the turn going on.` : m.queued ? `Queued in session ${id} (${m.position} waiting): it goes when the agent finishes its turn.` : `Sent to session ${id}: the agent reads it now. Follow it with: node src/cli.mjs session log ${id}`);
       return;
     }
     case 'edit':
@@ -645,7 +709,7 @@ async function chatCommand() {
       console.log((await api('/api/manager/interrupt', {})).interrupted ? 'Interrupted. The messages in the queue go next.' : 'The manager was not answering.');
       return;
     default: {
-      if (action && !/^\d+$/.test(action)) throw new Error('Use: chat [n] | say "<message>" | edit <id> "<message>" | remove <id> | interrupt');
+      if (action && !/^\d+$/.test(action)) throw new Error('Use: chat [n] | say "<message>" | reply <session> "<answer>" | edit <id> "<message>" | remove <id> | interrupt');
       const g = (await api('/api/state')).manager;
       const who = { you: 'You', manager: 'Manager', system: 'Chiefmate' };
       const { senderLabel } = await import('./defects.mjs');
@@ -946,9 +1010,9 @@ async function sessionCommand() {
       command = `(not found: ${error.message})`;
     }
     const window = has('--window');
-    const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null)
-      : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir })
-      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--disallowedTools', ...sessions.ASK_FIRST];
+    const args = window ? sessions.sessionArgs({ ...profile, cwd: folder.dir }, config, prompt.blocksGiven ? '<first message>' : null, undefined, { system: '(its instructions)' })
+      : profile.tool === 'codex' ? sessions.codexArgs({ ...profile, cwd: folder.dir }, [], '(its instructions)')
+      : ['-p', '--output-format', 'stream-json', '--session-id', '<new>', '--setting-sources', 'project,local', '--strict-mcp-config', '--mcp-config', JSON.stringify({ mcpServers: sessions.sessionMcp(config, profile).servers }), '--settings', "(Chiefmate's own)", '--allowedTools', '(reading, editing, terminal)', ...sessions.sessionMcp(config, profile).tools, '--append-system-prompt-file', '(its instructions)', '--disallowedTools', ...sessions.ASK_FIRST, ...sessions.LIVE_REFUSED];
     console.log(window ? 'In a window of its own.' : 'In the app: each message is one turn of the tool, resuming the same session; the message goes through standard input.');
     console.log(`Folder: ${folder.dir}${folder.copy ? " (Chiefmate's read-only copy of the library)" : ''}`);
     const mcp = sessions.sessionMcp(config, profile);
@@ -957,7 +1021,8 @@ async function sessionCommand() {
     if (prompt.missing.length) console.log(`Not found in the prompt builder: ${prompt.missing.join(', ')}`);
     if (prompt.unresolved?.length) console.log(`Variables left unfilled (no value in the prompt builder): ${prompt.unresolved.map(v => `{${v}}`).join(', ')}`);
     const text = profile.charge ? prompt.text : sessions.withManager(prompt.text, config, '<session id>');
-    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's address goes with your first message:\n\n${sessions.managerAddress(config, '<session id>')}`);
+    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's line goes with your first message:\n\n${sessions.managerPointer(config, '<session id>')}`);
+    if (!profile.charge) console.log(`\nIts instructions, added to the tool's own on every turn:\n\n${sessions.managerSystem(config, { id: '<session id>', project: profile.project, work: profile.work, member: profile.member })}`);
     return;
   }
   const window = has('--window');
@@ -1470,6 +1535,8 @@ async function main() {
         const { startSpending } = await import('./spending.mjs');
         const { startWindowResets } = await import('./windowreset.mjs');
         const { startMergeChecks } = await import('./merge.mjs');
+        const { startOpenPrs } = await import('./openprs.mjs');
+        const { closeLinkedQuestions, linkedPrs } = await import('./decisions.mjs');
         const { powerOffCommand, startPower } = await import('./power.mjs');
         const { updating } = await import('./update.mjs');
         // In "pause" mode (and on "update now") the update pauses the runs and the live sessions' turns going on and
@@ -1525,6 +1592,18 @@ async function main() {
         startSpending();
         startWindowResets();
         startMergeChecks();
+        startOpenPrs({ watch: linkedPrs });
+        // The questions whose item, run or pull request was settled close even with the app closed.
+        // So do the owner's live conversations with a task's agent quiet for 30 minutes, or whose task stopped (src/talk.mjs).
+        const { talkSweep } = await import('./talk.mjs');
+        setInterval(() => {
+          try {
+            closeLinkedQuestions();
+          } catch (error) {
+            console.error('Questions:', error.message);
+          }
+          talkSweep();
+        }, 60_000).unref();
         startSessions();
         startUpdates({
           ...pausing,
@@ -1637,6 +1716,9 @@ async function main() {
     case 'chat':
       await chatCommand();
       return;
+    case 'consult':
+      await consultCommand();
+      return;
     case 'defect':
       await defectCommand();
       return;
@@ -1646,11 +1728,38 @@ async function main() {
     case 'ask-owner': {
       // The manager's (or the owner's) question; a step of a run asks with needs-you instead.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step of a run asks the owner with needs-you.');
-      const question = rest.find((x, i) => !x.startsWith('--') && !['--context', '--options', '--recommend', '--project', '--level'].includes(rest[i - 1]));
+      const choices = q => (q.todo ? '[to do: "I did it"]' : `[${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
+      const told = { context: option('--context'), options: option('--options'), recommend: option('--recommend'), project: option('--project'), level: option('--level') };
+      if (rest[0] === 'list') {
+        const { questions } = await api('/api/ask-owner', { action: 'list' });
+        if (!questions.length) console.log('No question waits for the owner.');
+        for (const q of questions) {
+          const link = q.link ? [q.link.plan ? `item #${q.link.plan}` : '', q.link.run ? `run ${q.link.run}` : '', q.link.pr ?? ''].filter(Boolean).join(', ') : '';
+          console.log(`#${q.id}  ${q.at.slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}: ${q.question} ${choices(q)}${link ? `; about ${link}` : ''}`);
+          for (const line of q.changed) console.log(`    since it was asked: ${line}`);
+        }
+        return;
+      }
+      if (['edit', 'close'].includes(rest[0])) {
+        // Its own questions: never another agent's to change. The owner answers or discards them on their cards.
+        if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error("Only the manager edits or closes its questions: tell it with \"chat say\".");
+        const id = words()[1];
+        if (!id) throw new Error(`Which question? node src/cli.mjs ask-owner ${rest[0]} <id> (ask-owner list shows them)`);
+        if (rest[0] === 'close') {
+          const done = await api('/api/ask-owner', { action: 'close', id, reason: option('--reason'), by: 'manager' });
+          console.log(`Question #${done.question.id} closed, on record: ${done.question.closed.reason}`);
+          if (done.request) console.log(`Request #${done.request.id} waits for your answer again (node src/cli.mjs request ${done.request.id} hold|ask-owner|forward|in-progress|reject): only the owner's answer approves it.`);
+          return;
+        }
+        const { question: q, changed } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, by: 'manager' });
+        console.log(`Question #${q.id} changed (${changed.join(', ')}): ${q.question} ${choices(q)}`);
+        return;
+      }
+      const question = words()[0];
       if (!question) throw new Error('Which question? node src/cli.mjs ask-owner "<question>" --context "<explanation>" --options "Yes|No|Wait"');
-      const q = (await api('/api/ask-owner', { question, context: option('--context'), options: option('--options'), recommend: option('--recommend'), project: option('--project'), level: option('--level') })).question;
-      console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} [${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
-      console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation.');
+      const q = (await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr'), todo: has('--todo') })).question;
+      console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} ${choices(q)}`);
+      console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation: one line pointing to the card.');
       return;
     }
     case 'plan':
@@ -1871,6 +1980,13 @@ async function main() {
         if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error('A live session never merges its pull request: the owner does, or the manager on their yes.');
         const pr = option('--pr');
         if (!pr || pr.startsWith('--')) throw new Error('Which pull request? node src/cli.mjs merge --pr <account>/<repository>#<n> [--yes --head <commit>]');
+        // What its card says, in the manager's words: nothing is merged.
+        if (['--recommend', '--summary', '--level'].some(has)) {
+          if (has('--yes')) throw new Error('Write what its card says (--recommend, --summary, --level) or merge it (--yes), not both at once.');
+          const p = await api('/api/merge', { pr, describe: true, summary: option('--summary'), recommend: option('--recommend'), level: option('--level'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+          console.log(`Its card in Needs you now says it: ${p.url}\n${[p.note.summary, p.note.recommend ? `Recommendation: ${p.note.recommend}` : '', `Level ${p.note.level ?? '?'}`].filter(Boolean).join('\n')}\nNothing was merged.`);
+          return;
+        }
         if (!has('--yes')) {
           const m = await api('/api/merge', { pr, preview: true });
           console.log(`${m.title}, project ${m.project}\nPull request: ${m.url}\nBranch ${m.branch} into ${m.base}: ${m.files} file(s), +${m.additions} -${m.deletions}`);

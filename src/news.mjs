@@ -16,7 +16,7 @@
 // nothing that can wait. The Windows notifications that aren't urgent wait too (src/notify.mjs).
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
-import { formatDateTime, formatDuration } from './i18n.mjs';
+import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { listRuns, readState, runEnded, saveState } from './store.mjs';
 import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 
@@ -26,7 +26,7 @@ export const NEWS_EVENTS = [
   'update_installed', 'update_blocked', 'memory_alert', 'usage_alert', 'session_ended', 'plan_proposed',
   'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
   'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
-  'conflict', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
+  'conflict', 'question_closed', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
 ];
 
 // The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
@@ -44,7 +44,7 @@ const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power'
  */
 export const HELD_WHILE_AWAY = [
   'run_finished', 'run_failed', 'run_paused', 'pr_ready', 'merged', 'update_installed', 'update_blocked',
-  'memory_alert', 'usage_alert', 'session_ended', 'autopilot_report', 'defect', 'run_parked', 'session_spare', 'conflict', 'window_reset',
+  'memory_alert', 'usage_alert', 'session_ended', 'autopilot_report', 'defect', 'run_parked', 'session_spare', 'conflict', 'window_reset', 'question_closed',
 ];
 
 // Events within a minute of the first one go to the manager together.
@@ -206,7 +206,7 @@ export function awayInfo(state = readState()) {
 /** The manager's line while the owner is away, or null. */
 export function awayLine(owner = 'the owner', away = awayInfo()) {
   if (!away) return null;
-  return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}. The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${away.held} event(s) so far). Do your own part (the triage, the autopilot) and ask ${owner} nothing that can wait. If ${owner} writes to you meanwhile, answer as usual.`;
+  return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}. The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${away.held} event(s) so far). Do your own part (the triage, the autopilot) and ask ${owner} nothing in the conversation: what depends on them waits as a card in "${t('Needs you')}". If ${owner} writes to you meanwhile, answer as usual.`;
 }
 
 /**
@@ -219,11 +219,12 @@ export function waitingLine(runs = listRuns()) {
   const how = (r, q) => (r.parked?.request === q.id && r.status === 'paused' ? 'parked: it resumes first once answered'
     : q.deferred ? 'left for later by the owner; the step went on' : !q.wait || q.waitEnded ? 'the step went on; the request stays open' : 'still waiting');
   const list = calls.map(({ r, q }) => `run ${r.id} "${r.title}" (project ${r.project}, ${how(r, q)}): ${clip(q.what, 500)}`);
-  return ` Still waiting for the owner (${calls.length}): ${list.join('; ')}. List them in the summary.`;
+  return ` Crew calls still waiting for the owner (${calls.length}), all in "${t('Needs you')}": ${list.join('; ')}. Don't list them in the summary: say how many wait there, in one line.`;
 }
 
 /**
- * Turns the away mode on or off (the app's button) and tells the manager at once. Turning it off hands the manager
+ * Turns the away mode on or off (the app's button) and tells the manager: within a minute when turning it on (the
+ * window of an Undo), at once when turning it off. Turning it off hands the manager
  * the events held meanwhile, with "back", for its summary. Returns awayInfo().
  */
 export function setAway(on, config = loadConfig()) {
@@ -231,8 +232,11 @@ export function setAway(on, config = loadConfig()) {
   if (!!on === !!state.away) return awayInfo(state);
   const owner = config.owner || 'the owner';
   if (on) {
-    saveState({ ...state, away: { since: now(), held: [] } });
-    reportEvent('away', `${owner} turned on away mode in the app.`, { config });
+    const since = now();
+    saveState({ ...state, away: { since, held: [] } });
+    // gathered for a minute (not flushed at once): an Undo right after takes it back before the manager reads it
+    reportEvent('away', `${owner} turned on away mode in the app.`, { config, ref: awayRef(since) });
+    return awayInfo(readState());
   } else {
     const { away, ...rest } = state;
     saveState(rest);
@@ -244,5 +248,26 @@ export function setAway(on, config = loadConfig()) {
   }
   // The smoke test's server never wakes the manager.
   if (!process.env.CHIEFMATE_SMOKE) flushNews().catch(error => console.error('News:', error.message));
+  return awayInfo(readState());
+}
+
+const awayRef = since => `away:${since}`;
+
+/**
+ * The app's Undo of the away button (src/modeundo.mjs): "before" is the away state before the click (null: here).
+ * Undoing "away" takes its news back when the manager has not read it yet; undoing "I'm back" turns away mode on again
+ * since the same time (the notices already handed over for the summary are not held again).
+ */
+export function restoreAway(before, config = loadConfig()) {
+  const state = readState();
+  const owner = config.owner || 'the owner';
+  if (before) {
+    saveState({ ...state, away: { ...before, held: [] } });
+    reportEvent('owner_decided', `${owner} undid "I'm back" in the app a moment later: away mode is on again, since ${formatDateTime(before.since)}. Keep what is not urgent for when they are really back.`, { config });
+  } else {
+    const { away, ...rest } = state;
+    saveState(rest);
+    if (away && !withdrawNews(awayRef(away.since))) reportEvent('owner_decided', `${owner} undid away mode in the app a moment after turning it on: they are here, no summary needed.`, { config });
+  }
   return awayInfo(readState());
 }

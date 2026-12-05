@@ -25,8 +25,15 @@
           <span id="clock" class="clock"></span>
         </div>
       </div>
-      <!-- One tab per project with its pulse (src/pulse.mjs): what is open first, the latest activity first (drawProjectStrip in ui/app.js) -->
-      <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden></nav>
+      <!-- The projects in focus, each a tab with its pulse (src/pulse.mjs), then the queued ones; the others in "More" (drawProjectStrip in ui/app.js) -->
+      <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden>
+        <div id="pstrip-tabs" class="pstrip-tabs"></div>
+        <div id="pstrip-more" class="pstrip-more" hidden>
+          <button type="button" id="pstrip-more-button" class="pstrip-more-button" aria-expanded="false" aria-controls="pstrip-list"></button>
+          <ul id="pstrip-list" class="pstrip-list" hidden></ul>
+        </div>
+        <a id="pstrip-all" class="pstrip-all" href="#projects"><span class="long" data-t="All projects">All projects</span><span class="short" data-t="All">All</span></a>
+      </nav>
       <div id="away-notice" class="away-notice" hidden>
         <label id="away-pace-label" for="away-pace"></label>
         <select id="away-pace">
@@ -98,7 +105,8 @@
             <p data-t="Everything that waits for you, in one place and the most urgent first: deliveries to approve, proposals, questions, calls and requests.">Everything that waits for you, in one place and the most urgent first: deliveries to approve, proposals, questions, calls and requests.</p>
           </div>
         </div>
-        <section id="decisions" class="decisions" aria-live="polite"></section>
+        <p id="needs-line" class="needs-line" role="status" tabindex="-1"></p>
+        <section id="decisions" class="decisions" aria-label="Needs you" data-t-label="Needs you"></section>
       </section>
 
       <section class="view" id="view-operations">
@@ -217,6 +225,7 @@
       </section>
 
       <section class="view" id="view-project">
+        <div id="project-line"></div>
         <div class="project-head">
           <div class="project-head-top">
             <div id="project-title"></div>
@@ -273,7 +282,9 @@
               <div id="live-asks"></div>
               <div id="live-queue" class="chat-queue" hidden></div>
               <form id="live-form" class="compose">
-                <textarea id="live-text" rows="3" placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line." data-t-placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line."></textarea>
+                <!-- "@" at the start of the message: whom of the project's crew to ask (ui/consults.js) -->
+                <div id="mention-list" class="mention-list" hidden></div>
+                <textarea id="live-text" rows="3" aria-autocomplete="list" aria-controls="mention-list" aria-expanded="false" placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line." data-t-placeholder="Write to the agent. Enter sends; Shift+Enter starts a new line."></textarea>
                 <div class="compose-footer">
                   <span id="live-hint" class="hint"></span>
                   <div class="compose-buttons">
@@ -337,6 +348,7 @@
             <p data-t="Every mission and task, with each step's report.">Every mission and task, with each step's report.</p>
           </div>
         </div>
+        <a href="#log" class="log-back" data-t="All runs">All runs</a>
         <div class="log-grid">
           <div id="log-list"></div>
           <div id="log-detail" class="panel detail"></div>
@@ -436,6 +448,8 @@
     <div class="label agent-section agent-live-label" data-t="Live, step by step">Live, step by step</div>
     <div id="agent-feed" class="agent-feed" aria-live="polite"></div>
     <div class="label agent-section" data-t="Direct talk">Direct talk</div>
+    <!-- The live conversation with the task's agent (src/talk.mjs): its state at a glance and its buttons. -->
+    <div id="agent-convo" class="agent-convo" hidden aria-live="polite"></div>
     <div id="agent-talk" class="agent-talk"></div>
     <form id="agent-form" class="agent-form">
       <textarea name="text" rows="3" maxlength="4000" data-t-placeholder="Write to the agent. Enter sends, Shift+Enter breaks the line." placeholder="Write to the agent. Enter sends, Shift+Enter breaks the line."></textarea>
@@ -517,6 +531,41 @@
       </div>
     </form>
   </dialog>
+  <!-- "Work now" with several tasks of the crew going on in the project: which task's agent to talk with. -->
+  <dialog id="task-dialog" class="confirm">
+    <form method="dialog">
+      <div class="label" data-t="Several tasks are going on in this project">Several tasks are going on in this project</div>
+      <p data-t="Choose the task whose agent you want to talk with. It answers you in the task's own session, then waits for your next message.">Choose the task whose agent you want to talk with. It answers you in the task's own session, then waits for your next message.</p>
+      <div id="task-dialog-list" class="task-choices"></div>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+        <button value="separate" class="button secondary" data-t="Open a separate session">Open a separate session</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- "Choose the agent" on a project's page: whom to work now with (ui/workwith.js pickListHtml). -->
+  <dialog id="pick-dialog" class="confirm pick-dialog" aria-labelledby="pick-dialog-title">
+    <form method="dialog">
+      <div class="label" id="pick-dialog-title" data-t="Work now with whom?">Work now with whom?</div>
+      <p data-t="A live session in your clone, with the agent's own memory and instructions in this project.">A live session in your clone, with the agent's own memory and instructions in this project.</p>
+      <div id="pick-dialog-list" class="task-choices"></div>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- Another agent's "Work now" session is open in the project: end it for this one, or go back to it (ui/workwith.js switchTexts). -->
+  <dialog id="switch-dialog" class="confirm">
+    <form method="dialog">
+      <div class="label" id="switch-title"></div>
+      <p id="switch-text"></p>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+        <button value="back" class="button secondary" id="switch-back"></button>
+        <button value="switch" class="button" id="switch-yes"></button>
+      </div>
+    </form>
+  </dialog>
   <!-- A strong confirmation (strongConfirm in app.js): hold the button for 2 seconds, or type the word. -->
   <dialog id="strong-confirm" class="confirm strong-confirm">
     <form method="dialog">
@@ -543,9 +592,12 @@
   <dialog id="energy-dialog" class="confirm energy-dialog" aria-labelledby="energy-title">
     <form method="dialog">
       <h2 class="label" id="energy-title" data-t="Energy saving">Energy saving</h2>
-      <div id="energy-now" class="energy-now" role="status" aria-live="polite"></div>
-      <label class="energy-row energy-main"><span><strong data-t="Let the computer sleep when there is nothing to do">Let the computer sleep when there is nothing to do</strong></span><input type="checkbox" role="switch" id="energy-on" class="energy-switch"></label>
+      <div class="energy-main">
+        <button type="button" class="button energy-power" id="energy-on" aria-describedby="energy-on-what" data-t="Turn on energy saving">Turn on energy saving</button>
+        <p id="energy-on-what" class="energy-what"></p>
+      </div>
       <p id="energy-said" class="energy-said" role="status" aria-live="polite"></p>
+      <div id="energy-now" class="energy-now" role="status" aria-live="polite"></div>
       <p id="energy-afar" class="energy-afar" hidden data-t="You are on another device: while the computer sleeps, Chiefmate does not open here.">You are on another device: while the computer sleeps, Chiefmate does not open here.</p>
       <dl id="energy-next" class="energy-next" hidden></dl>
       <div class="energy-set">

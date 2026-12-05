@@ -76,7 +76,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .energy[hidden], .energy-notice[hidden], .energy-next[hidden], .energy-hours[hidden], .energy-hours-save[hidden], .energy-afar[hidden], .energy-why[hidden] { display: none; }
 .energy-when:empty, .energy-short { display: none; }
 .energy-when { font-weight: 600; }
-.confirm.energy-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+/* held by its top, so the button never moves under the finger while the rest of the panel is read */
+.confirm.energy-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin-block: 16px auto; }
 .energy-dialog h2 { margin-top: 0; }
 .energy-dialog p { max-height: none; overflow: visible; }
 .energy-now { padding: 12px 14px; border: 1px solid var(--line-strong); border-left: 2px solid var(--line-strong); background: var(--raised); }
@@ -102,17 +103,15 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .energy-row:has(input:disabled) strong { color: var(--muted); }
 .energy-row input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .energy-row input:disabled { opacity: 0.45; }
-.energy-main { margin-top: 6px; }
-.energy-main strong { font-size: 14px; }
-/* The switch: square, as the rest of the app; its thumb at the right and brass when it is on */
-.energy-row .energy-switch { appearance: none; position: relative; width: 46px; height: 26px; border: 1px solid var(--muted); border-radius: 0; background: var(--bg); cursor: pointer; }
-.energy-switch::before { content: ""; position: absolute; top: 4px; left: 4px; width: 16px; height: 16px; background: var(--muted); }
-.energy-switch:checked { border-color: var(--accent); background: var(--accent-bg); }
-.energy-switch:checked::before { left: 24px; background: var(--accent); }
+.energy-main { display: grid; gap: 6px; margin-bottom: 10px; }
+.energy-power { width: 100%; min-height: 48px; justify-content: center; text-align: center; font-size: 14px; }
+.energy-dialog .energy-what { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; text-align: center; }
+.energy-what:empty { display: none; }
 .energy-dialog .energy-said { color: var(--ok); }
 .energy-dialog .energy-said.state-error { display: block; color: var(--error); font-size: inherit; white-space: normal; }
 .energy-dialog .energy-said.state-error::before { content: none; }
 .energy-dialog .energy-said:empty { display: none; }
+.energy-dialog .energy-said.energy-wait { color: var(--muted); }
 .energy-dialog .energy-afar { margin: 4px 0 0; font-size: 13px; line-height: 1.5; padding: 8px 12px; border-left: 2px solid var(--warn); background: var(--raised); color: var(--strong); }
 .energy-next { margin: 10px 0 0; border-top: 1px solid var(--line); }
 .energy-next > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 2px 14px; padding: 9px 0; border-bottom: 1px solid var(--line); }
@@ -466,6 +465,8 @@ textarea { resize: vertical; min-height: 64px; }
 .msg { padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .msg.you { background: var(--raised); }
 .msg.system { padding: 8px 18px; color: var(--muted); font-size: 12px; text-align: center; }
+/* The project's changes in a live session: one line each, as written. */
+.msg.system.news { white-space: pre-line; text-align: left; overflow-wrap: anywhere; }
 .msg-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
 .msg-author { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .msg.manager .msg-author { color: var(--accent); }
@@ -495,26 +496,59 @@ textarea { resize: vertical; min-height: 64px; }
 .news-event { font: 11.5px var(--mono); }
 .news-event time { color: var(--faint); }
 .news-event .tone-icon { margin: 0 5px 0 2px; vertical-align: -1px; color: var(--tone); }
-/* Decisions (src/decisions.mjs), in their own tab: compact cards colored by level (what, where, the recommendation's
-   verdict and the buttons); what changes, the risk and the rest folded under Details */
+/* Needs you (src/decisions.mjs, ui/needs.js): how many wait, then one list of compact cards colored by level (the kind's
+   icon and word, where and since when, what it is and the buttons); what changes, the risk and the rest under Details */
+.needs-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; max-width: 980px; margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+.needs-line:empty { display: none; }
+.needs-line strong { color: var(--strong); font-size: 15px; font-weight: 600; }
+.needs-urgent { color: var(--urgent); font-weight: 700; }
+.needs-kinds { overflow-wrap: anywhere; }
+.needs-held { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 400; }
+.need-icon { display: inline-flex; flex: none; width: 24px; height: 24px; border: 1px solid var(--attn); color: var(--attn); }
+.need-icon svg { width: 16px; height: 16px; margin: auto; }
+.decision[data-level="urgent"]:not([data-seen]) .need-icon { background: var(--urgent); border-color: var(--urgent); color: var(--on-accent); }
+.decision[data-seen] .need-icon { border-color: var(--line-strong); color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) { .decision[data-kind="call"] .need-icon { animation: attn-pulse 2.4s ease-in-out infinite; } }
+.decision:focus { outline: none; }
+.decision:focus-visible, .needs-line:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.need-meta { margin-top: 4px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+/* Who reviewed it, its checks, who opened it: one mark each, its shape too and not only its color */
+.need-signs { display: flex; flex-wrap: wrap; gap: 3px 16px; margin: 6px 0 0; padding: 0; list-style: none; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
+.need-signs li { --state: var(--muted); position: relative; padding-left: 16px; }
+.need-signs li::before { content: "·" / ""; position: absolute; left: 0; top: 0; width: 10px; color: var(--state); font: 700 1em/inherit var(--mono); text-align: center; }
+.need-signs [data-state="good"] { --state: var(--ok); }
+.need-signs [data-state="good"]::before { content: "✓" / ""; }
+.need-signs [data-state="wait"]::before { content: "○" / ""; }
+.need-signs [data-state="warn"] { --state: var(--important); color: var(--important); font-weight: 600; }
+.need-signs [data-state="warn"]::before { content: "!" / ""; }
+.need-signs [data-state="bad"] { --state: var(--error); color: var(--error); font-weight: 600; }
+.need-signs [data-state="bad"]::before { content: "×" / ""; }
 .decisions { max-width: 980px; border: 1px solid var(--line); border-bottom: 0; background: var(--bg); }
 .decisions > .empty { border: 0; border-bottom: 1px solid var(--line); }
-.decision { padding: 12px 18px; background: var(--attn-bg); border-left: 4px solid var(--attn); border-bottom: 1px solid var(--line); }
+.decision { scroll-margin-top: 8px; padding: 12px 18px; background: var(--attn-bg); border-left: 4px solid var(--attn); border-bottom: 1px solid var(--line); }
 .decision[data-seen] { background: transparent; border-left-color: var(--line-strong); }
-.decision[data-seen] .attn-mark { animation: none; opacity: 0.5; }
 .decision-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--muted); }
-.decision-head .tag { margin: 0; }
+.decision-head :is(.tag, .face-chip) { margin: 0; }
 .decision-kind { color: var(--attn); font-weight: 700; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
 .decision[data-seen] .decision-kind { color: var(--muted); }
 /* The approval level the manager gave the card: 2 and 3 stand out (yours), 1 is quiet (the manager's), none neutral. */
 .decision-approval { padding: 1px 7px; border: 1px solid var(--line-strong); color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; }
-.decision-approval[data-approval="2"] { background: var(--important); border-color: var(--important); color: var(--on-accent); }
+.decision-approval[data-approval="2"] { border-color: var(--important); color: var(--important); }
+.decision-approval[data-approval="1"][data-yours] { border-color: var(--important); color: var(--important); font-weight: 700; }
 .decision-approval[data-approval="3"] { background: var(--urgent); border-color: var(--urgent); color: var(--on-accent); }
-.decision-approval[data-approval="1"] { border-color: var(--line); color: var(--faint); font-weight: 400; }
-.decision-about { color: var(--text); }
-.decision-title { margin-top: 4px; font-size: 14.5px; font-weight: 600; color: var(--strong); }
+.decision-approval[data-approval="1"] { border-color: var(--line); color: var(--muted); font-weight: 400; }
+.decision-about { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.decision-about strong { color: var(--text); font-weight: 600; }
+.decision-title { margin-top: 4px; font-size: 14.5px; font-weight: 600; color: var(--strong); overflow-wrap: anywhere; }
+.decision-title.call-text { white-space: pre-line; }
 .decision-verdict { margin-top: 2px; font-size: 13px; color: var(--accent); }
-.decision-what { margin: 6px 0 0; color: var(--text); }
+.decision-what { margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere; }
+.decision-what.cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+/* What changed since: a pull request after it was shown, a question after it was asked; and a pull request's size (Details). */
+.decision-moved { margin: 6px 0 0; padding-left: 10px; border-left: 2px solid var(--important); color: var(--important); font-size: 12.5px; }
+.decision-glance, .decision-changed ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: var(--text); overflow-wrap: anywhere; }
+.decision-changed { margin-top: 8px; padding-left: 10px; border-left: 2px solid var(--line-strong); font-size: 12.5px; color: var(--muted); }
+.decision-changed ul { margin-top: 2px; }
 .decision-facts { display: grid; gap: 3px; margin: 8px 0 0; font-size: 12.5px; }
 .decision-facts div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; }
 .decision-facts dt { color: var(--muted); }
@@ -529,11 +563,28 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .decision-buttons .button { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; font-size: 13px; }
 .decision-buttons .short { display: none; }
+/* One row per outcome: the button, then its line of what happens; the recommended one in brass with its tag. Two columns
+   shared by the rows (subgrid): the buttons one width, their lines starting at one edge, read down like a list. */
+.need-choices { display: grid; grid-template-columns: fit-content(220px) minmax(0, 1fr); gap: 6px 12px; align-items: center; margin-top: 10px; }
+.need-choice { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: center; min-width: 0; }
+.need-choice > .button, .need-choice-pick > .button { flex: none; display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 0 14px; font-size: 13px; }
+.need-choice > .button { width: 100%; min-width: 112px; }
+.need-choice-line { min-width: 0; font-size: 12.5px; line-height: 1.35; color: var(--muted); }
+.need-choice[data-recommended] .need-choice-line { color: var(--text); }
+.need-choice-tag { display: inline-block; margin-right: 6px; padding: 0 5px; font: 10px/1.6 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); border: 1px solid rgba(201, 164, 93, 0.5); vertical-align: 1px; }
+/* A question's own options share one row, its line under them; where a fix stands fills the row (a state, not a button) */
+.need-choice-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.need-choice > .decision-progress { grid-column: 1 / -1; justify-self: start; min-height: 0; padding: 4px 0 4px 10px; border: 0; border-left: 2px solid var(--state); background: none; color: var(--text); }
+.need-choice > .decision-progress::before { content: none; }
+.need-choice-picks { display: flex; flex-wrap: wrap; gap: 6px 8px; min-width: 0; max-width: 100%; }
+/* an option as long as the row takes it whole, and its tag goes under it */
+.need-choice-pick { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.need-choice-pick .need-choice-tag { margin: 0; }
+.need-choice-options .need-choice-line { flex-basis: 100%; }
 /* A merge card with no Approve now (a failed Approve, a conflict): the alert color, a square "!" mark, what happened and,
    in the place of the button, where the fix stands (its state's color in the small square). */
 .decision[data-hold] { --attn: var(--error); --attn-bg: rgba(224, 112, 106, 0.08); }
 .decision[data-hold][data-seen] { --attn-bg: transparent; }
-.decision-hold-mark { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 17px; height: 17px; background: var(--error); color: var(--on-accent); font: 700 11px/1 var(--mono); }
 .decision-hold { margin: 4px 0 0; font-size: 13px; color: var(--error); }
 .decision-approved { margin: 4px 0 0; font-size: 13px; color: var(--ok); }
 .decision-approval[data-approval="approved"] { border-color: var(--ok); color: var(--ok); font-weight: 400; }
@@ -652,6 +703,8 @@ textarea { resize: vertical; min-height: 64px; }
 /* A run going past the limits this once (its pass): the tag and who allowed it, when, the one step it lets run */
 .tag.past-limits { color: var(--important); border-color: var(--important); background: var(--important-bg); }
 .past-limits-why { display: block; margin-top: 2px; color: var(--important); font-size: 12px; overflow-wrap: anywhere; }
+.live-talk-line { margin-top: 4px; }
+.live-talk-line .state { white-space: normal; font-weight: 600; }
 .past-limits-why::before { content: "▲ "; font-size: 9px; vertical-align: 1px; }
 .table.queue tr[data-held] .primary, .queued-run[data-held] .name { color: var(--muted); }
 .table.queue tr[data-held] td:first-child, .queued-run[data-held] { box-shadow: inset 2px 0 0 var(--warn); }
@@ -917,7 +970,7 @@ details summary { cursor: pointer; }
 .undo-bar { position: fixed; right: 20px; bottom: 40px; z-index: 30; display: flex; align-items: center; gap: 14px; max-width: min(560px, calc(100vw - 40px)); padding: 7px 8px 7px 14px; background: var(--raised); border: 1px solid var(--line-strong); border-left: 2px solid var(--accent); color: var(--strong); font-size: 13px; }
 .undo-bar[hidden] { display: none; }
 .undo-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.undo-bar .button { flex: none; }
+.undo-bar .button { flex: none; margin-left: auto; } /* at the band's end, where the thumb looks for it on a phone */
 /* With an agent's panel open, both show beside it, off its field and Send (on a phone, at the top: see below) */
 @media (min-width: 1000px) { .agent-panel:not([hidden]) ~ :is(.toast, .undo-bar) { right: calc(min(480px, 100vw) + 20px); } }
 /* What a confirmation can't undo afterwards (a merge, what a push sends), apart, in red */
@@ -1166,6 +1219,39 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .agent-talk .talk.owner .talk-who { color: var(--accent); }
 .agent-talk .talk.request { border-left: 2px solid var(--accent); padding-left: 8px; }
 .agent-talk .talk-text { white-space: pre-wrap; color: var(--strong); }
+/* The live conversation with the task's agent (src/talk.mjs): its state at a glance and its button. */
+.agent-convo { margin: 0 0 6px; padding: 6px 8px 6px 10px; border: 1px solid var(--line); border-left: 2px solid var(--line-strong); background: var(--bg); font-size: 12.5px; }
+.agent-convo[hidden] { display: none; }
+.agent-convo[data-level="accent"] { border-left-color: var(--accent); background: color-mix(in srgb, var(--accent) 7%, var(--bg)); }
+.agent-convo[data-level="info"] { border-left-color: var(--info); }
+.agent-convo[data-level="warn"] { border-left-color: var(--warn); }
+.agent-convo-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 26px; }
+.agent-convo-top .state { font-weight: 600; white-space: normal; }
+.agent-convo-top .button { flex: none; }
+.agent-convo-text { margin-top: 2px; }
+/* an open conversation is what the panel is for: the conversation takes the room, the step's feed keeps a few lines */
+.agent-panel:has(#agent-convo[data-on]) .agent-feed { flex: 0 1 24%; min-height: 72px; }
+.agent-panel:has(#agent-convo[data-on]) .agent-talk { flex: 1 1 60%; }
+.agent-talk .talk.system { display: flex; gap: 8px; align-items: baseline; padding-top: 4px; border-top: 1px solid var(--line); font-size: 12px; }
+.agent-talk .talk.system time { color: var(--faint); flex: none; }
+.agent-talk .talk.system .talk-text { color: var(--muted); }
+.task-choices { display: grid; gap: 8px; margin: 8px 0; }
+/* "Work with another agent" (#pick-dialog, ui/workwith.js): one row per agent, its face, name and mark; the one at work
+   on a task or with the session open edged in brass. The list scrolls inside the dialog when long. */
+.pick-dialog { width: min(520px, calc(100vw - 32px)); }
+.pick-dialog .task-choices { max-height: min(56vh, 520px); overflow-y: auto; overscroll-behavior: contain; }
+.work-pick { width: 100%; }
+.work-pick .action-title { display: flex; align-items: center; gap: 0; min-width: 0; max-width: 100%; }
+.work-pick .face-chip { margin-right: 10px; flex: none; }
+.work-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-pick .tag { margin: 0 0 0 auto; padding-left: 6px; flex: none; }
+.work-pick.action-big .action-hint { padding-left: 38px; white-space: normal; }
+.work-pick.action-big .work-pick-who { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.work-pick.action-big .work-pick-does { color: var(--text); }
+.work-pick[data-mark="task"], .work-pick[data-mark="open"] { border-left: 3px solid var(--accent); }
+.work-pick[data-mark="charge"] .tag { color: var(--muted); border-color: var(--line-strong); }
+.live-card .primary .face-chip { vertical-align: -5px; }
+.action-big .action-task { color: var(--strong); }
 .agent-form { margin-top: 10px; }
 .agent-form textarea { width: 100%; min-height: 60px; }
 .agent-form-foot { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
@@ -1173,16 +1259,18 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 [data-agent-run] { cursor: pointer; }
 .crew-card[data-agent-run]:hover, .team-member[data-agent-run]:hover { background: var(--hover); }
 
-/* The project tabs (drawProjectStrip in ui/app.js): one per project under the title bar, what is open first. Each says its
-   state in a word and a mark, colored by the state (never the color alone): the owner's turn and what waits for the owner
-   in brass, an agent or the crew at work in green with a soft pulse, the queue in blue, a pause in amber, idle in gray.
-   What waits for the owner is a steady brass top line and a solid count; the current project, a white line below. */
-.pstrip { display: flex; align-items: stretch; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+/* The project tabs (drawProjectStrip in ui/app.js), under the title bar: the projects in focus on a lighter ground, the name
+   bold; after a gap the queued ones, flat and quiet; the others in More's list. Each says its state in a word and a mark,
+   colored by the state (never the color alone): the owner's turn and what waits for the owner in brass, an agent or the crew
+   at work in green with a soft pulse, the queue in blue, a pause in amber, idle in gray. What needs the owner is a steady
+   brass top line and a solid count; what is urgent, in red with "Urgent" and a triangle; what waits with no hurry, an
+   outlined gray count; the current project, a white line below. */
+.pstrip { position: relative; display: flex; align-items: stretch; min-width: 0; background: var(--bg); border-bottom: 1px solid var(--line); }
 .pstrip[hidden] { display: none; }
 .pstrip-tabs { flex: 1 1 auto; min-width: 0; display: flex; align-items: stretch; overflow-x: auto; scrollbar-width: thin; scroll-snap-type: x proximity; overscroll-behavior-x: contain; }
 .pstrip-tabs::-webkit-scrollbar { height: 4px; }
 .ptab {
-  position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 4px 14px 4px 12px; scroll-snap-align: start;
+  position: relative; flex: none; display: flex; align-items: center; gap: 8px; min-width: 136px; min-height: 42px; padding: 4px 14px 4px 12px; scroll-snap-align: start;
   color: var(--muted); border-right: 1px solid var(--line); border-top: 2px solid transparent; border-bottom: 2px solid transparent;
 }
 .ptab:hover { background: var(--hover); text-decoration: none; color: var(--text); }
@@ -1192,14 +1280,20 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .ptab-name { color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
 .ptab-state { font-size: 11px; white-space: nowrap; max-width: 26ch; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .ptab-count { flex: none; min-width: 20px; padding: 0 5px; font: 700 11.5px/18px var(--mono); text-align: center; color: var(--on-accent); background: var(--accent); }
-.ptab-count[data-urgent] { background: var(--urgent); }
+.ptab-count[data-urgent] { display: inline-flex; align-items: center; justify-content: center; gap: 4px; background: var(--urgent); }
+.ptab-text + :is(.ptab-count, .ptab-quiet) { margin-left: auto; }
+.ptab-quiet { flex: none; min-width: 20px; padding: 0 5px; font: 400 11.5px/16px var(--mono); text-align: center; color: var(--muted); border: 1px solid var(--faint); }
 /* the states: the mark and the word */
 .ptab[data-mark="yours"] .ptab-mark, .ptab[data-state="owner_live"] .ptab-state { color: var(--accent); }
 .ptab[data-mark="working"] .ptab-mark, .ptab[data-state="agent_working"] .ptab-state { color: var(--ok); }
 .ptab[data-mark="needs"] .ptab-mark { color: var(--accent); }
 .ptab[data-state="queued"] .ptab-mark, .ptab[data-state="queued"] .ptab-state { color: var(--info); }
 .ptab[data-state="paused"] .ptab-mark, .ptab[data-state="paused"] .ptab-state { color: var(--warn); }
-.ptab[data-state="idle"] .ptab-name { color: var(--muted); font-weight: 400; }
+/* the groups: in focus, then the quiet ones */
+.ptab[data-group="focus"] { background: var(--raised); }
+.ptab[data-group="focus"] .ptab-name { color: var(--strong); }
+.ptab:not([data-group="focus"]) .ptab-name { color: var(--muted); font-weight: 400; }
+.ptab[data-state="cooled"] .ptab-mark, .pmore-row .ptab-mark { color: var(--muted); }
 /* something waits for the owner: a steady, strong highlight (no animation) */
 .ptab[data-state="needs_owner"] { background: var(--accent-bg); border-top-color: var(--accent); }
 .ptab[data-state="needs_owner"] .ptab-state { color: var(--accent); font-weight: 600; }
@@ -1210,11 +1304,33 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 @keyframes ptab-breathe { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .ptab[data-mark="working"] .ptab-mark { animation: none; } }
 /* the project on screen */
-.ptab[aria-current="page"] { background: var(--raised); border-bottom-color: var(--strong); }
-.ptab[aria-current="page"] .ptab-name { color: var(--strong); }
+.ptab[aria-current="page"] { background: var(--hover); border-bottom-color: var(--strong); }
+.ptab[aria-current="page"] .ptab-name { color: var(--strong); font-weight: 600; }
 .ptab[aria-current="page"][data-state="needs_owner"] { background: var(--accent-bg); }
-/* between what is open and the rest */
-.pstrip-sep { flex: none; width: 10px; border-right: 1px solid var(--line-strong); }
+/* nothing in focus */
+.pstrip-none { flex: none; align-self: center; padding: 0 14px 0 16px; line-height: 42px; font-size: 12.5px; color: var(--text); white-space: nowrap; }
+.pstrip-none-more { margin-left: 12px; font-size: 12px; color: var(--muted); }
+.pstrip-none:not(:only-child) .pstrip-none-more { display: none; }
+/* the projects with no tab: a button and its list, under the strip and over the page */
+.pstrip-more { flex: none; display: flex; }
+.pstrip-more[hidden], .pstrip-list[hidden] { display: none; }
+.pstrip-more-button { appearance: none; padding: 0 14px; font: inherit; font-size: 12px; color: var(--muted); background: none; border: 0; border-left: 1px solid var(--line-strong); white-space: nowrap; cursor: pointer; }
+.pstrip-more-button > span::after { content: " ▾"; }
+.pstrip-more-button:hover, .pstrip-more-button[aria-expanded="true"] { color: var(--text); background: var(--hover); }
+.pstrip-more-button:focus-visible, .pmore-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -3px; }
+.pstrip-list { position: absolute; z-index: 15; top: 100%; right: 0; width: min(380px, 100%); max-height: min(60vh, calc(var(--app-h, 100dvh) - 180px)); margin: 0; padding: 0; list-style: none; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; background: var(--raised); border: 1px solid var(--line-strong); }
+.pmore-row { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 6px 14px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.pstrip-list > li:last-child .pmore-row { border-bottom: 0; }
+.pmore-row:hover { background: var(--hover); text-decoration: none; }
+.pmore-row[data-state="paused"] .ptab-mark { color: var(--warn); }
+.pmore-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
+.pmore-name { color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.pmore-state { display: flex; flex-wrap: wrap; gap: 1px 12px; font-size: 12px; overflow-wrap: anywhere; }
+.pmore-when { flex: none; align-self: start; margin-top: 2px; font-size: 12px; white-space: nowrap; }
+.pmore-all { display: none; }
+/* between the groups */
+.pstrip-sep { flex: none; width: 14px; border-right: 1px solid var(--line-strong); }
+.ptab + .pstrip-sep { margin-left: -1px; }
 .pstrip-all { flex: none; display: flex; align-items: center; padding: 0 14px; font-size: 12px; color: var(--muted); border-left: 1px solid var(--line-strong); white-space: nowrap; }
 .pstrip-all:hover { color: var(--text); background: var(--hover); text-decoration: none; }
 .pstrip-all[aria-current="page"] { color: var(--strong); background: var(--raised); }
@@ -1224,14 +1340,24 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
      its neighbour; the count first, where a tab cut by the screen's edge still shows it whole */
   .pstrip { padding: 0 0 0 max(8px, env(safe-area-inset-left)); gap: 8px; }
   .pstrip-tabs { gap: 8px; padding: 4px 0; scrollbar-width: none; }
-  .ptab::after, .pstrip-all::after { content: ""; position: absolute; inset: -5px 0; }
+  .ptab::after, .pstrip-all::after, .pstrip-more-button::after { content: ""; position: absolute; inset: -5px 0; }
+  .pstrip-more-button { position: relative; align-self: center; min-height: 36px; min-width: 44px; padding: 0 9px; border: 1px solid var(--line); }
+  .pstrip-more { margin-right: max(8px, env(safe-area-inset-right)); }
+  /* the tabs take the room of "All projects": the bar below has Projects, and it is More's last row */
+  .pstrip.with-more .pstrip-all { display: none; }
+  .pmore-all { display: list-item; position: sticky; bottom: 0; background: var(--raised); border-top: 1px solid var(--line-strong); } /* in sight however long the list */
+  .pmore-all .pmore-row { color: var(--accent); }
+  .pstrip-none { padding: 0 4px; line-height: 36px; }
+  .pstrip-none-more { display: none; }
+  .pstrip-list { left: max(8px, env(safe-area-inset-left)); right: max(8px, env(safe-area-inset-right)); width: auto; }
   .ptab-count { order: -1; }
   .ptab[data-mark="needs"]:has(.ptab-count) .ptab-mark { display: none; } /* the count says the same */
   .pstrip-tabs::-webkit-scrollbar { display: none; }
-  .ptab { min-height: 36px; min-width: 88px; padding: 1px 10px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
+  .ptab { min-height: 36px; min-width: 112px; padding: 1px 9px; border: 1px solid var(--line); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line); border-bottom-color: var(--line); }
   .ptab[data-state="needs_owner"] { border-top-color: var(--accent); }
   .ptab[data-state="needs_owner"][data-urgent] { border-top-color: var(--urgent); }
   .ptab[aria-current="page"] { border-bottom-color: var(--strong); }
+  .ptab-text + .ptab-quiet { margin-left: auto; }
   .ptab-name { max-width: 16ch; }
   .ptab-state { max-width: 18ch; }
   .pstrip-sep { display: none; }
@@ -1348,6 +1474,41 @@ a.menu-item { text-decoration: none; }
 .msg.first[open] summary { margin-bottom: 6px; }
 .msg.system.ask, .msg.system.cut { color: var(--accent); }
 .msg.request-answer { border-inline-start: 2px solid currentColor; background: var(--raised); }
+/* A crew member consulted in a live session (ui/consults.js): a card of its own, set in from the conversation, its edge
+   in brass while the member thinks and red when it failed */
+.msg.consult { max-width: 900px; margin: 10px 18px; padding: 10px 14px 12px; border: 1px solid var(--line); border-left: 2px solid var(--line-strong); background: var(--raised); }
+.msg.consult[data-state="running"] { border-left-color: var(--accent); }
+.msg.consult[data-state="failed"] { border-left-color: var(--error); }
+.consult-head { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; }
+.consult-head .face { width: 30px; height: 30px; }
+.consult-who { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.consult .msg-author { color: var(--strong); }
+.consult-skill { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.consult-head .msg-meta { flex: none; align-self: flex-start; }
+.consult-ask { margin: 0 0 8px; color: var(--text); font-size: 13px; overflow-wrap: anywhere; }
+.consult-ask.one-line { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.consult-asker { margin-right: 4px; color: var(--muted); font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; }
+.consult-answer { padding-top: 8px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.consult-answer.folded { max-height: calc(6lh + 8px); overflow: hidden; mask-image: linear-gradient(#000 calc(100% - 1.6lh), transparent); } /* its first lines, the last one fading: there is more */
+.consult-status { margin: 0; color: var(--accent); font-size: 13px; }
+.consult-status .hint { display: block; margin-top: 2px; }
+.consult-status.error { color: var(--error); overflow-wrap: anywhere; }
+.consult-more { margin-top: 8px; }
+.consult-note { margin: 8px 0 0; }
+/* The "@" list of a live session's field: above it, the crew to ask, the one under the keys marked in brass */
+#live-form { position: relative; }
+.mention-list { position: absolute; left: 12px; width: min(460px, calc(100% - 24px)); bottom: calc(100% - 1px); z-index: 5; max-height: 340px; overflow: hidden auto; overscroll-behavior: contain; border: 1px solid var(--line-strong); border-top: 2px solid var(--accent); background: var(--raised); }
+.mention-list[hidden] { display: none; }
+.mention-head { margin: 0; padding: 8px 12px 7px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.mention-options { margin: 0; padding: 0; list-style: none; }
+.mention-option { display: grid; grid-template-columns: 28px minmax(0, 1fr); align-items: center; column-gap: 10px; min-height: 44px; padding: 6px 12px 6px 10px; border-left: 2px solid transparent; cursor: pointer; }
+.mention-option .face { grid-row: span 2; width: 28px; height: 28px; }
+.mention-option:hover { background: var(--panel); }
+.mention-option[aria-selected="true"] { border-left-color: var(--accent); background: var(--accent-bg); }
+.mention-name { overflow: hidden; color: var(--strong); font-size: 13.5px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.mention-skill { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.mention-none, .mention-busy { margin: 0; padding: 10px 12px; color: var(--muted); font-size: 12.5px; }
+.mention-busy { border-top: 1px solid var(--line); color: var(--warn); }
 .request-answer .msg-head { flex-wrap: wrap; }
 .request-answer .state { border: 1px solid currentColor; padding: 2px 6px; }
 .request-answer .msg-body { color: var(--text); overflow-wrap: anywhere; }
@@ -1526,11 +1687,12 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .attn-text { flex: 1 1 100%; }
   .attn-band .attn, .attn-more { padding-left: 14px; padding-right: 14px; }
   .attn-actions { flex-wrap: wrap; }
-  /* Tabs scroll sideways instead of widening the page */
-  .tabs { overflow-x: auto; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line); }
-  .tab { flex: none; margin-bottom: 0; padding: 8px 12px; white-space: nowrap; }
-  /* A table wider than the screen scrolls inside its own box */
-  .table { display: block; overflow-x: auto; }
+  /* Tabs wrap into more lines; a project's ten stay in one line, the strip scrolling inside itself */
+  .tabs { flex-wrap: wrap; border-bottom: 0; box-shadow: inset 0 -1px 0 var(--line); }
+  .tab { min-width: 0; margin-bottom: 0; padding: 8px 12px; }
+  .plan-quick .tab { padding: 8px 6px; letter-spacing: 0; } /* its four in one line at 360 px, with their counts */
+  #project-tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
+  #project-tabs .tab { flex: none; white-space: nowrap; }
   .facts, .project-facts { grid-template-columns: 110px minmax(0, 1fr); }
   .live { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px 12px; }
   .live-clock strong { font-size: 17px; }
@@ -1546,8 +1708,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .history-when { grid-column: 1 / -1; }
   .decision-history > summary { padding: 13px 12px; }
   .decision-history > .hint { padding: 8px 12px; }
-  .statusbar { overflow-x: auto; padding: 0 12px; }
-  .statusbar .group { flex: none; overflow: visible; }
+  .statusbar { padding: 0 12px; }
   /* The board: each item is a card; the number, then its title and summary on the whole width, then its project,
      priority and status (one per line, not squeezed), its links, and the buttons below */
   .plan-table { display: block; overflow: visible; }
@@ -1615,6 +1776,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 @media (pointer: coarse) {
   .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .away, .energy, .power-chip, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
   .button, .button.small { display: inline-flex; align-items: center; justify-content: center; }
+  /* A card's outcomes: drawn 38 px, 44 to tap; the 6 px between rows keeps one button's tap area off its neighbor's */
+  .need-choice > .button, .need-choice-pick > .button { position: relative; min-height: 38px; }
+  .need-choice > .button::after, .need-choice-pick > .button::after { content: ""; position: absolute; inset: -3px 0; }
   .suggestion { padding: 6px 12px; }
   .button.mic { min-width: 44px; } /* the microphone alone beside Send (an agent's panel) */
   .msg.first > summary { min-height: 44px; } /* a live session's first message, folded: its line opens it */
@@ -1722,6 +1886,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   html.typing-panel .agent-head { gap: 10px; }
   html.typing-panel .agent-head .face { width: 28px; height: 28px; }
   html.typing-panel .agent-section { margin: 6px 0 4px; }
+  html.typing-panel .agent-convo-text { display: none; }
+  html.typing-panel .agent-convo { margin-bottom: 4px; padding: 4px 6px; }
   html.typing-panel .agent-talk { flex: 1 1 auto; min-height: 0; }
   html.typing-panel .agent-form { flex: none; margin-top: 6px; }
   html.typing-panel .agent-form textarea { min-height: 44px; height: 44px; } /* one line, growing with the text (fitField) */
@@ -1755,23 +1921,33 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decisions { border-left: 0; border-right: 0; margin: 0 -12px; }
   .decision { padding: 10px 12px 12px; border-left-width: 3px; }
   .decision-head .decision-about { flex: 1 1 100%; }
+  .decision-what.cut { -webkit-line-clamp: 3; }
+  .needs-held { padding: 12px; }
+  .decision:has(> .decision-detail:not([open])) { padding-bottom: 0; }
+  .decision-detail { margin-top: 2px; }
+  .needs-line { margin-bottom: 10px; }
   .decision-facts div { display: block; }
   .decision-facts dt { display: inline; }
   .decision-facts dt::after { content: ": "; }
   .decision-facts dd { display: inline; }
   .decision-progress { flex: 1 1 100%; min-height: 44px; padding: 8px 12px; line-height: 1.35; }
   .decision-buttons { gap: 8px 6px; }
+  /* Under the outcomes, Talk and Open stay as wide as their label: quieter than the choices above them */
+  .need-choices + .decision-buttons .button { flex: none; min-width: 96px; }
   .decision-buttons .button { position: relative; flex: 1 1 auto; min-height: 36px; padding: 0 8px; } /* drawn 36 px, 44 to tap */
   .decision-buttons .button::after { content: ""; position: absolute; inset: -5px 0; }
   .decision-buttons .long { display: none; }
   .decision-buttons .short { display: inline; }
   .reply { max-width: none; }
+  #decisions .reply textarea { scroll-margin-bottom: 12px; }
   .reply textarea { min-height: 44px; max-height: calc(5lh + 16px); resize: none; } /* growing with the text (fitField) */
   .decisions-later > summary { padding: 13px 12px; }
   /* The field the whole width, its buttons side by side under it (the image and the microphone first, so they stay in
-     place as Interrupt comes and goes); the suggestions, before the first message, in one row below, scrolling sideways */
+     place as Interrupt comes and goes); the suggestions, before the first message, below */
   .compose { display: grid; grid-template-columns: minmax(0, 1fr); padding: 6px 8px; }
   .compose textarea { min-height: 44px; height: 44px; max-height: calc(5lh + 18px); resize: none; } /* one line, growing with the text (fitField) */
+  .mention-list { left: 8px; right: 8px; width: auto; }
+  .msg.consult { margin: 8px 10px; padding: 8px 10px 10px; }
   .compose-footer { display: contents; }
   .compose .compose-buttons { flex-wrap: wrap; gap: 8px 6px; margin: 6px 0 0; }
   .compose .compose-buttons .button { padding-left: 10px; padding-right: 10px; }
@@ -1783,9 +1959,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .image-remove { min-width: 44px; min-height: 44px; }
   .compose .button.attach { gap: 6px; font-size: 13px; }
   @media (max-width: 400px) { #live-form .button.attach svg { display: none; } } /* with Interrupt, one row still holds its four buttons */
-  .suggestions { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  html.short .suggestions { display: none; }
   .compose-footer > :first-child:empty { display: none; }
-  .suggestion { flex: none; }
+  .suggestion { min-width: 0; }
   /* A live session: its conversation fills the screen once its header scrolls away */
   .live-session .chat-column, .chat-column.in-project { height: calc(var(--view-h, 70dvh) - 8px); min-height: 200px; }
   .live-session:last-child .chat-column, .chat-column.in-project { margin-bottom: -12px; border-bottom: 0; } /* down to the bar, with no empty band */
@@ -1817,7 +1993,12 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .do-now-band .button { flex: 1 1 100%; }
   .table:not(.inner) > tbody > tr > td.num { font-size: 12px; color: var(--muted); }
   .table .run-line { max-width: 100%; white-space: normal; }
-  .table.inner { display: block; overflow-x: auto; }
+  .table.inner, .table.inner > tbody, .table.inner > tbody > tr > td { display: block; }
+  .table.inner > thead { display: none; }
+  .table.inner > tbody > tr { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+  .table.inner > tbody > tr > td { min-width: 0; padding: 0; border: 0; }
+  .table.inner > tbody > tr > td:first-child, .table.inner > tbody > tr > td.command { flex: 1 1 100%; }
+  .table > tbody > tr > td[data-th]::before { content: attr(data-th) " "; color: var(--muted); }
   /* A touch keeps :hover on the row tapped: the whole card lights up, not patches of its cells */
   .table:not(.inner) > tbody > tr.clickable:hover > td { background: transparent; }
   .table:not(.inner) > tbody > tr.clickable:hover { background: var(--hover); }
@@ -1829,7 +2010,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* Type: 15 px for reading, as in a phone's own apps; hints, states and buttons a step below */
   body { font-size: 15px; }
-  .hint, .table .secondary, .live-step, .project-status, .crew-now, .crew-role, .decision-third, .decision-detail, .decision-facts { font-size: 13.5px; }
+  .hint, .table .secondary, .live-step, .project-status, .crew-now, .crew-role, .decision-third, .decision-detail, .decision-facts, .decision-moved, .decision-changed, .need-meta, .need-signs, .needs-line { font-size: 13.5px; }
   .attn-text .hint, .plan-recommend, .plan-reason, .plan-turn, .autopilot-today .secondary, .form label, .plan-filters label { font-size: 13px; }
   .state, .live-summary, .radar-score, .radar-trend, .report-full > summary { font-size: 13px; }
   .label, .table th, .msg-author, .attn-level, .context-heading { font-size: 11px; }
@@ -1841,9 +2022,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* Headers: the title only (the bottom bar already says where you are); the description is for wider screens */
   .view-header { margin-bottom: 12px; padding-bottom: 10px; align-items: center; }
   .view-header p, #view-session .view-header { display: none; }
-  /* Except the three sections people move between: their one sentence says what each is for */
-  :is(#view-decisions, #view-operations, #view-planning) .view-header p { display: block; font-size: 13px; }
-  :is(#view-decisions, #view-operations, #view-planning) .view-header { align-items: flex-start; }
+  /* Except two of the sections people move between: their one sentence says what each is for (Needs you says how many wait) */
+  :is(#view-operations, #view-planning) .view-header p { display: block; font-size: 13px; }
+  :is(#view-operations, #view-planning) .view-header { align-items: flex-start; }
   .view-header h1, .project-head h1 { font-size: 18px; }
   .section-title { margin: 22px 0 10px; }
   .panel { padding: 14px; }
@@ -1972,10 +2153,10 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .agent-head { align-items: flex-start; gap: 10px; }
   .agent-head .face { width: 48px; height: 48px; }
   .agent-form textarea { min-height: 44px; height: 44px; }
-  .agent-panel-head .button, .agent-form-foot .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
-  .agent-panel-head .button::after, .agent-form-foot .button::after { content: ""; position: absolute; inset: -5px 0; }
+  .agent-panel-head .button, .agent-form-foot .button, .agent-convo .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
+  .agent-panel-head .button::after, .agent-form-foot .button::after, .agent-convo .button::after { content: ""; position: absolute; inset: -5px 0; }
 
-  /* Fields in the app's own look (Safari draws a gray bubble otherwise); tabs scroll without a bar */
+  /* Fields in the app's own look (Safari draws a gray bubble otherwise); a project's tabs scroll without a bar */
   select, select.inline-select, select.effort-select { appearance: none; -webkit-appearance: none; padding-right: 30px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238a93a0'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; text-overflow: ellipsis; }
   select.inline-select { min-width: 0; font-size: 14px; }
   .tabs { scrollbar-width: none; }
@@ -1983,8 +2164,11 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* The bottom bar: the info marks stay off it (each section lists them); the marks that matter stand out */
   .nav .attn-mark[data-level="info"] { display: none; }
-  .nav.open { box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.45); }
-  .nav.open > a.nav-extra { color: var(--text); }
+  /* More opens over the page, which doesn't move: the sections rise above the bar, each row solid */
+  .nav.open { position: relative; z-index: 20; height: calc(57px + env(safe-area-inset-bottom)); align-content: flex-end; }
+  .nav.open > a.nav-extra { color: var(--text); background: var(--panel); }
+  .nav.open > a.nav-extra[data-level="urgent"] { animation: none; background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); }
+  .nav.open > :nth-child(1 of a.nav-extra) { border-top: 1px solid var(--line-strong); box-shadow: 0 -12px 28px rgba(0, 0, 0, 0.45); }
 }
 
 /* Focus mode (html.chat-focus, setFocusMode in ui/app.js): the conversation alone on the whole window. No title bar,
@@ -2017,8 +2201,14 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   html.chat-focus #view-manager .chat-column { margin: 0; border-left: 0; border-right: 0; padding-bottom: env(safe-area-inset-bottom); }
   .focus-bar .long { display: none; }
   .focus-bar .short { display: inline; }
-  /* Every mark stays in view: the names give way, cut short, before a section would scroll out of the line */
-  .focus-chip { flex: 0 1 auto; min-width: 0; min-height: 36px; gap: 6px; padding: 0 7px; font-size: 13.5px; }
+  /* Every mark stays in view with its name whole: the sections take a line of their own, under the state and the buttons */
+  html.chat-focus .focus-bar { flex-wrap: wrap; row-gap: 4px; }
+  .focus-bar-state { flex: 1; }
+  .focus-chips { order: 1; flex: 1 1 100%; flex-wrap: wrap; gap: 8px 6px; overflow-x: visible; }
+  .focus-chips:has(> .hint) { order: 0; flex: 1 1 0; }
+  .focus-bar:has(.focus-chips > .hint) .focus-bar-state { flex: none; }
+  .focus-chip { position: relative; flex: 0 1 auto; min-width: 0; min-height: 36px; gap: 5px; padding: 0 7px; font-size: 13.5px; }
+  .focus-chip::after { content: ""; position: absolute; inset: -5px -3px; }
   .focus-chip > span:not(.attn-mark) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 /* Phones: the Conversation's header and its queue fold with one tap, each choice kept on the device (setFold in
@@ -2169,10 +2359,9 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .cost-chart span.current { background: var(--accent); }
 #costs-form { margin-top: 0.6rem; }
 
-/* The sections' helpers: In progress's line of usage, Needs you's line about the calls, Planning's way to Needs you */
+/* The sections' helpers: In progress's line of usage, Needs you's calls, Planning's way to Needs you */
 .progress-usage { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
 .progress-usage:empty { display: none; }
-.needs-calls { margin: 0 0 12px; }
 .plan-needs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 0; color: var(--strong); }
 .plan-needs + .plan-order { margin-top: 10px; }
 .plan-order summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
@@ -2207,6 +2396,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .nav > a > span[data-short]::after { content: attr(data-short); content: attr(data-short) / ""; font-size: 11.5px; line-height: 22px; vertical-align: middle; }
 }
 .steer-needs { justify-self: start; font-size: 12.5px; font-weight: 600; }
+.steer-needs.quiet { font-weight: 400; color: var(--muted); }
 @media (pointer: coarse) { .steer-needs { display: inline-flex; align-items: center; min-height: 44px; } }
 
 /* Each project's share of the plan in the period chosen: a bar per project, largest first; touch one for its detail */
@@ -2247,4 +2437,151 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .plan-name { grid-area: name; }
   .plan-track { grid-area: track; }
   .plan-value { grid-area: value; }
+}
+
+/* Phones: a block in one line, opened with a tap (ui/folds.js): a project's crew in the Crew section, a project's header
+   inside its tabs. What needs the owner keeps its color and its count while folded. On the computer there are no lines */
+.fold-line, .team-open, #project-line { display: none; }
+@media (max-width: 600px) {
+  .fold-line {
+    appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 6px 12px; text-align: left;
+    background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: 0; color: var(--text); font: inherit; cursor: pointer;
+  }
+  .fold-line:hover { background: var(--hover); }
+  .fold-line:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+  .fold-line[data-level="important"] { border-left-color: var(--important); background: linear-gradient(var(--important-bg), var(--important-bg)), var(--panel); }
+  .fold-line[data-level="urgent"] { border-left-color: var(--urgent); background: linear-gradient(var(--urgent-bg), var(--urgent-bg)), var(--panel); }
+  .fold-line-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
+  .fold-line-name { color: var(--strong); font-size: 15px; font-weight: 600; }
+  .fold-line-under { color: var(--muted); font-size: 13px; }
+  .fold-line-under strong { color: var(--important); font-weight: 600; }
+  .fold-line[data-level="urgent"] .fold-line-under strong { color: var(--urgent); }
+  .fold-line-under .working { color: var(--ok); }
+  .fold-line-count { flex: none; min-width: 20px; padding: 0 5px; font: 700 12px/20px var(--mono); text-align: center; color: var(--on-accent); background: var(--accent); }
+  .fold-line-count[data-urgent] { background: var(--urgent); }
+  .fold-line .ptab-mark[data-mark="yours"] { color: var(--accent); }
+  .fold-line .ptab-mark[data-mark="working"] { color: var(--ok); }
+  .fold-line .ptab-mark[data-mark="queued"] { color: var(--info); }
+  .fold-line .ptab-mark[data-mark="paused"] { color: var(--warn); }
+  .fold-line-toggle { flex: none; color: var(--accent); font-size: 13px; }
+  .fold-line-toggle::after { content: " ▾"; }
+  .fold-line[aria-expanded="true"] .fold-line-toggle::after { content: " ▴"; }
+  .fold-line[aria-expanded="false"] .when-open, .fold-line[aria-expanded="true"] .when-closed { display: none; }
+  /* Crew: each project's crew; open, its line stays at the top while its chart scrolls */
+  .teams { gap: 8px; }
+  .teams > .team { min-width: 0; padding: 0; border: 0; background: none; }
+  .teams .fold-line[aria-expanded="true"] { position: sticky; top: -8px; z-index: 2; }
+  .teams .fold-line[aria-expanded="false"] ~ * { display: none; }
+  .teams .fold-line ~ * { margin: 0; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-top: 0; }
+  .teams .team-top { border-bottom: 0; padding-bottom: 0; }
+  .teams .team-top h3 { display: none; }
+  .team-open { display: inline-flex; align-items: center; min-height: 44px; }
+  .teams .team-top { align-items: center; }
+  /* A project's page, inside a tab: its header is the line; opened, the header without the name, said by the line */
+  #view-project.in-tab #project-line { display: block; margin-bottom: 8px; }
+  #view-project.in-tab .project-head { padding: 10px 12px 12px; margin-top: -8px; border: 1px solid var(--line); border-top: 0; }
+  #view-project.in-tab .project-head h1 { display: none; }
+  html.fold-project #view-project.in-tab .project-head { display: none; }
+  #view-project.in-tab #project-needs .attn-list { margin-bottom: 8px; }
+  #view-project.in-tab #project-needs .attn-counts { order: 0; flex-basis: auto; }
+}
+
+/* Phones, seen screen by screen (docs/design-review/2026-12-03-phone-width): what was cut, squeezed or far down */
+.md-cards, .log-back, .clamp-more, #steer-line, #project-live-list > .fold-line { display: none; }
+@media (max-width: 600px) {
+  :root { --faint: #858e9b; } /* small texts read at 5:1 and more */
+  .focus-project { flex: 0 1 auto; }
+  /* A call's agent and task in two lines until "See more" */
+  .call:not(:has(.call-what.whole)) .call-head { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .call:not(:has(.call-what.whole)) .call-where { margin-left: 6px; }
+  .call-bar:not(.folded) + .attn-band { max-height: calc(var(--app-h, 100dvh) * 0.3); }
+  /* A message's table: one card per row */
+  pre:has(+ .md-cards) { display: none; }
+  .md-cards { display: grid; gap: 8px; margin: 4px 0 10px; }
+  .md-card { display: grid; gap: 3px; padding: 8px 12px; background: var(--raised); border-left: 2px solid var(--line-strong); }
+  .md-card > div:first-child { color: var(--strong); font-weight: 600; }
+  .md-th { margin-right: 4px; color: var(--muted); font-size: 13px; font-weight: 400; }
+  /* A long text in four lines, "See more" under it when cut */
+  .clamp:not(.whole) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+  .clamp.agent-title:not(.whole) { -webkit-line-clamp: 2; }
+  .clamp-more:not([hidden]) { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; padding: 0; background: none; border: 0; color: var(--accent); font: inherit; font-size: 13.5px; cursor: pointer; }
+  .clamp-more:focus-visible { outline: 1px solid var(--accent); }
+  .agent-head .clamp-more { min-height: 36px; }
+  .agent-head .agent-doing { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  /* Rows that open a page with everything: three lines of each text */
+  #log-list .secondary:not(.button), #project-history .secondary:not(.button) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+  #project-planning td.num:first-child { align-self: start; padding-top: 3px; }
+  /* The Log: a run's page takes the list's place */
+  #view-log:not(.run-open) #log-detail, #view-log.run-open #log-list { display: none; }
+  #view-log.run-open .log-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 4px; }
+  .log-back::before { content: "‹"; margin-right: 8px; }
+  #view-log.run-open .view-header { display: none; }
+  /* A strip that scrolls sideways fades where there is more */
+  [data-more="right"] { -webkit-mask-image: linear-gradient(to left, transparent, #000 32px); mask-image: linear-gradient(to left, transparent, #000 32px); }
+  [data-more="left"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px); mask-image: linear-gradient(to right, transparent, #000 32px); }
+  [data-more="left right"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px calc(100% - 32px), transparent); mask-image: linear-gradient(to right, transparent, #000 32px calc(100% - 32px), transparent); }
+  .ptab-name { max-width: 19ch; }
+  .viewer-table th, .viewer-table td { white-space: pre-wrap; max-width: 46vw; min-width: 112px; overflow-wrap: anywhere; vertical-align: top; }
+  .viewer-table .num { min-width: 0; }
+  /* In progress: a project's name whole; its cards in one line until opened */
+  .steer-card-head { display: grid; gap: 2px; }
+  .steer-name { white-space: normal; overflow-wrap: anywhere; }
+  .steer-card-head .state { text-align: left; }
+  #steer-line { display: block; margin-bottom: 10px; }
+  html.fold-steer #steer-cards { display: none; }
+  .steer-pick-item { min-height: 44px; }
+  .steer-pick-item input { flex: none; width: 20px; height: 20px; }
+  /* A project's page: the line of what waits in one line; its sessions in one line while one is on the screen */
+  #view-project.in-tab #project-needs .attn-head > .label { display: none; }
+  #view-project.in-tab #project-needs .attn-head { min-height: 44px; box-sizing: border-box; }
+  #project-live-list > .fold-line { display: flex; margin-bottom: 8px; }
+  html.fold-lives #project-live-list > .fold-line ~ * { display: none; }
+  .project-run { grid-template-columns: 30px minmax(0, 1fr); }
+  .project-run .name { white-space: normal; }
+  .project-run > .button { grid-column: 2; justify-self: start; }
+  .project-run > .queue-actions { grid-column: 1 / -1; justify-self: end; }
+  #project-history .plan-actions { flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+  #project-history .plan-actions > a:not(.button) { min-width: 0; padding: 10px 0; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  .context-top { display: grid; gap: 10px; justify-items: start; }
+  /* Projects: the arrow beside a long name, the memory's two parts whole */
+  #computer .primary.opens { display: flex; gap: 6px; }
+  #computer .primary.opens > a { min-width: 0; padding: 11px 0; margin: -11px 0; }
+  #computer .meter-top { flex-wrap: wrap; }
+  #computer .meter-top .num { text-align: left; }
+  /* Crew: what runs an agent under its name, not beside it */
+  .crew-card .crew-top { flex-direction: column; align-items: flex-start; gap: 6px; }
+  /* Radar: the chart's letters at a size that reads; the three answers in one row */
+  .radar-chart svg { overflow: visible; clip-path: inset(0 0 -10px -10px); }
+  .radar-chart .tick, .radar-chart .axis, .radar-best-label { font-size: 18px; letter-spacing: 0; }
+  .radar-chart .axis:not([transform]) { transform: translateY(6px); }
+  .radar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .radar-actions .button { flex: 1 1 auto; padding: 9px 10px; }
+  /* Dialogs: the answers wrap, and each shows its whole text */
+  dialog.confirm .actions { flex-wrap: wrap; }
+  dialog.confirm .actions .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  #work-dialog .actions, #do-now-dialog .actions, #steer-dialog .actions { flex-direction: column; align-items: stretch; }
+  .menu-item { min-height: 44px; }
+  #project-actions .action-big { justify-content: center; }
+  .file-crumbs .link-button { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
+}
+
+/* Phones: nothing scrolls sideways (scripts/phone-width.test.mjs). A path, a link, a branch or a word with no break goes on
+   to the next line; a short label (a button, a state, a count) keeps its words whole while there is room. What is wider
+   by nature (a wide table, a project's tabs, the strip of projects) scrolls inside its own box, never moving the page */
+@media (max-width: 600px) {
+  body { overflow-wrap: anywhere; }
+  .button, .state, .label, .tag, .tab, .num, .model, .effort-mark, .tool-mark, .rank-mark, .tone-badge, .decision-approval, .counter, .nav > a, .nav-more, time, dt, th { overflow-wrap: break-word; }
+  .doc-table, .viewer-table { overscroll-behavior-x: contain; }
+  /* Buttons whose label is the agent's or the owner's text (an option, a ready choice), and lines made of facts */
+  :is(.request-options, .decision-buttons, .need-choices, .builder-combos) .button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+  .need-choices { grid-template-columns: fit-content(40%) minmax(0, 1fr); gap: 6px 10px; }
+  .need-choice > .button { min-width: 0; padding: 0 10px; }
+  .hint.num { white-space: normal; }
+  .hold-label { min-width: 0; }
+  .project-status-run .state { overflow-wrap: anywhere; }
+  /* The viewer: a file's whole name, and its delivery's files one under the other where they don't fit side by side */
+  .viewer-title { align-items: stretch; }
+  .viewer-title strong { white-space: normal; }
+  .viewer-related { flex-wrap: wrap; max-height: 30%; overflow-x: visible; overflow-y: auto; }
+  .viewer-related .tab { flex: 0 1 auto; white-space: normal; text-align: left; }
 }

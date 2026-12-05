@@ -4,14 +4,18 @@
 // notice, once seen or a day old. Work merged outside Chiefmate marks its run as merged, so its board item is done;
 // a pull request closed or a local branch deleted without a known merge sends its item back to the owner's decision.
 // Nothing is lost: the archive keeps the last ARCHIVE_MAX. In data/state.json: the seen marks ("attention_seen"), the
-// notices shown last time ("attention_shown") and the archive ("attention_archive").
+// notices shown last time ("attention_shown"), the archive ("attention_archive") and when a cause left for later ended
+// ("attention_gone"). What depends on the owner also has its card in "Needs you" (src/decisions.mjs, src/actions.mjs). A
+// notice whose matter another one's card already shows carries its id ("covered"): the app shows the matter once.
+import { isAction } from './actions.mjs';
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
 import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
 import { identityNotices, twinNotices } from './identity.mjs';
 import { switchNotices } from './switch.mjs';
-import { RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
+import { RAM_BACK, RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
+import { settleWaitingItems } from './planning.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { offMainOwnerText } from './update.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
@@ -23,11 +27,11 @@ export const LEVELS = ['urgent', 'important', 'info'];
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 const FAILED_FOR = 3 * DAY; // a failed run asks for attention for 3 days...
-const PR_FOR = 7 * DAY; // ...a pull request for a week...
 const DONE_FOR = DAY; // ...a finished task and an installed update for a day
 export const STALE_AFTER = 12 * HOUR; // a delivery with no merge or discard by then is stalled...
-const STALE_FOR = 30 * DAY; // ...and stays so for a month at most
+const STALE_FOR = 30 * DAY; // ...and stays so, with its card, for a month at most
 const STALE_HOLD = DAY; // the owner left the delivery for later: its stalled alert waits for a day
+const GONE_FOR = HOUR; // an action left for later stays so if its cause ends and is back within this time
 const ARCHIVE_MAX = 500;
 const CHECK_EVERY = 5 * 60_000; // a pull request's state on GitHub is asked at most every 5 minutes
 const WINDOWS = [
@@ -52,13 +56,23 @@ export const mainPushNotice = (p, config) => ({
  * The notices now, most urgent first: { id, level, kind, title, text, view, project, run, at, seen, seenable }.
  * "view" is the app's place that deals with it; a request of a step carries what its buttons need ("I did it", or a question's options).
  */
-export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], pushes = [], cleanups = [], login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null }) {
+export function attentionItems({ config, runs = [], needs = [], usage = {}, machine, items = [], update = {}, questions = [], prs = [], pushes = [], cleanups = [], login = undefined, logins = undefined, identities = undefined, switches = undefined, twins = undefined, quarantine = [], spare = null, windowResets = [], backups = backupProblems(), managerFailing = null, sessionHeld = [] }) {
   const list = [];
   const add = item => list.push({ project: null, run: null, at: null, seenable: true, ...item });
   // Urgent, until an answer goes through: the manager's answers keep failing (src/manager.mjs), with the error in one
   // line. "project": Chiefmate's own, whose "Work now" the notice's "Call engineering" opens with the error.
   if (managerFailing) {
     add({ id: `manager-failing:${managerFailing.since}`, level: 'urgent', kind: 'manager-failing', title: t('The manager is failing'), text: managerFailing.text, view: 'manager', project: managerFailing.project ?? null, at: managerFailing.at, seenable: false });
+  }
+  // Urgent: a run paused until the owner resumes or cancels it: not one that waits for an answer (its call has its own
+  // card) nor one held by their open session ("sessionHeld"), which goes on by itself.
+  for (const r of runs) {
+    if (r.status !== 'paused' || sessionHeld.includes(r.id)) continue;
+    if (r.parked && (r.requests ?? []).some(q => q.id === r.parked.request && q.status === 'open')) continue;
+    add({
+      id: `paused:${r.id}:${r.pausedAt ?? ''}`, level: 'urgent', kind: 'paused', title: t('Run paused: resume or cancel it'),
+      text: t('{title}: {note} It only goes on when you resume it.', { title: r.title, note: sentence(r.note) }), view: 'log', project: r.project, run: r.id, at: r.pausedAt ?? r.started ?? r.created,
+    });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
@@ -93,12 +107,12 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   // Urgent: one of the owner's repositories to archive, make private or delete, or a folder to the Recycle Bin (src/cleanup.mjs).
   for (const r of cleanups) add({ id: `cleanup:${r.id}`, level: 'urgent', kind: 'cleanup', ...cleanupNotice(r), view: 'manager', at: r.at, seenable: false });
-  // Urgent: a run failed (until a newer run of the same work starts, or 3 days go by).
+  // Urgent: a run failed (until a newer run of the same work starts, or 3 days go by). The manager's to look at.
   for (const r of runs) {
     if (r.status !== 'failed' || !ago(r.ended ?? r.created, FAILED_FOR)) continue;
     const redone = runs.some(x => x !== r && x.created > r.created && x.project === r.project && (x.mission ? x.mission === r.mission : x.title === r.title));
     if (redone) continue;
-    add({ id: `failed:${r.id}`, level: 'urgent', kind: 'failed', title: t('Run failed'), text: t('{title}: {error}', { title: r.title, error: String(r.result ?? '').slice(0, 180) || '—' }), view: 'log', project: r.project, run: r.id, at: r.ended ?? r.created });
+    add({ id: `failed:${r.id}`, level: 'urgent', kind: 'failed', title: t('Run failed'), text: t('{title}: {error}', { title: r.title, error: String(r.result ?? '').slice(0, 180) || '—' }), view: 'log', project: r.project, run: r.id, at: r.ended ?? r.created, manager: true });
   }
   // The account: urgent from 90%, important from 70%.
   for (const [key, name] of WINDOWS) {
@@ -126,12 +140,14 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   // Urgent: an account's work waits for its 5-hour window while a window reset of claude.ai would give it back
   // (src/windowreset.mjs, resetNotices): its automatic mode is off, or its try this window stopped. Its button uses one.
   for (const notice of windowResets) add(notice);
-  // Urgent: this computer is low on memory.
-  if (machine?.memory?.total && machine.memory.free / machine.memory.total < RAM_LOW) {
+  // Urgent: this computer is low on memory, from RAM_LOW until RAM_BACK (as its Windows alert, src/plan.mjs): a share that
+  // moves around the limit doesn't make the card come and go.
+  const freeMemory = machine?.memory?.total ? machine.memory.free / machine.memory.total : 1;
+  if (freeMemory < (readState().attention_shown?.['memory:low'] ? RAM_BACK : RAM_LOW)) {
     const top = (machine.projects ?? []).filter(p => p.ram > 0).slice(0, 3).map(p => p.name);
     add({
       id: 'memory:low', level: 'urgent', kind: 'memory', title: t('Low memory on this computer'),
-      text: t('Only {percent} of the memory is free.', { percent: formatPercent(machine.memory.free / machine.memory.total) }) + (top.length ? ` ${t('Using the most: {list}.', { list: top.join(', ') })}` : ''),
+      text: t('Only {percent} of the memory is free.', { percent: formatPercent(freeMemory) }) + (top.length ? ` ${t('Using the most: {list}.', { list: top.join(', ') })}` : ''),
       view: 'projects',
     });
   }
@@ -143,14 +159,14 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   for (const { warning: w, account } of signIns) {
     const tag = account ? `${account.id}:` : '';
     const level = ['3d', 'signed_out'].includes(w.step) ? 'important' : 'urgent';
-    add({ id: `login:${tag}${w.expires ?? ''}:${w.step}`, level, kind: 'login', ...loginText(w, account), view: 'usage', seenable: level === 'important', ...(account ? { account: account.id } : {}) });
+    add({ id: `login:${tag}${w.expires ?? ''}:${w.step}`, level, kind: 'login', ...loginText(w, account), view: 'usage', seenable: level === 'important', signedOut: w.step === 'signed_out', ...(account ? { account: account.id } : {}) });
   }
   // Urgent: a Claude account's folder showing another identity, the same as another account's or no one signed in any
   // more (src/identity.mjs): its crew waits until the manager confirms it or signs it in again.
   // Also an account's assisted sign-in (src/signin.mjs): urgent while it waits for the owner or when the wrong account
   // signed in; info once verified.
   for (const n of identities ?? identityNotices(config)) {
-    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account, manager: !!n.manager });
+    add({ id: n.id, level: n.level ?? 'urgent', kind: 'account', title: n.title, text: n.text, view: 'usage', at: n.at, account: n.account, manager: !!n.manager || /^assist:.+:wrong:/.test(n.id) });
   }
   // Important: two accounts showing identical usage readings (src/identity.mjs, twinNotices), a second net for when the
   // identity read missed one account signed in to both folders. Only a warning, while it lasts; the manager checks.
@@ -175,7 +191,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const step = left <= DAY ? '1d' : '3d';
     add({
       id: `reset:${g.expires}:${g.note ?? ''}:${step}`, level: step === '1d' ? 'urgent' : 'important', kind: 'reset', title: t('Free reset expiring'),
-      text: t('A free reset of your plan expires {when}, still unused.', { when: formatDateTime(g.expires) }) + (g.note ? ` (${g.note})` : ''), view: 'usage',
+      text: t('A free reset of your plan expires {when}, still unused.', { when: formatDateTime(g.expires) }) + (g.note ? ` (${g.note})` : ''), view: 'usage', account: g.account, reset: g.index,
     });
   }
   const many = manyAccounts(config);
@@ -185,7 +201,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     if (!own.length || !current(week) || week.used < 0.9) continue;
     add({
       id: `reset-suggest:${account ? `${account.id}:` : ''}${week.resets ?? ''}`, level: 'important', kind: 'reset', title: account ? t('Free reset available ({account})', { account: account.name }) : t('Free reset available'),
-      text: t('The week is almost used up: a good time to use a free reset.'), view: 'usage',
+      text: t('The week is almost used up: a good time to use a free reset.'), view: 'usage', account: own[0].account, reset: own[0].index,
     });
   }
   // Important: the reading of the account's usage page needs you to sign in (one card, with the button that opens the
@@ -206,16 +222,28 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       add({ id: `reader:${reader.cause ?? 'other'}${tag}`, level: 'important', kind: 'reader', title: `${t('Usage reading failed')}${named}`, text: t('Reading claude.ai: {problem}', { problem: reader.error }), view: 'usage', at: reader.failing_since ?? reader.attempted ?? null, remind: DAY });
     }
   }
-  // Important: the board's items waiting for the owner: a pull request to approve, an item waiting for their action,
-  // or a crew proposal the manager triaged ("decision": the Planning view decides it in its Decide block).
+  // The board's items waiting for the owner. Important: a delivery to approve (a pull request, or a branch with its card)
+  // and a crew proposal the manager triaged ("decision": decided by its card). Info: an item that only waits for their
+  // action, with no card; Planning shows it, and it never lights "Needs you" (src/pulse.mjs).
+  // One whose pull request has a card of its own (src/openprs.mjs), or only waits with an open question linked to it
+  // (its card says so), has no notice besides that card's.
+  const ownCard = new Set(prs.flatMap(p => p.items ?? []));
+  const asked = new Set(questions.map(q => q.link?.plan).filter(Boolean));
   const waiting = items.filter(i => !i.archived && i.status === 'waiting_owner');
   for (const i of waiting) {
     const delivery = runs.find(r => r.id === i.run && r.delivered && !r.pullRequest);
     const url = delivery ? null : i.pr ?? null;
+    const run = runs.find(r => r.id === i.run);
+    if (ownCard.has(i.id)) continue;
+    const stalled = !!run && staleDelivery(run);
+    const toApprove = !!url || (run?.status === 'done' && !run.merged && !run.discarded && !!(run.pullRequest || run.delivered));
+    if (!toApprove && asked.has(i.id)) continue;
     add({
       id: `plan:${i.id}:${delivery?.id ?? url ?? ''}`, level: 'important', kind: url ? 'pr' : 'proposal', title: url ? t('Pull request waiting for your approval') : t('Waiting for your action'),
       text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
       ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action')) : {}),
+      ...(toApprove ? {} : { level: 'info', lasting: true }),
+      ...(stalled ? { remind: STALE_HOLD } : {}),
     });
   }
   for (const i of items.filter(i => !i.archived && i.status === 'triaged')) {
@@ -224,12 +252,13 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.triaged_at ?? i.updated ?? null,
     });
   }
-  // Important: a pull request (or a branch delivered to the owner's clone) of the last week not on the board.
+  // Important: a pull request (or a branch delivered to the owner's clone) of the last month not on the board. One left
+  // for later comes back a day after it stalled (STALE_HOLD).
   const onBoard = new Set(waiting.flatMap(i => [i.pr, i.run]).filter(Boolean));
   for (const r of runs) {
-    if (r.status !== 'done' || !(r.pullRequest || r.delivered) || r.merged || r.discarded || onBoard.has(r.pullRequest) || onBoard.has(r.id) || !ago(r.ended, PR_FOR)) continue;
+    if (r.status !== 'done' || !(r.pullRequest || r.delivered) || r.merged || r.discarded || onBoard.has(r.pullRequest) || onBoard.has(r.id) || !ago(r.ended, STALE_FOR)) continue;
     const title = r.pullRequest ? t('Pull request waiting for your approval') : t('Branch waiting for your approval');
-    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title) });
+    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title), ...(staleDelivery(r) ? { remind: STALE_HOLD } : {}) });
   }
   // Important: a delivery stalled, past STALE_AFTER with no merge or discard (only info when someone else reviews it).
   for (const { run: r } of pendingDeliveries(runs).filter(d => d.stale)) {
@@ -238,9 +267,14 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       text: t('{title}: waiting since {when}, neither merged nor discarded.', { title: r.title, when: formatDateTime(r.ended) }), view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null,
     });
   }
+  // Important: an open pull request of the owner's that is no run's, opened by a live session (src/openprs.mjs): its card
+  // merges or closes it. Its own reading settles it, so it isn't asked about again below.
+  for (const p of prs) {
+    add({ id: `session-pr:${p.key}`, level: 'important', kind: 'pr', title: t('Pull request waiting for your approval'), text: p.title, view: 'manager', project: p.project ?? null, at: p.opened ?? null, url: p.url });
+  }
   // Important: a question the manager asked the owner (cli.mjs ask-owner), answered with one click on its card.
   for (const q of questions) {
-    add({ id: `question:${q.id}`, level: 'important', kind: 'question', title: t('Question from the manager'), text: q.question, view: 'manager', project: q.project ?? null, at: q.at });
+    add({ id: `question:${q.id}`, level: 'important', kind: 'question', title: q.todo ? t('The manager asks you to do something') : t('Question from the manager'), text: q.question, view: 'manager', project: q.project ?? null, at: q.at });
   }
   // Important: a copy of the settings refused or failing (src/config.mjs), one notice per place and cause while it
   // lasts; seen, it stays seen until that cause ends.
@@ -289,38 +323,79 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       changed = true;
     } else if (kept) continue;
     const settled = resolution(i, runs, items);
-    if (settled) toArchive(i, settled);
-    else if (i.level === 'info' && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
+    if (settled) {
+      toArchive(i, settled);
+      // A board item with a pull request that is no run's and has no card: its item settles too.
+      const item = i.id.startsWith('plan:') && i.url && !noticeRun(i, runs, items) && items.find(x => i.id.startsWith(`plan:${x.id}:`));
+      if (item) settleWaitingItems([item.id], settled, item.pr);
+    } else if (i.level === 'info' && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
     else if (!held.includes(i)) active.push(i);
   }
   for (const i of list) {
     const reason = archive[i.id]?.reason;
     if (final(reason)) settleRunOutside(noticeRun(i, runs, items), reason, i.url);
   }
-  // Shown last time and gone now: its cause ended (for an info notice, its day).
+  // Shown last time and gone now: its cause ended (for an info notice, its day; a board item's has none).
   for (const [id, i] of Object.entries(shown)) {
     if (ids.has(id) || archive[id]) continue;
     const run = i.run && runs.find(r => r.id === i.run);
     const reason = run?.merged?.by === 'outside' && run.merged.how === 'local' ? 'branch'
       : run?.discarded?.by === 'outside' && run.discarded.how === 'local' ? 'deleted' : null;
-    toArchive(i, reason ?? (i.level === 'info' ? 'expired' : 'resolved'));
+    toArchive(i, reason ?? (i.level === 'info' && !id.startsWith('plan:') ? 'expired' : 'resolved'));
   }
-  // A delivery's mark outlives its notice (a week old) while it still holds the stalled alert.
+  // An action left for later whose cause ended: its mark stays for GONE_FOR, so a cause that flickers doesn't ask again.
+  const gone = { ...(state.attention_gone ?? {}) };
+  for (const [id, i] of Object.entries(shown)) if (!ids.has(id) && seen[id] && isAction(i)) gone[id] ??= new Date().toISOString();
+  for (const id of Object.keys(gone)) if (ids.has(id) || !ago(gone[id], GONE_FOR)) delete gone[id];
+  // A delivery's mark outlives its notice (a month old) while it still holds the stalled alert.
   const holding = id => !ids.has(id) && list.some(i => i.kind === 'stale' && id === `pr:${i.run}`) && ago(seen[id], STALE_HOLD);
-  const keptSeen = Object.fromEntries(Object.entries(seen).filter(([id]) => (ids.has(id) && !archive[id]) || holding(id)));
+  const keptSeen = Object.fromEntries(Object.entries(seen).filter(([id]) => (ids.has(id) && !archive[id]) || holding(id) || gone[id]));
   const nowShown = Object.fromEntries(active.map(i => [i.id, compact(i)]));
-  if (changed || Object.keys(keptSeen).length !== Object.keys(seen).length || !sameKeys(nowShown, shown)) {
+  if (changed || Object.keys(keptSeen).length !== Object.keys(seen).length || !sameKeys(nowShown, shown) || !sameKeys(gone, state.attention_gone ?? {})) {
     const newest = Object.values(archive).sort((a, b) => b.archived.localeCompare(a.archived)).slice(0, ARCHIVE_MAX);
-    saveState({ ...readState(), attention_seen: keptSeen, attention_shown: nowShown, attention_archive: Object.fromEntries(newest.map(i => [i.id, i])) });
+    saveState({ ...readState(), attention_seen: keptSeen, attention_shown: nowShown, attention_gone: gone, attention_archive: Object.fromEntries(newest.map(i => [i.id, i])) });
   }
   if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets([...active, ...held.filter(i => !archive[i.id])], runs, items), config);
   const rank = i => LEVELS.indexOf(i.level);
   // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
-  return active
-    .map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }))
+  const marked = active.map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }));
+  const cover = coverings(marked, runs, items);
+  return marked
+    .map(i => (cover.has(i.id) ? { ...i, covered: cover.get(i.id) } : i))
     .sort((a, b) => a.seen - b.seen || rank(a) - rank(b) || !!a.manager - !!b.manager || String(b.at ?? '').localeCompare(String(a.at ?? '')));
 }
 
+/**
+ * The notices whose matter another one already shows, each with that one's id: the app shows the matter once, and the
+ * other's card tells this one too (src/decisions.mjs).
+ * - a stalled delivery: its own delivery's card;
+ * - an account's sign-in ending, or its folder's alarm: the assisted sign-in that waits for the owner, else (no one
+ *   signed in any more) its sign-in's card;
+ * - a free reset: the first to expire of its account, and a window reset of that account while it isn't left for later.
+ */
+function coverings(list, runs, items) {
+  const cover = new Map();
+  const by = (i, other) => other && other.id !== i.id && cover.set(i.id, other.id);
+  const waiting = list.filter(i => /^assist:.+:waiting:/.test(i.id));
+  const resets = list.filter(i => i.kind === 'reset').sort((a, b) => a.id.startsWith('reset-suggest:') - b.id.startsWith('reset-suggest:') || a.id.localeCompare(b.id));
+  for (const i of list) {
+    if (i.kind === 'stale') by(i, list.find(x => /^(pr|plan):/.test(x.id) && noticeRun(x, runs, items)?.id === i.run));
+    else if (i.kind === 'login') by(i, waiting.find(x => (i.account ?? x.account) === x.account));
+    else if (i.id.startsWith('identity:')) {
+      by(i, waiting.find(x => x.account === i.account) ?? (i.id.startsWith(`identity:${i.account}:signed_out:`) ? list.find(x => x.kind === 'login' && x.signedOut && x.account === i.account) : null));
+    } else if (i.kind === 'reset') {
+      const own = x => x.account === i.account;
+      by(i, list.find(x => x.kind === 'window-reset' && own(x) && !x.seen) ?? resets.find(own));
+    }
+  }
+  return cover;
+}
+
+/** A pause's note as a sentence of its own. */
+const sentence = note => {
+  const text = String(note ?? '').trim();
+  return !text ? '' : /[.!?…]$/.test(text) ? text : `${text}.`;
+};
 const compact = ({ id, level, kind, title, text, view, project, run, url, at }) => ({ id, level, kind, title, text, view, project, run, url: url ?? null, at });
 const sameKeys = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => k in b);
 
@@ -330,6 +405,9 @@ export function attentionArchive() {
 }
 
 // ---------- The deliveries waiting for the owner ----------
+
+/** Whether a run's delivery is stalled: still waiting, past STALE_AFTER. */
+const staleDelivery = r => pendingDeliveries([r]).some(d => d.stale);
 
 /**
  * The finished runs whose delivery (a pull request or a local branch) was neither merged nor discarded, of the last
@@ -457,7 +535,7 @@ export async function checkPullRequests(targets, config, ask = { pr: ghState, br
 
 /** The summary the app draws first: how many of each level are not seen yet, and the highest of them. */
 export function attentionSummary(items) {
-  const counts = Object.fromEntries(LEVELS.map(l => [l, items.filter(i => i.level === l && !i.seen).length]));
+  const counts = Object.fromEntries(LEVELS.map(l => [l, items.filter(i => i.level === l && !i.seen && !i.covered).length]));
   return { counts, top: LEVELS.find(l => counts[l]) ?? null };
 }
 
