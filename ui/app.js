@@ -18,7 +18,7 @@ import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nex
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
-import { Deliveries, deliveriesProject } from './deliveries.js';
+import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 
@@ -512,8 +512,27 @@ function outcomeHtml(o) {
     </div>`;
 }
 
+/** A before and after's buttons (ui/deliveries.js compareLinks): a page or a PDF in its own tab, a README in the viewer. */
+const compareButtons = (items, cls = 'button secondary') => compareLinks(items, t).map(c => (c.href
+  ? `<a class="${cls}" href="${esc(c.href)}" target="_blank" rel="noopener" title="${esc(c.path ?? c.name)}">${esc(c.label)}<span class="out" aria-hidden="true">↗</span></a>`
+  : `<a class="${cls} file-link" role="button" tabindex="0" title="${esc(c.path ?? c.name)}" ${c.ref.file ? `data-run-file="${esc(c.ref.file)}"` : `data-file="${esc(c.ref.path)}"`}>${esc(c.label)}</a>`)).join('');
+
+/**
+ * A delivery's card in Needs you, under its title: its brief first (src/deliveries.mjs runBrief), then what opens it,
+ * in words: its pull request, its before and after, its run's full report.
+ */
+function deliveredHtml(c) {
+  const brief = c.brief?.lines?.length ? briefHtml({ brief: c.brief }, { t, esc }) : '';
+  const links = [
+    c.url && /^https?:\/\//i.test(c.url) ? `<a class="button secondary small" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('See the PR'))}<span class="out" aria-hidden="true">↗</span></a>` : '',
+    compareButtons(c.compare, 'button secondary small'),
+    c.run ? `<a class="button secondary small" href="#log/${encodeURIComponent(c.run)}">${esc(t('Full report'))}</a>` : '',
+  ].join('');
+  return `${brief}${links ? `<div class="brief-links"${c.run ? ` data-files-run="${esc(c.run)}"` : ''}>${links}</div>` : ''}`;
+}
+
 /** A run's summary, one line under its title in the lists (whole on hover). */
-const summaryLine = r => (r.summary ? `<span class="secondary run-line" title="${esc(r.summary)}">${esc(r.summary)}</span>` : '');
+const summaryLine = r => (r.summary && r.summary.trim() !== r.title?.trim() ? `<span class="secondary run-line" title="${esc(r.summary)}">${esc(r.summary)}</span>` : '');
 
 /** A run's title for a link (the planning board's items), from the runs the app knows; else its id. */
 const runTitle = id => allRuns().find(r => r.id === id)?.title ?? id;
@@ -1622,6 +1641,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('change', event => {
+  if (deliveries.change(event)) return;
   if (event.target.id === 'steer-until') steerUntil = event.target.value;
   const pick = event.target.closest('[data-steer-pick]');
   if (!pick) return;
@@ -2379,9 +2399,11 @@ function decisionCardHtml(c) {
     [t('Watch out'), c.risk],
     [t('The manager recommends'), c.recommend],
   ].filter(([, text]) => text);
+  // A delivery's own links are under its brief (deliveredHtml); Details keeps the board item's.
+  const merge = c.kind === 'merge';
   const links = [
-    c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
-    c.run ? `<a href="#log" data-select="${esc(c.run)}">${esc(t('See the run'))}</a>` : '',
+    c.url && !merge ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
+    c.run && !merge ? `<a href="#log" data-select="${esc(c.run)}">${esc(t('See the run'))}</a>` : '',
     c.item ? `<a href="#planning">${esc(t('See on the board'))}</a>` : '',
   ].filter(Boolean);
   // A label with a short form, shown on phones instead ("Talk about this" becomes "Talk").
@@ -2405,7 +2427,8 @@ function decisionCardHtml(c) {
   const about = c.project && (ref || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ref] : [c.label];
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // What it is in one sentence, under the title; a long one is cut there and whole under Details.
-  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) ? c.what : '';
+  // A delivery with a brief shows the brief instead.
+  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) && !(merge && c.brief?.lines?.length) ? c.what : '';
   // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
   // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
@@ -2422,6 +2445,7 @@ function decisionCardHtml(c) {
       ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
       ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
+      ${merge ? deliveredHtml(c) : ''}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
       ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
       ${signsHtml(c.signs, esc)}
@@ -4641,25 +4665,38 @@ async function refreshDetail(force = false) {
     ? `<div class="report"><div class="report-top"><strong>${esc(t('Checks'))}</strong></div>${r.checks.map(c => `<div>${stateHtml(c.ok ? [t('Passed'), 'ok'] : [t('Failed'), 'error'])} <code>${esc(c.command)}</code></div>`).join('')}</div>`
     : '';
   const branchDeleted = r.discarded?.by === 'outside' && r.discarded.how === 'local';
-  const html = `
-    <h2>${esc(r.title)}</h2>
-    ${r.summary ? `<p class="run-summary">${esc(r.summary)}</p>` : ''}
-    <div class="hint">${stateHtml(runLabel({ ...r, needsYou: (r.requests ?? []).filter(x => x.status === 'open').length }))} · <span class="num">${shortDate(r.created)}</span> · ${esc(projectName(r.project))}${(brief?.tools ?? []).length ? ` · ${esc(runToolsLabel(brief).join(' · '))}` : ''} · ${esc(originLabel(r.origin))}${r.started ? ` · <span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}${brief?.reviewedBy ? ` · ${esc(t('Reviewed by: {who}', { who: reviewerText(brief) }))}` : ''}</div>
-    ${r.result ? `<p>${esc(r.result)}</p>` : ''}${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}
-    ${r.outcome ? `<div class="label">${esc(t('Final summary'))}</div>${outcomeHtml(r.outcome)}` : ''}
-    ${r.instruction ? `<details class="report-full"><summary>${esc(t('Full instruction'))}</summary><p class="hint">${esc(r.instruction)}</p></details>` : ''}
-    <div class="actions left">
+  // Its before and after files: a page or a PDF in its own tab, a README in the viewer.
+  const compare = compareButtons(r.compare);
+  // A run that delivered something: its brief first, then its buttons; the request and the final summary after them
+  // (the final summary folded: the brief says it short).
+  const inShort = r.brief?.lines?.length ? briefHtml({ brief: r.brief }, { t, esc }).replace('<div class="brief">', `<div class="brief run-brief"><div class="label">${esc(t('In short'))}</div>`) : '';
+  const branchLine = r.delivered && !r.pullRequest && r.branch && !r.merged && !branchDeleted
+    ? `<p class="hint run-branch">${esc(t('Branch {branch}, in your clone.', { branch: r.branch }))} ${esc(t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.'))}</p>` : '';
+  const actions = `<div class="actions left wrap run-actions">
       ${r.pullRequest ? `<a class="button" href="${esc(r.pullRequest)}" target="_blank" rel="noopener">${esc(t('Open pull request'))}</a>` : ''}
+      ${compare}
       ${r.status === 'done' && (r.pullRequest || r.delivered) && !r.merged && !branchDeleted ? `<button type="button" class="button secondary" data-merge="${esc(r.id)}">${esc(t('Merge'))}</button>` : ''}
       ${branchDeleted ? `<span class="hint">${esc(t('Local branch deleted'))}</span>` : ''}
       ${r.merged ? `<span class="hint">${stateHtml([t('Merged'), 'ok'])} <span class="num">${shortDate(r.merged.at)}</span> · ${esc(r.merged.by === 'manager' ? t('by the manager, with your authorization') : r.merged.by === 'outside' ? (r.merged.how === 'pr' ? t('on GitHub') : t('in your clone')) : t('by you'))}</span>` : ''}
       ${canResume ? `<button type="button" class="button secondary" data-resume="${esc(r.id)}">${esc(t('Resume'))}</button>` : ''}
       ${r.status === 'paused' ? `<button type="button" class="button secondary" data-resume="${esc(r.id)}" data-ignore>${esc(t('Resume past the limit'))}</button>` : ''}
       ${canCancel ? `<button type="button" class="button danger" data-cancel="${esc(r.id)}"${r.shelf && r.status !== 'running' ? ' data-shelved="1"' : ''}>${esc(t('Cancel'))}</button>` : ''}
-    </div>
+    </div>`;
+  const final = !r.outcome ? '' : inShort
+    ? `<details class="report-full"><summary>${esc(t('Final summary'))}</summary>${outcomeHtml(r.outcome)}</details>`
+    : `<div class="label">${esc(t('Final summary'))}</div>${outcomeHtml(r.outcome)}`;
+  const html = `
+    <h2>${esc(r.title)}</h2>
+    ${inShort ? `${inShort}${actions}${branchLine}` : ''}
+    ${r.summary && r.summary.trim() !== r.title?.trim() ? `<p class="run-summary">${esc(r.summary)}</p>` : ''}
+    <div class="hint">${stateHtml(runLabel({ ...r, needsYou: (r.requests ?? []).filter(x => x.status === 'open').length }))} · <span class="num">${shortDate(r.created)}</span> · ${esc(projectName(r.project))}${(brief?.tools ?? []).length ? ` · ${esc(runToolsLabel(brief).join(' · '))}` : ''} · ${esc(originLabel(r.origin))}${r.started ? ` · <span class="num">${esc(elapsed(r.started, r.ended ?? Date.now()))}</span>` : ''}${brief?.reviewedBy ? ` · ${esc(t('Reviewed by: {who}', { who: reviewerText(brief) }))}` : ''}</div>
+    ${r.result ? `<p>${esc(r.result)}</p>` : ''}${r.note ? `<p class="hint">${esc(r.note)}</p>` : ''}
+    ${final}
+    ${r.instruction ? `<details class="report-full"><summary>${esc(t('Full instruction'))}</summary><p class="hint">${esc(r.instruction)}</p></details>` : ''}
+    ${inShort ? '' : actions}
     ${runFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
   $('#log-detail').dataset.filesRun = r.id; // the paths in its reports are looked for in the run's files first
-  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at]), html);
+  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at, r.compare, r.brief]), html);
 }
 
 // ---------- Usage ----------
@@ -8595,8 +8632,9 @@ const fileUrl = (what, ref, extra = {}) =>
   `/api/files/${what}?${new URLSearchParams(Object.entries({ ...ref, ...extra }).filter(([k, v]) => ['path', 'run', 'file', 'project', 'sheet'].includes(k) && v !== undefined && v !== null && v !== ''))}`;
 const sameRef = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
 const baseName = p => String(p ?? '').split(/[\\/]/).pop();
-// Opened in a tab or downloaded: what the browser can't show safely goes as a download (see rawHeaders in src/files.mjs).
-const downloads = info => ['table', 'other'].includes(info.kind) || /\.(html?|xml|svg)$/i.test(info.name);
+// Opened in a tab or downloaded: what the browser can't show safely goes as a download (see rawHeaders in src/files.mjs);
+// a before and after page ("page") opens in a tab, sandboxed.
+const downloads = info => !info.page && (['table', 'other'].includes(info.kind) || /\.(html?|xml|svg)$/i.test(info.name));
 
 function fileSize(n) {
   if (n === null || n === undefined) return '';

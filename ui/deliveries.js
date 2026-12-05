@@ -5,8 +5,8 @@
 // panel elsewhere is moving its container. Opening one shows it in the file viewer with the files that came with it.
 // ui/app.js passes what it needs (Deliveries' ui); the list's rules are pure functions, tested in scripts/unit.mjs.
 
-/** The panel's rows on a project's page. */
-export const PANEL_ROWS = 4;
+/** The panel's rows on a project's page (each with its brief and buttons). */
+export const PANEL_ROWS = 3;
 /** The list read again after this long while it is on screen (the server builds it again after 30 seconds). */
 const FRESH_MS = 60_000;
 
@@ -40,8 +40,87 @@ export function projectChips(projects, entries) {
     .sort((a, b) => Number(!!b.new) - Number(!!a.new) || a.name.localeCompare(b.name));
 }
 
-/** The files a delivery opens with, for the viewer: the main one first, then its companions. */
-export const relatedOf = e => [{ ref: e.ref, name: e.name, kind: e.kind }, ...(e.companions ?? []).map(c => ({ ref: c.ref, name: c.name, kind: c.kind }))];
+/** A viewer's reference as it may be used here: { path } or { run, file }, strings only (null for anything else). */
+const cleanRef = ref => (ref && typeof ref.path === 'string' && ref.path ? { path: ref.path }
+  : ref && typeof ref.run === 'string' && typeof ref.file === 'string' && ref.run && ref.file ? { run: ref.run, file: ref.file } : null);
+
+/**
+ * A delivery's or a run's before and after files (src/deliveries.mjs compareOf) as links: [{ name, kind, path, ref,
+ * href, label }]. A page (html) or a PDF opens in its own tab ("href": the app's own /api/files/raw address, never an
+ * address from a file); a README ("md") opens in the viewer ("href" null). Items with no usable reference are left out.
+ */
+export function compareLinks(items, t = s => s) {
+  const list = (Array.isArray(items) ? items : []).map(c => ({ ...c, ref: cleanRef(c?.ref) })).filter(c => c.ref && ['html', 'pdf', 'md'].includes(c.kind));
+  const folder = c => String(c.path ?? c.ref.file ?? c.ref.path ?? '').split(/[/]/).slice(-2, -1)[0] ?? '';
+  return list.map(c => {
+    const label = { html: t('Before and after'), pdf: t('Before and after (PDF)'), md: t('Before and after (text)') }[c.kind];
+    const same = list.filter(x => x.kind === c.kind).length > 1;
+    return {
+      name: String(c.name ?? ''), kind: c.kind, path: c.path ?? null, ref: c.ref,
+      href: c.kind === 'md' ? null : `/api/files/raw?${new URLSearchParams(c.ref)}`,
+      label: same && folder(c) ? `${label} · ${folder(c)}` : label,
+    };
+  });
+}
+
+/** The files a delivery opens with, for the viewer: the main one first, then its companions, then its before and after. */
+export const relatedOf = e => {
+  const list = [...(e.ref ? [{ ref: e.ref, name: e.name, kind: e.kind }] : []), ...(e.companions ?? []).map(c => ({ ref: c.ref, name: c.name, kind: c.kind }))];
+  const same = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
+  for (const c of compareLinks(e.compare)) if (!list.some(r => r.ref && same(r.ref, c.ref))) list.push({ ref: c.ref, name: c.name, kind: c.kind === 'md' ? 'markdown' : c.kind });
+  return list;
+};
+
+/** The kinds the list can be filtered by, in order: a file, a pull request, a local branch, a routine's result. */
+export const TYPES = ['file', 'pr', 'branch', 'routine'];
+
+/** Whether an entry counts under a kind ("" or null: every one); a file a pull request delivered counts under both. */
+export const ofType = (e, type) => !type || (type === 'file' ? !!e.ref : type === 'pr' ? !!e.links?.pr : type === 'branch' ? !!e.links?.branch : type === 'routine' ? !!e.routine : false);
+
+/** The kinds present in a list, with their counts ([{ type, total, new }]); none when fewer than two kinds are there. */
+export function typeChips(entries) {
+  const list = TYPES.map(type => {
+    const of = (entries ?? []).filter(e => ofType(e, type));
+    return { type, total: of.length, new: of.filter(e => e.status === 'new').length };
+  }).filter(c => c.total);
+  return list.length > 1 ? list : [];
+}
+
+/**
+ * A brief's lines as they are shown ([{ text, tone }]): "needs" for the line that asks the owner something, "quiet" for
+ * the line that says nothing is needed, "" for the rest. With no brief (an entry built before briefs), its summary.
+ */
+export function briefLines(e, t = s => s) {
+  const lines = Array.isArray(e?.brief?.lines) && e.brief.lines.length ? e.brief.lines.map(String) : e?.summary ? [String(e.summary)] : [];
+  const quiet = new Set([t("Doesn't need you."), t('Nothing to do besides reviewing it.')]);
+  const needs = e?.brief?.needs ? String(e.brief.needs) : '';
+  return lines.map((text, i) => ({
+    text, tone: needs && i === lines.length - 1 && text.includes(needs.slice(0, 24)) ? 'needs' : quiet.has(text) ? 'quiet' : '',
+  }));
+}
+
+/** A brief's lines in HTML: one paragraph each, the one that asks the owner something marked. */
+export const briefHtml = (e, { t, esc }, cls = 'brief') => {
+  const lines = briefLines(e, t);
+  return lines.length ? `<div class="${cls}">${lines.map(l => `<p${l.tone ? ` class="${l.tone}"` : ''}>${esc(l.text)}</p>`).join('')}</div>` : '';
+};
+
+/**
+ * What a delivery offers to open, in the order shown ([{ what, label, href, external, title }]): its file (in the
+ * viewer), its pull request, its local branch (its run's page, where it is merged), its before and after, and its run's
+ * full report. "what": file, pr, branch, compare (with "index", its place in compareLinks) or report.
+ */
+export function deliveryLinks(e, t = s => s) {
+  const links = [];
+  const page = e.links?.page ?? null;
+  if (e.ref) links.push({ what: 'file', label: t('Open the file'), title: e.path ?? e.name ?? '' });
+  if (e.links?.pr && /^https?:\/\//i.test(e.links.pr)) links.push({ what: 'pr', label: t('See the PR'), href: e.links.pr, external: true });
+  if (e.links?.branch && page) links.push({ what: 'branch', label: t('See the branch and how to merge'), href: page, title: e.links.branch });
+  compareLinks(e.compare, t).forEach((c, index) => links.push({ what: 'compare', index, label: c.label, href: c.href, external: !!c.href, title: c.path ?? c.name }));
+  // the branch's button already leads to its run's page
+  if (page && !links.some(l => l.what === 'branch')) links.push({ what: 'report', label: t('Full report'), href: page });
+  return links;
+}
 
 /**
  * The deliveries' screens. ui: { api, t, esc, locale, view() (the app's current view), project() (the project page's
@@ -55,6 +134,7 @@ export class Deliveries {
     this.loading = false;
     this.readAt = 0; // when it was read
     this.read = new Set(); // the keys opened or marked here since then
+    this.type = ''; // the kind the view shows ("": every kind; TYPES), for this visit only
   }
 
   /** Reads the list when it is on screen and missing, older than a minute, or rebuilt on the server since. */
@@ -96,25 +176,42 @@ export class Deliveries {
     const fresh = list && (!counts?.at || counts.at === this.data.at) ? listCounts(list).new : (counts?.new ?? 0);
     this.ui.draw('#counter-deliveries', String(fresh), fresh ? String(fresh) : '');
     const link = document.querySelector('#counter-deliveries')?.parentElement;
-    if (link) link.title = fresh ? t('{count} new delivery(ies)', { count: fresh }) : '';
+    if (link) link.title = fresh === 1 ? t('1 new delivery') : fresh ? t('{count} new delivery(ies)', { count: fresh }) : '';
   }
 
-  /** A delivery's row: what it is, its title (the new ones marked), its line, and the project, who made it and when. */
+  /**
+   * A delivery's row: on top, what it is, whether it is new or waits for a merge, its project, who made it and when;
+   * its title; its brief (2 to 4 short lines: what it is, the result, whether it needs the owner); then, only after
+   * it, the buttons to go deeper (the file, the pull request, the branch, the before and after, the full report).
+   */
   rowHtml(e, { project = true } = {}) {
     const { t, esc } = this.ui;
-    const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? e.kind;
+    // A run with no file (a pull request, a local branch, a mission's result) says what it is instead.
+    const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? { pr: t('Pull request'), branch: t('Local branch'), routine: t('Routine') }[e.type] ?? e.kind ?? '';
     const fresh = e.status === 'new';
-    const meta = [project ? esc(e.projectName ?? e.project) : '', (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : ''), this.dateHtml(e.date)]
+    const state = { waiting: [t('Waiting for the merge'), 'warn'], merged: [t('Merged'), 'ok'] }[e.state];
+    const who = (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : '');
+    const meta = [project ? esc(e.projectName ?? e.project) : '', who ? `<span class="delivery-who">${who}</span>` : '', this.dateHtml(e.date)]
       .filter(Boolean).join('<span aria-hidden="true"> · </span>');
-    const more = e.companions?.length ? `<span class="delivery-more">${esc(t('+{count} file(s) with it', { count: e.companions.length }))}</span>` : '';
-    return `<li class="delivery${fresh ? ' new' : ''}"><button type="button" class="delivery-open" data-delivery="${esc(e.key)}" title="${esc(e.path)}">
-        <span class="delivery-kind">${esc(kind)}</span>
-        <span class="delivery-main">
-          <span class="delivery-title">${fresh ? `<span class="tag delivery-new">${esc(t('New'))}</span>` : ''}${esc(e.title)}</span>
-          ${e.summary ? `<span class="delivery-summary">${esc(e.summary)}</span>` : ''}
+    const n = e.companions?.length ?? 0;
+    const more = n ? ` <span class="delivery-more">${esc(n === 1 ? t('+1 file with it') : t('+{count} file(s) with it', { count: n }))}</span>` : '';
+    const key = esc(e.key);
+    const buttons = deliveryLinks(e, t).map(l => {
+      const title = l.title ? ` title="${esc(l.title)}"` : '';
+      // the file opens in the viewer, a README's before and after too; the rest are addresses (a new tab when outside)
+      if (l.what === 'file') return `<button type="button" class="button secondary small" data-delivery="${key}"${title}>${esc(l.label)}</button>`;
+      if (!l.href) return `<button type="button" class="button secondary small" data-delivery-compare="${key}" data-index="${l.index}"${title}>${esc(l.label)}</button>`;
+      return `<a class="button secondary small" href="${esc(l.href)}" data-delivery-link="${key}"${l.external ? ' target="_blank" rel="noopener"' : ''}${title}>${esc(l.label)}${l.external ? '<span class="out" aria-hidden="true">↗</span>' : ''}</a>`;
+    });
+    return `<li class="delivery${fresh ? ' new' : ''}" data-key="${key}" data-type="${esc(e.type ?? 'file')}"${e.brief?.needs ? ' data-needs' : ''}>
+        <div class="delivery-head">
+          <span class="delivery-kind">${esc(kind)}</span>${fresh ? `<span class="tag delivery-new">${esc(t('New'))}</span>` : ''}${state ? `<span class="state state-${state[1]}">${esc(state[0])}</span>` : ''}
           <span class="delivery-meta">${meta}${more}</span>
-        </span>
-      </button></li>`;
+        </div>
+        <div class="delivery-title" title="${esc(e.path ?? e.runTitle ?? e.title)}">${esc(e.title)}</div>
+        ${briefHtml(e, { t, esc }, 'delivery-brief')}
+        ${buttons.length ? `<div class="delivery-links">${buttons.join('')}</div>` : ''}
+      </li>`;
   }
 
   dateHtml(iso) {
@@ -122,6 +219,14 @@ export class Deliveries {
     const date = new Date(iso);
     const text = date.toLocaleDateString(this.ui.locale(), { day: '2-digit', month: '2-digit', year: 'numeric' });
     return `<time class="num" datetime="${this.ui.esc(iso)}" title="${this.ui.esc(date.toLocaleString(this.ui.locale()))}">${this.ui.esc(text)}</time>`;
+  }
+
+  /** How many are new of how many, in words (one and many apart). */
+  countLine(c) {
+    const { t } = this.ui;
+    if (c.total === 1 && c.new) return t('1 new delivery');
+    if (c.new) return c.new === 1 ? t('1 new of {total} deliveries', { total: c.total }) : t('{new} new of {total} deliveries', { new: c.new, total: c.total });
+    return c.total === 1 ? t('1 delivery, already read') : t('{total} deliveries, all read', { total: c.total });
   }
 
   /** The waiting line while the list is read (the first build can take a minute) or why it failed. */
@@ -137,20 +242,30 @@ export class Deliveries {
     const project = deliveriesProject(location.hash);
     if (!this.data) return this.ui.draw('#deliveries-view', `wait-${this.error}`, this.statusHtml());
     const all = deliveriesOf(this.data.entries, { read: this.read });
-    const list = deliveriesOf(all, { project });
+    const mine = deliveriesOf(all, { project });
+    // the filter by kind, when the list has more than one; a kind gone from the list shows them all again
+    const types = typeChips(mine);
+    if (!types.some(x => x.type === this.type)) this.type = '';
+    const list = mine.filter(e => ofType(e, this.type));
     const c = listCounts(list);
     const name = project ? this.data.projects.find(p => p.id === project)?.name ?? project : null;
     const line = c.total
-      ? (c.new ? t('{new} new of {total} deliveries', { new: c.new, total: c.total }) : t('{total} deliveries, all read', { total: c.total }))
+      ? this.countLine(c)
       : '';
     const chips = projectChips(this.data.projects, all);
     const chip = (id, label, n) => `<a class="tab${(id ?? null) === project ? ' active' : ''}"${(id ?? null) === project ? ' aria-current="page"' : ''} href="#deliveries${id ? `/${encodeURIComponent(id)}` : ''}">${esc(label)}${n ? ` <span class="counter">${n}</span>` : ''}</a>`;
     const filter = chips.length > 1 || project ? `<nav class="tabs deliveries-filter" aria-label="${esc(t('Filter by project'))}">${chip(null, t('All deliveries'), listCounts(all).new)}${chips.map(p => chip(p.id, p.name, p.new)).join('')}</nav>` : '';
+    const typeWord = { file: t('Files'), pr: t('Pull requests'), branch: t('Local branches'), routine: t('Routines') };
+    const typeChip = (type, label, n) => `<button type="button" class="kind-chip${this.type === type ? ' active' : ''}" aria-pressed="${this.type === type}" data-deliveries-type="${type}">${esc(label)}${n ? ` <span class="num">${n}</span>` : ''}</button>`;
+    // chips on the computer; on a phone, one list to pick from (the chips would take two rows over the list)
+    const option = (type, label, n) => `<option value="${type}"${this.type === type ? ' selected' : ''}>${esc(label)} (${n})</option>`;
+    const kinds = types.length ? `<div class="deliveries-types" role="group" aria-label="${esc(t('Filter by kind'))}">${typeChip('', t('Every kind'), mine.length)}${types.map(x => typeChip(x.type, typeWord[x.type], x.total)).join('')}</div>
+      <label class="deliveries-type-pick"><span>${esc(t('Kind'))}</span><select data-deliveries-type-pick>${option('', t('Every kind'), mine.length)}${types.map(x => option(x.type, typeWord[x.type], x.total)).join('')}</select></label>` : '';
     const empty = project
       ? t('No deliveries in {project} yet.', { project: name })
       : t('No deliveries yet. A run that delivers a document, a table or a PDF shows here, as do the files of each project\'s study folders ("deliveries.folders" in its settings).');
     const head = `<div class="deliveries-head"><p class="deliveries-line">${esc(line)}</p>${c.new ? `<button type="button" class="button secondary small" data-deliveries-read="${esc(project ?? '')}">${esc(t('Mark all as read'))}</button>` : ''}</div>`;
-    const html = `${filter}${c.total ? head : ''}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : `<div class="empty">${esc(empty)}</div>`}`;
+    const html = `${filter}${kinds}${c.total ? head : ''}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : `<div class="empty">${esc(empty)}</div>`}`;
     this.ui.draw('#deliveries-view', html, html);
   }
 
@@ -164,7 +279,7 @@ export class Deliveries {
       const list = deliveriesOf(this.data.entries, { project: id, read: this.read });
       const c = listCounts(list);
       body = c.total
-        ? `<p class="deliveries-line">${esc(c.new ? t('{new} new of {total} deliveries', { new: c.new, total: c.total }) : t('{total} deliveries, all read', { total: c.total }))}</p>
+        ? `<p class="deliveries-line">${esc(this.countLine(c))}</p>
            <ul class="deliveries in-panel">${list.slice(0, PANEL_ROWS).map(e => this.rowHtml(e, { project: false })).join('')}</ul>
            <a class="button secondary small" href="#deliveries/${encodeURIComponent(id)}">${esc(t('See all deliveries'))}</a>`
         : `<div class="empty">${esc(t('No deliveries yet: the studies, documents and results the crew delivers in this project show here.'))}</div>`;
@@ -177,8 +292,10 @@ export class Deliveries {
   open(key) {
     const e = this.data?.entries.find(x => x.key === key);
     if (!e) return;
-    this.ui.openFile(e.ref, { related: relatedOf(e) });
-    if (e.status === 'new' && !this.read.has(key)) this.markRead({ keys: [key] });
+    // With no file, its run's page: the brief, the pull request or branch and the full report.
+    if (e.ref) this.ui.openFile(e.ref, { related: relatedOf(e) });
+    else if (e.links?.page) location.hash = e.links.page;
+    this.seen(key);
   }
 
   /** Marks deliveries read: { keys } or { all: true, project }; at once on screen, then on the server. */
@@ -202,12 +319,50 @@ export class Deliveries {
       this.open(open.dataset.delivery);
       return true;
     }
+    // A README's before and after, in the viewer with the delivery's other files.
+    const compare = event.target.closest('[data-delivery-compare]');
+    if (compare) {
+      const e = this.data?.entries.find(x => x.key === compare.dataset.deliveryCompare);
+      const c = e && compareLinks(e.compare, this.ui.t)[Number(compare.dataset.index)];
+      if (c) this.ui.openFile(c.ref, { related: relatedOf(e) });
+      if (e) this.seen(e.key);
+      return true;
+    }
+    // A link it follows (its pull request, its run's page, a before and after in a new tab): marked read on the way.
+    const link = event.target.closest('[data-delivery-link]');
+    if (link) {
+      this.seen(link.dataset.deliveryLink);
+      return false;
+    }
+    const kind = event.target.closest('[data-deliveries-type]');
+    if (kind) {
+      this.type = kind.dataset.deliveriesType;
+      this.drawView();
+      return true;
+    }
     const all = event.target.closest('[data-deliveries-read]');
     if (all) {
       const project = all.dataset.deliveriesRead;
-      this.markRead(project ? { all: true, project } : { all: true });
+      // with a kind picked, only the ones shown
+      if (this.type) this.markRead({ keys: deliveriesOf(this.data?.entries, { project: project || null, read: this.read }).filter(e => e.status === 'new' && ofType(e, this.type)).map(e => e.key) });
+      else this.markRead(project ? { all: true, project } : { all: true });
       return true;
     }
     return false;
+  }
+
+  /** The kind picked in the phone's list; true when the change was its. */
+  change(event) {
+    const pick = event.target.closest?.('[data-deliveries-type-pick]');
+    if (!pick) return false;
+    this.type = pick.value;
+    this.drawView();
+    return true;
+  }
+
+  /** Marks one delivery read, when it is new. */
+  seen(key) {
+    const e = this.data?.entries.find(x => x.key === key);
+    if (e?.status === 'new' && !this.read.has(key)) this.markRead({ keys: [key] });
   }
 }

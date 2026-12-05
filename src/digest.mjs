@@ -248,6 +248,33 @@ export async function generateOutcome({ run, steps, config, prLang }) {
   return { owner, pr: pr ? { ...pr, title: clip(data.pr.title, TITLE_MAX + 10) || null } : null };
 }
 
+/**
+ * A delivery's brief from the quick model (src/deliveries.mjs, briefTick): { what, result, needs } in the owner's
+ * language, or null. title: the delivery's; about: what kind it is; text: an excerpt of it (cut to BRIEF_INPUT).
+ */
+export const BRIEF_INPUT = 4000;
+export async function generateDeliveryBrief({ title, about, text, config }) {
+  const lang = languageName(config.language || 'en');
+  const prompt = [
+    `An AI agent crew delivered this to a project's owner: "${clip(title, 120)}" (${about}). Write a brief of it for the owner, who must understand it at a glance, in plain ${lang} with no jargon.`,
+    'Reply with JSON only: {"what": "...", "result": "...", "needs": {"yes": false, "what": ""}}.',
+    '- what: one short sentence saying what it is.',
+    '- result: one short sentence with its main conclusion, recommendation or result itself (not "it reaches conclusions"), with the numbers that matter.',
+    '- needs: whether the owner must do something about it besides reading it, and what.',
+    '',
+    'The delivery:',
+    '"""',
+    clip(text, BRIEF_INPUT),
+    '"""',
+  ].join('\n');
+  const data = jsonIn(await askQuick(prompt, config));
+  const what = clip(plain(data?.what ?? ''), 220);
+  const result = clip(plain(data?.result ?? ''), 220);
+  if (!what && !result) return null;
+  const needs = data?.needs && typeof data.needs === 'object' ? (data.needs.yes ? clip(plain(data.needs.what || ''), 200) || null : null) : needsOf(data?.needs);
+  return { what, result, needs };
+}
+
 /** A run's final summary without the model: the steps' own summaries put together, or null. */
 export function mergeOutcomes(steps) {
   const list = steps.map(s => s.outcome).filter(Boolean);
