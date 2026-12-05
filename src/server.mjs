@@ -62,7 +62,7 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, resumeSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, replyToSession, resumeSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
@@ -894,6 +894,8 @@ const KEYLESS = {
   '/api/session': true,
   '/api/session/end': true,
   '/api/session/say': b => b.by === 'manager',
+  // The manager's answer to a live session that wrote to it (cli.mjs chat reply): only to that session, for a while.
+  '/api/session/reply': b => b.by === 'manager',
   // A step's line for its speech bubble, always kept as the agent's (stepSays), never as the owner's.
   '/api/say': b => typeof b.run === 'string' && !!b.run,
   '/api/steer': b => b.by === 'manager',
@@ -1219,7 +1221,7 @@ export function startServer() {
           if (body.dryRun) {
             const config = loadConfig();
             const { profile, folder, prompt } = planSession(config, String(body.profile ?? ''));
-            const text = profile.charge ? prompt.text : withManager(prompt.text, config, '<session id>', { project: profile.project });
+            const text = profile.charge ? prompt.text : withManager(prompt.text, config, '<session id>');
             return reply(res, 200, { dryRun: true, profile: profile.id, tool: profile.tool, cwd: folder.dir, blocks: prompt.blocks, missing: prompt.missing, prompt: prompt.blocksGiven ? text : null });
           }
           // "window": in a window of its own (Windows Terminal), instead of the conversation in the app.
@@ -1257,6 +1259,11 @@ export function startServer() {
           // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
           return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
         }
+        case '/api/session/reply':
+          // The manager's answer to a live session that wrote to it (src/sessions.mjs, replyToSession): never the owner's
+          // message, and only to a session in the app, open, that wrote to the manager in the last hours.
+          if (body.by !== 'manager') return reply(res, 400, { error: t('Only the manager answers a session this way: write to it in the app.') });
+          return reply(res, 200, replyToSession(String(body.id ?? ''), body.text));
         case '/api/consult': {
           // An agent's consultation (cli.mjs consult): "member" and "question" start it and answer at once with its entry;
           // "wait" with its "id" waits a little for its end (the command asks again until it ends). Only its caller collects it.
@@ -1326,7 +1333,7 @@ export function startServer() {
           if (!String(body.prompt ?? '').trim()) return reply(res, 400, { error: t('The prompt is empty.') });
           if (body.dryRun) {
             const { folder, prompt } = planSession(config, profile, { prompt: String(body.prompt) });
-            return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>', { project: String(body.project ?? '') }) });
+            return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>') });
           }
           return reply(res, 200, await openSession(profile, { origin: 'app', prompt: String(body.prompt), window: !!body.window }));
         }

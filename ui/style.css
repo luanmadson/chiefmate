@@ -466,6 +466,8 @@ textarea { resize: vertical; min-height: 64px; }
 .msg { padding: 14px 18px; border-bottom: 1px solid var(--line); }
 .msg.you { background: var(--raised); }
 .msg.system { padding: 8px 18px; color: var(--muted); font-size: 12px; text-align: center; }
+/* The project's changes in a live session: one line each, as written. */
+.msg.system.news { white-space: pre-line; text-align: left; overflow-wrap: anywhere; }
 .msg-head { display: flex; gap: 10px; align-items: center; margin-bottom: 6px; }
 .msg-author { font-size: 10.5px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); }
 .msg.manager .msg-author { color: var(--accent); }

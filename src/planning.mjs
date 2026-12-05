@@ -12,6 +12,7 @@ import { afterWaits } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
 import { reportEvent } from './news.mjs';
+import { itemChanged } from './sessionnews.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { parseTool } from './tools.mjs';
 import { clip, DATA, now, parseLevel, readJson, writeJson } from './util.mjs';
@@ -640,9 +641,26 @@ async function startNext() {
   return started;
 }
 
+// The actions whose change of an item its project's open sessions hear of (src/sessionnews.mjs).
+const TOLD = ['set', 'archive', 'restore', 'approve', 'later', 'discard'];
+
 /** The app's commands: { action: add | set | archive | restore | propose | triage | approve | later | discard | reorder, id, ...fields }. */
 export async function changePlan(body = {}) {
   const by = body.by === 'manager' ? 'manager' : 'owner';
+  const read = () => {
+    try {
+      return { ...planItem(body.id) };
+    } catch {
+      return null;
+    }
+  };
+  const before = TOLD.includes(body.action) ? read() : null;
+  const result = await planChange(body, by);
+  if (before) itemChanged(before, read(), by);
+  return result;
+}
+
+async function planChange(body, by) {
   const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':

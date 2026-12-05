@@ -15,7 +15,7 @@ import { LEAD, leadReviewStep, markReview, memoryFile } from './leads.mjs';
 import { projectOf } from './projects.mjs';
 import { builderSettings, builderStatus, projectInstructions, readBuilder } from './prompts.mjs';
 import { libraryIds, promptParts, stepTool, stepTools } from './runs.mjs';
-import { managerAddress, planSession, sessionProfiles, withManager } from './sessions.mjs';
+import { managerPointer, managerSystem, planSession, sessionProfiles, withManager } from './sessions.mjs';
 import { listRuns, stepsOf } from './store.mjs';
 import { toolModel } from './tools.mjs';
 import { ensureDir, now, RUNS, WORKSPACES } from './util.mjs';
@@ -149,10 +149,12 @@ function sessionsContext(config, id) {
     try {
       const { folder, prompt } = planSession(config, profile.id);
       const repository = profile.tool === 'claude' ? repositoryFiles(folder.dir) : { dir: folder.dir, exists: true, files: [] };
-      // As openSession writes it: the manager's address at its end, or alone when the profile names no blocks (it then
-      // goes with the owner's first message); the agent in charge gets none.
+      // As openSession writes it: the manager's line at its end, or alone when the profile names no blocks (it then
+      // goes with the owner's first message), followed by the manager's address the instructions carry on every turn;
+      // the agent in charge gets none (its own instructions say how it reaches the manager).
+      const standing = managerSystem(config, { id: '<session id>', project: profile.project, work: profile.work, member: profile.member });
       const text = profile.charge ? (prompt.blocksGiven ? prompt.text : null)
-        : prompt.blocksGiven ? withManager(prompt.text, config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null }) : managerAddress(config, '<session id>', { project: profile.project, member: profile.work ? profile.member : null });
+        : `${prompt.blocksGiven ? withManager(prompt.text, config, '<session id>') : managerPointer(config, '<session id>')}\n\n${standing}`;
       return {
         ...base, cwd: folder.dir, text, tokens: text == null ? 0 : tokens(text),
         blocks: (prompt.details ?? []).map(d => ({ ...d, tokens: tokens(d.text) })), missing: prompt.missing, unresolved: prompt.unresolved, repository,
