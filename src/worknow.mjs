@@ -17,10 +17,12 @@ import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { docsDir } from './access.mjs';
 import { moveImages, takeImages } from './attachments.mjs';
+import { agentKey, MEMORY_MAX, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { inCharge, mattersText, openMatters, readRequests } from './charge.mjs';
-import { loadConfig } from './config.mjs';
+import { faceSeed, loadAgents, loadConfig, memberId, projectCrew } from './config.mjs';
+import { consultable, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { readMemory } from './leads.mjs';
+import { LEAD, readMemory } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, ROOT, WORKSPACES } from './util.mjs';
@@ -36,37 +38,96 @@ export const FRESH_HOURS = 24;
 // A commit is told to the manager at most this often.
 const MILESTONE_MINUTES = 10;
 
-/** The profile id of a project's "Work now" session, per tool. */
-export const workProfileId = (projectId, tool = 'claude') => `project-${projectId}-work${tool === 'codex' ? '-codex' : ''}`;
+/**
+ * The profile id of a project's "Work now" session, per tool: "project-<id>-work[-codex]" with the agent in charge,
+ * "project-<id>-work[-codex]~<member id>" with another member of its crew the owner chose (member).
+ */
+export const workProfileId = (projectId, tool = 'claude', member = null) => `project-${projectId}-work${tool === 'codex' ? '-codex' : ''}${member ? `~${member}` : ''}`;
+const WORK_ID = /^project-(.+)-work(-codex)?(?:~([^~]+))?$/;
 /** The project of a "Work now" profile id, or null. */
-export const workProject = profileId => /^project-(.+)-work(?:-codex)?$/.exec(String(profileId ?? ''))?.[1] ?? null;
-const toolOf = profileId => (/-work-codex$/.test(String(profileId ?? '')) ? 'codex' : 'claude');
+export const workProject = profileId => WORK_ID.exec(String(profileId ?? ''))?.[1] ?? null;
+/** The member a "Work now" profile id names, or null (the agent in charge). */
+export const workMemberOf = profileId => WORK_ID.exec(String(profileId ?? ''))?.[3] ?? null;
+const toolOf = profileId => (WORK_ID.exec(String(profileId ?? ''))?.[2] ? 'codex' : 'claude');
 const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 /**
- * The profile of a project's "Work now" session (never written to the settings): the agent in charge's name and role,
- * the project's blocks of the prompt builder as an automatic profile has them, and the project's external tools
- * (projects.<id>.mcp, through sessionMcp). builderBlocks: the blocks an automatic profile of the project gets.
+ * The agent a "Work now" session opens with: the agent in charge (no "asked"), or the member of the project's crew the
+ * owner chose, by its key ("designer", "writer@site", "lead@site") or its id there. Anyone the crew may consult
+ * (consultable, src/consult.mjs: the project's crew, its team lead, and the general crew for a project with a crew of its
+ * own), never the manager; an unknown, another project's or an inactive one throws, in plain words.
+ * { id (its id in the crew), key, member (as built), lead, inCharge (it is the agent in charge), general }.
  */
-export function workProfile(config, projectId, tool = 'claude', builderBlocks = []) {
+export function workMember(config, projectId, asked = null, agents = loadAgents(config)) {
+  const project = config.projects?.[projectId];
+  if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
+  const name = project.name ?? projectId;
+  const who = inCharge(config, projectId, agents);
+  const wanted = String(asked ?? '').trim().replace(/^@/, '');
+  if (!wanted) {
+    if (!who) throw new Error(t('{project} has no one in its crew to be in charge.', { project: projectId }));
+    return { id: who.member.id, key: memberKey(config, projectId, who.member.id), member: who.member, lead: who.lead, inCharge: true, general: false };
+  }
+  const id = memberId(wanted, projectId);
+  const found = consultable(config, projectId, agents).find(c => c.id === id || c.key === wanted);
+  if (!found || found.id === 'manager') throw new Error(t('{name} is not an agent of the crew of {project}: choose one of its agents.', { name: wanted, project: name }));
+  if (!found.active) throw new Error(t('{name} is inactive and takes no work: choose another agent of {project}.', { name: found.name, project: name }));
+  // The member as its project's crew has it (its face, its model); one of the general crew taken for it, as it is.
+  const member = projectCrew(config, projectId, agents)[found.id] ?? agents[found.id] ?? found.member;
+  return { id: found.id, key: found.key, member, lead: found.id === LEAD, inCharge: who?.member.id === found.id, general: found.general };
+}
+
+/**
+ * For the app: the agents the owner can call to "Work now" on a project (workMember), the agent in charge first. Each
+ * { key, member (its id in the crew), name, role, specialty, seed, face, look, color (its portrait, as the crew's list
+ * draws it), lead, inCharge, general (of the general crew, taken for a project with a crew of its own), tasks (the
+ * project's tasks it is at work on or paused in: { run, title, state, talk (whether Work now with it opens that task's
+ * conversation) }), session (the open "Work now" session's id when it is with this agent, else null) }. Reads only:
+ * targets (talkTargets of src/talk.mjs) and sessions (the live sessions) come from the caller.
+ */
+export function callableAgents(config, projectId, { agents = loadAgents(config), targets = [], sessions = [] } = {}) {
+  if (!config.projects?.[projectId]) return [];
+  const team = projectCrew(config, projectId, agents);
+  const charge = inCharge(config, projectId, agents);
+  const open = sessions.find(s => s.work && s.project === projectId && s.mode === 'app' && ['open', 'login', 'starting'].includes(s.status));
+  const list = consultable(config, projectId, agents).filter(c => c.active && c.id !== 'manager').map(c => {
+    const m = team[c.id] ?? agents[c.id] ?? c.member;
+    return {
+      key: c.key, member: c.id, name: c.name, role: m.title ?? null, specialty: c.specialty ?? null, seed: faceSeed(m), face: m.face ?? null, look: m.look ?? null,
+      color: m.color ?? null, lead: c.id === LEAD, inCharge: charge?.member.id === c.id, general: !!c.general,
+      tasks: targets.filter(x => x.agent === c.id).map(x => ({ run: x.run, title: x.title, state: x.state, talk: !x.fallback })),
+      session: open && open.member === c.id ? open.id : null,
+    };
+  });
+  return [...list.filter(a => a.inCharge), ...list.filter(a => !a.inCharge)];
+}
+
+/**
+ * The profile of a project's "Work now" session (never written to the settings): its agent's name and role (the agent
+ * in charge, or the member chosen: workMember), the project's blocks of the prompt builder as an automatic profile has
+ * them, and the project's external tools (projects.<id>.mcp, through sessionMcp). builderBlocks: the blocks an automatic
+ * profile of the project gets. The agent in charge chosen by name has the same profile as with no name.
+ */
+export function workProfile(config, projectId, tool = 'claude', builderBlocks = [], member = null) {
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
   if (!WORK_TOOLS.includes(tool)) throw new Error(t('Choose Claude Code or Codex.'));
-  const who = inCharge(config, projectId);
-  if (!who) throw new Error(t('{project} has no one in its crew to be in charge.', { project: projectId }));
+  const who = workMember(config, projectId, member);
   const name = project.name ?? projectId;
+  const m = who.member;
   return {
-    id: workProfileId(projectId, tool), name: t('{project}: {agent}, working with you', { project: name, agent: t(who.member.name ?? who.member.id) }),
+    id: workProfileId(projectId, tool, who.inCharge ? null : who.id), name: t('{project}: {agent}, working with you', { project: name, agent: t(m.name ?? who.id) }),
     tool, project: projectId, library_folder: null, prompt_blocks: builderBlocks,
-    model: tool === 'claude' ? who.member.model ?? config.default_model ?? null : null, cwd: null, mcp: [], auto: true,
-    work: true, member: who.member.id, memberName: who.member.name ?? who.member.id, memberRole: who.member.title ?? who.member.role ?? '', lead: who.lead,
+    model: tool === 'claude' ? m.model ?? config.default_model ?? null : null, cwd: null, mcp: [], auto: true,
+    work: true, member: who.id, memberName: m.name ?? who.id, memberRole: m.title ?? m.role ?? '', lead: who.lead,
+    chosen: !who.inCharge, specialty: m.specialty || m.role || '', key: who.key, base: m.base ?? who.id,
   };
 }
 
 /** The profile behind a "Work now" profile id, or null when it is not one. */
 export function findWorkProfile(config, profileId, builderBlocks = []) {
   const project = workProject(profileId);
-  return project && config.projects?.[project] ? workProfile(config, project, toolOf(profileId), builderBlocks) : null;
+  return project && config.projects?.[project] ? workProfile(config, project, toolOf(profileId), builderBlocks, workMemberOf(profileId)) : null;
 }
 
 // ---------- The notes kept between sessions ----------
@@ -75,7 +136,8 @@ const notesFile = projectId => path.join(DATA, 'projects', String(projectId).rep
 
 /**
  * The latest summaries of the project's "Work now" sessions, newest first: { at (when it was written: the session's
- * end), started (the session's start; older notes have none), session, tool, done, open }.
+ * end), started (the session's start; older notes have none), session, tool, member and memberName (its agent; older
+ * notes have none), done, open }.
  */
 export function readWorkNotes(projectId, limit = 3) {
   const file = notesFile(projectId);
@@ -137,9 +199,19 @@ export function workContext(config, projectId, profile, where, { cloneOf = () =>
   const owner = config.owner || 'the owner';
   const name = project.name ?? projectId;
   const parts = [];
+  // Who the agent is, truthfully: the agent in charge, or the member the owner chose (and who is in charge then).
+  const charge = profile.chosen ? inCharge(config, projectId) : null;
+  const field = clip(String(profile.specialty ?? '').replace(/\s+/g, ' ').trim(), 200);
+  const specialty = field && field !== profile.memberRole ? ` Your specialty: ${field}${/[.!?]$/.test(field) ? '' : '.'}` : '';
+  const who = profile.chosen
+    ? `${owner} opened this session with "Work now" on the project's page and chose you for it: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'a member'} of ${name}'s crew in Chiefmate${charge && charge.member.id !== profile.member ? ` (the agent in charge of the project is ${charge.member.name ?? charge.member.id}: ${owner} chose you instead)` : ''}.${specialty}`
+    : `${owner} opened this session with "Work now" on the project's page: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'the agent in charge'} of ${name} in Chiefmate's crew.`;
   parts.push(`## You: ${profile.memberName}${profile.memberRole ? ` (${profile.memberRole})` : ''}, working now with ${owner}
-${owner} opened this session with "Work now" on the project's page: they want to act on ${name} right away, with you, as in a terminal. You are ${profile.memberName}, ${profile.lead ? 'the team lead' : 'the agent in charge'} of ${name} in Chiefmate's crew; here you work directly with ${owner}, not as a step of a run: no queue, no review, no manager's authorization. You read, edit, run commands and use the project's tools. Talk in ${languageName(config.language || 'en')}, short and plain.`);
+${who} Here you work directly with ${owner}, not as a step of a run: no queue, no review, no manager's authorization. You read, edit, run commands and use the project's tools. Talk in ${languageName(config.language || 'en')}, short and plain.`);
   if (where.about) parts.push(`## Why ${owner} called you now\n${where.about}`);
+  const switched = where.switched;
+  if (switched) parts.push(`## Another agent's session ended for this one
+${owner} was working on ${name} with ${switched.name} in "Work now" and chose you now: there is one such session per project at a time (they share ${owner}'s clone), so ${switched.name}'s ended${switched.summary ? ', with its summary (the newest under "Subjects left open")' : ''}. Whatever ${switched.name} left uncommitted in the folder is still there: check git status first.`);
   const fresh = where.fresh;
   if (fresh) parts.push(`## A conversation started again
 ${owner}'s "Work now" conversation before this one had been quiet since ${formatDateTime(fresh.since)}, over ${FRESH_HOURS} hours, so it ended${fresh.summary ? ' with its summary (among the earlier sessions under "Subjects left open")' : ''} and this one starts clean, with the project as it is now. What that conversation knew may have changed since: check before you rely on it.`);
@@ -155,13 +227,77 @@ ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detach
     'When an action is refused, say what you wanted to run and why, and stop.',
   ];
   parts.push(`## The rules that still hold\n${rules.map(r => `- ${r}`).join('\n')}`);
-  parts.push(...projectSections(config, projectId, { member: profile.member, cloneOf, sessions }));
+  parts.push(...memberSections(config, projectId, profile));
+  parts.push(...projectSections(config, projectId, { member: profile.member, base: profile.base ?? null, cloneOf, sessions }));
   parts.push(where.about
     ? `## Now\nStart with why ${owner} called you (above), reading what you need of the rest, and answer ${owner} in at most five short lines.`
     : fresh?.message ? `## Now\nRead the documentation's index (when there is one) and what you need of the above, then answer the message from ${owner} that comes right after this one.`
     : `## Now
 Read the documentation's index (when there is one) and what you need of the above, then answer ${owner} in at most five short lines: where the project stands and what is open. Then wait for what ${owner} wants to do.`);
   return parts.join('\n\n');
+}
+
+// The member's instructions in the first message, at most this long.
+const INSTRUCTIONS_MAX = 12_000;
+
+/**
+ * The member's own part of a "Work now" session's first message: its instructions as a step of its gets them (its role's
+ * file, the installation's and the project's notes for it, its own as an agent of the settings: ownParts, src/consult.mjs,
+ * never a team lead's role nor the manager's work) and its own memory in the project (src/agents.mjs), with how to
+ * update it from the session (keepWorkMemory). A team lead's memory is the project's, already among the sections.
+ */
+export function memberSections(config, projectId, profile, agents = loadAgents(config)) {
+  let who;
+  try {
+    who = workMember(config, projectId, profile.member, agents);
+  } catch {
+    return [];
+  }
+  const owner = config.owner || 'the owner';
+  const name = config.projects[projectId].name ?? projectId;
+  const parts = [];
+  const own = ownParts(who.member).map(p => p.text).join('').trim();
+  if (own) {
+    parts.push(`## Your instructions as a member of the crew
+The instructions your steps in Chiefmate's runs get, with this installation's and this project's notes for you. They hold here too, except what is only for a step of a run (the step's report and its headings, the run's branch, never pushing, a team lead's review): here there is no run, and the rules above and ${owner}'s word come first.
+
+${clip(own, INSTRUCTIONS_MAX)}`);
+  }
+  const key = workMemoryKey(config, { project: projectId, member: who.id });
+  if (key) {
+    const memory = readAgentMemory(key, projectId);
+    parts.push(`## Your memory in this project (${profile.memberName}'s own; ${memory.length} of ${MEMORY_MAX} characters)
+${memory || '(empty: start it in this session)'}
+
+It is the same memory your steps in the crew's runs read and update. When something lasting comes up here (a preference of ${owner}'s, a pitfall of the project, what worked) and when the work comes to an end, end that message with your whole memory updated, in a block fenced exactly like this:
+~~~agent-memory
+<your whole memory for this project>
+~~~
+Chiefmate saves it at once, for ${name} only, and takes it out of what ${owner} reads. Keep in it only short, lasting lessons for your next tasks, one line each, the most important first; merge what repeats and drop what no longer helps, so it stays under ${MEMORY_MAX} characters (past that, only the start is kept). Never secrets, passwords or personal data. With nothing new to keep, don't send it.`);
+  }
+  return parts;
+}
+
+/** The key a "Work now" session's member keeps its memory under (as a step's, src/runs.mjs), or null: none for a team lead, or with "agent_memory" off. */
+export const workMemoryKey = (config, session) => (session?.member && session.member !== LEAD && session.member !== 'manager' && memoryOn(config) ? agentKey(config, session.project, session.member) : null);
+
+/** A "Work now" agent's words without its memory block (keepWorkMemory), as the app shows them while it writes. */
+export const withoutMemory = text => takeAgentMemory(text).report;
+
+/**
+ * What the agent of a "Work now" session says, with its memory taken out (memberSections): saved at once in its memory of
+ * the project. { text (what the owner reads), saved ({ chars, trimmed }), error }.
+ */
+export function keepWorkMemory(config, session, text) {
+  const key = session?.work ? workMemoryKey(config, session) : null;
+  if (!key) return { text, saved: null };
+  const taken = takeAgentMemory(text);
+  if (!taken.memory) return { text, saved: null };
+  try {
+    return { text: taken.report, saved: saveAgentMemory(key, session.project, taken.memory) };
+  } catch (error) {
+    return { text: taken.report, saved: null, error: error.message };
+  }
 }
 
 /**
@@ -171,7 +307,7 @@ Read the documentation's index (when there is one) and what you need of the abov
  * runs, the live sessions) and the subjects left open (the requests to the manager, the crew's questions, the earlier
  * sessions' summaries). Returns the sections.
  */
-export function projectSections(config, projectId, { member = null, cloneOf = () => null, sessions = [], live = true, at = now() } = {}) {
+export function projectSections(config, projectId, { member = null, base = null, cloneOf = () => null, sessions = [], live = true, at = now() } = {}) {
   const project = config.projects[projectId];
   const owner = config.owner || 'the owner';
   const parts = [];
@@ -181,7 +317,7 @@ export function projectSections(config, projectId, { member = null, cloneOf = ()
     parts.push(`## The personal documentation of the project
 Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: anything changed there is lost)" : ''}.${index ? `\nStart with its index: ${index}. It takes precedence over the repository's own instructions where they differ.` : ''}${files.length ? `\nIts other files: ${files.join(', ')}.` : ''}`);
   }
-  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes ? clip(project.notes, 4000) : '', member && project.agent_notes?.[member] ? clip(project.agent_notes[member], 2000) : ''].filter(Boolean);
+  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes ? clip(project.notes, 4000) : '', memberNotes(project, member, base)].filter(Boolean);
   if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}`);
   const memory = readMemory(projectId);
   if (memory) parts.push(`## The project's memory (kept by its team lead)\n${clip(memory, 6000)}`);
@@ -207,6 +343,12 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   return parts;
 }
 
+// The project's notes for a member, as its steps get them (src/runs.mjs): its own id's, else its base agent's.
+const memberNotes = (project, member, base) => {
+  const key = member && project.agent_notes?.[member] != null ? member : base;
+  return key && project.agent_notes?.[key] ? clip(project.agent_notes[key], 2000) : '';
+};
+
 // An earlier session that ended this close to the opening is said to be another one, in so many words.
 const JUST_ENDED_MINUTES = 15;
 
@@ -228,7 +370,7 @@ export function noteLabel(n, at = now()) {
   const close = gap >= 0 && gap < JUST_ENDED_MINUTES
     ? ` (an EARLIER session, not this one: it ended ${gap < 1 ? 'less than a minute' : `${gap} minute${gap === 1 ? '' : 's'}`} before this one opened)`
     : '';
-  return `From the earlier ${kind} session ${started ? `started ${formatDateTime(started)}, ended ${formatDateTime(n.at)}` : `that ended ${formatDateTime(n.at)}`}${close}`;
+  return `From the earlier ${kind} session${n.memberName ? ` with ${n.memberName}` : ''} ${started ? `started ${formatDateTime(started)}, ended ${formatDateTime(n.at)}` : `that ended ${formatDateTime(n.at)}`}${close}`;
 }
 
 /** Claude Code's added instructions in a "Work now" session (with those of every session in the app). */
@@ -310,7 +452,7 @@ ${digest}`;
   const answer = ask ? await ask(prompt, config).catch(() => null) : null;
   const lastSaid = [...items].reverse().find(e => e.kind === 'say')?.text ?? '';
   const summary = parseSummary(answer) ?? { done: clip(lastSaid, 600), open: '' };
-  saveWorkNote(session.project, { session: session.id, tool: session.tool, started: session.started ?? session.created ?? null, ...summary });
+  saveWorkNote(session.project, { session: session.id, tool: session.tool, started: session.started ?? session.created ?? null, ...(session.member ? { member: session.member, memberName: session.memberName ?? session.member } : {}), ...summary });
   return summary;
 }
 
@@ -331,7 +473,7 @@ export function workLine(sessions, config = loadConfig()) {
 }
 
 /** The latest notes in the app's shape, for a project: { at, done, open }. */
-export const workNotesView = projectId => readWorkNotes(projectId, 3).map(n => ({ at: n.at, done: n.done, open: n.open ?? '' }));
+export const workNotesView = projectId => readWorkNotes(projectId, 3).map(n => ({ at: n.at, done: n.done, open: n.open ?? '', member: n.member ?? null, memberName: n.memberName ?? null }));
 
 // ---------- Opening and ending ----------
 
@@ -400,6 +542,11 @@ const restarting = new Map();
  * context, or its next message when the session was open. A session open but quiet for FRESH_HOURS is not brought
  * back: it ends with its summary and the new one opens from it ("fresh": the old one's id), with "message" (the owner's,
  * from sayToWork) in its first turn.
+ * member: the agent the owner chose (workMember: its key or its id in the crew), else the agent in charge. One "Work now"
+ * session per project at a time (they share the owner's clone): with another member's open, nothing opens and
+ * { switch: { id, member, memberName, to, toName } } asks the owner first; "replace" (their yes) ends that one with its
+ * summary and opens the new one. A member at work on a task of the project goes to that task's live conversation
+ * (taskConversation), as the agent of a task does with no member.
  */
 export function openWork(projectId, options = {}) {
   const next = (opening.get(projectId) ?? Promise.resolve()).then(() => openNow(projectId, options)).finally(() => restarting.delete(projectId));
@@ -407,20 +554,22 @@ export function openWork(projectId, options = {}) {
   return next;
 }
 
-async function openNow(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, separate = false, run = null, config = loadConfig() }) {
+async function openNow(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, separate = false, run = null, member = null, replace = false, config = loadConfig() }) {
   const sessions = await import('./sessions.mjs');
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
+  // The member chosen, checked before anything: one not in the crew, or inactive, is refused in plain words.
+  const chosen = member ? workMember(config, projectId, member) : null;
   // A task of the crew going on (or paused in the middle of its step) in this project: the owner talks live with its own
   // agent, in the task's session (src/talk.mjs), instead of a separate one that knows nothing of it. "separate" (the
   // owner's choice), "Call engineering" (about) and a conversation started again (message) open the session as before.
   const notes = [];
   if (!separate && !about && !message && tool === 'claude') {
-    const routed = await taskConversation(projectId, { run, dryRun, config });
+    const routed = await taskConversation(projectId, { run, dryRun, config, member: chosen?.id ?? null });
     if (routed.talk || routed.choose) return routed;
     notes.push(...routed.notes);
   }
-  const opened = await openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config });
+  const opened = await openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config, chosen, replace });
   if (notes.length && !dryRun && !opened.existing && opened.id) for (const line of notes) sessions.noteSession(opened.id, line);
   return notes.length ? { ...opened, notes } : opened;
 }
@@ -429,11 +578,13 @@ async function openNow(projectId, { tool = 'claude', choice = null, dryRun = fal
  * Where "Work now" goes with a task of the crew in the project (talkTargets, src/talk.mjs): { talk } (the conversation
  * opened with its agent: the one at work first; "run", the one the owner chose), { choose } (several tasks: the owner
  * picks one, or the separate session), or { notes } (none to talk with: the lines that say why, for the separate
- * session: a task only queued, one on Codex or Grok, a team lead's step).
+ * session: a task only queued, one on Codex or Grok, a team lead's step). member: the agent the owner chose (its id in
+ * the crew): only its own tasks count.
  */
-export async function taskConversation(projectId, { run = null, dryRun = false, config = loadConfig(), targets = null } = {}) {
+export async function taskConversation(projectId, { run = null, dryRun = false, config = loadConfig(), targets = null, member = null } = {}) {
   const talk = await import('./talk.mjs');
-  const found = targets ?? talk.talkTargets(projectId, { config });
+  const all = targets ?? talk.talkTargets(projectId, { config });
+  const found = member && !run ? { ...all, targets: all.targets.filter(x => x.agent === member) } : all;
   const ready = found.targets.filter(x => !x.fallback);
   const target = run ? ready.find(x => x.run === run) : ready.length === 1 ? ready[0] : null;
   if (run && !target) throw new Error(t('That task has no agent to talk with now: it ended, or it is not going on.'));
@@ -446,13 +597,19 @@ export async function taskConversation(projectId, { run = null, dryRun = false, 
   return { notes };
 }
 
-/** "Work now"'s separate session with the agent in charge, as it always opened (see openWork). */
-async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config }) {
+/** "Work now"'s separate session with the agent in charge, or the member chosen (see openWork). */
+async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config, chosen = null, replace = false }) {
   const project = config.projects[projectId];
-  const profileId = workProfileId(projectId, tool);
+  const who = chosen ?? workMember(config, projectId);
+  const profileId = workProfileId(projectId, tool, who.inCharge ? null : who.id);
   const open = sessions.listSessions().find(s => s.work && s.project === projectId && s.mode === 'app' && ['open', 'login', 'starting'].includes(s.status));
   const stale = staleWork(open);
-  if (open && !stale) {
+  // Another member's session open: the owner says first whether it ends for this one (a message, from sayToWork, goes to
+  // the one open, as always).
+  const other = !!open && !stale && !!chosen && !message && open.member !== who.id;
+  const toName = who.member.name ?? who.id;
+  if (other && !replace) return { switch: { id: open.id, member: open.member ?? null, memberName: open.memberName ?? open.member ?? null, to: who.id, toName } };
+  if (open && !stale && !other) {
     if (about && !dryRun) sessions.sayToSession(open.id, `## Why ${config.owner || 'the owner'} called you now\n${about}`);
     // The owner's message to a conversation this one took the place of meanwhile (sayToWork).
     if (message && !dryRun) {
@@ -469,9 +626,16 @@ async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, 
   const copy = crew.length > 0 && choice === 'copy';
   const dir = copy ? await separateCopy(clone, projectId, { dryRun }) : clone;
   const where = { dir, copy, crew: crew.map(c => ({ ...c, paused: choice === 'pause' })), ...(about ? { about } : {}) };
-  // The conversation quiet for a day ends first, so its summary is in the new one's context; what would keep the new one
-  // from opening (its account out of usage, say) is told before that.
-  if (stale) {
+  // The conversation quiet for a day, or the other member's the owner chose to end, ends first, so its summary is in the
+  // new one's context; what would keep the new one from opening (its account out of usage, say) is told before that.
+  if (other) {
+    where.switched = { id: open.id, name: open.memberName ?? open.member ?? 'the agent before you' };
+    if (!dryRun) {
+      sessions.accountToOpen(config, sessions.planWork(config, profileId, where).profile);
+      await sessions.endSession(open.id, { switched: toName });
+      where.switched.summary = readWorkNotes(projectId, 3).some(n => n.session === open.id);
+    }
+  } else if (stale) {
     where.fresh = { since: quietSince(open), ...(message ? { message: true } : {}) };
     if (!dryRun) {
       sessions.accountToOpen(config, sessions.planWork(config, profileId, where).profile);
@@ -483,13 +647,13 @@ async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, 
   }
   if (dryRun) {
     const { profile, prompt } = sessions.planWork(config, profileId, where);
-    return { dryRun: true, profile: profile.id, tool, cwd: dir, copy, crew: where.crew, prompt: prompt.text, ...(stale ? { fresh: open.id } : {}) };
+    return { dryRun: true, profile: profile.id, tool, cwd: dir, copy, crew: where.crew, prompt: prompt.text, member: profile.member, memberName: profile.memberName, ...(stale ? { fresh: open.id } : {}), ...(other ? { replaced: open.id } : {}) };
   }
   // The crew's runs pause only once the session answered (pauseCrew, from its first turn that went through): a session
   // that can't answer (its account out of usage, say) never stops the crew.
   const session = await sessions.openSession(profileId, { config, work: { ...where, pause: choice === 'pause' && crew.length > 0 }, ...(message ? { message } : {}) });
   tellManager(openedNews(config, sessions.readSession(session.id) ?? session, where.crew), config);
-  return { ...(sessions.readSession(session.id) ?? session), ...(stale ? { fresh: open.id } : {}) };
+  return { ...(sessions.readSession(session.id) ?? session), ...(stale && !other ? { fresh: open.id } : {}), ...(other ? { replaced: open.id } : {}) };
 }
 
 /**
@@ -508,7 +672,14 @@ export async function sayToWork(id, text, { by = 'owner', images = null, config 
   const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}) };
   // No question in the middle of a message: the old conversation's way ("copy" stays "copy"), else the crew pauses.
   const choice = session.work.copy || workMode(config) === 'copy' ? 'copy' : 'pause';
-  const opened = await openWork(session.project, { tool: session.tool, choice, message: { ...item, from: id }, config });
+  // The same agent as before, while it is still in the crew; else the agent in charge.
+  let member = null;
+  try {
+    member = session.member ? workMember(config, session.project, session.member).id : null;
+  } catch {
+    member = null;
+  }
+  const opened = await openWork(session.project, { tool: session.tool, choice, message: { ...item, from: id }, member, config });
   return { ...item, queued: false, position: 0, session: opened };
 }
 

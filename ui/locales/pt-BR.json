@@ -3425,5 +3425,8 @@
   "Your message resumes the task in the same session; {agent} answers and waits for you.": "Sua mensagem retoma a tarefa na mesma sessão; {agent} responde e espera você.",
   "{agent} stops at a safe point, answers you and waits for your next message; the task goes on when you are done.": "{agent} para num ponto seguro, responde e espera a sua próxima mensagem; a tarefa segue quando você terminar.",
   "Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.": "Escreva de novo ou deixe a tarefa seguir. Ela também segue se você fechar este painel, ou depois de 30 minutos sem mensagem.",
-  "Live conversation ended: the task stopped.": "Conversa ao vivo encerrada: a tarefa parou."
+  "Live conversation ended: the task stopped.": "Conversa ao vivo encerrada: a tarefa parou.",
+  "{name} is not an agent of the crew of {project}: choose one of its agents.": "{name} não é um agente da equipe de {project}: escolha um dos agentes dela.",
+  "{name} is inactive and takes no work: choose another agent of {project}.": "{name} está inativo e não pega trabalho: escolha outro agente de {project}.",
+  "You chose to work with {name} now: this session ended with its summary, and the new one starts from it. Its history stays here.": "Você escolheu trabalhar agora com {name}: esta sessão terminou com o resumo, e a nova começa a partir dele. O histórico continua aqui."
 }
