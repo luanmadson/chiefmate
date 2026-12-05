@@ -49,7 +49,7 @@ import { conflictNote, fixConflicts, fixFor, fixState, queueFix } from '../src/m
 import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, toolLines, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
-  sessionEnd, unheardAnswers, untoldTalk, workLines,
+  sessionEnd, unheardAnswers, untoldTalk, workLines, continuedFrom, continuedSection, warmSession,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -67,6 +67,7 @@ import {
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
   leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE,
+  continuedLines, continuesWork,
 } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
@@ -1916,6 +1917,58 @@ test("a step back from a pause past the prompt cache with a long context starts 
   assert.match(section, /left for over an hour with a long context/);
   assert.match(section, /on this run's branch \(the steps before yours included\)/);
   assert.match(section, /abc1234 First part: a\.js/);
+});
+
+test("a fix the team lead sends back, and its next review round, go on in the member's earlier session while it is warm", () => {
+  // which steps are corrections: a fix, and the lead's final review past round 1
+  assert.equal(continuesWork({ agent: 'generalist', fix: 1 }), true);
+  assert.equal(continuesWork({ agent: 'lead', role: 'review', final: true, round: 2 }), true);
+  assert.equal(continuesWork({ agent: 'lead', role: 'review', final: true }), false, "the lead's first round reviews afresh");
+  assert.equal(continuesWork({ agent: 'lead', role: 'review', round: 2 }), false, 'a review that is no longer the final one gets its whole prompt');
+  assert.equal(continuesWork({ agent: 'generalist', task: 1 }), false, 'a planned task is no correction');
+  // warm: ended within the cold rule's time and with a context at most its threshold; off: always
+  const rule = coldRule({}, {});
+  const at = Date.now();
+  assert.equal(warmSession({ rule, context: 80_000, since: at - 10 * 60_000, at }), true);
+  assert.equal(warmSession({ rule, context: 80_000, since: at - 2 * 3_600_000, at }), false, 'past the prompt cache: a new session');
+  assert.equal(warmSession({ rule, context: 170_000, since: at - 10 * 60_000, at }), false, 'a long context: a new session');
+  assert.equal(warmSession({ rule: null, context: 170_000, since: at - 2 * 3_600_000, at }), true, 'cold_resume off: it always goes on');
+  assert.equal(warmSession({ rule, context: 0, since: null, at }), false, 'nothing known of its end: a new session');
+  // the earlier step: the same member and role, done on Claude Code with a session and the same model, no retry since
+  const ended = '2026-12-05T10:00:00.000Z';
+  const done = (agent, extra = {}) => ({ agent, status: 'done', tool: 'claude', session: `s-${agent}`, model: 'opus', started: ended, ended, ...extra });
+  const run = (steps, extra = {}) => ({ steps, ...extra });
+  const fixRun = run([done('generalist'), done('lead', { role: 'review', final: true, session: 's-review' }), { agent: 'generalist', status: 'pending', fix: 1 }, { agent: 'lead', role: 'review', status: 'pending', round: 2 }]);
+  assert.equal(continuedFrom(fixRun, 2, { model: 'opus' }), 0, "the fix goes on in the member's task");
+  assert.equal(continuedFrom(fixRun, 3, { model: 'opus' }), 1, "the second review goes on in the lead's first review, never its plan");
+  assert.equal(continuedFrom(fixRun, 2, { model: 'sonnet' }), -1, 'another model: the prompt cache is not shared, a new session');
+  const other = run([done('designer'), done('lead', { role: 'review' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(other, 2, { model: 'opus' }), -1, "another member's session is never continued");
+  const codex = run([done('generalist', { tool: 'codex' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(codex, 1, { model: 'opus' }), -1, 'another tool: a new session');
+  const failed = run([done('generalist', { status: 'failed' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(failed, 1, { model: 'opus' }), -1, 'its last step failed: a new session');
+  const skipped = run([done('generalist'), { agent: 'generalist', status: 'skipped' }, { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(skipped, 2, { model: 'opus' }), 0, 'a step of the member that never ran is passed over');
+  const redone = run(fixRun.steps, { retries: [{ at: '2026-12-05T10:30:00.000Z', step: 2 }] });
+  assert.equal(continuedFrom(redone, 2, { model: 'opus' }), -1, 'a step redone since (retry): a new session');
+  assert.equal(continuedFrom(run(fixRun.steps, { retries: [{ at: '2026-12-05T09:00:00.000Z', step: 1 }] }), 2, { model: 'opus' }), 0, 'a retry before that session ended changes nothing');
+  // the turn: what is asked, the commits and reports since, the rules it keeps; never the opening context again
+  const lead = { name: 'Rui' };
+  const asked = continuedLines({ run: { steps: [{ fix: 1 }] }, step: { agent: 'generalist', fix: 1, part: 'Fix the title.' }, lead });
+  const turn = continuedSection({ from: 1, asked, commits: [{ sha: 'abc1234', subject: 'Add the page', files: ['page.md'] }], pending: ['draft.md'], reports: ['', '### lead, final review round 1 (done)', 'Wrong title.'], memory: true }).join('\n');
+  for (const part of ['continues your session of step 1', 'fix round 1 of at most', 'Rui', 'Fix the title.', 'abc1234 Add the page: page.md', 'not committed yet (git status): draft.md', '### lead, final review round 1', 'Wrong title.', 'never push', '~~~agent-memory']) {
+    assert.ok(turn.includes(part), `the continued fix's turn lacks ${part}`);
+  }
+  assert.doesNotMatch(turn, /## Your part|## Project memory/);
+  assert.match(continuedSection({ from: 1, commits: null }).join('\n'), /could not tell the commits/);
+  assert.doesNotMatch(continuedSection({ from: 1, commits: [] }).join('\n'), /agent-memory/, 'no memory block for a member that keeps none');
+  const review = continuedSection({ from: 2, lead: true, commits: [], asked: continuedLines({ run: { steps: [{ fix: 1 }] }, step: { agent: 'lead', role: 'review', final: true, round: 2 }, lead }) }).join('\n');
+  for (const part of ['Review round 2', 'You may send it back 1 more time', '~~~chiefmate-review', '~~~project-memory', "Don't change any file", 'No commits since then.']) {
+    assert.ok(review.includes(part), `the continued review's turn lacks ${part}`);
+  }
+  const last = continuedLines({ run: { steps: [{ fix: MAX_ROUNDS }] }, step: { agent: 'lead', role: 'review', final: true, round: MAX_ROUNDS + 1 }, lead }).join('\n');
+  assert.match(last, /You may not send it back again/);
 });
 
 test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {

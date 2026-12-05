@@ -393,7 +393,9 @@ export function stepUsageLine(step) {
     c?.used ? `context at the end ${short(c.used)}${c.window ? ` of ${short(c.window)} (${Math.round((c.used / c.window) * 100)}%)` : ''}` : '',
     `${num(c?.compactions)} compaction(s)`,
     `${num(step.subagents)} subagent(s)`,
-    calls > 1 ? `went on ${calls - 1} time(s) after a stop` : 'not resumed',
+    // a fix or a review round that went on in the session of an earlier step of the run (src/runs.mjs, warmFrom)
+    step.resumed?.step ? `continued the session of step ${step.resumed.step}` : '',
+    calls > 1 ? `went on ${calls - 1} time(s) after a stop` : step.resumed ? '' : 'not resumed',
   ].filter(Boolean).join('; ');
 }
 

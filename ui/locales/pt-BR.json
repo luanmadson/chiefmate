@@ -783,6 +783,8 @@
   "Pausing at a safe point for an update of Chiefmate": "Pausando num ponto seguro para uma atualização do Chiefmate",
   "Chiefmate was updated: the agent goes on in the same session": "O Chiefmate foi atualizado: o agente continua na mesma sessão",
   "The step's session could not be resumed: it goes on in a new session, told what it did": "Não foi possível retomar a sessão da etapa: ela segue numa sessão nova, com o resumo do que já fez",
+  "Continued the session of step {n}: the agent already has its context and gets only what is new": "Continuou a sessão da etapa {n}: o agente já tem o contexto e recebe só o que é novo",
+  "The session of step {n} could not be continued: the step starts in a new session": "Não foi possível continuar a sessão da etapa {n}: a etapa começa numa sessão nova",
   "The step goes on in a new session, told what it did before": "A etapa segue numa sessão nova, com o resumo do que já tinha feito",
   "Back after a long pause with a long context ({tokens} tokens): a new session, told what the step did, costs less than rereading it all": "De volta depois de uma pausa longa com contexto longo ({tokens} tokens): uma sessão nova, com o resumo do que a etapa fez, gasta menos do que reler tudo",
   "The step goes on with the Claude account {account}: its conversation was brought from {from}": "A etapa segue na conta do Claude {account}: a conversa dela foi trazida de {from}",

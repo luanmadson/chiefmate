@@ -47,6 +47,8 @@ import {
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
+import { continuedLines, continuesWork } from './leads.mjs';
+import { continuedFrom, continuedSection, warmSession } from './resume.mjs';
 
 /**
  * What the app shows as happening right now: one entry per run going on, by run id (runs of different projects go on
@@ -1256,6 +1258,43 @@ async function stepWork(dir, step, run, base, { whole = false } = {}) {
   return { commits, pending: await pendingChanges(dir).catch(() => []), run: whole || !step.attempt?.head };
 }
 
+/**
+ * The earlier session a correction goes on in (src/leads.mjs, continuesWork): its member's last step of this run
+ * (continuedFrom), still warm (warmSession, on the cold rule's numbers) and brought into the folder of the account this
+ * step runs on (home). Returns { index, session } or null: the step starts a new session.
+ */
+function warmFrom(run, index, { model, home, config, project }) {
+  const i = continuedFrom(run, index, { model });
+  if (i < 0) return null;
+  const s = run.steps[i];
+  const ended = sessionEnd(path.join(runDir(run.id), `${s.attempt?.log ?? stepFileName(i, s)}.jsonl`));
+  const rule = coldRule(config, config.projects?.[run.project] ?? project);
+  if (!warmSession({ rule, context: ended.context, since: ended.at ?? Date.parse(s.ended ?? '') })) return null;
+  const ranOn = sessionAccount(config, { account: s.account });
+  const from = s.configDir ?? (ranOn ? accountHome(ranOn, os.homedir()) : null);
+  if (bringConversation(s.session, home, { from, others: knownHomes(config, os.homedir()) }).status === 'missing') return null;
+  return { index: i, session: s.session };
+}
+
+/**
+ * The turn of a correction going on in its member's earlier session (warmFrom): what is asked now, the commits and the
+ * reports since that session ended, and the rules it keeps (src/resume.mjs, continuedSection). notes: the step's
+ * notes of the moment (its branch brought up to date, a conflict...).
+ */
+async function continuedTurn({ run, step, index, warm, dir, base, agents, memory, notes = [] }) {
+  const since = run.steps.slice(warm.index + 1, index);
+  // where the step after it started: that session's end, Chiefmate's commit of what it left included
+  const after = since.find(s => s.attempt?.head)?.attempt.head ?? null;
+  const commits = after ? await commitsSince(dir, after, base).catch(() => null) : null;
+  const role = p => (p.role === 'review' ? (p.final ? `, final review round ${p.round ?? 1}` : ', first review') : p.fix ? `, fix round ${p.fix}` : '');
+  const reports = since.filter(p => p.status === 'done' || p.status === 'failed')
+    .flatMap(p => ['', `### ${p.agent}${role(p)} (${p.status})`, fullReport(p) || p.error || '(no report)']);
+  const lead = step.agent === LEAD;
+  const asked = continuedLines({ run, step, lead: agents?.[LEAD], inbox: lead ? openInbox(run.project) : [] });
+  const section = continuedSection({ from: warm.index + 1, asked, commits, pending: await pendingChanges(dir).catch(() => []), reports, memory, lead });
+  return [section.join('\n'), ...notes].filter(Boolean).join('\n\n');
+}
+
 /** Notes the commit Chiefmate just made of what a step left uncommitted, so its resumption knows it for one. */
 async function noteAuto(step, dir) {
   const sha = await headCommit(dir).catch(() => null);
@@ -1373,6 +1412,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const ended = paused && !notCarried && tool === 'claude' ? sessionEnd(logFile) : null;
   const cold = !!ended && ranBefore && coldResume({ rule: coldRule(latest, latest.projects?.[run.project] ?? project), context: ended.context, since: ended.at ?? Date.parse(paused.at ?? '') });
   const resumable = !!paused && !notCarried && !cold;
+  // A fix the team lead asked, or its next review round, goes on in the session of its member's last step of this run
+  // while that one is warm: it keeps what it read and is told only what is new (warmFrom). Not a step redone (retry).
+  const warm = !paused && !ranBefore && !prior?.retry && tool === 'claude' && home && continuesWork(step)
+    ? warmFrom(run, index, { model, home, config: latest, project }) : null;
   const head = prior ? prior.head : ranBefore ? null : await headCommit(dir).catch(() => null);
   step.attempt = { ...prior, at: prior?.at ?? (ranBefore ? step.started : null) ?? now(), head, log: prior?.log ?? name, autos: prior?.autos ?? [] };
   step.costActivity ??= legacyStepCosts(step);
@@ -1500,6 +1543,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   let spentMs = paused?.spentMs ?? 0;
   const total = paused?.total ?? { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, turns: 0, durationMs: 0, subagents: 0 };
   let resuming = resumable;
+  let continuing = false; // the first turn of a correction going on in an earlier session (warm): its context report is written
   const owner = config.owner || 'the owner';
   // The owner's messages sent while the step was stopped, or left undelivered when it stopped, go with its first turn.
   const told = ranBefore ? untoldTalk(run, index + 1) : [];
@@ -1535,6 +1579,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     if (cold) logAction(l, { type: 'action', text: t('Back after a long pause with a long context ({tokens} tokens): a new session, told what the step did, costs less than rereading it all', { tokens: formatNumber(ended.context) }) });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back, in a new session, with a summary of what I had done; going on where I stopped.") });
     logAction(l, { type: 'action', text: t('The step goes on in a new session, told what it did before') });
+  } else if (warm) {
+    const notes = [gitRecovery, droppedNote, halfNote, afterNote(run), freshNote, clashNote];
+    turn = await continuedTurn({ run, step, index, warm, dir, base, agents, memory: !!memoryKeeper(config, run, step, finalReview), notes });
+    session = { id: warm.session, resume: true };
+    resuming = continuing = true;
+    step.resumed = { step: warm.index + 1, session: warm.session };
+    logAction(l, { type: 'action', text: t('Continued the session of step {n}: the agent already has its context and gets only what is new', { n: warm.index + 1 }) });
   }
   let r;
   let pausedNow = false;
@@ -1550,7 +1601,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // Claude Code's process stays alive between turns: a message reaches the agent with its browser and its commands in
     // the background still running (liveTurn).
     const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
-    if (!session.resume) {
+    if (!session.resume || continuing) {
+      continuing = false;
       try {
         writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null }));
       } catch (error) {
@@ -1583,7 +1635,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
       resuming = false;
       session = { id: randomUUID() };
       turn = await freshTurn('resume');
-      logAction(l, { type: 'action', text: t("The step's session could not be resumed: it goes on in a new session, told what it did") });
+      // A correction that could not go on in the earlier session (warm) starts with its whole prompt.
+      const lost = step.resumed;
+      delete step.resumed;
+      logAction(l, { type: 'action', text: lost
+        ? t('The session of step {n} could not be continued: the step starts in a new session', { n: lost.step })
+        : t("The step's session could not be resumed: it goes on in a new session, told what it did") });
       continue;
     }
     resuming = false;

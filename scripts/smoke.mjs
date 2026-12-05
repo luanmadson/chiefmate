@@ -1749,6 +1749,113 @@ try {
   }
 }
 
+// A fix the team lead sends back, and its next review round, in a copy with a stand-in for Claude Code: while the
+// earlier session is warm, the fix goes on in the session of the member's task and the review in the lead's first
+// review, each told only what is new; past the cold rule (its threshold lowered here), both start new sessions.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-continue-'));
+  const identity = { GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.com', GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.com' };
+  const env = Object.fromEntries(['CHIEFMATE_DATA', 'CHIEFMATE_SMOKE', 'CHIEFMATE_CLAUDE', ...Object.keys(identity)].map(name => [name, process.env[name]]));
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, 'app.md'), 'App\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Start');
+    const home = path.join(fixture, 'account');
+    const calls = path.join(fixture, 'calls.jsonl');
+    // The stand-in keeps each new session's conversation under its account's folder and resumes only one saved there.
+    // The lead's final review sends the work back in round 1 and approves it in round 2; a crew step commits a file.
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      `const calls = ${JSON.stringify(calls)};`,
+      "const args = process.argv.slice(2);",
+      "const resume = args.includes('--resume');",
+      "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
+      READ_PROMPT + "() => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      "  appendFileSync(calls, JSON.stringify({ id, resume, prompt }) + '\\n');",
+      "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
+      "  if (!resume) { mkdirSync(path.join(home, 'projects', 'demo'), { recursive: true }); writeFileSync(path.join(home, 'projects', 'demo', id + '.jsonl'), '{}\\n'); }",
+      "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working.' }], usage: { input_tokens: 5, cache_read_input_tokens: 20000, cache_creation_input_tokens: 1000 } } });",
+      "  let result = 'Done.';",
+      "  if (prompt.includes('chiefmate-review')) {",
+      "    const decision = prompt.includes('Review round 2') || prompt.includes('review round 2') ? { decision: 'approve', note: 'ok' } : { decision: 'return', fixes: [{ agent: 'generalist', task: 'Fix the page title.', kind: 'error' }] };",
+      "    result = 'Reviewed.\\n\\n~~~chiefmate-review\\n' + JSON.stringify(decision) + '\\n~~~';",
+      "  } else {",
+      "    const name = 'page-' + Date.now() + '.md'; writeFileSync(name, 'Page\\n'); execFileSync('git', ['add', name]);",
+      "    execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', prompt.includes('Fix the page title.') ? 'Fix the page title' : 'Add the page']);",
+      "  }",
+      "  say({ type: 'result', subtype: 'success', result, session_id: id, num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, identity, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { execute } = await load('runs');
+    const { leadReviewStep } = await load('leads');
+    const settings = extra => saveConfig({
+      quick_model: false, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 }, accounts: [{ id: 'a', config_dir: home }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'a', lead: true } }, ...extra,
+    });
+    const madeCalls = () => readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const leadRun = async id => {
+      const seen = existsSync(calls) ? madeCalls().length : 0;
+      const run = {
+        id, kind: 'task', project: 'demo', title: id, created: new Date().toISOString(), status: 'queued', level: 1, branch: `chiefmate/${id}`,
+        steps: [{ agent: 'generalist', status: 'pending', part: 'Write the order page.' }, leadReviewStep()], review: { agent: 'manager', status: 'pending' },
+      };
+      await execute(run);
+      return { run, made: madeCalls().slice(seen) };
+    };
+
+    settings({});
+    const warm = await leadRun('continue-warm');
+    const [task, review, fix, again] = warm.made;
+    expect(warm.run.status === 'done' && warm.made.length === 4 && warm.run.steps.map(s => s.status).join() === 'done,done,done,done',
+      `a run with a fix round did not finish in four calls: ${warm.run.status} ${warm.run.result ?? ''} ${warm.made.length}`);
+    expect(fix?.resume && fix.id === task.id && warm.run.steps[2].resumed?.step === 1,
+      `the fix did not go on in the session of the member's task: ${JSON.stringify({ resume: fix?.resume, resumed: warm.run.steps[2]?.resumed ?? null })}`);
+    for (const text of ['continues your session of step 1', 'Fix the page title.', '## Reports of the steps since then', '### lead, final review round 1', 'Rules you keep']) {
+      expect(fix?.prompt.includes(text), `the fix going on in its session was not told: ${text}`);
+    }
+    expect(!fix?.prompt.includes('## Your part') && fix?.prompt.length < task.prompt.length,
+      'the fix going on in its session got the whole opening prompt again');
+    expect(again?.resume && again.id === review.id && warm.run.steps[3].resumed?.step === 2,
+      `the second review did not go on in the session of the lead's first review: ${JSON.stringify({ resume: again?.resume, resumed: warm.run.steps[3]?.resumed ?? null })}`);
+    for (const text of ['Review round 2', 'Fix the page title', '### generalist, fix round 1', '~~~chiefmate-review', 'You may send it back 1 more time']) {
+      expect(again?.prompt.includes(text), `the second review going on in its session was not told: ${text}`);
+    }
+
+    // Past the cold rule: new sessions with the whole prompt.
+    settings({ cold_resume: { above_tokens: 1000 } });
+    const cold = await leadRun('continue-cold');
+    const [, coldReview, coldFix, coldAgain] = cold.made;
+    expect(cold.run.status === 'done' && coldFix && !coldFix.resume && !coldAgain?.resume && coldAgain?.id !== coldReview?.id && !cold.run.steps.some(s => s.resumed),
+      `a fix or a review past the cold rule went on in the earlier session: ${JSON.stringify(cold.made.map(c => c.resume))}`);
+    for (const text of ['## Your part', 'The team lead sent the work back (fix round 1']) {
+      expect(coldFix?.prompt.includes(text), `the fix in a new session did not get its whole prompt: ${text}`);
+    }
+  } catch (error) {
+    failures.push(`a fix going on in its member's session: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // Who is signed in to each account's folder (src/identity.mjs), in a copy with a stand-in for Claude Code that answers
 // "auth status --json" with a made-up identity kept in each folder: the first identities are pinned (and only a
 // fingerprint, the plan, the organization and a masked e-mail are kept); a step that signs another account in to its

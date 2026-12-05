@@ -159,6 +159,67 @@ export function coldResume({ rule, context = 0, since = null, at = Date.now() })
   return !!rule && Number.isFinite(since) && at - since >= rule.after && context > rule.above;
 }
 
+/**
+ * Whether a correction (a fix the team lead asked, or its next review round: src/leads.mjs, continuesWork) goes on in
+ * the session of its member's earlier step rather than a new one: that session ended less than the cold rule's "after"
+ * ago (since: ms) and its context is at most its "above" (coldRule's numbers). Past either, rereading it costs more than
+ * a new session's opening. No rule (off): it always goes on; nothing known of when it ended: a new session.
+ */
+export function warmSession({ rule, context = 0, since = null, at = Date.now() }) {
+  if (!Number.isFinite(since)) return false;
+  return !rule || (at - since < rule.after && context <= rule.above);
+}
+
+/**
+ * The step whose session the correction at index goes on in: the last step before it in the run with the same member
+ * and role that ran, when that one is done, ran on Claude Code with the same model (the prompt cache is per model),
+ * kept its session, and no step of the run was redone since it ended (retry). Returns its index, or -1.
+ */
+export function continuedFrom(run, index, { model = null } = {}) {
+  const step = run.steps?.[index];
+  if (!step) return -1;
+  for (let i = index - 1; i >= 0; i--) {
+    const s = run.steps[i];
+    if (s.agent !== step.agent || (s.role ?? null) !== (step.role ?? null) || !s.started) continue;
+    if (s.status !== 'done' || s.tool !== 'claude' || !s.session || (model && s.model !== model)) return -1;
+    const ended = Date.parse(s.ended ?? '');
+    return (run.retries ?? []).some(r => !(Date.parse(r.at) < ended)) ? -1 : i;
+  }
+  return -1;
+}
+
+/**
+ * The turn of a correction going on in its member's earlier session (continuedFrom), which already holds the opening
+ * context: what is asked now (asked: lines), the commits since that session ended ([{ sha, subject, files }], null when
+ * unknown) and what is left uncommitted, the reports of the steps since (lines) and the rules it keeps. from: the
+ * earlier step's number; memory: the member returns its own memory; lead: a team lead's review.
+ */
+export function continuedSection({ from, asked = [], commits = null, pending = [], reports = [], memory = false, lead = false }) {
+  const lines = [
+    `Chiefmate continues your session of step ${from} of this run: you already have its instructions and what you read then, so this turn says only what is new.`,
+    '',
+    ...asked,
+    '',
+    '## What changed since your session ended',
+  ];
+  if (!commits) lines.push('Chiefmate could not tell the commits since then: see `git log`.');
+  else if (commits.length) {
+    lines.push(`Commits since then, oldest first${commits.length > 20 ? ` (the last 20 of ${commits.length})` : ''}; \`git show --stat <sha>\` for the details:`);
+    for (const c of commits.slice(-20)) lines.push(`- ${c.sha} ${clip(c.subject, 120)}${c.files.length ? `: ${fileList(c.files, 15)}` : ''}`);
+  } else lines.push('No commits since then.');
+  if (pending.length) lines.push(`Changed and not committed yet (git status): ${fileList(pending, 30)}.`);
+  if (reports.length) lines.push('', '## Reports of the steps since then', ...reports);
+  lines.push(
+    '',
+    '## Rules you keep',
+    "Your instructions and Chiefmate's rules from the start of this session still hold.",
+    lead
+      ? "- Don't change any file: what is wrong goes back to the crew. Your last message is again your review, in the same language and format as before, ending with the blocks your instructions gave, in order: ~~~chiefmate-review, ~~~crew-answers when you answer your crew, and ~~~project-memory, whole and updated."
+      : `- Commit your work; never push, switch branches or open pull requests. Your last message is again the step's report, in the same language and with the same final summary headings as before, the full report under the last one${memory ? ', ending with your ~~~agent-memory block, whole and updated' : ''}.`,
+  );
+  return lines;
+}
+
 const WRITES = /^(Write|Edit|MultiEdit|NotebookEdit|Delete)$/;
 const SHELL = /^(Bash|PowerShell)$/;
 const LOOKS = /^(Read|Glob|Grep|LS|TodoWrite|ToolSearch)$/;
