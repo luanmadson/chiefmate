@@ -837,7 +837,7 @@ textarea { resize: vertical; min-height: 64px; }
 .compose-buttons { display: flex; gap: 8px; flex: none; }
 .compose-buttons .button[hidden] { display: none; }
 /* Shared tools of the conversations (a live session's, a step's): a message's Copy, and To the end over a feed's bottom */
-.msg-copy { margin-left: auto; padding: 1px 8px; font-size: 11px; font-weight: 500; opacity: 0.75; }
+.msg-copy { margin-left: auto; padding: 1px 8px; font-size: 11px; font-weight: 500; opacity: 0.7; background: transparent; border-color: transparent; }
 .msg-copy:hover, .msg-copy:focus-visible { opacity: 1; }
 .talk-head .msg-copy { float: right; margin-left: 8px; }
 .to-end { display: block; width: max-content; align-self: flex-end; position: relative; z-index: 3; margin: -38px 12px 10px auto; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }

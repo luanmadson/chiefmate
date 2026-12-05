@@ -9205,6 +9205,7 @@ for (const feed of [$('#live-feed'), $('#agent-talk'), $('#agent-feed')]) {
   const show = () => (button.hidden = !feed.clientHeight || feed.scrollHeight - feed.scrollTop - feed.clientHeight < Math.max(160, feed.clientHeight));
   feed.addEventListener('scroll', show, { passive: true });
   new MutationObserver(show).observe(feed, { childList: true });
+  new ResizeObserver(show).observe(feed);
   button.addEventListener('click', () => {
     feed.scrollTop = feed.scrollHeight;
     button.hidden = true;
