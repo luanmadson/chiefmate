@@ -29,6 +29,7 @@ import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attent
 import { ownerAnswered, requestBack } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
 import { loadConfig } from './config.mjs';
+import { runBrief } from './deliveries.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
 import { closePr, discardRun, fixFor, fixState, mergePr, mergeRun, prNumber, prRef, verdictOf } from './merge.mjs';
 import { reopenRequest, requestUndoBlock } from './needs.mjs';
@@ -752,6 +753,8 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
       { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
       failed ? { state: 'bad', text: t('{count} check(s) failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
     ].filter(Boolean),
+    // The delivery's brief, to show first (src/deliveries.mjs): { lines (2 to 4 short lines), needs, source }.
+    brief: runBrief(run, config),
     url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone && !hold, thirdParty: !byOwner,
     approval: run.level ?? item?.level ?? null, hold,
     // The fix of a conflict whose work the owner approved already: the manager merges it after its review.

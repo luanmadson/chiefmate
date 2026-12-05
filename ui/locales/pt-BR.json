@@ -3430,5 +3430,11 @@
   "Turn on energy saving": "Ligar a economia de energia",
   "It is on. Turned off, the computer stays on.": "Está ligada. Ao desligar, o PC fica acordado.",
   "It is off. Turned on, the computer sleeps when there is nothing to do.": "Está desligada. Ao ligar, o PC dorme quando não há nada a fazer.",
-  "Chiefmate did not answer. See whether it is on or off and try again.": "O Chiefmate não respondeu. Veja se está ligada ou desligada e tente de novo."
+  "Chiefmate did not answer. See whether it is on or off and try again.": "O Chiefmate não respondeu. Veja se está ligada ou desligada e tente de novo.",
+  "Conclusion: {text}": "Conclusão: {text}",
+  "Nothing to do besides reviewing it.": "Nada a fazer além de revisar.",
+  "Doesn't need you.": "Não precisa de você.",
+  "No summary yet: open it to see the details.": "Ainda sem resumo: abra para ver os detalhes.",
+  "Routine": "Rotina",
+  "Local branch": "Branch local"
 }

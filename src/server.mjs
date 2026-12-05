@@ -34,7 +34,7 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
-import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
+import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -43,7 +43,7 @@ import { gatherFacts } from './energyfacts.mjs';
 import { readWindows } from './winpower.mjs';
 import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
 import { quarantineList, releaseQuarantine } from './quarantine.mjs';
-import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
+import { cancelStop, held, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
 import { describePr, openPrs, settlePr } from './openprs.mjs';
@@ -988,6 +988,9 @@ export function startServer() {
   const deliveriesBuild = () => deliveriesIndex({ maxAge: 60_000 }).catch(error => console.error(`Deliveries: ${error.message}`));
   setTimeout(deliveriesBuild, 20_000).unref();
   setInterval(deliveriesBuild, 10 * 60_000).unref();
+  // Better briefs for the deliveries with no result line, from the quick model: a few a minute, a cap a day, never while
+  // Chiefmate stops, naps or is on standby (src/deliveries.mjs briefTick).
+  if (!process.env.CHIEFMATE_SMOKE) setInterval(() => (held() ? null : briefTick()), 60_000).unref();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();

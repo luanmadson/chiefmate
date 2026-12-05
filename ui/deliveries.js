@@ -102,12 +102,13 @@ export class Deliveries {
   /** A delivery's row: what it is, its title (the new ones marked), its line, and the project, who made it and when. */
   rowHtml(e, { project = true } = {}) {
     const { t, esc } = this.ui;
-    const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? e.kind;
+    // A run with no file (a pull request, a local branch, a mission's result) says what it is instead.
+    const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? { pr: t('Pull request'), branch: t('Local branch'), routine: t('Routine') }[e.type] ?? e.kind ?? '';
     const fresh = e.status === 'new';
     const meta = [project ? esc(e.projectName ?? e.project) : '', (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : ''), this.dateHtml(e.date)]
       .filter(Boolean).join('<span aria-hidden="true"> · </span>');
     const more = e.companions?.length ? `<span class="delivery-more">${esc(t('+{count} file(s) with it', { count: e.companions.length }))}</span>` : '';
-    return `<li class="delivery${fresh ? ' new' : ''}"><button type="button" class="delivery-open" data-delivery="${esc(e.key)}" title="${esc(e.path)}">
+    return `<li class="delivery${fresh ? ' new' : ''}"><button type="button" class="delivery-open" data-delivery="${esc(e.key)}" title="${esc(e.path ?? e.runTitle ?? e.title)}">
         <span class="delivery-kind">${esc(kind)}</span>
         <span class="delivery-main">
           <span class="delivery-title">${fresh ? `<span class="tag delivery-new">${esc(t('New'))}</span>` : ''}${esc(e.title)}</span>
@@ -177,7 +178,9 @@ export class Deliveries {
   open(key) {
     const e = this.data?.entries.find(x => x.key === key);
     if (!e) return;
-    this.ui.openFile(e.ref, { related: relatedOf(e) });
+    // With no file, its run's page: the brief, the pull request or branch and the full report.
+    if (e.ref) this.ui.openFile(e.ref, { related: relatedOf(e) });
+    else if (e.links?.page) location.hash = e.links.page;
     if (e.status === 'new' && !this.read.has(key)) this.markRead({ keys: [key] });
   }
 

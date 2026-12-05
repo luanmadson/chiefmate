@@ -36,8 +36,8 @@ import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort
 import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { group, startedAt } from '../src/machine.mjs';
 import {
-  buildIndex, codePath, countsOf, deliveryKey, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead, metaFile, oneLine, pickDeliveries, readableName, runCandidates,
-  studyFolders, tableSummary, withStatus,
+  briefTick, briefVersion, buildIndex, codePath, composeBrief, conclusionOf, countsOf, deliveryKey, excerpt, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead,
+  metaFile, oneLine, pickDeliveries, readableName, runBrief, runCandidates, runText, runType, studyFolders, tableSummary, withStatus,
 } from '../src/deliveries.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, copyWait, copyWaitText, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
@@ -762,6 +762,174 @@ test('deliveries: the index from runs and study folders, new -> read -> changed 
   const quiet = path.join(temp, 'deliveries-quiet');
   await buildIndex({ ...options, data: quiet, save: false });
   assert.equal(existsSync(quiet), false);
+});
+
+test("deliveries: a study's conclusion, from its section or a labeled line, never its title", () => {
+  const study = '# Tea study\n\nA made-up study of tea prices.\n\n## Method\n\nWe read price lists.\n\n## 4. Conclusão\n\nGreen tea costs 20% less. Switch now.\n\nMore text.\n';
+  assert.equal(conclusionOf(study), 'Green tea costs 20% less. Switch now.');
+  assert.equal(conclusionOf('# T\n\n**Recomendação:** buy plan B, the cheaper one.\n'), 'buy plan B, the cheaper one.');
+  assert.equal(conclusionOf('# T\n\n## Recommendation\n\nWe recommend:\n\n- plan B\n- keep A for a month\n- review in May\n- extra\n'), 'We recommend: plan B; keep A for a month; review in May');
+  // a conclusion beats a summary; a deeper heading right under it is still in it
+  assert.equal(conclusionOf('# T\n## TL;DR\nShort one.\n## Conclusion\n### Main\nThe real one.\n'), 'The real one.');
+  assert.equal(conclusionOf('## Summary\n\nOnly a summary here.\n'), 'Only a summary here.');
+  // the document's own title is no section; code blocks are skipped
+  assert.equal(conclusionOf('# Resumo\n\nNo conclusion here.\n'), null);
+  assert.equal(conclusionOf('# T\n\n```\n## Conclusion\nnot this\n```\n'), null);
+  assert.equal(excerpt('abc', 10), 'abc');
+  const long = excerpt(`${'a'.repeat(50)}${'z'.repeat(50)}`, 20);
+  assert.ok(long.startsWith('aaaaaaaaaaaa') && long.endsWith('zzzzzzzz') && long.includes('[…]'), long);
+});
+
+test('deliveries: a brief of 2 to 4 short lines, from the file, the final summary, else a line that reads', () => {
+  const file = composeBrief({ title: 'Tea study', summary: 'A made-up study of tea prices.', conclusion: 'Green tea costs 20% less.', outcome: { done: ['Wrote the tea study'], change: 'You can pick a cheaper tea.', needs: 'choose a brand' } });
+  assert.deepEqual(file.lines, ['A made-up study of tea prices.', 'Conclusion: Green tea costs 20% less.', 'Needs you: choose a brand']);
+  assert.deepEqual([file.needs, file.source, file.weak], ['choose a brand', 'file', false]);
+  const pr = composeBrief({ type: 'pr', title: 'Faster search', outcome: { done: ['Indexed the notes'], change: 'Search answers at once.', needs: null } });
+  assert.deepEqual(pr.lines, ['Indexed the notes', 'Search answers at once.', 'Nothing to do besides reviewing it.']);
+  assert.equal(pr.weak, false);
+  // a summary that only repeats the title says nothing
+  const bare = composeBrief({ title: 'Tea study', summary: 'Tea study' });
+  assert.deepEqual([bare.lines, bare.weak, bare.source], [['No summary yet: open it to see the details.'], true, 'basic']);
+  assert.ok(composeBrief({ type: 'branch', title: 'X', runSummary: 'Moved the buttons.' }).weak);
+  const model = composeBrief({ type: 'routine', title: 'News', model: { what: 'The weekly news check.', result: 'Two new grants open in May.', needs: null } });
+  assert.deepEqual([model.lines, model.source, model.weak], [['The weekly news check.', 'Two new grants open in May.', "Doesn't need you."], 'model', false]);
+  const wordy = composeBrief({ title: 'T', summary: 's '.repeat(300), conclusion: 'c', outcome: { done: ['d1', 'd2'], change: 'ch', needs: null } });
+  assert.ok(wordy.lines.length <= 4 && wordy.lines.every(l => l.length <= 180), JSON.stringify(wordy.lines));
+  // in the owner's language
+  assert.equal(composeBrief({ title: 'T', conclusion: 'c', summary: 's', lang: 'pt-BR' }).lines[1], 'Conclusão: c');
+  assert.equal(runType({ kind: 'mission' }), 'routine');
+  assert.equal(runType({ pullRequest: 'https://github.com/example/demo/pull/1' }), 'pr');
+  assert.equal(runType({ delivered: '/x' }), 'branch');
+  assert.equal(runType({}), null);
+  assert.notEqual(briefVersion({ type: 'file', hash: 'a' }), briefVersion({ type: 'file', hash: 'b' }));
+  assert.notEqual(briefVersion({ type: 'pr', run: { id: 'r', outcome: null } }), briefVersion({ type: 'pr', run: { id: 'r', outcome: { done: [], change: 'c' } } }));
+  const text = runText({ id: 'r', title: 'Run', summary: 'Sum', steps: [{ agent: 'generalist', report: 'first' }, { agent: 'designer', report: 'second' }], review: { agent: 'manager', report: 'verdict' } });
+  assert.ok(text.indexOf('verdict') < text.indexOf('second') && text.indexOf('second') < text.indexOf('first'), text);
+});
+
+test('deliveries: pull requests, local branches and routines in the list, one entry per run, briefs kept until the content changes', async () => {
+  const repo = path.join(temp, 'deliveries-kinds');
+  const dataDir = path.join(temp, 'deliveries-kinds-data');
+  const git = args => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, windowsHide: true, encoding: 'utf8' }).trim();
+  write(path.join(repo, 'README.md'), '# Demo');
+  git(['init', '-q', '-b', 'main']);
+  git(['add', '-A']);
+  git(['commit', '-qm', 'base']);
+  write(path.join(repo, 'studies', 'tea.md'), '# Tea study\n\nA made-up study of tea prices.\n\n## Conclusion\n\nGreen tea costs 20% less.\n');
+  git(['add', '-A']);
+  git(['commit', '-qm', 'study']);
+  const hour = 3600e3;
+  const at = h => new Date(Date.now() - h * hour).toISOString();
+  const steps = [{ agent: 'generalist', status: 'done' }];
+  const outcome = (change, needs = null) => ({ done: ['Did the work'], change, needs, lang: 'en' });
+  const pr = n => `https://github.com/example/demo/pull/${n}`;
+  const runs = [
+    { id: 'r-news2', project: 'demo8', kind: 'mission', mission: 'news', origin: 'schedule', status: 'done', title: 'News check', created: at(1), ended: at(1), steps, outcome: outcome('Two grants open in May.') },
+    { id: 'r-news1', project: 'demo8', kind: 'mission', mission: 'news', origin: 'schedule', status: 'done', title: 'News check', created: at(2), ended: at(2), steps },
+    { id: 'r-local', project: 'demo8', kind: 'task', status: 'done', branch: 'run-local', delivered: '/made/up/clone', title: 'Local buttons', summary: 'Moved the buttons.', created: at(3), ended: at(3), steps },
+    { id: 'r-code', project: 'demo8', kind: 'task', status: 'done', branch: 'run-code', pullRequest: pr(8), title: 'Faster search', created: at(4), ended: at(4), steps, outcome: outcome('Search answers at once.') },
+    { id: 'r-gone', project: 'demo8', kind: 'task', status: 'done', branch: 'run-gone', pullRequest: pr(9), discarded: { at: at(4) }, title: 'Discarded', created: at(5), ended: at(5), steps },
+    { id: 'r-quiet', project: 'demo8', kind: 'task', status: 'done', branch: 'run-quiet', title: 'Nothing to deliver', created: at(5), ended: at(5), steps },
+    { id: 'r-study', project: 'demo8', kind: 'task', status: 'done', branch: 'run-study', pullRequest: pr(7), merged: { at: at(5) }, title: 'Tea study', created: at(6), ended: at(6), steps, outcome: outcome('You can pick a cheaper tea.') },
+  ];
+  const changes = { 'r-study': [['A', 'studies/tea.md']], 'r-code': [['A', 'src/search.js']] };
+  const filesOf = async run => ({ available: true, dir: repo, branch: 'main', files: (changes[run.id] ?? []).map(([status, file]) => ({ status, file, kind: kindOf(path.posix.basename(file)) })) });
+  const config = { quick_model: 'haiku', projects: { demo8: { name: 'Demo eight', local_clone: repo, main_branch: 'main' } } };
+  const options = { config, runs, data: dataDir, workspaces: path.join(temp, 'deliveries-kinds-workspaces'), filesOf, nameOf: () => 'Max' };
+  const index = await buildIndex(options);
+  const byRun = Object.fromEntries(index.entries.map(e => [e.run, e]));
+  // The study's run is one entry, its file's (key unchanged), with its pull request among the links; no discarded or
+  // empty run; one entry per mission, its latest run.
+  assert.deepEqual(index.entries.map(e => [e.type, e.run]).sort(), [['branch', 'r-local'], ['file', 'r-study'], ['pr', 'r-code'], ['routine', 'r-news2']]);
+  const study = byRun['r-study'];
+  assert.equal(study.key, deliveryKey('demo8', 'studies/tea.md'));
+  assert.deepEqual(study.brief.lines, ['A made-up study of tea prices.', 'Conclusion: Green tea costs 20% less.', "Doesn't need you."]);
+  assert.deepEqual(study.links, { file: study.ref, pr: pr(7), run: 'r-study', page: '#log/r-study', branch: null, branchAt: null });
+  assert.equal(study.state, 'merged');
+  const code = byRun['r-code'];
+  assert.deepEqual([code.key, code.title, code.kind, code.ref, code.path, code.state, code.by], [deliveryKey('demo8', 'run:r-code'), 'Faster search', null, null, null, 'waiting', ['Max']]);
+  assert.deepEqual(code.brief.lines, ['Did the work', 'Search answers at once.', 'Nothing to do besides reviewing it.']);
+  assert.equal(code.links.pr, pr(8));
+  const local = byRun['r-local'];
+  assert.deepEqual([local.links.branch, local.links.branchAt, local.links.pr, local.brief.lines, local.brief.weak], ['run-local', '/made/up/clone', null, ['Moved the buttons.'], true]);
+  const news = byRun['r-news2'];
+  assert.deepEqual([news.key, news.routine, news.mission, news.brief.lines[1]], [deliveryKey('demo8', 'routine:news'), true, 'news', 'Two grants open in May.']);
+  // The first time, the runs with no file that already ended count as read; the file stays new.
+  const read = () => readJson(path.join(dataDir, 'deliveries.json'), {}).read ?? {};
+  assert.deepEqual(withStatus(index, read()).filter(e => e.status === 'new').map(e => e.run), ['r-study']);
+
+  // Kept: a second build makes no brief (a kept one changed by hand stays as it is) ...
+  const file = path.join(dataDir, 'deliveries.json');
+  const store = JSON.parse(readFileSync(file, 'utf8'));
+  assert.ok(store.kindsSince && store.briefs[study.key].version === study.brief.version);
+  store.briefs[study.key].lines = ['Kept line'];
+  writeFileSync(file, JSON.stringify(store));
+  assert.deepEqual((await buildIndex(options)).entries.find(e => e.key === study.key).brief.lines, ['Kept line']);
+  // ... until the file's content changes.
+  write(path.join(repo, 'studies', 'tea.md'), '# Tea study\n\nA made-up study of tea prices.\n\n## Conclusion\n\nBlack tea is the cheapest now.\n');
+  const changed = (await buildIndex(options)).entries.find(e => e.key === study.key).brief;
+  assert.equal(changed.lines[1], 'Conclusion: Black tea is the cheapest now.');
+  assert.notEqual(changed.version, study.brief.version);
+  // A later run of the mission is new again.
+  const later = await buildIndex({ ...options, runs: [{ ...runs[0], id: 'r-news3', created: at(0.5), ended: at(0.5) }, ...runs] });
+  assert.equal(withStatus(later, read()).find(e => e.key === news.key).status, 'new');
+
+  // The quick model's brief for the one with no result line, kept by the next builds.
+  const asked = [];
+  const ask = async ({ title, about, text }) => {
+    asked.push({ title, about, text });
+    return { what: 'The buttons moved to the top.', result: 'Fewer taps to save.', needs: null };
+  };
+  const built = await buildIndex(options);
+  assert.equal(await briefTick({ data: dataDir, config, index: built, ask, read: async e => ({ about: e.type, text: `report of ${e.run}` }) }), 1);
+  assert.deepEqual(asked.map(a => [a.title, a.text]), [['Local buttons', 'report of r-local']]);
+  const again = (await buildIndex(options)).entries.find(e => e.run === 'r-local').brief;
+  assert.deepEqual([again.lines, again.source, again.weak], [['The buttons moved to the top.', 'Fewer taps to save.', 'Nothing to do besides reviewing it.'], 'model', false]);
+  assert.equal(await briefTick({ data: dataDir, config, index: await buildIndex(options), ask, read: async () => ({ about: 'x', text: 'y' }) }), 0);
+  // Its card in Needs you takes the same brief; a run not in the list gets one from its final summary.
+  assert.deepEqual(runBrief({ id: 'zz', title: 'Other', outcome: outcome('It works.') }, { language: 'en' }).lines, ['Did the work', 'It works.', 'Nothing to do besides reviewing it.']);
+});
+
+test("deliveries: the quick model's briefs in the background, a few a minute, a cap a day, one try per version, never throwing", async () => {
+  const dataDir = path.join(temp, 'deliveries-tick-data');
+  const entry = i => ({ key: deliveryKey('demo7', `run:r${i}`), run: `r${i}`, type: 'pr', title: `Run ${i}`, brief: { lines: [`Run ${i}`], needs: null, source: 'basic', weak: true, version: `v${i}` } });
+  const index = { entries: [1, 2, 3, 4, 5].map(entry) };
+  const config = { quick_model: 'haiku', language: 'en' };
+  let calls = 0;
+  const ask = async ({ title }) => {
+    calls++;
+    if (title === 'Run 2') return null; // the model failed: tried, never again for this version
+    if (title === 'Run 4') throw new Error('broken');
+    return { what: `${title} did things.`, result: 'It works.', needs: null };
+  };
+  const read = async () => ({ about: 'x', text: 'the reports' });
+  const day = new Date(2026, 2, 1, 10);
+  const tick = (more = {}) => briefTick({ data: dataDir, config, index, ask, read, perTick: 2, perDay: 3, at: day, ...more });
+  assert.equal(await tick(), 2);
+  assert.equal(await tick(), 1); // the day's cap
+  assert.equal(await tick(), 0);
+  assert.equal(calls, 3);
+  const store = () => JSON.parse(readFileSync(path.join(dataDir, 'deliveries.json'), 'utf8'));
+  assert.deepEqual(store().briefDay, { day: '2026-3-1', count: 3 });
+  assert.deepEqual(index.entries.map(e => e.brief.source), ['model', 'basic', 'model', 'basic', 'basic']);
+  assert.deepEqual(index.entries[0].brief.lines, ['Run 1 did things.', 'It works.', 'Nothing to do besides reviewing it.']);
+  // The next day: the two left, the one that failed not again; then nothing.
+  const next = new Date(2026, 2, 2, 10);
+  assert.equal(await tick({ at: next }), 2);
+  assert.equal(await tick({ at: next }), 0);
+  assert.equal(calls, 5);
+  assert.deepEqual(Object.values(store().briefs).map(b => b.tried).sort(), ['v1', 'v2', 'v3', 'v4', 'v5']);
+  // A new version of one is tried again; with the quick model off or no index, nothing.
+  index.entries[1].brief = { ...index.entries[1].brief, version: 'v2b' };
+  assert.equal(await tick({ at: next, config: { quick_model: false } }), 0);
+  assert.equal(await tick({ at: next, index: null }), 0);
+  assert.equal(await tick({ at: next }), 1);
+  // Nothing to read (a PDF with no run): tried, no call, not counted.
+  const pdf = { entries: [{ key: deliveryKey('demo7', 'a.pdf'), type: 'file', kind: 'pdf', title: 'A', brief: { lines: ['A'], weak: true, source: 'basic', version: 'p1' } }] };
+  const third = new Date(2026, 2, 3, 10);
+  assert.equal(await tick({ at: third, index: pdf, read: async () => null }), 0);
+  assert.equal(store().briefs[pdf.entries[0].key].tried, 'p1');
+  assert.deepEqual(store().briefDay, { day: '2026-3-3', count: 0 });
 });
 
 test('deliveries: the read route is the owner\'s, its keys and project checked', () => {
