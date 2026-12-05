@@ -95,7 +95,7 @@ import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
 import { senderLabel } from '../src/defects.mjs';
-import { codexArgs, managerAddress, midTurnText, planSession, sessionAccess, sessionArgs, sessionsState, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
+import { LIVE_REFUSED, codexArgs, managerAddress, midTurnText, planSession, sessionAccess, sessionArgs, sessionsState, sessionTurnText, waitingOf, windowSessionOf } from '../src/sessions.mjs';
 import { consultable, consultNewsText, consultOptions, consultRule, consultSection, consultSystem, holdReason, mentionOf, resolveMember } from '../src/consult.mjs';
 import {
   attachmentAccess, conversationDir, deleteImages, imageFile, imageKind, imageLines, MAX_IMAGE_BYTES, MAX_IMAGES, pruneAttachments, saveImage, takeImages, validImageId, withImages,
@@ -6305,13 +6305,15 @@ test('the free terminal: Claude Code in its default permission mode, only the pr
   // The rules' list ends at the next option: the first message is never read as one more rule.
   const from = args.indexOf('--disallowedTools') + 1;
   const rules = args.slice(from, args.findIndex((a, i) => i >= from && a.startsWith('--')));
-  assert.deepEqual(rules, [...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())]);
+  assert.deepEqual(rules, [...LIVE_REFUSED, ...denyRules(path.join(DATA, 'browser-profile')), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())]);
   assert.deepEqual(args.slice(-3), ['--session-id', 'f00d', 'Hello']);
   assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).hooks, undefined);
   assert.ok(!args.some(a => /skip-permissions|bypassPermissions|dontAsk/.test(a)));
-  // Any other session in a window keeps its own: no permission mode given, nothing denied.
+  // Any other session in a window keeps its own: no permission mode given, only Claude Code's agent tools refused.
   const other = sessionArgs({ tool: 'claude', cwd: temp }, config, 'Hello', {});
-  assert.ok(!other.includes('--permission-mode') && !other.includes('--disallowedTools'));
+  const refused = other.indexOf('--disallowedTools');
+  assert.ok(!other.includes('--permission-mode') && refused > 0);
+  assert.deepEqual(other.slice(refused + 1, refused + 1 + LIVE_REFUSED.length + 1), [...LIVE_REFUSED, '--mcp-config']);
 });
 
 test("ending a session in a window stops its own processes, never Windows Terminal's, which may carry its words and serve other windows", () => {

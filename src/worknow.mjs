@@ -73,7 +73,10 @@ export function findWorkProfile(config, profileId, builderBlocks = []) {
 
 const notesFile = projectId => path.join(DATA, 'projects', String(projectId).replace(/[^\w.-]/g, '_'), 'work-notes.jsonl');
 
-/** The latest summaries of the project's "Work now" sessions, newest first: { at, session, tool, done, open }. */
+/**
+ * The latest summaries of the project's "Work now" sessions, newest first: { at (when it was written: the session's
+ * end), started (the session's start; older notes have none), session, tool, done, open }.
+ */
 export function readWorkNotes(projectId, limit = 3) {
   const file = notesFile(projectId);
   if (!existsSync(file)) return [];
@@ -168,7 +171,7 @@ Read the documentation's index (when there is one) and what you need of the abov
  * runs, the live sessions) and the subjects left open (the requests to the manager, the crew's questions, the earlier
  * sessions' summaries). Returns the sections.
  */
-export function projectSections(config, projectId, { member = null, cloneOf = () => null, sessions = [] } = {}) {
+export function projectSections(config, projectId, { member = null, cloneOf = () => null, sessions = [], live = true, at = now() } = {}) {
   const project = config.projects[projectId];
   const owner = config.owner || 'the owner';
   const parts = [];
@@ -182,9 +185,13 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}`);
   const memory = readMemory(projectId);
   if (memory) parts.push(`## The project's memory (kept by its team lead)\n${clip(memory, 6000)}`);
-  // The board, the deliveries waiting, the week's runs and the live sessions: the same summary as the agent in charge's.
+  // The board, the runs going on, the pull requests on GitHub (read as the session opens, src/prcheck.mjs), the
+  // deliveries waiting, the week's runs and the live sessions: the same summary as the agent in charge's.
   const all = listRuns();
-  parts.push(mattersText(openMatters(config, projectId, { runs: all, sessions }), owner, { when: 'as this session opens' }));
+  const later = live
+    ? `This is the state at ${formatDateTime(at)}. What changes later (a merge, a run that starts, ends, is canceled or edited, the manager's answers) reaches you as Chiefmate's notices at the start of a turn: they replace what you read here.`
+    : `This is the state at ${formatDateTime(at)}, and this window gets no updates: before treating something here as pending, check it (the main branch's git log, gh pr view <address>).`;
+  parts.push(mattersText(openMatters(config, projectId, { runs: all, sessions }), owner, { when: 'as this session opens', at, later }));
   const runs = all.filter(r => r.project === projectId);
   const open = [];
   for (const r of readRequests().filter(x => x.project === projectId && ['pending', 'waiting', 'owner'].includes(x.status)).slice(-6)) {
@@ -195,9 +202,33 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   }
   const earlier = readWorkNotes(projectId, 3);
   if (open.length || earlier.length) {
-    parts.push(`## Subjects left open\n${[...open, ...earlier.map(n => `- From the ${n.kind === 'terminal' ? 'free terminal' : '"Work now"'} session of ${formatDateTime(n.at)}: ${clip(n.done, 400)}${n.decided ? ` Decided: ${clip(n.decided, 300)}` : ''}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)].join('\n')}`);
+    parts.push(`## Subjects left open\n${[...open, ...earlier.map(n => `- ${noteLabel(n, at)}: ${clip(n.done, 400)}${n.decided ? ` Decided: ${clip(n.decided, 300)}` : ''}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)].join('\n')}`);
   }
   return parts;
+}
+
+// An earlier session that ended this close to the opening is said to be another one, in so many words.
+const JUST_ENDED_MINUTES = 15;
+
+/** When an earlier session started: its note's "started", else the time in its id ("2026-12-04-1712-..."), or null. */
+export function noteStarted(n) {
+  if (n.started) return n.started;
+  const m = /^(\d{4})-(\d\d)-(\d\d)-(\d\d)(\d\d)(?!\d)/.exec(String(n.session ?? ''));
+  return m ? new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]).toISOString() : null;
+}
+
+/**
+ * An earlier session's summary, labeled by when it started and when it ended (the note is written as it ends), so it
+ * never reads as the session opening now at "at"; one that ended minutes before says so plainly.
+ */
+export function noteLabel(n, at = now()) {
+  const kind = n.kind === 'terminal' ? 'free terminal' : '"Work now"';
+  const started = noteStarted(n);
+  const gap = Math.round((Date.parse(at) - Date.parse(n.at)) / 60_000);
+  const close = gap >= 0 && gap < JUST_ENDED_MINUTES
+    ? ` (an EARLIER session, not this one: it ended ${gap < 1 ? 'less than a minute' : `${gap} minute${gap === 1 ? '' : 's'}`} before this one opened)`
+    : '';
+  return `From the earlier ${kind} session ${started ? `started ${formatDateTime(started)}, ended ${formatDateTime(n.at)}` : `that ended ${formatDateTime(n.at)}`}${close}`;
 }
 
 /** Claude Code's added instructions in a "Work now" session (with those of every session in the app). */
@@ -279,7 +310,7 @@ ${digest}`;
   const answer = ask ? await ask(prompt, config).catch(() => null) : null;
   const lastSaid = [...items].reverse().find(e => e.kind === 'say')?.text ?? '';
   const summary = parseSummary(answer) ?? { done: clip(lastSaid, 600), open: '' };
-  saveWorkNote(session.project, { session: session.id, tool: session.tool, ...summary });
+  saveWorkNote(session.project, { session: session.id, tool: session.tool, started: session.started ?? session.created ?? null, ...summary });
   return summary;
 }
 
