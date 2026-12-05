@@ -3046,7 +3046,6 @@
   "messages to the manager": "mensagens ao gerente",
   "Energy saving": "Economia de energia",
   "Save energy": "Economia",
-  "Let the computer sleep when there is nothing to do": "Deixar o PC dormir quando não há nada a fazer",
   "You are on another device: while the computer sleeps, Chiefmate does not open here.": "Você está em outro aparelho: enquanto o PC dorme, o Chiefmate não abre aqui.",
   "At any time of the day": "O dia todo",
   "Uncheck it to choose the hours it may sleep": "Desmarque para escolher em que horário ele pode dormir",
@@ -3425,5 +3424,11 @@
   "Your message resumes the task in the same session; {agent} answers and waits for you.": "Sua mensagem retoma a tarefa na mesma sessão; {agent} responde e espera você.",
   "{agent} stops at a safe point, answers you and waits for your next message; the task goes on when you are done.": "{agent} para num ponto seguro, responde e espera a sua próxima mensagem; a tarefa segue quando você terminar.",
   "Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.": "Escreva de novo ou deixe a tarefa seguir. Ela também segue se você fechar este painel, ou depois de 30 minutos sem mensagem.",
-  "Live conversation ended: the task stopped.": "Conversa ao vivo encerrada: a tarefa parou."
+  "Live conversation ended: the task stopped.": "Conversa ao vivo encerrada: a tarefa parou.",
+  "Saving…": "Salvando…",
+  "Turn off energy saving": "Desligar a economia de energia",
+  "Turn on energy saving": "Ligar a economia de energia",
+  "It is on. Turned off, the computer stays on.": "Está ligada. Ao desligar, o PC fica acordado.",
+  "It is off. Turned on, the computer sleeps when there is nothing to do.": "Está desligada. Ao ligar, o PC dorme quando não há nada a fazer.",
+  "Chiefmate did not answer. See whether it is on or off and try again.": "O Chiefmate não respondeu. Veja se está ligada ou desligada e tente de novo."
 }
