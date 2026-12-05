@@ -4,7 +4,8 @@
 // ("deliveries": { "folders": [...] }). Runs delivered as a pull request or a local branch with no such file, and the
 // scheduled missions' results, are entries too (type pr, branch, routine). Each entry carries a brief: 2 to 4 short
 // lines in the owner's language (what it is, its conclusion or result, whether it needs the owner), made once per
-// version of its content and kept; a quick model's better one comes later in the background (briefTick). Nothing here
+// version of its content and kept; a quick model's better one comes later in the background (briefTick). Each one also
+// carries its before and after files (compareOf), as does its run's page. Nothing here
 // writes in a project's folder or its git (read-only git commands, no fetch, no network): the picks, the briefs and
 // what the owner read stay in data/deliveries.json.
 import { execFile } from 'node:child_process';
@@ -13,7 +14,7 @@ import { closeSync, openSync, readdirSync, readFileSync, readSync, statSync } fr
 import path from 'node:path';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { generateDeliveryBrief, quickModel } from './digest.mjs';
-import { blockedName, blockedPlaces, checkPath, kindOf, newestCopy, runFiles, viewerRoots } from './files.mjs';
+import { blockedName, blockedPlaces, checkPath, compareKind, kindOf, newestCopy, runFiles, viewerRoots } from './files.mjs';
 import { t } from './i18n.mjs';
 import { decodeText, parseCsv, readXlsx } from './sheets.mjs';
 import { listRuns, readRun } from './store.mjs';
@@ -95,6 +96,52 @@ export function pickDeliveries(candidates, { known = () => false, inFolder = () 
   accepted.sort((a, b) => rank(a) - rank(b) || Number(inFolder(b.file)) - Number(inFolder(a.file))
     || a.file.split('/').length - b.file.split('/').length || a.file.localeCompare(b.file));
   return accepted.length ? { main: accepted[0], companions: accepted.slice(1) } : null;
+}
+
+// ---------- Before and after ----------
+
+export const MAX_COMPARE = 6; // the before and after files of an entry
+const README = /^(readme|index)\.(md|markdown)$/i;
+const CAPTURE = /\.(png|jpe?g|gif|webp|avif)$/i;
+const BEFORE_SHOT = /^(before|antes)(?![a-z])/i;
+const AFTER_SHOT = /^(after|depois)(?![a-z])/i;
+
+/**
+ * The before and after files among a list of files ({ file, status }, relative, "/" between folders): a file named so
+ * (before-after.html, antes-depois.pdf..., src/files.mjs compareKind), and a README (or index.md) whose folder has
+ * captures named before* and after* (antes*, depois*), as a design review's. Not in code, test or hidden folders, not
+ * deleted; a name with ":" or a protected part never counts. Pages first, then PDFs, then the READMEs; at most
+ * MAX_COMPARE: [{ file, kind: 'html' | 'pdf' | 'md' }].
+ */
+export function compareOf(files) {
+  const live = (files ?? []).filter(f => f?.file && f.status !== 'D' && !String(f.file).includes(':') && !String(f.file).includes('\0'))
+    .map(f => String(f.file).replace(/\\/g, '/'))
+    .filter(f => !codePath(f) && !f.split('/').some(p => !p || p === '..' || blockedName(p)));
+  const shots = new Map(); // folder -> { before, after }
+  for (const f of live) {
+    const name = path.posix.basename(f);
+    if (!CAPTURE.test(name)) continue;
+    const s = shots.get(path.posix.dirname(f)) ?? shots.set(path.posix.dirname(f), { before: false, after: false }).get(path.posix.dirname(f));
+    if (BEFORE_SHOT.test(name)) s.before = true;
+    if (AFTER_SHOT.test(name)) s.after = true;
+  }
+  const found = new Map();
+  for (const f of live) {
+    const name = path.posix.basename(f);
+    const kind = compareKind(name) ?? (README.test(name) && shots.get(path.posix.dirname(f))?.before && shots.get(path.posix.dirname(f))?.after ? 'md' : null);
+    if (kind && !found.has(f)) found.set(f, kind);
+  }
+  const rank = { html: 0, pdf: 1, md: 2 };
+  return [...found].map(([file, kind]) => ({ file, kind }))
+    .sort((a, b) => rank[a.kind] - rank[b.kind] || b.file.localeCompare(a.file))
+    .slice(0, MAX_COMPARE);
+}
+
+/** The before and after files next to a file on the disk (its folder's), relative to "base". */
+function compareNear(real, base) {
+  const dir = path.dirname(real);
+  const rel = path.relative(base, dir).split(path.sep).join('/');
+  return compareOf(dirents(dir).filter(e => e.isFile()).map(e => ({ file: rel ? `${rel}/${e.name}` : e.name, status: 'A' })));
 }
 
 // ---------- Study folders ----------
@@ -510,18 +557,19 @@ function diskFacts(real, kind) {
 
 /**
  * A run's picks: its candidates, with each one's title, summary, conclusion and version read from its branch now (a
- * done run doesn't change).
+ * done run doesn't change), and its before and after files (compareOf).
  */
 async function pickRun(run, config, filesOf) {
   const list = await filesOf(run, config).catch(() => null);
-  if (!list?.available) return { at: now(), candidates: [] };
+  if (!list?.available) return { at: now(), candidates: [], compare: [] };
   const candidates = runCandidates(list.files);
+  const compare = compareOf(list.files);
   for (const c of candidates.slice(0, MAX_COMPANIONS + 1)) {
     if (c.kind === 'pdf' || !list.dir) continue;
     const bytes = await git(list.dir, ['cat-file', 'blob', `${list.branch}:${c.file}`], { buffer: true }).catch(() => null);
     if (bytes) Object.assign(c, fileFacts(c.file, c.kind, bytes));
   }
-  return { at: now(), candidates };
+  return { at: now(), candidates, compare };
 }
 
 const ago = iso => Date.now() - (Date.parse(iso ?? '') || 0);
@@ -542,6 +590,30 @@ export const linksOf = (ref, run) => ({
 
 /** Whether a run's pull request or branch was merged ('merged'), still waits for the owner ('waiting'), or neither (null). */
 export const runState = run => (!run || !(run.pullRequest || run.delivered) ? null : run.merged ? 'merged' : 'waiting');
+
+/**
+ * The before and after files ("rels", compareOf's) as the app opens them: [{ name, kind, path, ref }], "ref" the
+ * viewer's reference, { path } of the newest copy on the disk, else { run, file } while the run's branch has it.
+ */
+async function compareItems(rels, run, { config, roots, blocked, places, filesOf }) {
+  const items = [];
+  for (const c of rels ?? []) {
+    if (items.length >= MAX_COMPARE) break;
+    let copy = null;
+    try {
+      copy = newestCopy(c.file, places, roots, blocked);
+    } catch {
+      continue; // protected or outside: never offered
+    }
+    const item = { name: path.posix.basename(c.file), kind: c.kind, path: c.file };
+    if (copy) items.push({ ...item, ref: { path: copy.real } });
+    else if (run) {
+      const list = await filesOf(run, config).catch(() => null);
+      if (list?.available && list.files.some(f => f.file === c.file && f.status !== 'D')) items.push({ ...item, ref: { run: run.id, file: c.file } });
+    }
+  }
+  return items;
+}
 
 /**
  * Builds the deliveries' index: { at, entries } (entries newest first, without the owner's read state). New runs are
@@ -572,6 +644,14 @@ export async function buildIndex({
   for (let i = 0; i < fresh.length; i += 4) {
     await Promise.all(fresh.slice(i, i + 4).map(async r => {
       picks[r.id] = await pickRun(r, config, filesOf);
+    }));
+  }
+  // Picks kept from before the before and after files were: their list is read once, and kept.
+  const older = done.filter(r => store.runs[r.id] && !Array.isArray(store.runs[r.id].compare) && ago(r.ended ?? r.created) <= MAX_DAYS * 864e5).slice(0, MAX_RUNS);
+  for (let i = 0; i < older.length; i += 4) {
+    await Promise.all(older.slice(i, i + 4).map(async r => {
+      const list = await filesOf(r, config).catch(() => null);
+      picks[r.id] = { ...store.runs[r.id], compare: list?.available ? compareOf(list.files) : [] };
     }));
   }
   const picked = id => picks[id] ?? store.runs[id];
@@ -634,6 +714,7 @@ export async function buildIndex({
     const list = await filesOf(run, config).catch(() => null);
     return !!list?.available && list.files.some(f => f.file === rel && f.status !== 'D') ? list : null;
   };
+  const compareOpts = id => ({ config, roots, blocked, places: placesFor(id), filesOf });
   const located = [];
   for (const e of entries.values()) {
     const copy = locate(e.project, e.path);
@@ -693,13 +774,17 @@ export async function buildIndex({
         return { conclusion: fileFacts(e.path, e.kind, bytes).conclusion };
       }
       : null;
+    // Its run's before and after files; a study folder's file, the ones in its own folder.
+    const rels = [...(run ? picked(run.id)?.compare ?? [] : []), ...(copy && e.folder ? compareNear(copy.real, copy.from.dir) : [])]
+      .filter((c, i, all) => all.findIndex(x => x.file === c.file) === i);
+    const compare = await compareItems(rels, run, compareOpts(e.project));
     const brief = await briefOf(key, briefVersion({ type: 'file', hash: facts.hash ?? (copy ? null : `${e.run}:${e.path}`), run, lang }),
       { type: 'file', title, summary: facts.summary, conclusion: facts.conclusion ?? null, outcome: run?.outcome ?? null, runSummary: e.runSummary }, fromBranch);
     result.push({
       key, project: e.project, projectName: projects[e.project]?.name ?? e.project, path: e.path, name: path.posix.basename(e.path),
       title, summary: facts.summary || (e.run ? e.runSummary : null) || null,
       date, by: e.by ?? [], agents: e.agents ?? [], kind: e.kind, ref, run: e.run ?? null, runTitle: e.runTitle ?? null, source: e.source, folder: !!e.folder, companions,
-      type: 'file', routine: run?.kind === 'mission', mission: run?.mission ?? null, brief, links: linksOf(ref, run), state: runState(run),
+      type: 'file', routine: run?.kind === 'mission', mission: run?.mission ?? null, brief, links: linksOf(ref, run), state: runState(run), compare,
     });
   }
 
@@ -725,6 +810,7 @@ export async function buildIndex({
       title, summary: run.summary ? oneLine(run.summary) : null,
       date: run.ended ?? run.updated ?? null, ...makers(run, names), kind: null, ref: null, run: run.id, runTitle: run.title ?? null, source: 'run', folder: false, companions: [],
       type, routine: run.kind === 'mission', mission: run.mission ?? null, brief, links: linksOf(null, run), state: runState(run),
+      compare: await compareItems(picked(run.id)?.compare, run, compareOpts(run.project)),
     });
   }
   result.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || a.title.localeCompare(b.title));
@@ -924,6 +1010,33 @@ export function runBrief(run, config = null) {
   const b = hit?.brief ?? composeBrief({ type: runType(run) ?? 'branch', title: run.title ?? '', outcome: run.outcome ?? null, runSummary: run.summary ?? null, lang: (config ?? loadConfig()).language || 'en' });
   return { lines: b.lines, needs: b.needs ?? null, source: b.source };
 }
+
+const compareMemo = new Map(); // run id -> { at, items }
+
+/**
+ * A run's before and after files, for its page (GET /api/run/<id>): [{ name, kind, path, ref }] (compareItems). From
+ * its delivery in the list, else its kept pick, else its branch's files now; the same answer for 15 seconds.
+ */
+export async function runCompare(run, { config = loadConfig(), data = DATA, workspaces = WORKSPACES, filesOf = runFiles } = {}) {
+  const hit = cache.index?.entries.find(e => e.run === run.id && Array.isArray(e.compare));
+  if (hit) return hit.compare;
+  const memo = compareMemo.get(run.id);
+  if (memo && Date.now() - memo.at < 15_000) return memo.items;
+  let rels = run.status === 'done' ? readStore(data).runs[run.id]?.compare : null;
+  if (!Array.isArray(rels)) {
+    const list = await filesOf(run, config).catch(() => null);
+    rels = list?.available ? compareOf(list.files) : [];
+  }
+  const roots = viewerRoots(config, { workspaces });
+  const items = await compareItems(rels, run, { config, roots, blocked: blockedPlaces(), places: deliveryPlaces(config, run.project, roots, { workspaces }), filesOf });
+  compareMemo.delete(run.id);
+  compareMemo.set(run.id, { at: Date.now(), items });
+  if (compareMemo.size > 200) compareMemo.delete(compareMemo.keys().next().value);
+  return items;
+}
+
+/** A run's before and after files known now, with no reading (its card in Needs you): the list's, or its page's last. */
+export const compareCached = run => cache.index?.entries.find(e => e.run === run.id && Array.isArray(e.compare))?.compare ?? compareMemo.get(run.id)?.items ?? [];
 
 /** The command line without the server: the index built here, nothing written. */
 export async function localDeliveries({ project = null, onlyNew = false } = {}) {

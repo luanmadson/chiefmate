@@ -33,11 +33,11 @@ import {
   rankProposal, roster, settleRank, takeAgentMemory, teamLines, trimMemory,
 } from '../src/agents.mjs';
 import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
-import { checkPath, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
+import { checkPath, compareKind, embedImages, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { group, startedAt } from '../src/machine.mjs';
 import {
-  briefTick, briefVersion, buildIndex, codePath, composeBrief, conclusionOf, countsOf, deliveryKey, excerpt, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead,
-  metaFile, oneLine, pickDeliveries, readableName, runBrief, runCandidates, runText, runType, studyFolders, tableSummary, withStatus,
+  briefTick, briefVersion, buildIndex, codePath, compareCached, compareOf, composeBrief, conclusionOf, countsOf, deliveryKey, excerpt, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead,
+  MAX_COMPARE, metaFile, oneLine, pickDeliveries, readableName, runBrief, runCandidates, runCompare, runText, runType, studyFolders, tableSummary, withStatus,
 } from '../src/deliveries.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, copyWait, copyWaitText, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
@@ -90,7 +90,7 @@ import { clamped, markMore, moreOf } from '../ui/strips.js';
 import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
 import { face } from '../ui/faces.js';
 import { KINDS } from '../ui/looks.js';
-import { deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
+import { compareLinks, deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
@@ -598,6 +598,119 @@ test("a run's files: what its branch created or changed, never a protected one",
   }
 });
 
+// ---------- Before and after (src/files.mjs, src/deliveries.mjs, ui/deliveries.js) ----------
+
+const SANDBOX = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
+
+test('a before and after page opens in its own tab, sandboxed with no script; any other HTML still downloads', () => {
+  assert.deepEqual(['before-after.html', 'docs/x/Antes-e-Depois.HTM', 'before_and_after.pdf', 'antes-depois.md', 'review-before-after-v2.html', 'beforeafter.html',
+    'page.html', 'after.html', 'before-afterwards.html', 'notes.md', 'before-after.png'].map(compareKind), ['html', 'html', 'pdf', 'md', 'html', 'html', null, null, null, null, null]);
+  for (const dest of ['document', '']) {
+    const page = rawHeaders('before-after.html', { dest });
+    assert.equal(page['content-type'], 'text/html; charset=utf-8');
+    assert.match(page['content-disposition'], /^inline; /);
+    const csp = page['content-security-policy'];
+    assert.equal(csp, `${SANDBOX}; base-uri 'none'; form-action 'none'`);
+    // no script and no origin of its own: a bare sandbox, nothing allowed
+    assert.doesNotMatch(csp, /allow-|script-src|unsafe-eval/);
+    assert.equal(page['x-content-type-options'], 'nosniff');
+    assert.equal(page['cache-control'], 'no-store');
+    assert.equal(page['x-frame-options'], 'DENY');
+    assert.equal(page['cross-origin-resource-policy'], 'same-origin');
+  }
+  // Framed, fetched or loaded as anything but a page: a download, as any other HTML.
+  for (const dest of ['iframe', 'frame', 'embed', 'object', 'script', 'style', 'image', 'empty', 'worker']) {
+    const h = rawHeaders('before-after.html', { dest });
+    assert.deepEqual([h['content-type'], h['content-disposition'].split(';')[0]], ['application/octet-stream', 'attachment'], dest);
+  }
+  for (const name of ['page.html', 'index.htm', 'after.html', 'before-after.xml', 'before-after.svg']) {
+    const h = rawHeaders(name, { dest: 'document' });
+    assert.deepEqual([h['content-type'], h['content-disposition'].split(';')[0]], ['application/octet-stream', 'attachment'], name);
+  }
+  // Every other type's rule as it was.
+  assert.equal(rawHeaders('a.png')['content-security-policy'], SANDBOX);
+  assert.equal(rawHeaders('notes.md')['content-security-policy'], SANDBOX);
+  assert.equal(rawHeaders('before-after.pdf', { head: Buffer.from('%PDF-1.7') })['content-security-policy'], "frame-ancestors 'self'");
+  assert.equal(rawHeaders('before-after.md', { dest: 'document' })['content-type'], 'text/plain; charset=utf-8');
+});
+
+test("a before and after page's images go inside it; an address from the file is never fetched nor turned into another link", async () => {
+  const asked = [];
+  const load = rel => {
+    asked.push(rel);
+    return rel === 'missing.png' ? null : Buffer.from(`img:${rel}`);
+  };
+  const html = '<img src="before-a.png" alt="x"><img alt=\'y\' src=\'shots/after%20b.png?v=1\'><img src=before-a.png><img src="https://example.com/x.png">'
+    + '<img src="//example.com/y.png"><img src="/api/files/raw?path=x.png"><img src="javascript:alert(1)"><img src="data:image/png;base64,AAAA"><img src="C:/secret.png">'
+    + '<img src="../up.png"><img src="missing.png"><img src="page.html"><source src="c.webp"><a href="before-a.png">link</a><iframe src="before-a.png"></iframe>';
+  const out = await embedImages(html, load);
+  assert.deepEqual(asked, ['before-a.png', 'shots/after b.png', '../up.png', 'missing.png', 'c.webp']);
+  const data = rel => `data:image/${rel.endsWith('.webp') ? 'webp' : 'png'};base64,${Buffer.from(`img:${rel}`).toString('base64')}`;
+  assert.equal(out.split(`src="${data('before-a.png')}"`).length, 3);
+  assert.ok(out.includes(`src="${data('shots/after b.png')}"`) && out.includes(`src="${data('c.webp')}"`));
+  // Left as they were: other schemes, absolute addresses, what is not an image, a missing one, links and frames.
+  for (const kept of ['src="https://example.com/x.png"', 'src="//example.com/y.png"', 'src="/api/files/raw?path=x.png"', 'src="javascript:alert(1)"', 'src="data:image/png;base64,AAAA"',
+    'src="C:/secret.png"', 'src="missing.png"', 'src="page.html"', '<a href="before-a.png">', '<iframe src="before-a.png">']) assert.ok(out.includes(kept), kept);
+  // Every address put in is an image's data: address; past the byte budget, nothing is.
+  assert.deepEqual([...out.matchAll(/src="(data:[^;]+);base64,/g)].map(m => m[1]).filter(x => !x.startsWith('data:image/')), []);
+  assert.equal(await embedImages(html, load, { budget: 5 }), html);
+  assert.equal(await embedImages('<img src="a.png">', () => {
+    throw new Error('unreadable');
+  }), '<img src="a.png">');
+});
+
+test("a before and after page from a run's branch or the disk: its captures from the same place, never a protected or outside file", async () => {
+  const repo = path.join(temp, 'compare-repo');
+  const git = (...args) => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, windowsHide: true, encoding: 'utf8' }).trim();
+  const page = '<h1>Made-up review</h1><img src="before-home.png"><img src="after-home.png"><img src="../../outside.png"><img src=".env.png"><img src="old-shot.png"><a href="javascript:alert(1)">x</a>';
+  write(path.join(repo, 'README.md'), '# Demo');
+  write(path.join(repo, 'docs', 'review', 'old-shot.png'), 'old-shot');
+  write(path.join(repo, 'docs', 'disk', 'before-after.html'), page);
+  write(path.join(repo, 'docs', 'disk', 'before-home.png'), 'disk-before');
+  write(path.join(repo, 'docs', 'disk', 'after-home.png'), 'disk-after');
+  write(path.join(repo, 'docs', 'disk', '.env.png'), 'protected');
+  git('init', '-q', '-b', 'main');
+  git('add', '-A');
+  git('commit', '-qm', 'base');
+  const baseCommit = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'run-compare');
+  write(path.join(repo, 'docs', 'review', 'before-after.html'), page);
+  write(path.join(repo, 'docs', 'review', 'before-home.png'), 'branch-before');
+  write(path.join(repo, 'docs', 'review', 'after-home.png'), 'branch-after');
+  write(path.join(repo, 'docs', 'review', 'README.md'), '# Review\n\n![Before](before-home.png)');
+  write(path.join(repo, 'docs', 'review', 'page.html'), page);
+  git('add', '-A');
+  git('commit', '-qm', 'review');
+  git('checkout', '-q', 'main');
+  write(path.join(temp, 'outside.png'), 'outside');
+  const config = { projects: { demo6: { name: 'Demo six', local_clone: repo, main_branch: 'main' } } };
+  const run = { id: 'unit-compare', project: 'demo6', branch: 'run-compare', baseCommit };
+  const readRun = id => (id === run.id ? run : null);
+  const b64 = s => Buffer.from(s).toString('base64');
+  const list = await runFiles(run, config);
+  assert.deepEqual(compareOf(list.files), [{ file: 'docs/review/before-after.html', kind: 'html' }, { file: 'docs/review/README.md', kind: 'md' }]);
+  // From the branch: the run's own captures; one the run didn't change, from the project's copy.
+  const ref = { run: run.id, file: 'docs/review/before-after.html' };
+  assert.equal((await viewFile('info', ref, { config, readRun })).page, true);
+  const shown = await viewFile('raw', ref, { config, readRun, dest: 'document' });
+  assert.match(shown.headers['content-disposition'], /^inline/);
+  const body = shown.body.toString('utf8');
+  for (const s of ['branch-before', 'branch-after', 'old-shot']) assert.ok(body.includes(`data:image/png;base64,${b64(s)}`), s);
+  assert.ok(body.includes('src="../../outside.png"') && body.includes('src=".env.png"') && body.includes('href="javascript:alert(1)"'));
+  assert.equal(shown.original.toString('utf8'), page);
+  // Framed, or any other HTML: a download, its bytes as they are.
+  for (const [r, dest] of [[ref, 'iframe'], [{ run: run.id, file: 'docs/review/page.html' }, 'document']]) {
+    const got = await viewFile('raw', r, { config, readRun, dest });
+    assert.match(got.headers['content-disposition'], /^attachment/);
+    assert.equal(got.body.toString('utf8'), page);
+  }
+  // From the disk: the captures next to it, never a protected one nor one outside the viewer's folders.
+  const disk = await viewFile('raw', { path: path.join(repo, 'docs', 'disk', 'before-after.html') }, { config, readRun, dest: 'document' });
+  const text = disk.body.toString('utf8');
+  assert.ok(text.includes(b64('disk-before')) && text.includes(b64('disk-after')));
+  assert.ok(!text.includes(b64('protected')) && !text.includes(b64('outside')) && text.includes('src=".env.png"') && text.includes('src="../../outside.png"'));
+});
+
 // ---------- Deliveries (src/deliveries.mjs) ----------
 
 test("deliveries: a run's candidates, added before changed, meta and code files left out", () => {
@@ -932,6 +1045,68 @@ test("deliveries: the quick model's briefs in the background, a few a minute, a 
   assert.deepEqual(store().briefDay, { day: '2026-3-3', count: 0 });
 });
 
+test("deliveries: the before and after files of a run, a study folder and an old pick, for the list, the run's page and its card", async () => {
+  assert.deepEqual(compareOf([
+    { file: 'docs/design-review/2026-01-02-tabs/before-after.html', status: 'A' }, { file: 'docs/design-review/2026-01-02-tabs/README.md', status: 'A' },
+    { file: 'docs/design-review/2026-01-02-tabs/before-tabs.png', status: 'A' }, { file: 'docs/design-review/2026-01-02-tabs/after-tabs.png', status: 'A' },
+    { file: 'docs/notes/README.md', status: 'A' }, { file: 'docs/notes/after-only.png', status: 'A' }, { file: 'reports/antes-depois.pdf', status: 'M' },
+    { file: 'scripts/fixtures/before-after.html', status: 'A' }, { file: '.tmp/before-after.html', status: 'A' }, { file: 'gone/before-after.html', status: 'D' },
+    { file: 'secret/before-after.html', status: 'A' }, { file: 'docs/x:y/before-after.html', status: 'A' }, { file: 'docs/../before-after.html', status: 'A' },
+  ]), [{ file: 'docs/design-review/2026-01-02-tabs/before-after.html', kind: 'html' }, { file: 'reports/antes-depois.pdf', kind: 'pdf' }, { file: 'docs/design-review/2026-01-02-tabs/README.md', kind: 'md' }]);
+  assert.equal(compareOf(Array.from({ length: 20 }, (_, i) => ({ file: `r${i}/before-after.html`, status: 'A' }))).length, MAX_COMPARE);
+
+  const repo = path.join(temp, 'deliveries-compare');
+  const dataDir = path.join(temp, 'deliveries-compare-data');
+  const git = args => execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, windowsHide: true, encoding: 'utf8' }).trim();
+  write(path.join(repo, 'README.md'), '# Demo');
+  write(path.join(repo, 'docs', 'review', 'README.md'), '# Made-up review\n\nThe tabs moved to the top.');
+  write(path.join(repo, 'docs', 'review', 'before-after.html'), '<h1>x</h1>');
+  write(path.join(repo, 'docs', 'review', 'before-tabs.png'), 'b');
+  write(path.join(repo, 'docs', 'review', 'after-tabs.png'), 'a');
+  write(path.join(repo, 'studies', 'tea.md'), '# Tea study\n\nA made-up study.');
+  write(path.join(repo, 'studies', 'tea-antes-depois.pdf'), '%PDF-1.7');
+  git(['init', '-q', '-b', 'main']);
+  git(['add', '-A']);
+  git(['commit', '-qm', 'base']);
+  const at = h => new Date(Date.now() - h * 3600e3).toISOString();
+  const steps = [{ agent: 'designer', status: 'done' }];
+  const runs = [
+    { id: 'r-review', project: 'demo5', kind: 'task', status: 'done', branch: 'run-review', pullRequest: 'https://github.com/example/demo/pull/3', title: 'Tabs on top', created: at(1), ended: at(1), steps },
+    { id: 'r-old', project: 'demo5', kind: 'task', status: 'done', branch: 'run-old', delivered: '/made/up/clone', title: 'Older review', created: at(2), ended: at(2), steps },
+  ];
+  const review = [['A', 'docs/review/README.md'], ['A', 'docs/review/before-after.html'], ['A', 'docs/review/before-tabs.png'], ['A', 'docs/review/after-tabs.png']];
+  const changes = { 'r-review': review, 'r-old': [['A', 'src/app.js'], ['A', 'docs/review/before-after.html']] };
+  const read = [];
+  const filesOf = async run => {
+    read.push(run.id);
+    return { available: true, dir: repo, branch: 'main', files: (changes[run.id] ?? []).map(([status, file]) => ({ status, file, kind: kindOf(path.posix.basename(file)) })) };
+  };
+  // An old pick, kept before the before and after files were.
+  write(path.join(dataDir, 'deliveries.json'), JSON.stringify({ runs: { 'r-old': { at: at(2), candidates: [] } } }));
+  const config = { projects: { demo5: { name: 'Demo five', local_clone: repo, main_branch: 'main', deliveries: { folders: ['studies'] } } } };
+  const options = { config, runs, data: dataDir, workspaces: path.join(temp, 'deliveries-compare-workspaces'), filesOf, nameOf: () => 'Max' };
+  const index = await buildIndex(options);
+  const byKey = Object.fromEntries(index.entries.map(e => [e.path ?? e.run, e]));
+  const shown = e => e.compare.map(c => [c.kind, c.path, c.ref.path ? path.relative(repo, c.ref.path).split(path.sep).join('/') : c.ref]);
+  assert.deepEqual(shown(byKey['docs/review/README.md']), [['html', 'docs/review/before-after.html', 'docs/review/before-after.html'], ['md', 'docs/review/README.md', 'docs/review/README.md']]);
+  assert.deepEqual(shown(byKey['r-old']), [['html', 'docs/review/before-after.html', 'docs/review/before-after.html']]);
+  assert.deepEqual(shown(byKey['studies/tea.md']), [['pdf', 'studies/tea-antes-depois.pdf', 'studies/tea-antes-depois.pdf']]);
+  // The old pick got its list once, kept; the next build reads no run again.
+  const store = JSON.parse(readFileSync(path.join(dataDir, 'deliveries.json'), 'utf8'));
+  assert.deepEqual(store.runs['r-old'].compare, [{ file: 'docs/review/before-after.html', kind: 'html' }]);
+  read.length = 0;
+  await buildIndex(options);
+  assert.deepEqual(read.filter(id => id === 'r-old'), []);
+  // The run's page: from its kept pick (or its branch now); its card in Needs you, what is known with no reading.
+  assert.deepEqual(compareCached(runs[0]), []);
+  const items = await runCompare(runs[0], { config, data: dataDir, workspaces: options.workspaces, filesOf });
+  assert.deepEqual(items.map(c => [c.name, c.kind]), [['before-after.html', 'html'], ['README.md', 'md']]);
+  assert.deepEqual(compareCached(runs[0]), items);
+  const going = { id: 'r-going', project: 'demo5', status: 'running', branch: 'run-going' };
+  changes['r-going'] = review.slice(1);
+  assert.deepEqual((await runCompare(going, { config, data: dataDir, workspaces: options.workspaces, filesOf })).map(c => c.kind), ['html']);
+});
+
 test('deliveries: the read route is the owner\'s, its keys and project checked', () => {
   assert.equal(ownerOnly('/api/deliveries/read', { keys: ['0123456789abcdef'] }), true);
   const projects = { demo9: {} };
@@ -959,6 +1134,25 @@ test('deliveries in the app: filtered by project, newest first, opened ones read
   const chips = projectChips([{ id: 'other', name: 'Other' }, { id: 'demo9', name: 'Demo' }, { id: 'empty', name: 'Empty' }], entries);
   assert.deepEqual(chips.map(c => [c.id, c.new, c.total]), [['demo9', 3, 3], ['other', 0, 1]]);
   assert.deepEqual(relatedOf(entries[0]).map(r => r.name), ['a.md', 'a.csv']);
+  // The before and after: the app's own addresses only, a README in the viewer, nothing from a file made a link.
+  const compare = [
+    { name: 'before-after.html', kind: 'html', path: 'docs/a/before-after.html', ref: { path: 'C:/x/docs/a/before-after.html' } },
+    { name: 'before-after.pdf', kind: 'pdf', path: 'docs/b/before-after.pdf', ref: { run: 'r1', file: 'docs/b/before-after.pdf' } },
+    { name: 'README.md', kind: 'md', path: 'docs/a/README.md', ref: { path: 'C:/x/docs/a/README.md' } },
+    { name: 'before-after.html', kind: 'html', path: 'docs/c/before-after.html', ref: { path: 'javascript:alert(1)' } },
+    { name: 'x.html', kind: 'html', ref: 'javascript:alert(1)' }, { name: 'y.html', kind: 'html', ref: { url: 'https://example.com' } }, { name: 'z.exe', kind: 'exe', ref: { path: 'C:/z.exe' } },
+  ];
+  const links = compareLinks(compare);
+  assert.deepEqual(links.map(l => [l.label, l.href === null]), [['Before and after · a', false], ['Before and after (PDF)', false], ['Before and after (text)', true], ['Before and after · c', false]]);
+  for (const l of links.filter(x => x.href)) {
+    const url = new URL(l.href, 'http://127.0.0.1:4747/');
+    assert.deepEqual([url.origin, url.pathname], ['http://127.0.0.1:4747', '/api/files/raw'], l.href);
+  }
+  assert.equal(links[1].href, '/api/files/raw?run=r1&file=docs%2Fb%2Fbefore-after.pdf');
+  assert.deepEqual(compareLinks(null), []);
+  // The viewer's files of a delivery: its before and after after its own, none twice.
+  const withCompare = { ...entries[0], compare: [...compare.slice(0, 3), { name: 'a.md', kind: 'md', ref: { path: 'C:/X/A.md' } }] };
+  assert.deepEqual(relatedOf(withCompare).map(r => [r.name, r.kind]), [['a.md', 'markdown'], ['a.csv', 'table'], ['before-after.html', 'html'], ['before-after.pdf', 'pdf'], ['README.md', 'markdown']]);
   assert.equal(deliveriesProject('#deliveries/demo%209'), 'demo 9');
   assert.equal(deliveriesProject('#deliveries'), null);
 });

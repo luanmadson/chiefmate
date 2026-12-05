@@ -379,7 +379,8 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs deliveries [--project <id>] [--new]
                                                 the studies, documents, pull requests, branches and routines' results
                                                 the crew delivered, newest first: project, type, title, date, who made
-                                                it, whether the owner has read it, its brief and links (read only)
+                                                it, whether the owner has read it, its brief, links and before and
+                                                after files (read only)
   node src/cli.mjs costs --by purpose|area|project|agent [--days n] [--purpose crew,review,...] [--json]
                                                 who and what took the plan over the last days (7 by default): each
                                                 group's share of the weighted tokens and its points of each account's
@@ -1846,6 +1847,7 @@ async function main() {
         for (const line of e.brief?.lines ?? []) console.log(`      ${line}`);
         const links = [e.links?.pr, e.links?.branch ? `branch ${e.links.branch}${e.links.branchAt ? ` in ${e.links.branchAt}` : ''}` : '', e.links?.run ? `run ${e.links.run}${e.state ? ` (${e.state})` : ''}` : ''].filter(Boolean);
         if (links.length) console.log(`      -> ${links.join('  ')}`);
+        for (const c of e.compare ?? []) console.log(`      before/after (${c.kind}): ${c.ref?.path ?? c.path}`);
       }
       return;
     }

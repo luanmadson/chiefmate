@@ -40,8 +40,36 @@ export function projectChips(projects, entries) {
     .sort((a, b) => Number(!!b.new) - Number(!!a.new) || a.name.localeCompare(b.name));
 }
 
-/** The files a delivery opens with, for the viewer: the main one first, then its companions. */
-export const relatedOf = e => [{ ref: e.ref, name: e.name, kind: e.kind }, ...(e.companions ?? []).map(c => ({ ref: c.ref, name: c.name, kind: c.kind }))];
+/** A viewer's reference as it may be used here: { path } or { run, file }, strings only (null for anything else). */
+const cleanRef = ref => (ref && typeof ref.path === 'string' && ref.path ? { path: ref.path }
+  : ref && typeof ref.run === 'string' && typeof ref.file === 'string' && ref.run && ref.file ? { run: ref.run, file: ref.file } : null);
+
+/**
+ * A delivery's or a run's before and after files (src/deliveries.mjs compareOf) as links: [{ name, kind, path, ref,
+ * href, label }]. A page (html) or a PDF opens in its own tab ("href": the app's own /api/files/raw address, never an
+ * address from a file); a README ("md") opens in the viewer ("href" null). Items with no usable reference are left out.
+ */
+export function compareLinks(items, t = s => s) {
+  const list = (Array.isArray(items) ? items : []).map(c => ({ ...c, ref: cleanRef(c?.ref) })).filter(c => c.ref && ['html', 'pdf', 'md'].includes(c.kind));
+  const folder = c => String(c.path ?? c.ref.file ?? c.ref.path ?? '').split(/[/]/).slice(-2, -1)[0] ?? '';
+  return list.map(c => {
+    const label = { html: t('Before and after'), pdf: t('Before and after (PDF)'), md: t('Before and after (text)') }[c.kind];
+    const same = list.filter(x => x.kind === c.kind).length > 1;
+    return {
+      name: String(c.name ?? ''), kind: c.kind, path: c.path ?? null, ref: c.ref,
+      href: c.kind === 'md' ? null : `/api/files/raw?${new URLSearchParams(c.ref)}`,
+      label: same && folder(c) ? `${label} · ${folder(c)}` : label,
+    };
+  });
+}
+
+/** The files a delivery opens with, for the viewer: the main one first, then its companions, then its before and after. */
+export const relatedOf = e => {
+  const list = [...(e.ref ? [{ ref: e.ref, name: e.name, kind: e.kind }] : []), ...(e.companions ?? []).map(c => ({ ref: c.ref, name: c.name, kind: c.kind }))];
+  const same = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
+  for (const c of compareLinks(e.compare)) if (!list.some(r => r.ref && same(r.ref, c.ref))) list.push({ ref: c.ref, name: c.name, kind: c.kind === 'md' ? 'markdown' : c.kind });
+  return list;
+};
 
 /**
  * The deliveries' screens. ui: { api, t, esc, locale, view() (the app's current view), project() (the project page's

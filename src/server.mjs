@@ -34,7 +34,7 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
-import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
+import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runCompare, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -366,9 +366,9 @@ async function filesRoute(req, res, url) {
     if (route === 'list') return reply(res, 200, listFolder(params.path, viewerRoots(config)));
     if (['info', 'text', 'table'].includes(route)) return reply(res, 200, await viewFile(route, params, { config, readRun: runById }));
     if (route === 'raw') {
-      const { body, headers, place } = await viewFile('raw', params, { config, readRun: runById, dest: req.headers['sec-fetch-dest'] ?? '' });
+      const { body, headers, place, original } = await viewFile('raw', params, { config, readRun: runById, dest: req.headers['sec-fetch-dest'] ?? '' });
       // A file the owner may return later: the version they got is remembered (src/returns.mjs).
-      noteDownload(place, body, { config }).catch(error => console.error(`Returns: ${error.message}`));
+      noteDownload(place, original ?? body, { config }).catch(error => console.error(`Returns: ${error.message}`));
       res.writeHead(200, { ...headers, 'content-length': body.length });
       return res.end(body);
     }
@@ -1079,8 +1079,9 @@ export function startServer() {
           // Opened in the app: what an older run is missing (title, summary, final summary) is generated now.
           describeLater(run.id, run);
           outcomeLater(run.id);
-          // The effort changes made while it went on (src/effort.mjs), for its report.
-          return reply(res, 200, { ...run, efforts: runEffortChanges(run) });
+          // The effort changes made while it went on (src/effort.mjs), for its report; its before and after files.
+          const compare = await runCompare(run).catch(() => []);
+          return reply(res, 200, { ...run, efforts: runEffortChanges(run), compare });
         }
         if (!url.pathname.startsWith('/api/')) return serveFile(res, url.pathname);
         return reply(res, 404, { error: 'not found' });

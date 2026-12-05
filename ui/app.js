@@ -18,7 +18,7 @@ import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nex
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
-import { Deliveries, deliveriesProject } from './deliveries.js';
+import { compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 
@@ -4639,6 +4639,10 @@ async function refreshDetail(force = false) {
     ? `<div class="report"><div class="report-top"><strong>${esc(t('Checks'))}</strong></div>${r.checks.map(c => `<div>${stateHtml(c.ok ? [t('Passed'), 'ok'] : [t('Failed'), 'error'])} <code>${esc(c.command)}</code></div>`).join('')}</div>`
     : '';
   const branchDeleted = r.discarded?.by === 'outside' && r.discarded.how === 'local';
+  // Its before and after files: a page or a PDF in its own tab, a README in the viewer.
+  const compare = compareLinks(r.compare, t).map(c => (c.href
+    ? `<a class="button secondary" href="${esc(c.href)}" target="_blank" rel="noopener" title="${esc(c.path ?? c.name)}">${esc(c.label)}</a>`
+    : `<a class="button secondary file-link" role="button" tabindex="0" title="${esc(c.path ?? c.name)}" ${c.ref.file ? `data-run-file="${esc(c.ref.file)}"` : `data-file="${esc(c.ref.path)}"`}>${esc(c.label)}</a>`)).join('');
   const html = `
     <h2>${esc(r.title)}</h2>
     ${r.summary ? `<p class="run-summary">${esc(r.summary)}</p>` : ''}
@@ -4648,6 +4652,7 @@ async function refreshDetail(force = false) {
     ${r.instruction ? `<details class="report-full"><summary>${esc(t('Full instruction'))}</summary><p class="hint">${esc(r.instruction)}</p></details>` : ''}
     <div class="actions left">
       ${r.pullRequest ? `<a class="button" href="${esc(r.pullRequest)}" target="_blank" rel="noopener">${esc(t('Open pull request'))}</a>` : ''}
+      ${compare}
       ${r.status === 'done' && (r.pullRequest || r.delivered) && !r.merged && !branchDeleted ? `<button type="button" class="button secondary" data-merge="${esc(r.id)}">${esc(t('Merge'))}</button>` : ''}
       ${branchDeleted ? `<span class="hint">${esc(t('Local branch deleted'))}</span>` : ''}
       ${r.merged ? `<span class="hint">${stateHtml([t('Merged'), 'ok'])} <span class="num">${shortDate(r.merged.at)}</span> · ${esc(r.merged.by === 'manager' ? t('by the manager, with your authorization') : r.merged.by === 'outside' ? (r.merged.how === 'pr' ? t('on GitHub') : t('in your clone')) : t('by you'))}</span>` : ''}
@@ -4657,7 +4662,7 @@ async function refreshDetail(force = false) {
     </div>
     ${runFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
   $('#log-detail').dataset.filesRun = r.id; // the paths in its reports are looked for in the run's files first
-  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at]), html);
+  draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at, r.compare]), html);
 }
 
 // ---------- Usage ----------
@@ -8593,8 +8598,9 @@ const fileUrl = (what, ref, extra = {}) =>
   `/api/files/${what}?${new URLSearchParams(Object.entries({ ...ref, ...extra }).filter(([k, v]) => ['path', 'run', 'file', 'project', 'sheet'].includes(k) && v !== undefined && v !== null && v !== ''))}`;
 const sameRef = (a, b) => (a.file ? a.run === b.run && a.file === b.file : !b.file && String(a.path ?? '').toLowerCase() === String(b.path ?? '').toLowerCase());
 const baseName = p => String(p ?? '').split(/[\\/]/).pop();
-// Opened in a tab or downloaded: what the browser can't show safely goes as a download (see rawHeaders in src/files.mjs).
-const downloads = info => ['table', 'other'].includes(info.kind) || /\.(html?|xml|svg)$/i.test(info.name);
+// Opened in a tab or downloaded: what the browser can't show safely goes as a download (see rawHeaders in src/files.mjs);
+// a before and after page ("page") opens in a tab, sandboxed.
+const downloads = info => !info.page && (['table', 'other'].includes(info.kind) || /\.(html?|xml|svg)$/i.test(info.name));
 
 function fileSize(n) {
   if (n === null || n === undefined) return '';

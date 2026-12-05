@@ -3463,5 +3463,8 @@
   "The other session ended with its summary; {name} reads the project and answers in a moment.": "A outra sessão terminou com o resumo; {name} lê o projeto e responde em instantes.",
   "Session open with {name}: it reads the project and answers in a moment.": "Sessão aberta com {name}: lê o projeto e responde em instantes.",
   "Work now with whom?": "Trabalhar agora com quem?",
-  "A live session in your clone, with the agent's own memory and instructions in this project.": "Uma sessão ao vivo no seu clone, com a memória e as instruções do próprio agente neste projeto."
+  "A live session in your clone, with the agent's own memory and instructions in this project.": "Uma sessão ao vivo no seu clone, com a memória e as instruções do próprio agente neste projeto.",
+  "Before and after": "Antes e depois",
+  "Before and after (PDF)": "Antes e depois (PDF)",
+  "Before and after (text)": "Antes e depois (texto)"
 }
