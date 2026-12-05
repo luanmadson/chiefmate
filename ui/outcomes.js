@@ -38,7 +38,13 @@ export function cardOutcomes(c, t) {
     add({ action: 'postpone', label: t('Later'), line: t('Goes back to Planning, as Future: nothing is lost.') });
     add({ action: 'discard', label: t('Discard'), line: t('Leaves the board as discarded; Restore, in Planning, brings it back.'), danger: true });
   } else if (c.kind === 'merge' && c.thirdParty) {
-    if (!c.seen) add({ action: 'later', label: t('Hide'), line: t('Moves it under Left for later; nothing changes on GitHub.') });
+    // Work someone else reviews: nothing to approve nor to leave for later. Remind the reviewer on GitHub (the one
+    // recommended once it has waited over a week), or close it, the owner's own click with its confirmation.
+    if (c.url) add({ act: 'remind', label: t('Remind on GitHub'), line: t('Opens the pull request on GitHub, with a reminder for the reviewer copied to paste there.'), recommended: !!c.followUp?.overdue, quiet: true });
+    add({
+      action: 'discard', label: c.url ? t('Close') : t('Discard'), danger: true,
+      line: c.url ? t('Closes the pull request on GitHub without merging; whoever reviews it sees it closed, and it can be reopened there.') : t('Leaves the branch in your clone, not merged.'),
+    });
   } else if (c.kind === 'merge') {
     if (c.hold?.retry) add({ action: 'retry', label: t('Try again'), line: t('Tries the merge again now: once its cause is fixed.') });
     else if (c.approve) {
@@ -90,11 +96,13 @@ export function cardOutcomes(c, t) {
   let first = true;
   for (const r of rows) {
     if (r.options) continue;
-    const primary = any ? r.recommended : r.act ? first : r.main;
+    // A quiet button (a reminder) never takes the brass unless recommended.
+    const primary = any ? r.recommended : r.act ? first && !r.quiet : r.main;
     if (r.act) first = false;
     r.style = primary ? 'primary' : r.danger ? 'danger' : 'secondary';
     delete r.main;
     delete r.danger;
+    delete r.quiet;
   }
   return rows;
 }

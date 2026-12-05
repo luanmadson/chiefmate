@@ -74,10 +74,11 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       text: t('{title}: {note} It only goes on when you resume it.', { title: r.title, note: sentence(r.note) }), view: 'log', project: r.project, run: r.id, at: r.pausedAt ?? r.started ?? r.created,
     });
   }
-  // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or closed.
+  // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or
+  // closed on GitHub ("third": no seen mark takes them away, so their state keeps being read and settles them).
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
   const prNotice = (project, title) => (byOther(project)
-    ? { level: 'info', title: t('Waiting for a third-party review'), lasting: true }
+    ? { level: 'info', title: t('Waiting for a third-party review'), lasting: true, seenable: false, third: true }
     : { level: 'important', title });
 
   // Urgent: a step or a live session waits for the owner (a session's permission asked included). A step's call the
@@ -243,7 +244,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
       ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action')) : {}),
       ...(toApprove ? {} : { level: 'info', lasting: true }),
-      ...(stalled ? { remind: STALE_HOLD } : {}),
+      ...(stalled && !byOther(i.project) ? { remind: STALE_HOLD } : {}),
     });
   }
   for (const i of items.filter(i => !i.archived && i.status === 'triaged')) {
@@ -258,12 +259,13 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   for (const r of runs) {
     if (r.status !== 'done' || !(r.pullRequest || r.delivered) || r.merged || r.discarded || onBoard.has(r.pullRequest) || onBoard.has(r.id) || !ago(r.ended, STALE_FOR)) continue;
     const title = r.pullRequest ? t('Pull request waiting for your approval') : t('Branch waiting for your approval');
-    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title), ...(staleDelivery(r) ? { remind: STALE_HOLD } : {}) });
+    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title), ...(staleDelivery(r) && !byOther(r.project) ? { remind: STALE_HOLD } : {}) });
   }
-  // Important: a delivery stalled, past STALE_AFTER with no merge or discard (only info when someone else reviews it).
-  for (const { run: r } of pendingDeliveries(runs).filter(d => d.stale)) {
+  // Important: a delivery stalled, past STALE_AFTER with no merge or discard. None for one someone else reviews: it waits
+  // for that person, not for the owner, and its card already says how long it has waited (and, after a week, to remind).
+  for (const { run: r } of pendingDeliveries(runs).filter(d => d.stale && !byOther(d.run.project))) {
     add({
-      id: `stale:${r.id}`, level: byOther(r.project) ? 'info' : 'important', kind: 'stale', lasting: true, title: t('Delivery stalled for over 12 hours'),
+      id: `stale:${r.id}`, level: 'important', kind: 'stale', lasting: true, title: t('Delivery stalled for over 12 hours'),
       text: t('{title}: waiting since {when}, neither merged nor discarded.', { title: r.title, when: formatDateTime(r.ended) }), view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null,
     });
   }
@@ -317,8 +319,9 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   const active = [];
   for (const i of list) {
     const kept = archive[i.id];
-    if (kept?.reason === 'resolved') {
-      // Archived because its cause ended, and back: it needs the owner again.
+    if (kept?.reason === 'resolved' || (kept?.reason === 'seen' && i.third)) {
+      // Archived because its cause ended, and back: it needs the owner again. One someone else reviews, hidden before,
+      // is followed again: only GitHub's merge or close settles it.
       delete archive[i.id];
       changed = true;
     } else if (kept) continue;
@@ -328,7 +331,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
       // A board item with a pull request that is no run's and has no card: its item settles too.
       const item = i.id.startsWith('plan:') && i.url && !noticeRun(i, runs, items) && items.find(x => i.id.startsWith(`plan:${x.id}:`));
       if (item) settleWaitingItems([item.id], settled, item.pr);
-    } else if (i.level === 'info' && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
+    } else if (i.level === 'info' && !i.third && (isSeen(i) || (!i.lasting && i.at && !ago(i.at, DONE_FOR)))) toArchive(i, isSeen(i) ? 'seen' : 'expired');
     else if (!held.includes(i)) active.push(i);
   }
   for (const i of list) {
@@ -437,23 +440,26 @@ function leftForLater(r, items, { attention_seen: seen = {}, attention_archive: 
 export const deliveryPlace = r => (r.pullRequest ? `pull request ${r.pullRequest}` : `branch ${r.branch ?? '?'} in ${r.delivered}`);
 
 /**
- * For the manager's situation: the stalled deliveries, or '' when none; "config" tells the ones someone else reviews,
- * "items" (the board's) the ones the owner left for later.
+ * For the manager's situation: the stalled deliveries the owner has to settle, or '' when none; "config" leaves out the
+ * ones someone else reviews (they wait for that person, not for the owner), "items" (the board's) tells the ones the
+ * owner left for later.
  */
 export function staleLine(runs, owner = 'the owner', config = null, items = []) {
-  const stale = pendingDeliveries(runs).filter(d => d.stale);
+  const stale = pendingDeliveries(runs).filter(d => d.stale && config?.projects?.[d.run.project]?.merge_by_owner !== false);
   if (!stale.length) return '';
   const hours = ms => `${Math.floor(ms / HOUR)} h`;
   const state = readState();
   const later = r => (leftForLater(r, items, state) ? `, left for later by ${owner} in the last day: no alert now, don't remind` : '');
-  const who = r => (config?.projects?.[r.project]?.merge_by_owner === false ? 'someone else reviews it' : `level ${r.level ?? '?'}`);
+  const who = r => (r.level ? `level ${r.level}` : 'no level given');
   return `Stalled deliveries (over ${STALE_AFTER / HOUR} hours with no merge and no discard; each is also an alert in the app; settle the level 1 ones when a standing authorization of ${owner}'s covers them, else remind ${owner} when it fits that its card in "${t('Needs you')}" waits for Approve or Discard): ${stale.slice(0, 10).map(({ run: r, waited }) => `[${r.id}] ${r.title} (project ${r.project}, ${who(r)}, ${deliveryPlace(r)}, waiting for ${hours(waited)}${later(r)})`).join('; ')}${stale.length > 10 ? `; and ${stale.length - 10} more` : ''}.`;
 }
 
 // ---------- The pull requests and branches already merged ----------
 // Asked in the background (gh and git), at most every CHECK_EVERY, and kept in memory.
 
-const prStates = new Map(); // url -> { state: 'open' | 'merged' | 'closed' | null, checked }
+// url -> { state: 'open' | 'merged' | 'closed' | null, checked }; a pull request someone else reviews also has its
+// review ('approved', 'changes_requested' or null) and its reviewers (the review requests, else who reviewed it).
+const prStates = new Map();
 const branchStates = new Map(); // run id -> { state: 'branch' | 'deleted' | null, checked }
 let checking = null;
 let lastCheck = 0;
@@ -484,8 +490,19 @@ function resolution(i, runs, items) {
 export function pullRequestTargets(list, runs, items) {
   return list
     .filter(isDelivery)
-    .map(i => ({ url: i.url ?? null, run: noticeRun(i, runs, items) }))
+    .map(i => ({ url: i.url ?? null, run: noticeRun(i, runs, items), ...(i.third ? { third: true } : {}) }))
     .filter(x => x.url || x.run?.branch);
+}
+
+/**
+ * What the last background reading saw of a pull request someone else reviews: { state ('open', 'merged', 'closed' or
+ * null), review ('approved', 'changes_requested' or null), reviewers (GitHub logins), checked (ISO) }, or null when it
+ * was never read. Never asks GitHub: the cards read it while building the state.
+ */
+export function pullRequestReview(url) {
+  const entry = url ? prStates.get(url) : null;
+  if (!entry) return null;
+  return { state: entry.state ?? null, review: entry.review ?? null, reviewers: entry.reviewers ?? [], checked: new Date(entry.checked).toISOString() };
 }
 
 function checkLater(targets, config) {
@@ -495,12 +512,44 @@ function checkLater(targets, config) {
     .finally(() => (checking = null));
 }
 
-/** A pull request's state on GitHub ("open", "merged", "closed"), or null when gh can't tell. */
-async function ghState(url) {
+/**
+ * A pull request's state on GitHub ("open", "merged", "closed"), or null when gh can't tell. With "review" (one someone
+ * else reviews), { state, review, reviewers } in one call.
+ */
+async function ghState(url, { review = false } = {}) {
+  if (review) {
+    const r = await exec('gh', ['pr', 'view', url, '--json', 'state,reviewDecision,reviewRequests,latestReviews'], ROOT, { maxMinutes: 1 });
+    // stdout and stderr come together: gh may add an upgrade notice after the JSON.
+    const json = r.code === 0 ? /\{[\s\S]*\}/.exec(r.output)?.[0] : null;
+    let data = null;
+    try {
+      data = json ? JSON.parse(json) : null;
+    } catch {
+      data = null;
+    }
+    return data ? reviewOf(data) : { state: null };
+  }
   const r = await exec('gh', ['pr', 'view', url, '--json', 'state', '-q', '.state'], ROOT, { maxMinutes: 1 });
   // stdout and stderr come together: gh may add an upgrade notice after the state.
   const state = r.code === 0 ? (r.output.trim().split(/\s+/)[0] ?? '').toLowerCase() : '';
   return ['open', 'merged', 'closed'].includes(state) ? state : null;
+}
+
+/**
+ * gh's reading of a pull request (state, reviewDecision, reviewRequests, latestReviews) → { state, review, reviewers }.
+ * With no review required on the repository, reviewDecision is empty: the latest reviews tell it then.
+ */
+export function reviewOf(data = {}) {
+  const state = String(data.state ?? '').toLowerCase();
+  const latest = (Array.isArray(data.latestReviews) ? data.latestReviews : []).filter(r => r && typeof r === 'object');
+  const decision = String(data.reviewDecision ?? '').toUpperCase();
+  const review = decision === 'CHANGES_REQUESTED' || (!decision && latest.some(r => r.state === 'CHANGES_REQUESTED')) ? 'changes_requested'
+    : decision === 'APPROVED' || (!decision && latest.some(r => r.state === 'APPROVED')) ? 'approved' : null;
+  const name = x => String(x?.login ?? x?.name ?? x?.slug ?? '').trim();
+  const asked = (Array.isArray(data.reviewRequests) ? data.reviewRequests : []).map(name);
+  const reviewed = latest.map(r => name(r.author));
+  const reviewers = [...new Set((asked.some(Boolean) ? asked : reviewed).filter(Boolean))].slice(0, 5);
+  return { state: ['open', 'merged', 'closed'].includes(state) ? state : null, review, reviewers };
 }
 
 /** A pull request's branch can also be merged in the owner's clone. */
@@ -521,13 +570,17 @@ async function branchState(run, config) {
 
 /**
  * Checks the pull requests and branches of the notices ("targets": { url, run }), one at a time, skipping what is
- * final or was checked in the last CHECK_EVERY. "ask" stands in for gh and git in the tests.
+ * final or was checked in the last CHECK_EVERY. One someone else reviews ("third") is read with its review and
+ * reviewers. "ask" stands in for gh and git in the tests (its pr gives a state, or { state, review, reviewers }).
  */
 export async function checkPullRequests(targets, config, ask = { pr: ghState, branch: branchState }) {
   lastCheck = Date.now();
   const fresh = entry => entry && (final(entry.state) || Date.now() - entry.checked < CHECK_EVERY);
-  for (const { url, run } of targets) {
-    if (url && !fresh(prStates.get(url))) prStates.set(url, { state: await ask.pr(url), checked: Date.now() });
+  for (const { url, run, third } of targets) {
+    if (url && !fresh(prStates.get(url))) {
+      const got = await ask.pr(url, { review: !!third });
+      prStates.set(url, { ...(got && typeof got === 'object' ? got : { state: got ?? null }), checked: Date.now() });
+    }
     if (final(url ? prStates.get(url)?.state : null) || !run?.branch) continue;
     if (!fresh(branchStates.get(run.id))) branchStates.set(run.id, { state: await ask.branch(run, config), checked: Date.now() });
   }

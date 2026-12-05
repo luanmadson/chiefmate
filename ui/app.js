@@ -2157,7 +2157,7 @@ function navSections() {
 /** Everything that waits for you, from the projects' pulse (plus what has no project; never a level 1 card), each with its level for the mark. */
 function needsItems() {
   const pulse = online ? state?.pulse : null;
-  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
+  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold && !c.thirdParty);
   return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items];
 }
 
@@ -2248,10 +2248,13 @@ const decisionKind = c => (c.kind === 'cleanup'
   : c.sessionPr && !c.bySession ? t('Pull request with no task') : kindWord(kindOf(c), t));
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
 // fix of a conflict whose work you already approved is the manager's to merge too. A question asked to you, or a pull
-// request that is no task's, is yours whatever its level (the same rule as managerSettles in src/pulse.mjs).
-const managerSettles = c => (c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore;
+// request that is no task's, is yours whatever its level; work someone else reviews is nobody's here to settle (the same
+// rule as managerSettles in src/pulse.mjs).
+const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore);
 const approvalBadge = c => {
   if (c.kind === 'action') return ''; // not an approval: nothing to settle
+  // Work someone else reviews has no level here: who reviews it, instead.
+  if (c.thirdParty) return `<span class="decision-approval" data-approval="other">${esc(t('Reviewed by someone else'))}</span>`;
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
   // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
   // With no level given it says nothing: being in this section is already what it means.
@@ -2291,6 +2294,8 @@ function actButton(c, act, kind) {
     'reader-login': kind => button(`data-reader="login"${account}`, t('Open the sign-in window'), kind),
     engineering: kind => (c.project ? button(`data-call-engineering="${esc(c.project)}"`, t('Call engineering'), kind) : ''),
     'pull-request': kind => (c.url ? `<a class="button${kind}" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : ''),
+    // Work someone else reviews: its pull request on GitHub, with the reminder copied for the owner to paste there.
+    remind: kind => (c.url ? `<a class="button${kind}" href="${esc(c.url)}" target="_blank" rel="noopener" data-remind="${esc(c.followUp?.remind ?? '')}">${esc(t('Remind on GitHub'))}</a>` : ''),
     open: kind => (c.view ? `<a class="button${kind}" href="#${esc(c.view)}">${esc(c.action === 'account' ? t('See the account') : t('Open'))}</a>` : ''),
     'spare-later': kind => button(`data-spending-dismiss${account}`, t('Not now'), kind),
   };
@@ -2371,11 +2376,27 @@ function requestCardHtml(i) {
     </article>`;
 }
 
+/** Work someone else reviews, at a glance: who reviews it, how long it has waited, its state on GitHub. */
+function followUpHtml(f) {
+  if (!f) return '';
+  const state = {
+    open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
+    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'),
+  }[f.state] ?? t('Not read from GitHub yet');
+  const parts = [
+    t('Reviewer: {name}', { name: f.reviewer ?? t('someone else') }),
+    f.since ? t('delivered {when}', { when: relative(f.since) }) : '',
+    state,
+  ].filter(Boolean);
+  return `<p class="decision-follow" data-state="${esc(f.state ?? 'unknown')}"${f.overdue ? ' data-overdue' : ''}>${esc(parts.join(' · '))}${f.overdue ? ` · <strong>${esc(t('Waiting for over a week: a reminder may help.'))}</strong>` : ''}</p>`;
+}
+
 function decisionCardHtml(c) {
   const facts = [
     [t('If you approve'), c.change],
     [t('Watch out'), c.risk],
     [t('The manager recommends'), c.recommend],
+    [t('Opinion for the reviewer'), c.opinion?.text],
   ].filter(([, text]) => text);
   const links = [
     c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
@@ -2407,6 +2428,8 @@ function decisionCardHtml(c) {
   // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
   // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
+  // Work someone else reviews: its review's opinion, written for that person, never a recommendation to the owner.
+  const opinion = c.opinion?.short ? t('Opinion for the reviewer: {what}', { what: c.opinion.short }) : '';
   const detail = [
     c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
     c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
@@ -2425,8 +2448,9 @@ function decisionCardHtml(c) {
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(c.hold && !(c.approve && !c.hold.retry) ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
-      ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
+      ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
+      ${opinion ? `<div class="decision-verdict" data-opinion>${esc(opinion)}</div>` : ''}
+      ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>${followUpHtml(c.followUp)}` : ''}
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${reply}
@@ -2484,21 +2508,24 @@ function tellClosed(cards) {
 function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
-  const yours = cards.filter(c => !managerSettles(c));
+  // Work someone else reviews waits for that person: its own fold, after the rest, never counted (countedCard).
+  const elsewhere = cards.filter(c => c.thirdParty);
+  const yours = cards.filter(c => !managerSettles(c) && !c.thirdParty);
   const { now: fresh, held } = needsOrder(yours.filter(c => !c.seen));
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const laterCalls = attnItems().filter(callLater);
   const fold = (key, title, list, notices = []) => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
   const rest = fold('later', t('Left for later ({count})', { count: later.length + laterCalls.length }), later, laterCalls)
-    + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
+    + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers)
+    + fold('third', t("Waiting for someone else's review ({count})", { count: elsewhere.length }), elsewhere);
   const log = decisionLogNow();
   const carded = cardedIds();
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
   const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
   const calls = callsNow();
   const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('');
-  const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || board.length
+  const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || elsewhere.length || board.length
     ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
   const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
   const html = (online ? list + empty + waits : '') + rest
@@ -2574,6 +2601,14 @@ function talkAbout(c) {
   box.setSelectionRange(box.value.length, box.value.length);
 }
 
+// "Remind on GitHub": the link opens the pull request; the reminder goes to the clipboard, to paste there.
+$('#decisions').addEventListener('click', ({ target }) => {
+  const link = target.closest('[data-remind]');
+  const text = link?.dataset.remind;
+  if (!text || !navigator.clipboard?.writeText) return;
+  navigator.clipboard.writeText(text).then(() => toast(t('Reminder copied: paste it on GitHub.')), () => null);
+});
+
 $('#decisions').addEventListener('click', async event => {
   const button = event.target.closest('[data-decide]');
   if (!button) return;
@@ -2587,7 +2622,10 @@ $('#decisions').addEventListener('click', async event => {
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
     : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
-  if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
+  // Work someone else reviews: closing it is yours alone, and whoever reviews it sees it closed.
+  if (c.kind === 'merge' && action === 'discard' && c.thirdParty && c.url
+    && !(await confirmDialog(t('Close this pull request'), `${c.label}: ${c.title}. ${closes} ${t('Whoever reviews it sees it closed, with nothing merged.')}`, t('Close'), t("This can't be undone from Chiefmate.")))) return;
+  if (c.kind === 'merge' && action === 'discard' && !(c.thirdParty && c.url) && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
   // Allowing a main-branch push is confirmed too: it lets the manager send that branch to GitHub once, with its risk.
   // The permission can be taken back until it is used; what is sent stays sent.
   const used = t('You can take the permission back until it is used; what is sent to GitHub then stays there.');
@@ -2615,11 +2653,11 @@ $('#decisions').addEventListener('click', async event => {
     if (r.done === 'answered') replyDrafts.delete(`card:${c.id}`);
     // What can be undone gets the band ("Done: … Undo"); the rest (a merge, a discard, a restart) only the toast.
     const answer = [r.answer, r.note].filter(Boolean).join(' — ');
-    const word = r.done === 'answered' ? t('answered "{answer}"', { answer }) : r.done === 'later' && c.thirdParty ? t('hidden') : decisionWord(r.done);
+    const word = r.done === 'answered' ? t('answered "{answer}"', { answer }) : decisionWord(r.done);
     if (r.logged) showUndo(r.logged, word, c.title);
     else {
       toast({
-        merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: t('Discarded.'),
+        merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: c.thirdParty && c.url ? t('Closed on GitHub.') : t('Discarded.'),
         already_merged: c.sessionPr ? t('It was already merged.') : t('Branch already merged'), branch_deleted: t('Local branch deleted'),
         already_closed: t('It was already closed on GitHub.'), changed: t('It changed since it was shown: nothing was merged. Look at it again.'),
         waiting_fix: c.sessionPr ? t('Nothing was merged: see why on the card.') : t('Already approved: nothing was merged again. The card shows how its fix goes.'),
