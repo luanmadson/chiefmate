@@ -21,7 +21,7 @@ import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
 import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
-import { closingState, closingTurn, closingWatch, compactCommand, compactWarn } from '../src/compaction.mjs';
+import { closingState, closingTurn, closingWatch, compactCommand, compactWarn, NEARLY_DONE } from '../src/compaction.mjs';
 import { liveTurn } from '../src/runs.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
@@ -1975,6 +1975,15 @@ test('the closing warning: never in a live conversation, and a compaction of Cla
   assert.equal(l.closing.phase, 'done');
   // no summary: the plain command
   assert.equal(compactCommand(''), '/compact');
+  // nearly done: a compaction would cost more than the few turns it saves, so none; the agent finishes in this context
+  Object.assign(l.closing, { phase: 'told', compacted: false });
+  closingWatch(l, { type: 'say', text: '**Nearly done**: only the report is left.' });
+  const finish = closingTurn(l, {});
+  assert.match(finish, /^No compaction, then: this session keeps its context\. Go on with what is left of your part\./);
+  assert.equal(l.closing.phase, 'done');
+  closingWatch(l, { type: 'context', used: 240_000 });
+  assert.equal(l.closing.phase, 'done', 'no second warning while it finishes over the band');
+  assert.equal(NEARLY_DONE.test('Done: the parser. Nearly done with the tests.'), false, 'only at the start of its lines');
   // a step with no band (or a Codex/Grok one) has no closing
   assert.equal(closingTurn({ closing: null }, { stopped: true }), null);
   closingWatch({ closing: null }, { type: 'context', used: 900_000 });
@@ -2050,6 +2059,10 @@ test("a fix the team lead sends back, and its next review round, go on in the me
   assert.equal(continuedFrom(fixRun, 2, { model: 'opus' }), 0, "the fix goes on in the member's task");
   assert.equal(continuedFrom(fixRun, 3, { model: 'opus' }), 1, "the second review goes on in the lead's first review, never its plan");
   assert.equal(continuedFrom(fixRun, 2, { model: 'sonnet' }), -1, 'another model: the prompt cache is not shared, a new session');
+  // the task ran on an alias, the fix names the model Claude Code reported for it: the same model
+  const named = run([done('generalist', { modelId: 'claude-opus-5-5' }), done('lead', { role: 'review', final: true }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(named, 2, { model: 'claude-opus-5-5' }), 0, 'the alias and the id Claude Code ran it on are one model');
+  assert.equal(continuedFrom(named, 2, { model: 'claude-sonnet-5-5' }), -1);
   const other = run([done('designer'), done('lead', { role: 'review' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
   assert.equal(continuedFrom(other, 2, { model: 'opus' }), -1, "another member's session is never continued");
   const codex = run([done('generalist', { tool: 'codex' }), { agent: 'generalist', status: 'pending', fix: 1 }]);

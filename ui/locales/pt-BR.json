@@ -463,6 +463,7 @@
   "The agent closed what it was doing: Chiefmate compacts the context with its summary as the focus": "O agente fechou o que estava fazendo: o Chiefmate compacta o contexto com o resumo dele como foco",
   "The agent goes on with its part after the compaction": "O agente segue com a parte dele depois da compactação",
   "The compaction did not happen: the agent goes on with its part": "A compactação não aconteceu: o agente segue com a parte dele",
+  "The agent is nearly done: no compaction, it finishes in this context": "O agente está quase no fim: sem compactação, ele termina neste contexto",
   "Context at the end of the step: {used} of {window} tokens ({percent}), {count} {count:compaction|compactions}": "Contexto no fim da etapa: {used} de {window} tokens ({percent}), {count} {count:compactação|compactações}",
   "{used} of {window} tokens": "{used} de {window} tokens",
   "not measured yet": "ainda não medido",

@@ -181,7 +181,8 @@ export function continuedFrom(run, index, { model = null } = {}) {
   for (let i = index - 1; i >= 0; i--) {
     const s = run.steps[i];
     if (s.agent !== step.agent || (s.role ?? null) !== (step.role ?? null) || !s.started) continue;
-    if (s.status !== 'done' || s.tool !== 'claude' || !s.session || (model && s.model !== model)) return -1;
+    // the same model: as set, or as Claude Code reported running it (modelId: an alias set, the fix naming the model)
+    if (s.status !== 'done' || s.tool !== 'claude' || !s.session || (model && s.model !== model && s.modelId !== model)) return -1;
     const ended = Date.parse(s.ended ?? '');
     return (run.retries ?? []).some(r => !(Date.parse(r.at) < ended)) ? -1 : i;
   }

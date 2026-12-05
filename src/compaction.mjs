@@ -3,7 +3,8 @@
 // test run or a thought. From a band below it (compact_warn), Chiefmate tells the agent once, at a safe point (once the
 // actions under way finish, runClaude's deliver), to close what it is doing, commit and write in a few lines what is
 // done and what is left; right after that turn, Chiefmate sends "/compact" with those lines as its focus, then tells
-// the agent to go on. Only Claude Code steps, whose process stays alive between turns (runClaude's nextTurn): a
+// the agent to go on. When the agent says it is nearly done, there is no compaction: with only a few turns left, it
+// would cost more than it saves (it rereads the context once to summarize it). Only Claude Code steps, whose process stays alive between turns (runClaude's nextTurn): a
 // Codex or Grok step is left as it is.
 //
 // The step's live state (l.closing) goes through these phases:
@@ -82,6 +83,14 @@ export function closingTurn(l, ended = {}, { pending = false, log = () => {} } =
   if (c.phase === 'told') {
     // Claude Code compacted meanwhile, on its own: no second compaction
     if (c.compacted) return goOn(c, pending, log);
+    // little left: a compaction would cost more than the few turns it saves (it rereads the context once to summarize
+    // it, then writes the new one to the cache), so the agent finishes in this context
+    if (NEARLY_DONE.test(c.said)) {
+      Object.assign(c, { phase: 'done', said: '' });
+      if (pending) return null;
+      log(t('The agent is nearly done: no compaction, it finishes in this context'));
+      return goOnTurn('skipped');
+    }
     c.phase = 'compact';
     log(t('The agent closed what it was doing: Chiefmate compacts the context with its summary as the focus'));
     return compactCommand(c.said);
@@ -106,6 +115,9 @@ function goOn(c, pending, log) {
   return goOnTurn(compacted);
 }
 
+/** How the agent's summary says that little is left (warningTurn asks for it first). */
+export const NEARLY_DONE = /^\W*nearly done\b/i;
+
 /** The "/compact" turn: Claude Code's own command, the agent's summary as its focus (cut to a sane length). */
 export function compactCommand(summary = '') {
   const focus = clip(summary, 3000); // one line: Claude Code reads the command's argument whole
@@ -120,16 +132,19 @@ export function warningTurn(c, context = {}) {
     `A note from Chiefmate (not from the owner): this session's context is at ${used} tokens, and ${at}, at whatever point you are then. Close your work at a good point first, so the compaction keeps what matters:`,
     '1. Finish the sub-task you are on (don\'t start a new one) and commit your work on the branch.',
     '2. Then end this turn with a few lines: what is done, what is left, and what you need to remember to go on (files, decisions, open problems, commands to rerun).',
-    "Don't write the step's report yet: Chiefmate then compacts the context with your lines as its focus and tells you to go on. If your whole part is already done, say so in those lines.",
+    "Don't write the step's report yet: Chiefmate then compacts the context with your lines as its focus and tells you to go on.",
+    'If only a few actions are left (finishing touches, a last check, the report), begin those lines with "NEARLY DONE": a compaction would then cost more than it saves, so Chiefmate skips it and you finish in this context.',
   ].join('\n');
 }
 
-/** The turn after the compaction: the agent goes on from its summary. */
+/** The turn after the compaction (compacted: true, false when it did not happen, "skipped" when little was left). */
 export function goOnTurn(compacted = true) {
   return [
-    compacted
-      ? 'Chiefmate compacted this session\'s context, with your summary as its focus.'
-      : 'The compaction did not happen; this session keeps its context.',
+    compacted === 'skipped'
+      ? 'No compaction, then: this session keeps its context.'
+      : compacted
+        ? 'Chiefmate compacted this session\'s context, with your summary as its focus.'
+        : 'The compaction did not happen; this session keeps its context.',
     "Go on with what is left of your part. Check git status and git log if you need to see where you are. When you finish, your last message is still the step's full report; if your part was already done, write that report now.",
   ].join(' ');
 }

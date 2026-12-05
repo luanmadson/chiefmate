@@ -1537,6 +1537,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
       logAction(l, event);
       if (event.doing) l.doing = event.doing;
       if (event.type === 'start' && event.session) l.session = event.session;
+      // the model Claude Code runs it on, an alias resolved: a fix naming it continues this session (continuedFrom)
+      if (event.type === 'start' && event.model && tool === 'claude') step.modelId = event.model;
       if (event.type === 'start' && event.init && !session.resume) appendLoaded(contextFile, event.init);
       // The first thing the agent says after the owner's message is its answer, shown next to the message; in a live
       // conversation (src/talk.mjs), all it says until it goes back to its part, as it comes.
