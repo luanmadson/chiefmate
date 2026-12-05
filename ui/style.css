@@ -76,7 +76,8 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .energy[hidden], .energy-notice[hidden], .energy-next[hidden], .energy-hours[hidden], .energy-hours-save[hidden], .energy-afar[hidden], .energy-why[hidden] { display: none; }
 .energy-when:empty, .energy-short { display: none; }
 .energy-when { font-weight: 600; }
-.confirm.energy-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); }
+/* held by its top, so the button never moves under the finger while the rest of the panel is read */
+.confirm.energy-dialog { width: min(620px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); margin-block: 16px auto; }
 .energy-dialog h2 { margin-top: 0; }
 .energy-dialog p { max-height: none; overflow: visible; }
 .energy-now { padding: 12px 14px; border: 1px solid var(--line-strong); border-left: 2px solid var(--line-strong); background: var(--raised); }
@@ -102,17 +103,15 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .energy-row:has(input:disabled) strong { color: var(--muted); }
 .energy-row input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
 .energy-row input:disabled { opacity: 0.45; }
-.energy-main { margin-top: 6px; }
-.energy-main strong { font-size: 14px; }
-/* The switch: square, as the rest of the app; its thumb at the right and brass when it is on */
-.energy-row .energy-switch { appearance: none; position: relative; width: 46px; height: 26px; border: 1px solid var(--muted); border-radius: 0; background: var(--bg); cursor: pointer; }
-.energy-switch::before { content: ""; position: absolute; top: 4px; left: 4px; width: 16px; height: 16px; background: var(--muted); }
-.energy-switch:checked { border-color: var(--accent); background: var(--accent-bg); }
-.energy-switch:checked::before { left: 24px; background: var(--accent); }
+.energy-main { display: grid; gap: 6px; margin-bottom: 10px; }
+.energy-power { width: 100%; min-height: 48px; justify-content: center; text-align: center; font-size: 14px; }
+.energy-dialog .energy-what { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; text-align: center; }
+.energy-what:empty { display: none; }
 .energy-dialog .energy-said { color: var(--ok); }
 .energy-dialog .energy-said.state-error { display: block; color: var(--error); font-size: inherit; white-space: normal; }
 .energy-dialog .energy-said.state-error::before { content: none; }
 .energy-dialog .energy-said:empty { display: none; }
+.energy-dialog .energy-said.energy-wait { color: var(--muted); }
 .energy-dialog .energy-afar { margin: 4px 0 0; font-size: 13px; line-height: 1.5; padding: 8px 12px; border-left: 2px solid var(--warn); background: var(--raised); color: var(--strong); }
 .energy-next { margin: 10px 0 0; border-top: 1px solid var(--line); }
 .energy-next > div { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 2px 14px; padding: 9px 0; border-bottom: 1px solid var(--line); }
