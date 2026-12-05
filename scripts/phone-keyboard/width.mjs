@@ -156,6 +156,8 @@ export const SCREENS = [
   // Work now with the shop's task going on: the live conversation with its agent (flows.mjs taskTalk, made up in the page)
   { name: "agent's panel, a live conversation", hash: '#project/loja', phone: { talk: { run: '2026-12-03-0905-designer', state: 'waiting' } }, act: "document.querySelector('[data-task-talk]').click()", has: '#agent-convo:not([hidden]) .agent-convo-top' },
   { name: 'work now, several tasks', hash: '#project/loja', phone: { talk: { run: '2026-12-03-0905-designer', state: 'several', title: 'Revisão-do-checkout-com-frete-grátis-para-todas-as-regiões e os cupons que somam com ele' } }, act: "document.querySelector('[data-task-talk]').click()", has: '#task-dialog[open] [data-choose-task]' },
+  // Work now with an agent the owner chooses (ui/workwith.js): the list of whom to call
+  { name: 'work now, choose the agent', hash: '#project/loja', act: "document.querySelector('[data-work-pick]').click()", has: '#pick-dialog[open] [data-pick-agent]' },
   { name: 'toast', hash: '#operations', act: "const x = document.querySelector('#toast'); x.textContent = LONG; x.classList.add('visible')", has: '#toast.visible' },
   { name: 'viewer, document', hash: '#project/loja/files', files: ['estudos', '.md'], has: '#viewer[open] .viewer-doc .doc-table' },
   { name: 'viewer, code', hash: '#project/loja/files', files: ['estudos', '.js'], has: '#viewer[open] .viewer-text' },
@@ -169,7 +171,7 @@ export const SCREENS = [
   { name: 'queue, do now', hash: '#operations', act: "document.querySelector('[data-queue=do-now]').click()", has: '#do-now-dialog[open]' },
   { name: 'queue, hold', hash: '#operations', act: "document.querySelector('[data-queue=hold]').click()", has: '#hold-dialog[open]' },
   { name: 'undo', hash: '#decisions', phone: {}, act: "document.querySelector('#decisions :is([data-decide=later], [data-decide=postpone])').click()", has: '#undo-bar:not([hidden])' },
-  ...['confirm', 'steer-dialog', 'work-dialog', 'strong-confirm', 'voice-notice', 'context-dialog', 'archive-dialog', 'path-dialog'].map(id => ({ name: `dialog ${id}`, hash: '#operations', dialog: id, has: `#${id}[open]` })),
+  ...['confirm', 'steer-dialog', 'work-dialog', 'strong-confirm', 'voice-notice', 'context-dialog', 'archive-dialog', 'path-dialog', 'switch-dialog'].map(id => ({ name: `dialog ${id}`, hash: '#operations', dialog: id, has: `#${id}[open]` })),
 ];
 
 /** What a screen still needs once its address is open: its file, its dialog, its action. Whether it was reached. */

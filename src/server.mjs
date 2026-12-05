@@ -62,7 +62,7 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, replyToSession, resumeSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, resumeSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
@@ -617,7 +617,8 @@ function buildState() {
     returns: returnsView(config),
     ai: { claude: { ...claudeInfo }, account: { status: usage.status ?? null, updated: usage.updated ?? null } },
     update: { ...updateInfo, mode: updateMode(config) },
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null })),
+    // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it)
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p) })),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
     charge: chargeState(config, agents, taskTalk),
     // By project, the tasks whose agent the owner may talk with live ("Work now" then opens that conversation, src/talk.mjs),

@@ -20,6 +20,7 @@ import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds
 import { tableViewHtml } from './charts.js';
 import { Deliveries, deliveriesProject } from './deliveries.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
+import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -3584,9 +3585,14 @@ function terminalCrewLine(x) {
   return `<span class="secondary">${esc(text)}</span>`;
 }
 
-/** Who is in a session of a project's own agent: its conversation with the one in charge, or "Work now". */
-const sessionAgent = x => ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
+/**
+ * Who is in a session of a project's own agent: its conversation with the one in charge, or "Work now" (the member the
+ * owner chose; an older session, the agent in charge).
+ */
+const sessionAgent = x => (x.work && x.member) || ((x.charge || x.work) && state.charge?.[x.project]?.agent) || null;
 const sessionChip = (x, size = 22, named = false) => faceChip(sessionAgent(x), x.project, size, { named });
+/** The agent of a "Work now" session, by its first name. */
+const workerName = x => (x.memberName ? t(x.memberName) : agentName(sessionAgent(x), x.project)).split(' (')[0];
 
 /** The sessions open, as a table (or a line saying there is none): in the app (with its conversation) or in a window. */
 function sessionTable(open) {
@@ -3703,7 +3709,8 @@ function livePhaseLine(x) {
 }
 
 function liveFeedHtml(x) {
-  const agent = (x.charge || x.work) && state.charge?.[x.project] ? t(state.charge[x.project].name) : toolName(x.tool);
+  // the agent's name on its messages: a "Work now" session's own member (the one the owner chose), else the agent in charge
+  const agent = x.work && x.memberName ? t(x.memberName) : (x.charge || x.work) && state.charge?.[x.project] ? t(state.charge[x.project].name) : toolName(x.tool);
   let html = '';
   let actions = [];
   const flush = () => {
@@ -3939,11 +3946,12 @@ function drawProjectLive(id) {
   const chosen = sessions.find(x => x.id === pageLiveSession()) ?? open[0] ?? null;
   const profiles = (state.sessions?.profiles ?? []).filter(p => p.project === id && !open.some(x => x.profile === p.id));
   const noClone = noCloneAttr(projectPage.data?.id === id ? projectPage.data : null);
+  // A "Work now" session says whose it is: the agent's face and name.
   const card = x => `<a class="live-card${chosen?.id === x.id ? ' active' : ''}" href="${esc(sessionHash(x))}">
-      <span class="primary">${esc(x.work ? `${t('Work now')} · ${toolName(x.tool)}` : toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
+      <span class="primary">${x.work ? `${sessionChip(x)}${esc(`${t('Work now with {name}', { name: workerName(x) })} · ${toolName(x.tool)}`)}` : esc(toolName(x.tool))}</span>${stateHtml(sessionState(x))}${queueTag(x)}
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   // Phones: with a session on the screen, the list is one line until opened; another session's state shows in it.
-  const line = chosen ? sessionsLine({ open: open.length, earlier: earlier.length, others: open.filter(x => x !== chosen).map(x => ({ name: toolName(x.tool), word: sessionState(x)[0], waits: sessionState(x)[1] === 'warn' })) }, { t, esc }) : '';
+  const line = chosen ? sessionsLine({ open: open.length, earlier: earlier.length, others: open.filter(x => x !== chosen).map(x => ({ name: x.work ? workerName(x) : toolName(x.tool), word: sessionState(x)[0], waits: sessionState(x)[1] === 'warn' })) }, { t, esc }) : '';
   const html = `${line}<div class="live-list">
       ${open.map(card).join('')}
       ${profiles.map(p => `<button type="button" class="button secondary" data-session-open="${esc(p.id)}"${noClone} title="${esc(p.name)}">${esc(t('New session: {tool}', { tool: toolName(p.tool) }))}</button>`).join('')}
@@ -4088,7 +4096,10 @@ function teamLead(a, project, bubbles = false) {
     a.delegated ? t('final review of level 1 runs') : t('first review only'),
     a.open ? t('{count} open from the crew', { count: a.open }) : '',
   ];
-  return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 34)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
+  // the team lead has no card: its Work now (or Talk with, on its task) sits under its facts
+  const info = state.projects.find(p => p.id === project);
+  const work = online ? cardActionHtml(callableAgent(callableOf(state, project), a.key ?? a.id), project, { t, esc, noClone: info?.clone === false ? noCloneAttr(info) : '' }) : '';
+  return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 34)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}${work ? `<div class="actions left">${work}</div>` : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
 }
 
 /** A member's row as it was before the agents had cards: for one the state does not list among the agents. */
@@ -4188,7 +4199,12 @@ function agentCard(a, m, project) {
   ];
   const latest = a.record.latest ?? [];
   const mark = x => stateHtml(x.status === 'failed' ? runState('failed') : x.corrected ? [t('Corrected'), 'warn'] : x.clean ? [t('No correction'), 'ok'] : runState(x.status));
+  // Work now with it in this project (or Talk with it on its task, or back to its session): an active agent the owner
+  // can call there (state.charge.<project>.work.agents); the button is off with no clone of the owner's, as on the project's page.
+  const info = state.projects.find(p => p.id === project);
+  const work = inactive || !online ? '' : cardActionHtml(callableAgent(callableOf(state, project), a.key), project, { t, esc, noClone: info?.clone === false ? noCloneAttr(info) : '' });
   const actions = [
+    work,
     online && m?.runs?.[0] ? `<button type="button" class="button secondary small" data-agent-run="${esc(m.runs[0])}">${esc(t('Watch live'))}</button>` : '',
     inactive ? '' : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}" data-assign-project="${esc(project)}">${esc(t('Assign a task'))}</button>`,
     `<button type="button" class="button secondary small" data-agent-adjust="${esc(a.key)}">${esc(t('Adjust'))}</button>`,
@@ -5408,10 +5424,12 @@ const terminalOf = id => (state?.sessions?.open ?? []).find(x => x.terminal && x
  */
 function drawProjectActions(id, info) {
   const noClone = noCloneAttr(info);
-  const big = (attrs, title, hint, kind = '') => `<button type="button" class="action-big${kind}" ${attrs}><span class="action-title">${esc(title)}</span><span class="action-hint">${esc(hint)}</span></button>`;
+  const big = (attrs, title, hint, kind = '', chip = '') => `<button type="button" class="action-big${kind}" ${attrs}><span class="action-title">${chip}${esc(title)}</span><span class="action-hint">${esc(hint)}</span></button>`;
   const c = state.charge?.[id];
   const agent = c ? t(c.name) : t('The agent in charge');
   const work = workSession(id);
+  // the open session's agent: the member the owner chose, else the agent in charge
+  const worker = work ? workerName(work) : agent;
   // A task of the crew going on (or paused in the middle of its step): "Work now" is the live conversation with its own
   // agent, which knows what the task did (src/talk.mjs); the separate session with the agent in charge comes second.
   const tasks = state.taskTalk?.[id] ?? { targets: [], queued: [] };
@@ -5429,9 +5447,11 @@ function drawProjectActions(id, info) {
       : other?.fallback === 'lead' ? t("The task is at its team lead's step, which only reads: this session is separate from it")
         : tasks.queued.length ? t('A task of this project is in the queue, not started yet: this session is separate from it') : '';
   const workNow = !c ? ''
-    : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session'), `${agent} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary')
+    : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session with {name}', { name: worker }), `${worker} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary', sessionChip(work))
       : ready.length ? big(`data-work-now="claude" data-separate="1"${noClone}`, t('Open a separate session'), apart)
         : big(`data-work-now="claude"${noClone}`, t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
+  // "with whom": any agent of the project's crew, in a list (pickAgent); the agent in charge stays Work now's own
+  const pick = c ? pickButtonHtml(callableOf(state, id), { t, esc }) : '';
   const term = terminalOf(id);
   const terminal = !offered('terminal-open') ? ''
     : !term ? big(`data-terminal-open${noClone}`, t('Open in terminal'), t('Claude Code in a window of its own, free: you approve each action'))
@@ -5441,7 +5461,7 @@ function drawProjectActions(id, info) {
   const talk = big('data-project-manager', t('Talk to {name} (manager)', { name: manager }), t('Here, without leaving the project'));
   const lead = c ? big(`data-charge-open="${esc(id)}"`, c.lead ? t('Talk to the team lead') : t('Talk to the agent in charge'), t('{name} plans with you; the manager authorizes', { name: agent })) : '';
   const crew = big('data-project-task', t('Ask the crew to do it'), t('It goes to the queue; you approve the result'));
-  const html = [talkNow, workNow, terminal, talk, lead, crew].join('');
+  const html = [talkNow, workNow, pick, terminal, talk, lead, crew].join('');
   draw('#project-actions', html, html);
 }
 
@@ -6252,7 +6272,8 @@ function placeBuilder(inProject) {
  * "Work now": opens (or brings back) the project's session with its agent in charge at once, in your clone. When the
  * crew is working on the project, "work_now_mode" decides: its task pauses (the default) or you work in a separate
  * copy; only with "ask" do you choose first. extra: more for the session's context ({ incident: 'manager' }, from
- * "Call engineering": the manager's error).
+ * "Call engineering": the manager's error), or { member } (the agent the owner chose: pickAgent, the Crew view's card).
+ * With another agent's session open, the owner says first whether it ends (its summary kept) or goes back to it.
  */
 async function workNow(id, tool, button, extra = {}) {
   button.disabled = true;
@@ -6264,6 +6285,22 @@ async function workNow(id, tool, button, extra = {}) {
       if (!run) return;
       r = await inTime(api('/api/work-now', { project: id, tool, ...extra, ...(run === 'separate' ? { separate: true } : { run }) }));
     }
+    // Another agent's session is open: back to it, or end it and open with this one.
+    let wait = inTime;
+    if (r.switch) {
+      const answer = await switchChoice(r.switch);
+      if (answer === 'back') {
+        const open = allSessions().find(s => s.id === r.switch.id);
+        location.hash = open ? sessionHash(open) : projectHash(id, 'live');
+        return;
+      }
+      if (answer !== 'switch') return;
+      // ending writes its summary first: longer than a usual answer
+      wait = request => inTime(request, SWITCH_MS, t('Chiefmate did not answer in {seconds} seconds: the summary may still be on its way. Check the Live tab, then try again.', { seconds: SWITCH_MS / 1000 }));
+      extra = { ...extra, switch: true };
+      toast(t("Ending {name}'s session: its summary is written, then the new one opens.", { name: t(r.switch.memberName ?? r.switch.member ?? '').split(' (')[0] }));
+      r = await wait(api('/api/work-now', { project: id, tool, ...extra }));
+    }
     // A task going on: the live conversation with its own agent, in its panel.
     if (r.talk) {
       openAgentPanel(r.talk.run);
@@ -6274,12 +6311,16 @@ async function workNow(id, tool, button, extra = {}) {
     }
     if (r.notes?.length) toast(r.notes.join(' '));
     if (r.conflict) {
-      const choice = await workChoice(r.conflict);
+      const choice = await workChoice(r.conflict, id);
       if (!choice) return;
-      r = await api('/api/work-now', { project: id, tool, choice, ...extra });
+      r = await wait(api('/api/work-now', { project: id, tool, choice, ...extra }));
     }
     const held = r.work?.pauseAfter?.length ? ` ${t("The crew's task pauses once the agent answers, and resumes when you end or after 30 minutes with no activity.")}` : '';
-    const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.') : t('Session open: the agent reads the project and answers in a moment.');
+    const who = r.memberName ? t(r.memberName).split(' (')[0] : '';
+    const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.')
+      : r.replaced && who ? t('The other session ended with its summary; {name} reads the project and answers in a moment.', { name: who })
+        : who ? t('Session open with {name}: it reads the project and answers in a moment.', { name: who })
+          : t('Session open: the agent reads the project and answers in a moment.');
     if (!r.notes?.length) toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
     location.hash = sessionHash(r);
@@ -6290,13 +6331,72 @@ async function workNow(id, tool, button, extra = {}) {
   }
 }
 
-/** A request to Chiefmate with no answer in 15 seconds fails with a plain message, so no control stays frozen. */
-function inTime(request, ms = 15_000) {
+/**
+ * A request to Chiefmate with no answer in 15 seconds (ms) fails with a plain message (late), so no control stays
+ * frozen.
+ */
+function inTime(request, ms = 15_000, late = null) {
   let timer;
-  const late = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(t('Chiefmate did not answer in 15 seconds: check that it is running, then try again.'))), ms);
+  const gone = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(late ?? t('Chiefmate did not answer in 15 seconds: check that it is running, then try again.'))), ms);
   });
-  return Promise.race([request, late]).finally(() => clearTimeout(timer));
+  return Promise.race([request, gone]).finally(() => clearTimeout(timer));
+}
+
+// Ending another agent's "Work now" session for a new one waits for its summary (src/sessions.mjs endSession).
+const SWITCH_MS = 120_000;
+
+/**
+ * Another agent's "Work now" session is open in the project ({ switch } from /api/work-now): "switch" (end it, its
+ * summary kept, and open with the one chosen), "back" (to it, nothing ended) or '' (cancel).
+ */
+function switchChoice(sw) {
+  const dialog = $('#switch-dialog');
+  const said = switchTexts(sw, { t });
+  $('#switch-title').textContent = said.title;
+  $('#switch-text').textContent = said.text;
+  $('#switch-back').textContent = said.back;
+  $('#switch-yes').textContent = said.yes;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
+}
+
+/** "Work with another agent" (a project's page): the key of the agent chosen among those the owner can call, or '' (cancel). */
+function pickAgent(project) {
+  const dialog = $('#pick-dialog');
+  const list = callableOf(state, project);
+  const info = projectPage.data?.id === project ? projectPage.data : state.projects.find(p => p.id === project);
+  const chip = a => `<span class="face-chip" aria-hidden="true">${face(a, 'still', 28)}</span>`;
+  $('#pick-dialog-list').innerHTML = pickListHtml(list, { t, esc, chip, noClone: noCloneAttr(info) });
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    const pick = event => {
+      const button = event.target.closest('[data-pick-agent]');
+      if (button && !button.disabled) dialog.close(button.dataset.pickAgent);
+    };
+    $('#pick-dialog-list').addEventListener('click', pick);
+    dialog.addEventListener('close', () => {
+      $('#pick-dialog-list').removeEventListener('click', pick);
+      resolve(dialog.returnValue);
+    }, { once: true });
+  });
+}
+
+/**
+ * "Work now" with the agent the owner chose (its key): back to its session when it is open, else Chiefmate decides
+ * (src/worknow.mjs openWork): the task's conversation when it is at work on one, a new session in the clone, or the
+ * question before ending another agent's.
+ */
+async function workWith(project, key, button) {
+  const a = callableAgent(callableOf(state, project), key);
+  const open = a?.session ? allSessions().find(s => s.id === a.session) : null;
+  if (open) {
+    location.hash = sessionHash(open);
+    return;
+  }
+  await workNow(project, 'claude', button, { member: key });
 }
 
 /** "Work now" with several tasks going on: the run chosen, "separate" (the separate session) or '' (cancel). */
@@ -6320,10 +6420,10 @@ function chooseTask(tasks, project) {
 }
 
 /** The owner's choice when the crew is working on the project: "pause", "copy" or '' (cancel). */
-function workChoice(runs) {
+function workChoice(runs, project = pageProject()) {
   const dialog = $('#work-dialog');
   $('#work-dialog-text').textContent = t('A task of the crew is going on in this project. Pause it while you work (it resumes by itself when you end, or after 30 minutes with no activity), or work in a separate copy of your clone while it goes on.');
-  $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${faceChip(r.agent, pageProject())}${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, pageProject()))}</span>` : ''}</li>`).join('');
+  $('#work-dialog-runs').innerHTML = runs.map(r => `<li>${faceChip(r.agent, project)}${esc(r.title)}${r.agent ? ` <span class="hint">· ${esc(agentName(r.agent, project))}</span>` : ''}</li>`).join('');
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
@@ -8148,7 +8248,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -8165,6 +8265,15 @@ document.addEventListener('click', async event => {
       return;
     } else if (target.dataset.workNow) {
       await workNow(pageProject(), target.dataset.workNow, target, target.dataset.separate ? { separate: true } : {});
+      return;
+    } else if (target.hasAttribute('data-work-pick')) {
+      // "Work with another agent": whom, then Work now with that one
+      const key = await pickAgent(pageProject());
+      if (key) await workWith(pageProject(), key, target);
+      return;
+    } else if (target.dataset.workMember) {
+      // an agent's own button on its card (Crew view): Work now with it, or Talk with it on its task
+      await workWith(target.dataset.workProject, target.dataset.workMember, target);
       return;
     } else if (target.dataset.taskTalk !== undefined) {
       // the live conversation with a task's agent (one task, or the choice among several)

@@ -114,6 +114,40 @@ function taskTalk(asked, at) {
   };
 }
 const TASK_TALK = taskTalk.toString();
+
+/**
+ * "Work now" with an agent the owner chooses (ui/workwith.js), made up in the page over what the server lists
+ * (state.charge.<project>.work.agents): asked: { project, task (the member at work on the shop's task), open (the member
+ * whose "Work now" session, "loja-agora", is open), names ({ member: made-up name }) }. /api/work-now answers { switch }
+ * for another member while one is open, the session once the owner says to end it. Runs in the page (toString).
+ */
+function workWith(asked) {
+  const { project = 'loja', task = null, open = null, names = {}, run = '2026-11-29-0905-designer', title = 'Frete no checkout' } = asked;
+  const named = a => (names[a.member] ? { ...a, name: names[a.member] } : a);
+  let agents = [];
+  return {
+    reply(path, body) {
+      if (!path.includes('/api/work-now')) return null;
+      const who = agents.find(a => a.key === body.member || a.member === body.member);
+      if (open && who && who.member !== open && !body.switch) {
+        const was = agents.find(a => a.member === open);
+        return { switch: { id: 'loja-agora', member: open, memberName: was?.name ?? open, to: who.member, toName: who.name } };
+      }
+      return { id: 'loja-agora', project, status: 'open', work: true, member: who?.member ?? null, memberName: who?.name ?? null, ...(body.switch ? { replaced: 'loja-agora' } : {}) };
+    },
+    state(d) {
+      const work = d.charge?.[project]?.work;
+      if (!work) return;
+      work.agents = (work.agents ?? []).map(a => named({ ...a, tasks: a.member === task ? [{ run, title, state: 'working', talk: true }] : [], session: a.member === open ? 'loja-agora' : null }));
+      agents = work.agents;
+      const mine = agents.find(a => a.member === open);
+      if (!mine) return;
+      Object.assign(work, { session: 'loja-agora', member: mine.member, memberName: mine.name });
+      for (const x of d.sessions?.open ?? []) if (x.id === 'loja-agora') Object.assign(x, { work: true, member: mine.member, memberName: mine.name, name: `Loja virtual: ${mine.name}, trabalhando com você` });
+    },
+  };
+}
+const WORK_WITH = workWith.toString();
 /** In the page: the made-up clone's real folder written as D:/loja; whether a path of this computer's users is still shown. */
 function tidyPaths() {
   const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -139,9 +173,12 @@ const MADE_UP = `(() => {
   const line = (id, text) => ({ id, at, text });
   const queue = [line('q1', 'Confira também o frete para Porto Alegre.'), line('q2', 'E veja o prazo da coleção nova.'), line('q3', 'Depois me mande o resumo do dia.')];
   const talk = asked.talk ? (${TASK_TALK})(asked.talk, at) : null;
+  const who = asked.who ? (${WORK_WITH})(asked.who) : null;
   window.fetch = async (url, ...rest) => {
     const path = String(url?.url ?? url);
-    const reply = talk?.reply(path);
+    let body = {};
+    try { body = JSON.parse(rest[0]?.body ?? '{}'); } catch {}
+    const reply = talk?.reply(path) ?? who?.reply(path, body);
     if (reply) return new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
     const r = await real(url, ...rest);
     const state = path.includes('/api/state'), session = path.includes('/api/session/') && !path.includes('/api/session/say');
@@ -150,6 +187,7 @@ const MADE_UP = `(() => {
     const d = await r.json();
     if (feed) talk.feed(d);
     if (state && talk) talk.state(d);
+    if (state && who) who.state(d);
     if (state && asked.calls === false) d.needs = [];
     // A question closed by the manager while the owner writes an answer (the needs-use screen), read at each answer.
     const closing = JSON.parse(localStorage.getItem('phone-check') ?? '{}').closeQuestion;
@@ -716,6 +754,81 @@ export const FLOWS = {
         found[state] = await page.eval("document.querySelector('#project-actions').innerText.replace(/\\s+/g, ' ').slice(0, 300)");
         await shoot(`task-talk-${state}`);
       }
+      return { ...found, leaks: [...leaks] };
+    },
+  },
+  // "Work with another agent" (ui/workwith.js) on the shop's page, made up in the page (workWith): the page with its
+  // button, the list (the default, one at work on a task, one with its session open), the question before ending
+  // another agent's session and going back to it, the page and the Live tab saying whose the session is, then the Crew
+  // view's agent card with its own button. Local folders shown as D:/loja; leaks lists any capture with a personal path.
+  'work-with': {
+    scene: 'task-talk',
+    desktop: true,
+    async run(ctx) {
+      const { tap, capture, sleep, page, afterReading, visible } = ctx;
+      const leaks = new Set();
+      const shoot = async name => {
+        if (await page.eval(TIDY)) leaks.add(name);
+        await capture(name);
+      };
+      const names = { generalist: 'Rui (Desenvolvedor)', designer: 'Marina (Designer)', writer: 'Davi (Redator)', curator: 'Lia (Curadora)', promoter: 'Caio (Audiência)' };
+      const found = {};
+      const at = async (hash, who) => {
+        await openAs(ctx, hash, { calls: false, who: { names, ...who } });
+        await afterReading();
+        await page.eval("document.querySelector('#project-actions')?.scrollIntoView({ block: 'center' })");
+        await sleep(300);
+      };
+      // the page as it opens: Work now with the agent in charge, and the choice beside it
+      await at('#project/loja', {});
+      found.button = await page.eval("document.querySelector('[data-work-pick]')?.innerText.replace(/\\s+/g, ' ') ?? null");
+      found.project = await faults(ctx);
+      await shoot('work-with-project');
+      if (!(await visible('[data-work-pick]'))) return { ...found, leaks: [...leaks], missing: 'no [data-work-pick]' };
+      await tap('[data-work-pick]');
+      await sleep(500);
+      found.list = await page.eval("[...document.querySelectorAll('#pick-dialog [data-pick-agent]')].map(b => b.innerText.replace(/\\s+/g, ' '))");
+      found.pick = await faults(ctx);
+      await shoot('work-with-pick');
+      await page.eval("document.querySelector('#pick-dialog').close('')");
+      // one at work on the shop's task, another's session open
+      await at('#project/loja', { task: 'designer', open: 'writer' });
+      found.page = await page.eval("document.querySelector('#project-actions').innerText.replace(/\\s+/g, ' ').slice(0, 400)");
+      await shoot('work-with-open');
+      await tap('[data-work-pick]');
+      await sleep(500);
+      found.marks = await page.eval("[...document.querySelectorAll('#pick-dialog [data-pick-agent]')].map(b => (b.dataset.mark ?? '') + ': ' + b.innerText.replace(/\\s+/g, ' '))");
+      found.pickMarks = await faults(ctx);
+      await shoot('work-with-pick-marks');
+      // another member while the writer's session is open: the question
+      await tap('#pick-dialog [data-pick-agent="curator"]');
+      await sleep(700);
+      found.switch = await page.eval("document.querySelector('#switch-dialog[open]') ? document.querySelector('#switch-dialog').innerText.replace(/\\s+/g, ' ') : null");
+      found.switchFaults = await faults(ctx);
+      await shoot('work-with-switch');
+      // back to the writer: nothing ended, its session shown
+      if (found.switch) await tap('#switch-back');
+      await sleep(900);
+      await afterReading();
+      found.back = await page.eval('location.hash');
+      found.live = await page.eval("[...document.querySelectorAll('#project-live-list .live-card .primary')].map(x => x.innerText.replace(/\\s+/g, ' '))");
+      found.head = await page.eval("document.querySelector('#live-head .live-title')?.innerText.replace(/\\s+/g, ' ') ?? null");
+      await page.eval("document.querySelector('#project-live-list')?.scrollIntoView({ block: 'start' })");
+      await shoot('work-with-live');
+      // the Crew view: the shop's crew open, the designer's card (Talk with, at work) and the curator's (Work now with)
+      await openAs(ctx, '#crew', { calls: false, folds: { 'crew:loja': false }, who: { names, task: 'designer', open: 'writer' } });
+      await afterReading();
+      await page.eval(`(() => {
+        for (const key of ['designer', 'curator']) {
+          const d = [...document.querySelectorAll('#teams details.agent-row')].find(x => x.dataset.keepOpen === 'agent:loja:' + key);
+          if (d) d.open = true;
+        }
+        document.querySelector('#teams details.agent-row[open]')?.scrollIntoView({ block: 'start' });
+      })()`);
+      await sleep(500);
+      found.cards = await page.eval("[...document.querySelectorAll('#teams [data-work-member]')].map(b => b.dataset.workProject + ' ' + b.dataset.workMember + ': ' + b.innerText.trim() + (b.disabled ? ' (off)' : ''))");
+      found.crew = await faults(ctx);
+      await shoot('work-with-card');
       return { ...found, leaks: [...leaks] };
     },
   },
