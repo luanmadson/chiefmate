@@ -1208,7 +1208,7 @@ export function startServer() {
           return reply(res, 200, { seen: markSeen(Array.isArray(body.ids) ? body.ids : [body.id]) });
         case '/api/run/talk':
           // "by": "manager" for the manager's guidance (cli.mjs guide); the owner's from the agent's panel otherwise.
-          return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner', replyTo: body.by === 'manager' ? null : body.replyTo }));
         case '/api/run/talk-live':
           // The owner's live conversation with a task's agent (src/talk.mjs): "open" (from "Work now" or the agent's
           // panel), "end" ("why": "owner", let the task go on; "closed", the panel closed), or "interrupt" (the agent's turn
@@ -1275,7 +1275,7 @@ export function startServer() {
           }
           // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's. A "Work now"
           // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
-          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
+          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images, replyTo: body.by === 'manager' ? null : body.replyTo }));
         }
         case '/api/session/reply':
           // The manager's answer to a live session that wrote to it (src/sessions.mjs, replyToSession): never the owner's
@@ -1454,7 +1454,7 @@ export function startServer() {
             return reply(res, 202, { ok: true, id: item.id, lead: lead.name, project: lead.project });
           }
           // The owner's images ("images": ids uploaded to /api/attachments) go with the message; an agent's take none.
-          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images }) });
+          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images, replyTo: sender ? null : body.replyTo }) });
         }
         case '/api/defect': {
           // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager;

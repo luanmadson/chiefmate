@@ -32,6 +32,7 @@ import { assembleBlocks, builderSettings, parseBlocks } from './prompts.mjs';
 import { flushSessionNews, newsText, startSessionNews } from './sessionnews.mjs';
 import { listRuns } from './store.mjs';
 import { followConversation } from './resume.mjs';
+import { cleanReply, replyField, withReply } from './reply.mjs';
 import { codexEnvironment, signedIn, spawnable, toolCommand, where } from './tools.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { installationNote, updating } from './update.mjs';
@@ -734,16 +735,18 @@ function appSession(id) {
  * tool. by: "manager" when the manager writes it at the owner's request ("session say <id> ... --owner-asked"): the
  * agent and the app see who wrote it. A "Work now" session gone quiet is back at work: the crew going on in its project
  * pauses again (wakeWork in src/worknow.mjs).
+ * replyTo: the earlier message of the session the owner's answers (src/reply.mjs); the manager's carries none.
  * Returns { id, text, at, queued, position, midTurn }.
  */
-export function sayToSession(id, text, { by = 'owner', images = null } = {}) {
+export function sayToSession(id, text, { by = 'owner', images = null, replyTo = null } = {}) {
   const message = clip(String(text ?? '').trim(), 20_000);
+  const reply = by === 'owner' ? cleanReply(replyTo) : null;
   let session = appSession(id);
   // The owner's images (src/attachments.mjs), uploaded to this session's conversation; a message may be only images.
   const attached = by === 'owner' ? takeImages(`session/${session.id}`, images) : [];
   if (!message && !attached.length) throw new Error(t('Write a message.'));
   if (session.status === 'ended') session = resumeSession(id);
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(['manager', 'reply'].includes(by) ? { by } : {}) };
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), ...(attached.length ? { images: attached } : {}), ...(['manager', 'reply'].includes(by) ? { by } : {}), ...replyField(reply) };
   // The manager's answer is no sign of the owner back: a "Work now" gone quiet stays so, and the crew goes on.
   const quiet = by === 'reply' ? null : session.work?.quiet ?? null;
   const sent = enqueue(quiet ? { ...session, work: { ...session.work, quiet: null } } : session, item);
@@ -876,7 +879,7 @@ function turnText(config, session, items) {
   const first = items.find(m => m.first);
   const by = m => (m.by === 'manager' ? `, written by Chiefmate's manager at ${owner}'s request` : '');
   // The owner's message, with one line per image it carries (src/attachments.mjs).
-  const said = m => withImages(m.text, `session/${session.id}`, m.images, { tool: session.tool === 'codex' ? 'codex' : 'claude' });
+  const said = m => withImages(withReply(m.text, m.replyTo, owner), `session/${session.id}`, m.images, { tool: session.tool === 'codex' ? 'codex' : 'claude' });
   if (session.midTurn) return [...parts, midTurnText(owner, mine.map(m => (m.by === 'system' || m.by === 'reply' ? m : { ...m, text: said(m) })), by)].join('\n\n');
   if (first) parts.push(first.text);
   // A session opened with no first message: the manager's line goes with the owner's first one.
@@ -968,7 +971,7 @@ export function deliverSession(id) {
   live.set(id, turn);
   for (const m of items) {
     if (m.by === 'system') note(id, m.text, { by: m.by, notice: m.id, sent: m.at, error: m.error });
-    else remember(id, { kind: 'owner', text: m.text, ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(m.images?.length ? { images: m.images } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
+    else remember(id, { kind: 'owner', id: m.id, text: m.text, ...replyField(m.replyTo), ...(m.first ? { first: true } : {}), ...(m.by ? { by: m.by } : {}), ...(m.images?.length ? { images: m.images } : {}), ...(session.midTurn ? { midTurn: true } : {}), sent: m.at });
   }
   if (session.paused && !items.length) note(id, t('The agent carries on after the update of Chiefmate.'));
   const prompt = turnText(config, session, items);

@@ -840,6 +840,24 @@ textarea { resize: vertical; min-height: 64px; }
 .button.secondary.msg-copy, .msg-copy { margin-left: auto; padding: 1px 8px; font-size: 11px; font-weight: 500; opacity: 0.7; background: transparent; border-color: transparent; }
 .msg-copy:hover, .msg-copy:focus-visible { opacity: 1; }
 .talk-head .msg-copy { float: right; margin-left: 8px; }
+/* Replying to a message (ui/reply.js): its Reply button, the quote over a reply sent, the band above the box, and the
+   message a quote leads to, lit for a moment */
+.button.secondary.msg-reply, .msg-reply { margin-left: auto; padding: 1px 8px; font-size: 11px; font-weight: 500; opacity: 0.7; background: transparent; border-color: transparent; }
+.msg-reply + .msg-copy { margin-left: 0; }
+.msg-reply:hover, .msg-reply:focus-visible { opacity: 1; }
+.talk-head .msg-reply { float: right; margin-left: 4px; }
+.msg.system > .msg-reply, .talk.system > .msg-reply { margin-left: 8px; vertical-align: baseline; }
+.msg-quote { display: flex; flex-direction: column; gap: 2px; width: 100%; margin: 0 0 6px; padding: 4px 10px; border: 0; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--accent-bg); color: var(--text); font: inherit; font-size: 12px; text-align: left; cursor: pointer; }
+.msg-quote:hover, .msg-quote:focus-visible { background: var(--hover); }
+.msg-quote-who, .quote-bar-who { color: var(--accent); font-weight: 600; }
+.msg-quote-text, .quote-bar-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; color: var(--muted); }
+.quote-bar { display: flex; align-items: flex-start; gap: 8px; flex: 1 1 100%; margin: 0 0 8px; padding: 6px 4px 6px 10px; border-left: 3px solid var(--accent); border-radius: 4px; background: var(--accent-bg); font-size: 12px; }
+.quote-bar[hidden] { display: none; }
+.quote-bar-body { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.quote-bar-cancel { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer; }
+.quote-bar-cancel:hover, .quote-bar-cancel:focus-visible { background: var(--hover); color: var(--strong); }
+.quote-target { outline: 2px solid var(--accent); outline-offset: 2px; transition: outline-color 0.3s; }
+@media (pointer: coarse) { [data-msg-id] { -webkit-touch-callout: none; } }
 .to-end { display: block; width: max-content; align-self: flex-end; position: relative; z-index: 3; margin: -38px 12px 10px auto; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); }
 .to-end[hidden] { display: none; }
 .compose { border-top: 1px solid var(--line); padding: 12px; background: var(--panel); }
@@ -2502,6 +2520,10 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .agent-form-foot .hint { display: none; }
   .msg-copy { position: relative; min-height: 32px; }
   .msg-copy::after { content: ""; position: absolute; inset: -6px 0; }
+  .msg-reply { position: relative; min-height: 32px; }
+  .msg-reply::after { content: ""; position: absolute; inset: -6px 0; }
+  .quote-bar-cancel { position: relative; }
+  .quote-bar-cancel::after { content: ""; position: absolute; inset: -8px; }
   .to-end { margin: -38px auto 10px; align-self: center; }
 
   /* Fields in the app's own look (Safari draws a gray bubble otherwise); a project's tabs scroll without a bar */

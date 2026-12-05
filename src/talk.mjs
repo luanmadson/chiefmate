@@ -13,26 +13,29 @@ import { formatDateTime, t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { activeRun, liveOf, liveRuns } from './runs.mjs';
+import { cleanReply, replyField, withReply } from './reply.mjs';
 import { addSpeech } from './speech.mjs';
 import { listRuns, readRun, saveRun } from './store.mjs';
 import { clip, clipLines, languageName, now } from './util.mjs';
 
 /**
  * Sends a message to the agent of a run going on: the owner's, from the agent's panel, or the manager's (by
- * "manager", cli.mjs guide), recorded as the manager's. Returns the message, as recorded.
+ * "manager", cli.mjs guide), recorded as the manager's. replyTo: the earlier message of the talk the owner's answers
+ * (src/reply.mjs); the manager's carries none. Returns the message, as recorded.
  */
-export function talkTo(runId, text, { by = 'owner', resume = resumeRun } = {}) {
+export function talkTo(runId, text, { by = 'owner', resume = resumeRun, replyTo = null } = {}) {
   const message = String(text ?? '').trim();
   if (!message) throw new Error(t('Write your message to the agent.'));
+  const reply = by === 'owner' ? cleanReply(replyTo) : null;
   const id = String(runId ?? '');
   const l = liveOf(id);
   const run = activeRun(id);
   // A task paused in the middle of its step (parked, standby, an update, the account's limit): the owner's message
   // opens a live conversation with its agent and resumes it in the same session (talkToPaused).
-  if ((!l || !run) && by === 'owner') return talkToPaused(id, message, resume);
+  if ((!l || !run) && by === 'owner') return talkToPaused(id, message, resume, reply);
   if (!l || !run || !l.agent || !l.talking) throw new Error(t('No agent is at work on this run now: a message only goes to a step going on.'));
   const who = by === 'manager' ? 'manager' : 'owner';
-  const entry = { id: randomUUID().slice(0, 8), at: now(), who, step: l.step, agent: l.agent, text: clip(message, 4000), status: 'pending' };
+  const entry = { id: randomUUID().slice(0, 8), at: now(), who, step: l.step, agent: l.agent, text: clip(message, 4000), status: 'pending', ...replyField(reply) };
   (run.talk ??= []).push(entry);
   // The owner's words, or the manager's guidance, go in the agent's speech bubble too (src/speech.mjs).
   addSpeech(run, { step: l.step, agent: l.agent, by: who, text: entry.text });
@@ -60,7 +63,7 @@ const resumeRun = id => import('./queue.mjs').then(q => q.resume(id)).catch(erro
  * opens (when it was not), the message waits for the step, and the run resumes (resume: src/queue.mjs's). The step
  * then starts with the message in the same session (runs.mjs, untoldTalk), answers it and waits.
  */
-function talkToPaused(id, message, resume) {
+function talkToPaused(id, message, resume, reply = null) {
   const config = loadConfig();
   const saved = readRun(id);
   const paused = saved ? pausedStep(saved) : null;
@@ -69,7 +72,7 @@ function talkToPaused(id, message, resume) {
   if (fallback) throw new Error(fallbackLine(fallback, saved.title, config));
   openTalk(id, { config });
   const run = readRun(id);
-  const entry = { id: randomUUID().slice(0, 8), at: now(), who: 'owner', step: paused.n, agent: paused.step.agent, text: clip(message, 4000), status: 'pending' };
+  const entry = { id: randomUUID().slice(0, 8), at: now(), who: 'owner', step: paused.n, agent: paused.step.agent, text: clip(message, 4000), status: 'pending', ...replyField(reply) };
   (run.talk ??= []).push(entry);
   addSpeech(run, { step: paused.n, agent: paused.step.agent, by: 'owner', text: entry.text });
   saveRun(run);
@@ -109,7 +112,7 @@ export function ownerTurn(messages, config = loadConfig(), { kept = false, live 
     '',
   ];
   const sender = m => (m.who === 'manager' ? 'the manager' : owner);
-  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${m.text}\n` : m.text);
+  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${withReply(m.text, m.replyTo, owner)}\n` : withReply(m.text, m.replyTo, owner));
   lines.push(
     '',
     `First answer ${fromOwner ? owner : 'the manager'} in one short message, in ${languageName(config.language || 'en')}: it shows in the app, next to the message.`,
@@ -134,7 +137,7 @@ function liveOwnerTurn(messages, config, { kept, fromManager, interrupted = null
     '',
   ];
   const sender = m => (m.who === 'manager' ? 'the manager' : owner);
-  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${m.text}\n` : m.text);
+  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${withReply(m.text, m.replyTo, owner)}\n` : withReply(m.text, m.replyTo, owner));
   lines.push(
     '',
     `Answer ${owner} fully, in ${languageName(config.language || 'en')}, plainly: your words show in the app as you write them. When they ask you to do something, do it now, in this working copy and on this branch, with your step's rules (commit on the branch, never push), and say what you did.`,
