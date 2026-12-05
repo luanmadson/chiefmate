@@ -7,7 +7,8 @@
 // the projects whose runs wait in the queue. The rest has no tab (the app lists it under "More").
 // - A need lights when it is urgent (a call, a session's request, an urgent card) or a merge, question, action, push or
 //   cleanup card up to FOCUS_LIMITS.card old. The others are discreet, a count only: a proposal of Planning ("decision"), an
-//   older card, a card that only informs (someone else's review). A need with no date never grows old.
+//   older card, a card that only informs. Work someone else reviews is no need at all (countedCard). A need with no date
+//   never grows old.
 // - A live session cools on the owner's turn after FOCUS_LIMITS.turn with no activity; in its own window, whose activity
 //   Chiefmate can't see, FOCUS_LIMITS.window after it started. Cooled, it stays open: only the tab leaves the top, and
 //   comes back by itself with its next turn.
@@ -85,13 +86,17 @@ export function sessionTurn(s) {
 
 /**
  * A card the manager settles (folded apart, never counted): a delivery or proposal of level 1, or the fix of a conflict
- * whose work the owner approved already. A question asked to the owner, or a pull request that is no run's (only the
- * owner merges it), never is, whatever its level. The app has the same rule (managerSettles in ui/app.js).
+ * whose work the owner approved already. A question asked to the owner, a pull request that is no run's (only the
+ * owner merges it) or work someone else reviews (nobody here settles it) never is, whatever its level. The app has the
+ * same rule (managerSettles in ui/app.js).
  */
-export const managerSettles = c => (c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore;
+export const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore);
 
-/** A decision card the Decisions counter counts (navSections in ui/app.js). */
-export const countedCard = c => !c.seen && !managerSettles(c) && !c.hold;
+/**
+ * A decision card the Decisions counter counts (navSections in ui/app.js): not left for later, not the manager's, not on
+ * hold, and not work someone else reviews (it waits for that person: its own follow-up place, never Needs you).
+ */
+export const countedCard = c => !c.seen && !managerSettles(c) && !c.hold && !c.thirdParty;
 
 /** The app's state → every project's pulse (see above), at a given time. */
 export function projectPulse(state, now = Date.now()) {

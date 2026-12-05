@@ -11,7 +11,9 @@
 // Cards are built from the attention notices (src/attention.mjs), so a card leaves when its notice does. "Not now"
 // marks the notice as seen (the card fades to the end of the list); every decision reaches the manager as news
 // ("owner_decided"; a merge is "merged" news, src/merge.mjs). A project whose work someone else reviews
-// ("merge_by_owner": false) shows its pull requests as waiting for that review, with no Approve. In a project whose
+// ("merge_by_owner": false) shows its pull requests as waiting for that review (thirdPartyCard): no level, no
+// recommendation, no Approve, never counted as needing the owner; who reviews, how long, its state on GitHub, a reminder
+// to paste there and the owner's own Close. In a project whose
 // owner lets its main branch go through a card ("main_push": "card"), a push of the main branch the manager asks for
 // (cli.mjs push) becomes a card, with what goes at a glance (commits, files, migrations). So does a cleanup it asks for:
 // one of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle Bin
@@ -19,13 +21,14 @@
 // Every click is on record (recordDecision in src/store.mjs): who, when, from where, from what to what. What has had
 // no effect yet can be undone (undoDecision): the card comes back for another answer. A merge or a discard can't.
 // Each card carries the approval level the manager gave its run, item or question ("approval": 1, the manager
-// decides and does it; 2, the owner approves; 3, never without the owner; null, not given). The app folds apart the level
-// 1 deliveries and proposals and counts only the others as needing the owner (managerSettles in src/pulse.mjs).
+// decides and does it; 2, the owner approves; 3, never without the owner; null, not given; always null on work someone
+// else reviews, whose badge names that review instead). The app folds apart the level 1 deliveries and proposals and
+// counts only the others as needing the owner (managerSettles and countedCard in src/pulse.mjs).
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { actionCard, isAction } from './actions.mjs';
 import { settleRank } from './agents.mjs';
-import { attentionArchive, mainPushNotice, markSeen, unmarkSeen } from './attention.mjs';
+import { attentionArchive, mainPushNotice, markSeen, pullRequestReview, unmarkSeen } from './attention.mjs';
 import { ownerAnswered, requestBack } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
 import { loadConfig } from './config.mjs';
@@ -585,10 +588,14 @@ const verdicts = new Map(); // run id -> the final review's verdict, read once (
  * also says what it fixed or checked and the risks: { short, text }. "short"
  * is the verdict alone ("Approve with caveats"), "text" the recommendation's own words. Looked for after a
  * "Recommendation:" label (in English or Portuguese), else in the verdict's last paragraph.
+ * "forReviewer": the verdict of work someone else reviews, an opinion for that person ("Opinion:" label too): its
+ * "short" says how ready it is, and it never points at a button of the owner's (act null).
  */
-export function verdictRecommendation(review) {
+export function verdictRecommendation(review, { forReviewer = false } = {}) {
   const lines = String(review ?? '').split('\n').map(l => plainVerdict(l).replace(/^[-+•]\s*/, '')).filter(Boolean);
-  const label = /^(?:my\s+|minha\s+|i\s+)?(?:recommend(?:ation)?|recomenda[çc][ãa]o|recomendo)\b\s*[:—–-]?\s*/i;
+  const label = forReviewer
+    ? /^(?:my\s+|minha\s+|i\s+)?(?:recommend(?:ation)?|recomenda[çc][ãa]o|recomendo|opinion(?:\s+for\s+the\s+reviewer)?|parecer(?:\s+para\s+quem\s+revisa)?)\b\s*[:—–-]?\s*/i
+    : /^(?:my\s+|minha\s+|i\s+)?(?:recommend(?:ation)?|recomenda[çc][ãa]o|recomendo)\b\s*[:—–-]?\s*/i;
   const at = lines.findIndex(l => label.test(l));
   let text = at >= 0 ? lines[at].replace(label, '') || lines[at + 1] || '' : '';
   if (!text) {
@@ -598,6 +605,12 @@ export function verdictRecommendation(review) {
   text = text.trim().replace(/^./, c => c.toUpperCase());
   const v = text.toLowerCase();
   let short = '';
+  if (forReviewer) {
+    if (/\b(do not|don't|not)\s+(approv|ready|merge)|\bn[ãa]o\s+(aprov|est[áa]\s+pront|junt)|\breject|\brecus|\bnot ready\b/.test(v)) short = t('Not ready');
+    else if (/\bcaveat|ressalva|\bwith conditions|\bcom condi/.test(v)) short = t('Ready, with caveats');
+    else if (/\bapprov|\baprov|\bready\b|\bpront[oa]\b|\bmerge\b|\bjuntar\b/.test(v)) short = t('Ready to merge');
+    return { short: short || clip(text.split(/[.:;,(]/)[0], 60), text: clip(text, 240), act: null };
+  }
   // "act": the card's button it points to (ui/outcomes.js): not approving one is discarding it.
   let act = null;
   if (/\b(do not|don't|not)\s+approv|\bn[ãa]o\s+aprov|\breject|\brecus/.test(v)) [short, act] = [t('Do not approve'), 'discard'];
@@ -711,7 +724,7 @@ function sessionPrCard(notice, p, config) {
     checksFailed: !!p.checks?.failed, bySession: !!p.session,
     change: t('Chiefmate merges the pull request on GitHub.'),
     risk: p.checks?.failed ? t('{count} {count:check|checks} failed: look at {count:it|them} before approving.', { count: p.checks.failed }) : '',
-    recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: advice?.short ?? '', advice: advice?.act ?? null,
+    recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: advice?.short ?? '', advice: !hold || advice?.act !== 'approve' ? advice?.act ?? null : null,
     detail: note.summary && p.what && p.what !== note.summary ? p.what : '',
     url: p.url, pr: p.key, head: p.head, run: null, item: p.item ?? null, items: p.items ?? [], approve: !hold, thirdParty: false, approval: p.level ?? null, hold,
   };
@@ -729,6 +742,7 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
   // A level 1 run its team lead reviewed (delegated review, src/leads.mjs): the verdict is the lead's.
   const byLead = found?.by === 'lead' || !!run.review?.delegated;
   const needs = run.outcome?.needs && !/^(no|não|nao|none|nenhum)\b/i.test(run.outcome.needs) ? run.outcome.needs : '';
+  if (!byOwner) return thirdPartyCard(notice, run, item, config, { label, failed, review, byLead, needs });
   const risk = [
     failed ? t('{count} {count:check|checks} failed: look at {count:it|them} before approving.', { count: failed }) : (run.checks ?? []).length ? t('The checks passed.') : '',
     review ? '' : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.'),
@@ -737,13 +751,16 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
   ].filter(Boolean).join(' ');
   const how = run.pullRequest ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
   const advice = review ? verdictRecommendation(review) : null;
-  const hold = byOwner ? mergeHold(run, runs) : null;
+  const hold = mergeHold(run, runs);
+  const approve = inClone && !hold;
   return {
     id: notice.id, kind: 'merge', level: notice.level, seen: !!notice.seen, at: notice.at, project, label,
     title: run.title, what: clip(run.summary || run.title, 300),
-    change: !byOwner ? '' : inClone ? [how, run.outcome?.change].filter(Boolean).join(' ') : t("The branch is in the crew's working copy, not in a clone of yours (local_clone): merge it by hand."),
+    change: inClone ? [how, run.outcome?.change].filter(Boolean).join(' ') : t("The branch is in the crew's working copy, not in a clone of yours (local_clone): merge it by hand."),
     risk: risk || t('No risk noted.'),
-    recommend: advice?.text ?? '', recommendShort: advice?.short ?? '', advice: advice?.act ?? null,
+    // With no Approve to press (on hold, or a branch merged by hand), an approving verdict points at no button: the card
+    // tells it as what the review said (ui/app.js); a "do not approve" still points at Discard.
+    recommend: advice?.text ?? '', recommendShort: advice?.short ?? '', advice: approve || advice?.act !== 'approve' ? advice?.act ?? null : null,
     detail: [
       hold?.files.length ? listed(t('Files in conflict'), hold.files.slice(0, 10), hold.files.length, true) : '',
       review ? `${byLead ? t("Team lead's verdict") : t("Manager's verdict")}:\n${review}` : '', run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
@@ -758,10 +775,78 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
     // Its before and after files (src/deliveries.mjs compareOf): [{ name, kind (html, pdf, md), path, ref }], the
     // first one the main link; a page or a PDF opens in its own tab (/api/files/raw), a README in the viewer.
     compare: compareCached(run),
-    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone && !hold, thirdParty: !byOwner,
+    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve, thirdParty: false, checksFailed: !!failed,
     approval: run.level ?? item?.level ?? null, hold,
     // The fix of a conflict whose work the owner approved already: the manager merges it after its review.
     approvedBefore: run.ownerApproved ? { at: run.ownerApproved.at, run: run.ownerApproved.run, text: t('You already approved the content; the manager merges it after the review.') } : null,
+  };
+}
+
+/** How long a pull request someone else reviews waits before its card suggests reminding the reviewer. */
+export const REMIND_AFTER = 7 * 24 * 3600_000;
+
+/** Who reviews a project's work, by its settings ("reviewer": a name, or { name }), or null. */
+export function projectReviewer(config, project) {
+  const r = config?.projects?.[project]?.reviewer;
+  const name = typeof r === 'string' ? r : typeof r === 'object' && r ? r.name : null;
+  return clip(name, 60) || null;
+}
+
+/**
+ * The state of a pull request someone else reviews, for its card, from the background reading (src/attention.mjs):
+ * merged or closed, else what its review says (changes requested, approved), else open; null before the first reading.
+ */
+export const followState = read => (!read?.state ? null : read.state !== 'open' ? read.state : read.review ?? 'open');
+
+/**
+ * The card of a delivery someone else reviews and merges ("merge_by_owner": false): it asks the owner nothing and is
+ * never counted (countedCard in src/pulse.mjs). No level (approval null: the badge says who reviews instead), no
+ * recommendation and no Approve; the final review's verdict is an opinion for whoever reviews it ("opinion"). What it
+ * gives its own follow-up place, "followUp": { reviewer (its name, or null: someone else), reviewerFrom ('settings',
+ * 'github' or null), since (when it was delivered), state (followState, or null when not read yet), checked (that
+ * reading's time), overdue (waiting over REMIND_AFTER and still open), remind (a reminder for the reviewer, in the
+ * project's language, ready to paste on GitHub) }. The owner may close it (Close, with its confirmation), never the manager.
+ */
+function thirdPartyCard(notice, run, item, config, { label, failed, review, byLead, needs }) {
+  const project = run.project;
+  const read = run.pullRequest ? pullRequestReview(run.pullRequest) : null;
+  const named = projectReviewer(config, project);
+  const reviewer = named ?? (read?.reviewers?.length ? read.reviewers.map(x => `@${x}`).join(', ') : null);
+  const state = followState(read);
+  const since = run.ended ?? notice.at ?? null;
+  const overdue = !!since && (!state || ['open', 'changes_requested'].includes(state)) && Date.now() - Date.parse(since) > REMIND_AFTER;
+  const lang = config.projects?.[project]?.language || config.language || undefined;
+  const remind = run.pullRequest ? (reviewer
+    ? t('Hi {name}, could you take a look at this pull request when you have a moment? Thank you!', { name: named ?? reviewer }, lang)
+    : t('Hi, could you take a look at this pull request when you have a moment? Thank you!', {}, lang)) : '';
+  const opinion = review ? verdictRecommendation(review, { forReviewer: true }) : null;
+  // The delivery's brief (src/deliveries.mjs), less its line for when the owner is the one who reviews.
+  const brief = runBrief(run, config);
+  const ownReview = t('Nothing to do besides reviewing it.', {}, config.language || 'en');
+  const words = {
+    open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
+    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'),
+  };
+  return {
+    id: notice.id, kind: 'merge', level: notice.level, seen: false, at: notice.at, project, label,
+    title: run.title, what: clip(run.summary || run.title, 300),
+    change: '',
+    risk: [failed ? t('{count} {count:check|checks} failed', { count: failed }) : '', review ? '' : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.'), needs].filter(Boolean).join(' ') || t('No risk noted.'),
+    recommend: '', recommendShort: '', advice: null,
+    opinion: opinion ? { short: opinion.short, text: opinion.text, by: byLead ? 'lead' : 'manager' } : null,
+    detail: [
+      review ? `${byLead ? t('Opinion for the reviewer, by the team lead') : t('Opinion for the reviewer, by the manager')}:\n${review}` : '',
+      run.outcome?.done?.length ? `${t('What was done')}:\n- ${run.outcome.done.join('\n- ')}` : '',
+    ].filter(Boolean).join('\n\n'),
+    reviewedBy: byLead ? 'lead' : review ? 'manager' : null,
+    signs: [
+      { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
+      failed ? { state: 'bad', text: t('{count} {count:check|checks} failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
+      state ? { state: { approved: 'good', changes_requested: 'bad', closed: 'bad', merged: 'good' }[state] ?? 'wait', text: words[state] } : null,
+    ].filter(Boolean),
+    brief: { ...brief, lines: brief.lines.filter(line => line !== ownReview) }, compare: compareCached(run),
+    followUp: { reviewer, reviewerFrom: named ? 'settings' : reviewer ? 'github' : null, since, state, checked: read?.checked ?? null, overdue, remind },
+    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: false, thirdParty: true, approval: null, hold: null, approvedBefore: null,
   };
 }
 
@@ -909,6 +994,8 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
   };
   if (action === 'later') {
     if (c.kind === 'action' && !c.later) throw new Error(t('This decision does not take that action.'));
+    // Work someone else reviews doesn't wait for the owner: nothing to leave for later.
+    if (c.thirdParty) throw new Error(t('This decision does not take that action.'));
     markSeen([c.id]);
     // Told with the rest of the routine news when the matter is Chiefmate's own card, not the manager's question.
     const own = c.kind === 'action' && c.question == null;
@@ -928,11 +1015,13 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
       return { card: c.id, done, merge };
     }
     if (action === 'discard') {
-      // Someone else's review: its pull request is theirs to close.
-      if (c.thirdParty) throw new Error(t('Someone else reviews and merges the work of this project.'));
+      // Work someone else reviews is closed only by the owner's own click, confirmed in the app: /api/decide takes the
+      // owner's key, so the manager never closes it from here.
       const result = await discardRun(c.run);
       if (c.item) await decideItem(c.item, 'discard', { reason: clip(reason, 200) || 'Discarded by the owner', by: 'owner', via, undoable: false }).catch(() => null);
-      tell(`The owner discarded ${about} (run ${c.run}) from the app: ${result.kind === 'pr' ? `pull request ${result.url} closed on GitHub` : `branch ${result.branch} left unmerged`}.`);
+      const closed = result.kind === 'pr' ? `pull request ${result.url} closed on GitHub` : `branch ${result.branch} left unmerged`;
+      tell(c.thirdParty ? `The owner closed ${about} (run ${c.run}) from the app, though someone else reviews this project's work: ${closed}.`
+        : `The owner discarded ${about} (run ${c.run}) from the app: ${closed}.`);
       log({ to: 'discarded' });
       return { card: c.id, done: 'discarded' };
     }

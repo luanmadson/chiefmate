@@ -64,6 +64,8 @@ export async function previewMerge(id, config = loadConfig()) {
   return {
     run: run.id, title: run.title, project: run.project, ...where,
     failedChecks: (run.checks ?? []).filter(c => !c.ok).length, verdict: verdict(run), verdictBy: verdictOf(run)?.by ?? null,
+    // Someone else reviews and merges the project's work ("merge_by_owner": false): no level, nobody here to merge it.
+    byOther: config.projects?.[run.project]?.merge_by_owner === false,
   };
 }
 

@@ -5,7 +5,7 @@
 //   node scripts/phone-keyboard/run.mjs [--phones android,iphone,desktop] [--screens a,b] [--prefix after] [--out <dir>]
 //     [--app-from <folder>] [--keep] [--names laptop=desktop,iphone=phone]
 import { execFileSync, spawn } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -87,6 +87,8 @@ async function startServer(scene) {
   const env = {
     ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(port), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: stand ?? path.join(DATA, 'no-claude.exe'),
     GH_CONFIG_DIR: path.join(DATA, 'no-gh'), GH_TOKEN: '', GITHUB_TOKEN: '', // GitHub is never asked
+    // what a made-up GitHub says of the scene's pull requests someone else reviews (seed-needs.mjs)
+    ...(existsSync(path.join(DATA, 'pr-states.json')) ? { CHIEFMATE_PR_STATES: path.join(DATA, 'pr-states.json') } : {}),
     CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '', CHIEFMATE_RESCUER: '',
   };
   const child = spawn(process.execPath, [path.join(APP, 'src', 'cli.mjs'), 'server'], { env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });

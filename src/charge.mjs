@@ -346,6 +346,8 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
   const deliveries = pendingDeliveries(runs.filter(r => ours(r.project))).slice(0, MAX.deliveries).map(({ run: r, waited, stale }) => ({
     run: r.id, title: r.title, summary: clip(r.summary || r.outcome?.change || r.result, 300), pullRequest: r.pullRequest ?? null, branch: r.branch ?? null,
     place: deliveryPlace(r), ended: r.ended, waited, stale,
+    // Someone else reviews and merges it ("merge_by_owner": false): it waits for that person, not for the owner.
+    byOther: config.projects?.[r.project]?.merge_by_owner === false,
   }));
   const recent = runs.filter(r => ours(r.project) && ['done', 'failed', 'canceled'].includes(r.status) && r.ended && Date.now() - Date.parse(r.ended) <= RECENT_FOR)
     .sort((a, b) => b.ended.localeCompare(a.ended)).slice(0, MAX.recent)
@@ -386,7 +388,7 @@ export function mattersText(m, owner = 'the owner', { when = 'now', at = now(), 
     ['### Planning board: open items', m.plan.map(planLine)],
     ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', (m.going ?? []).map(goingLine)],
     githubSection(m.github, owner),
-    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`)],
+    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`)],
     ['### Runs of the last 7 days, newest first, with their final summary', m.recent.map(r => `- ${formatDateTime(r.ended)}, ${r.title} [run ${r.run}]: ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`)],
     [`### Live sessions open on this project (${owner} working with an agent)`, m.sessions.map(s => `- ${s.name} (${s.tool === 'codex' ? 'Codex' : 'Claude Code'}, ${s.mode === 'app' ? 'in the app' : 'in a window'}), open since ${formatDateTime(s.started)}.`)],
   ].filter(Boolean);

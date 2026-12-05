@@ -7848,8 +7848,15 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
   assert.deepEqual(marked(cardOutcomes({ ...delivery, advice: 'discard' }, t)).map(r => r.action), ['discard']);
   assert.deepEqual([marked(cardOutcomes(delivery, t)).length, primary(cardOutcomes(delivery, t)).map(r => r.action)], [0, ['approve']]);
   assert.deepEqual(cardOutcomes({ ...delivery, seen: true }, t).map(r => r.action), ['approve', 'discard'], 'left for later already: no Not now again');
+  assert.deepEqual(primary(cardOutcomes({ ...delivery, checksFailed: true }, t)), [], 'failed checks: Approve is not the main button');
   assert.deepEqual(cardOutcomes({ ...delivery, approve: false, hold: { retry: true } }, t).map(r => r.action), ['retry', 'discard', 'later']);
-  assert.deepEqual(cardOutcomes({ kind: 'merge', thirdParty: true }, t).map(r => r.label), ['Hide']);
+  // Work someone else reviews: no Approve, nothing to leave for later; Remind on GitHub (quiet, recommended only after a
+  // week) and the owner's Close. A branch someone else reviews has no reminder.
+  const theirs = { kind: 'merge', thirdParty: true, approve: false, url: 'https://github.com/team/site/pull/8', followUp: { overdue: false } };
+  assert.deepEqual(cardOutcomes(theirs, t).map(r => [r.act ?? r.action, r.label, r.style]), [['remind', 'Remind on GitHub', 'secondary'], ['discard', 'Close', 'danger']]);
+  assert.deepEqual(marked(cardOutcomes({ ...theirs, followUp: { overdue: true } }, t)).map(r => [r.act, r.style]), [['remind', 'primary']]);
+  assert.deepEqual(cardOutcomes({ kind: 'merge', thirdParty: true, approve: false }, t).map(r => r.label), ['Discard']);
+  assert.ok(!cardOutcomes(theirs, t).some(r => 'quiet' in r), 'the quiet mark stays inside');
   // A main-branch push and a cleanup: allowed once or refused, no Not now.
   assert.deepEqual(cardOutcomes({ kind: 'push' }, t).map(r => r.label), ['Allow push', 'Refuse']);
   assert.deepEqual(cardOutcomes({ kind: 'cleanup' }, t).map(r => r.label), ['Allow once', 'Refuse']);
@@ -7880,6 +7887,7 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
     ...['now', 'later', 'discard', undefined].map(advice => ({ kind: 'decision', advice })),
     ...['approve', 'discard', null].map(advice => ({ ...delivery, advice })), { ...delivery, sessionPr: true, advice: 'approve' },
     { kind: 'merge', approve: true, advice: 'discard' }, { ...delivery, approve: false, hold: { retry: false }, advice: 'approve' }, { kind: 'merge', thirdParty: true },
+    theirs, { ...theirs, followUp: { overdue: true } }, { ...delivery, approve: false, advice: null }, { ...delivery, sessionPr: true, approve: false, hold: { kind: 'conflict' }, advice: null },
     { kind: 'push' }, { kind: 'cleanup' }, question, request, { ...request, recommend: 'Authorize' }, { kind: 'action', question: 5, options: ['Done'], later: true },
     { kind: 'action', action: 'paused', acts: ['resume', 'resume-past', 'cancel'], later: true }, { kind: 'action', action: 'login', acts: ['sign-in', 'open'] },
     { kind: 'action', action: 'window-reset', acts: ['window-reset', 'open'], later: true }, { kind: 'action', action: 'manager-failing', acts: ['engineering', 'open'] },
@@ -7893,6 +7901,9 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
     if (advised && (advised !== 'approve' || c.approve !== false)) assert.deepEqual(marked(rows).map(b => b.action), [advised], `the recommendation has no button: ${why}`);
     if (c.recommend) assert.deepEqual(marked(rows).map(b => b.label), [c.recommend], `the recommended option is not marked: ${why}`);
     if (marked(rows).length) assert.deepEqual(primary(rows), marked(rows).filter(b => b.style), `another button looks recommended: ${why}`);
+    // A card with no Approve never has one drawn, nor anything that approves; work someone else reviews has no Not now.
+    if (c.kind === 'merge' && !c.approve) assert.ok(!rows.some(r => r.action === 'approve'), `an Approve on a card without one: ${why}`);
+    if (c.thirdParty) assert.ok(!rows.some(r => ['approve', 'later', 'retry'].includes(r.action)) && !advised, `work someone else reviews asks the owner to decide: ${why}`);
     for (const b of buttons(rows)) {
       if (!['open', 'pull-request'].includes(b.act)) assert.ok(b.line, `a button with no line: ${b.label ?? b.act} of ${why}`);
       if (b.label === 'Later') assert.equal(b.action, 'postpone', `a "Later" that is not the board's: ${why}`);

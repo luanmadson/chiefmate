@@ -1004,13 +1004,20 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   add('libraries', `projects.${run.project}.library, projects.${run.project}.docs`, libraryLines(project, libraries, access));
   if (finalReview) {
     const lines = [];
+    // Someone else reviews and merges this project's work ("merge_by_owner": false): the verdict is an opinion for that
+    // person, never a request for the owner's approval (the card shows it so, src/decisions.mjs).
+    const third = project.merge_by_owner === false;
     lines.push(
       '',
-      `You are the manager. The crew finished the work below. Before it goes to the owner for approval${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`,
+      third
+        ? `You are the manager. The crew finished the work below. Someone else reviews and merges this project's work, not the owner: the owner approves nothing here. Before it goes to that reviewer${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`
+        : `You are the manager. The crew finished the work below. Before it goes to the owner for approval${local ? ' (as a branch, not a pull request)' : ' as a pull request'}:`,
       `1. See what changed: \`git log --oneline origin/${base}..HEAD\` and the diff of every file that matters.`,
       `2. Check it against the reports and the project's rules${run.lead?.reviews?.length ? ", weighing the team lead's reviews below" : run.lead?.opinion ? ", weighing the team lead's opinion below (its first review)" : ''}. Fix whatever is wrong or incomplete, committing as ${noTrace(project) ? "the owner would, with a short message in the project's convention that names neither Chiefmate nor a review by an AI" : '"Chiefmate: manager review"'}. When the owner guided a step directly (a "direct talk" section at the end of its report), check that the work follows what they said.`,
       `3. Run the checks: ${(project.checks ?? []).map(c => `\`${c}\``).join(', ') || 'the ones the project and its documentation describe, as far as this machine allows'}. ${SCRATCH_NOT_WORK}`,
-      `4. Your last message presents the work for approval${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and your recommendation (approve, approve with caveats, or do not approve).`,
+      third
+        ? `4. Your last message presents the work to whoever reviews it${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and, on a line starting with "Opinion:", your opinion for the reviewer (ready to merge, ready with caveats, or not ready). Write it for that reviewer: never as a request for the owner's approval, and with no "Recommendation: approve" addressed to the owner.`
+        : `4. Your last message presents the work for approval${local ? ', as the note that goes with the branch' : ', as the pull request text'}, in markdown and in ${languageName(prLanguage)}, starting with the final summary the rules below describe. End it with a section titled "${t("Manager's verdict", {}, prLanguage)}": what you fixed, the risks and your recommendation (approve, approve with caveats, or do not approve).`,
     );
     // The steps register (src/tools.mjs, reviewVerdict) keeps these lines: the real errors the review had to fix in each
     // member's work count in the agents' records (src/agents.mjs) and how each tool does; the retouches never do.
@@ -2287,8 +2294,10 @@ export async function execute(run) {
     const result = failed ? t('Pull request opened, but {count} {count:check|checks} failed.', { count: failed }) : t('Pull request opened and verified.');
     Object.assign(run, { status: 'done', ended: now(), result });
     saveRun(run);
-    notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
-    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} waits for the owner's approval. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
+    // Someone else reviews and merges this project's work: nothing waits for the owner's approval.
+    const third = project.merge_by_owner === false;
+    notify(third ? t('Sent for review by someone else') : t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
+    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
   } catch (error) {
     if (error?.name === 'AbortError' && l.pauseRequest && !l.cancelRequest) {
       log(t('Preparation stopped for the update: it starts over when the run resumes'));
