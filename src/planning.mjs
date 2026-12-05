@@ -590,7 +590,7 @@ export function taskInstruction(item) {
     item.description,
     item.recommend_note ? `The manager's note: ${item.recommend_note}` : '',
     `This is an item of the project's planning board.${approver.note ? ` ${approver.note}` : ''}`,
-    'Do this item only. Fixes it needs are part of it; anything else you find goes in your report, or as a proposal.',
+    'Deliver this item in full. If you see something wrong in the same place, or of the same kind, fix it too when it is small, safe and needs no new decision, and list it in your report. Propose anything large, risky or in another area, instead of doing it.',
   ].filter(Boolean).join('\n\n');
 }
 
