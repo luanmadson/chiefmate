@@ -591,7 +591,7 @@ export function runClaude(options) {
     hold = creditHold(account, { retry: true });
     if (hold) throw new Error(hold.note);
   } catch (error) {
-    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [], ...(hold ? { noCredit: true } : {}) }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
+    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [], ...(hold ? { noCredit: true } : {}) }), cancel() {}, interrupt: () => false, deliver: () => false, halt: () => false, pid: null, args: [] };
   }
   let systemFile = null;
   if (system) {
@@ -677,6 +677,19 @@ export function runClaude(options) {
       stop(child);
     }, 120_000);
     if (begun && !inFlight.size) askStop();
+    return true;
+  }
+  // The owner's Interrupt in a live conversation (src/talk.mjs): the turn going on ends now, actions under way cut, the
+  // process kept (nextTurn then gives the wait for the owner). With no end of the turn 30 seconds later, the process
+  // stops as interrupt() does. False when there is no turn going on (between turns, or no input to send to).
+  function halt() {
+    if (!inputOpen || idle || cancelReason || interrupting || child.exitCode !== null) return false;
+    clearTimeout(delivering);
+    delivering = setTimeout(() => {
+      cut = true;
+      stop(child);
+    }, 30_000);
+    askStop();
     return true;
   }
   // The sums of the turns that ended in this process (one, without nextTurn).
@@ -793,6 +806,7 @@ export function runClaude(options) {
   function nextOrEnd(event) {
     clearTimeout(delivering);
     delivering = null;
+    inFlight.clear(); // the turn is over: a call cut by an interrupt never gets its result
     let next = null;
     if (!cancelReason && !interrupting) {
       try {
@@ -877,7 +891,7 @@ export function runClaude(options) {
     });
   });
 
-  return { promise, cancel, interrupt, deliver, pid: child.pid, args };
+  return { promise, cancel, interrupt, deliver, halt, pid: child.pid, args };
 }
 
 /**

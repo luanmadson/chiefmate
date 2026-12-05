@@ -75,7 +75,7 @@ import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
 import './energy-ui.test.mjs';
-import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
+import { AFAR_VERSION, appPath, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import { consultCardHtml, crewMatches, isLong, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from '../ui/consults.js';
@@ -413,17 +413,18 @@ const between = (from, to) => appJs.slice(appJs.indexOf(from), appJs.indexOf(to)
 const linkOf = html => [...html.matchAll(/data-file="([^"]*)"/g)].map(m => m[1].replaceAll('&#39;', "'"));
 
 test('app: a path in a text becomes a link, from the user folder too, with / or \\', () => {
-  const inline = runInNewContext(`${between('// ---------- Text and formats', '/** Simple markdown')} inline;`, {});
+  const inline = runInNewContext(`${between('// ---------- Text and formats', '/** Simple markdown')} inline;`, { appPath });
   assert.deepEqual(linkOf(inline('Abra Documents\\atlas-anexos\\guia-visual\\comparacao.html.')), ['Documents\\atlas-anexos\\guia-visual\\comparacao.html']);
   assert.deepEqual(linkOf(inline('Veja ~/Documents/atlas-anexos/guia-visual/comparação.html, por favor')), ['~/Documents/atlas-anexos/guia-visual/comparação.html']);
   assert.deepEqual(linkOf(inline('Em C:/Users/luan/Documents/a.md e C:\\Users\\luan\\b.pdf.')), ['C:/Users/luan/Documents/a.md', 'C:\\Users\\luan\\b.pdf']);
   assert.deepEqual(linkOf(inline('`C:\\Users\\luan\\Área de Trabalho\\relatório.html`')), ['C:\\Users\\luan\\Área de Trabalho\\relatório.html']);
   assert.deepEqual(linkOf(inline('Sem caminho aqui: 1/2 e https://example.com/a.html')), []);
+  assert.match(inline('Veja http://127.0.0.1:4747/api/files/raw?project=blog&path=a.html.'), /href="\/api\/files\/raw\?project=blog&amp;path=a\.html"/);
 });
 
 test('app: a document in the viewer gets tables, headings by level and its images; the conversation stays as it was', () => {
   const { md } = runInNewContext(`${between('// ---------- Text and formats', 'const clockTime')} ({ md });`, {
-    mdTable, docImage, t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), baseName: p => p.split(/[\\/]/).pop(),
+    mdTable, docImage, appPath, t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), baseName: p => p.split(/[\\/]/).pop(),
     fileUrl: (what, ref) => `/api/files/${what}?${new URLSearchParams(ref)}`,
   });
   const text = '# Title\n\n## Part\n\n| A | B |\n|---|--:|\n| x | 1 |\n\n![Chart](img/c.png) and ![Web](https://example.com/w.png)';
@@ -4291,6 +4292,17 @@ test("the app reduces a big image before it goes (a screen print stays PNG), and
 });
 
 // ---------- From another device (the remote access) ----------
+
+test("a link to a file or a preview written with this computer's address opens from where the app was opened", () => {
+  const raw = '/api/files/raw?project=demo&path=docs%2Freview%2Fbefore-after.html';
+  // the app's own address on this computer, any port: its path, relative to the address the phone used
+  for (const host of ['127.0.0.1:4747', 'localhost:4747', '127.0.0.1:5000', '[::1]:4747']) assert.equal(appPath(`http://${host}${raw}`), raw, host);
+  assert.equal(appPath('http://127.0.0.1:4747/api/files/info?project=demo&path=a.md#top'), '/api/files/info?project=demo&path=a.md#top');
+  // a project's own system on this computer, another site, or not an address: kept as it is
+  for (const url of ['http://localhost:5173/', 'http://127.0.0.1:4747/api/state', 'https://example.com/api/files/raw?path=a', 'file:///C:/a.html', '/api/files/raw?path=a', 'not a link', undefined]) {
+    assert.equal(appPath(url), null, String(url));
+  }
+});
 
 test('from afar, what opens on the computer is refused and not offered, and the rest has a version that works', () => {
   for (const [action, { route, body }] of Object.entries(ONLY_ON_PC)) {

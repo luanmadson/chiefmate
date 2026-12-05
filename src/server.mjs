@@ -67,7 +67,7 @@ import {
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
-import { endTalk, openTalk, talkState, talkTargets, talkTo, talkView } from './talk.mjs';
+import { endTalk, interruptTalk, openTalk, talkState, talkTargets, talkTo, talkView } from './talk.mjs';
 import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
@@ -1211,7 +1211,9 @@ export function startServer() {
           return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
         case '/api/run/talk-live':
           // The owner's live conversation with a task's agent (src/talk.mjs): "open" (from "Work now" or the agent's
-          // panel), or "end" ("why": "owner", let the task go on; "closed", the panel closed). The owner's only.
+          // panel), "end" ("why": "owner", let the task go on; "closed", the panel closed), or "interrupt" (the agent's turn
+          // stops now and it waits for the owner's next message). The owner's only: not in KEYLESS, and no command for it.
+          if (body.action === 'interrupt') return reply(res, 200, interruptTalk(String(body.run ?? '')));
           if (body.action === 'end') return reply(res, 200, { ended: endTalk(String(body.run ?? ''), body.why === 'closed' ? 'closed' : 'owner') });
           return reply(res, 200, openTalk(String(body.run ?? ''), { from: body.from === 'work-now' ? 'work-now' : 'panel' }));
         case '/api/say':
