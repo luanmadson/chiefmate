@@ -530,6 +530,14 @@ export function seedRuns(data, scene = 'action', workspaces = '') {
   const blog = '2026-11-29-0840-generalist';
   const freight = { id: 'frete01', step: 1, agent: 'designer', what: 'Confirme no painel da transportadora para quais regiões vale o frete grátis e me diga o valor fixo para as outras, para eu mostrar o frete certo no checkout.', url: null, wait: true, check: null, status: 'open', at: ago(action) };
   const mail = { id: 'email01', step: 1, agent: 'generalist', what: 'Para os e-mails de confirmação de pedido, uso Resend ou SES?', url: null, wait: true, check: null, status: 'open', at: ago(question), options: ['Resend', 'SES'], recommend: 'Resend', why: 'Mais simples de configurar, e o plano grátis cobre o volume do blog.' };
+  // A long question with three options and a link to a comparison page written with this computer's address (the
+  // agent-question flow): it must read whole in the agent's panel on a phone, its link opening from the phone.
+  if (scene === 'long-question') {
+    Object.assign(mail, {
+      what: 'Preparei três disposições para o e-mail de confirmação de pedido, cada uma com o antes e o depois lado a lado, no computador e no celular: http://127.0.0.1:4747/api/files/raw?project=blog&path=docs%2Frevisao%2Fantes-e-depois.html\n\nA) Resumo no topo: o número do pedido e o prazo em destaque, os itens abaixo.\nB) Duas colunas: os itens à esquerda, o pagamento e a entrega à direita.\nC) Linha do tempo: pedido, pagamento, envio e entrega, em passos.\n\nQual sigo?',
+      options: ['A', 'B', 'C'], recommend: 'C', why: 'A linha do tempo responde ao que mais chega ao suporte: quando o pedido chega.',
+    });
+  }
   const talk = (request, agent) => [
     { id: `t-${request.id}-1`, at: ago(20), who: 'agent', kind: 'answer', step: 1, agent, text: 'Comecei pela página do checkout e pelos testes que já existem.' },
     { id: `t-${request.id}-2`, at: request.at, who: 'agent', kind: 'request', step: 1, agent, text: request.what, request: request.id },
@@ -552,6 +560,7 @@ export function seedRuns(data, scene = 'action', workspaces = '') {
     tool('Grep', { pattern: 'freteGratis' }),
     say('O frete grátis está fixo para todo o país. Preciso saber as regiões certas: pedi para a Ana.'),
     tool('Bash', { command: 'npm test -- frete' }),
+    ...(scene === 'long-question' ? [tool('Bash', { command: 'node scripts/render-email.mjs --template pedido-confirmado --data test/fixtures/pedido-com-tres-itens-e-cupom.json --out .tmp/email-preview.html && node scripts/check-links.mjs .tmp/email-preview.html --strict' })] : []),
   ];
   for (const id of [loja, blog]) write(path.join(runs, id, `01-${id === loja ? 'designer' : 'generalist'}.jsonl`), feed(id === loja ? 'loja' : 'blog').join('\n') + '\n');
   return { loja, blog, freight, mail };

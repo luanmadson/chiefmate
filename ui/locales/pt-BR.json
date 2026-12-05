@@ -3527,5 +3527,6 @@
   "Copy the message": "Copiar a mensagem",
   "Couldn't copy: select the text instead.": "Não deu para copiar: selecione o texto.",
   "Message copied.": "Mensagem copiada.",
-  "To the end": "Ir ao fim"
+  "To the end": "Ir ao fim",
+  "Back to the project": "Voltar ao projeto"
 }
