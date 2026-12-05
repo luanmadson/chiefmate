@@ -755,7 +755,23 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-facts div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; }
 .decision-facts dt { color: var(--muted); }
 .decision-facts dd { margin: 0; color: var(--text); }
-.decision-third { margin: 6px 0 0; font-size: 12.5px; color: var(--muted); }
+/* Waiting for someone else's review (followCardHtml in ui/app.js): quiet entries, nothing asked of you. Its state on
+   GitHub with a mark of its own (its shape too, not only its color), who reviews and how long, the opinion folded. */
+.follow-intro { margin: 0; padding: 8px 18px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+.follow-sum { color: var(--important); }
+.decision.follow { background: transparent; border-left-color: var(--line-strong); }
+.follow-state { --state: var(--muted); position: relative; margin: 6px 0 0; padding-left: 16px; font-size: 13px; color: var(--text); }
+.follow-state::before { content: "○" / ""; position: absolute; left: 0; width: 10px; color: var(--state); font: 700 1em/inherit var(--mono); text-align: center; }
+.follow-state[data-state="changes_requested"] { --state: var(--important); color: var(--important); font-weight: 600; }
+.follow-state[data-state="changes_requested"]::before { content: "!" / ""; }
+.follow-state[data-state="approved"], .follow-state[data-state="merged"] { --state: var(--ok); }
+.follow-state:is([data-state="approved"], [data-state="merged"])::before { content: "✓" / ""; }
+.follow-state[data-state="closed"]::before { content: "×" / ""; }
+.follow-state[data-state="unknown"] { color: var(--muted); }
+.follow-state[data-state="unknown"]::before { content: "·" / ""; }
+.follow-facts { margin: 2px 0 0; padding-left: 16px; color: var(--muted); font-size: 12.5px; overflow-wrap: anywhere; }
+.follow-overdue { margin: 4px 0 0; padding-left: 14px; border-left: 2px solid var(--important); color: var(--important); font-size: 12.5px; }
+.follow-opinion > summary strong { color: var(--text); font-weight: 600; }
 .decision-detail { margin-top: 8px; font-size: 12.5px; }
 .decision-detail > summary { color: var(--muted); }
 .decision-detail[open] { padding-bottom: 4px; }
@@ -2236,7 +2252,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
   /* Type: 15 px for reading, as in a phone's own apps; hints, states and buttons a step below */
   body { font-size: 15px; }
-  .hint, .table .secondary, .live-step, .project-status, .crew-now, .crew-role, .decision-third, .decision-detail, .decision-facts, .decision-moved, .decision-changed, .need-meta, .need-signs, .needs-line { font-size: 13.5px; }
+  .hint, .table .secondary, .live-step, .project-status, .crew-now, .crew-role, .follow-intro, .follow-facts, .follow-overdue, .decision-detail, .decision-facts, .decision-moved, .decision-changed, .need-meta, .need-signs, .needs-line { font-size: 13.5px; }
   .attn-text .hint, .plan-recommend, .plan-reason, .plan-turn, .autopilot-today .secondary, .form label, .plan-filters label { font-size: 13px; }
   .state, .live-summary, .radar-score, .radar-trend, .report-full > summary { font-size: 13px; }
   .label, .table th, .msg-author, .attn-level, .context-heading { font-size: 11px; }

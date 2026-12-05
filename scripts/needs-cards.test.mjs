@@ -390,8 +390,12 @@ test('a question asked to the owner is never folded, whatever its level; the app
     for (const approval of [1, 2, 3, null]) {
       for (const sessionPr of [true, false]) {
         for (const approvedBefore of [null, { at: 'x' }]) {
-          const c = { kind, approval, sessionPr, approvedBefore };
-          assert.equal(ui(c), managerSettles(c), JSON.stringify(c));
+          for (const thirdParty of [false, true]) {
+            const c = { kind, approval, sessionPr, approvedBefore, thirdParty };
+            assert.equal(ui(c), managerSettles(c), JSON.stringify(c));
+            // Work someone else reviews: nobody here settles it, and it is never counted.
+            if (thirdParty) assert.deepEqual([managerSettles(c), countedCard(c)], [false, false], JSON.stringify(c));
+          }
         }
       }
     }

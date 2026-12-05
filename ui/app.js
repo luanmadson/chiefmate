@@ -2179,7 +2179,7 @@ function navSections() {
 /** Everything that waits for you, from the projects' pulse (plus what has no project; never a level 1 card), each with its level for the mark. */
 function needsItems() {
   const pulse = online ? state?.pulse : null;
-  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold);
+  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold && !c.thirdParty);
   return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items];
 }
 
@@ -2270,10 +2270,11 @@ const decisionKind = c => (c.kind === 'cleanup'
   : c.sessionPr && !c.bySession ? t('Pull request with no task') : kindWord(kindOf(c), t));
 // The approval level the manager gave a card (src/decisions.mjs): 1 is the manager's to settle, 2 and 3 are yours. The
 // fix of a conflict whose work you already approved is the manager's to merge too. A question asked to you, or a pull
-// request that is no task's, is yours whatever its level (the same rule as managerSettles in src/pulse.mjs).
-const managerSettles = c => (c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore;
+// request that is no task's, is yours whatever its level; work someone else reviews is nobody's here to settle (the same
+// rule as managerSettles in src/pulse.mjs).
+const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore);
 const approvalBadge = c => {
-  if (c.kind === 'action') return ''; // not an approval: nothing to settle
+  if (c.kind === 'action' || c.thirdParty) return ''; // not an approval (work someone else reviews: no level either)
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
   // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
   // With no level given it says nothing: being in this section is already what it means.
@@ -2313,6 +2314,8 @@ function actButton(c, act, kind) {
     'reader-login': kind => button(`data-reader="login"${account}`, t('Open the sign-in window'), kind),
     engineering: kind => (c.project ? button(`data-call-engineering="${esc(c.project)}"`, t('Call engineering'), kind) : ''),
     'pull-request': kind => (c.url ? `<a class="button${kind}" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : ''),
+    // Work someone else reviews: its pull request on GitHub, with the reminder copied for the owner to paste there.
+    remind: kind => (c.url ? `<a class="button${kind}" href="${esc(c.url)}" target="_blank" rel="noopener" data-remind="${esc(c.followUp?.remind ?? '')}">${esc(t('Remind on GitHub'))}</a>` : ''),
     open: kind => (c.view ? `<a class="button${kind}" href="#${esc(c.view)}">${esc(c.action === 'account' ? t('See the account') : t('Open'))}</a>` : ''),
     'spare-later': kind => button(`data-spending-dismiss${account}`, t('Not now'), kind),
   };
@@ -2393,6 +2396,50 @@ function requestCardHtml(i) {
     </article>`;
 }
 
+/** How long work someone else reviews has waited, in words ("waiting for 9 days"). */
+function waitedFor(since) {
+  const hours = Math.floor((Date.now() - Date.parse(since)) / 3600_000);
+  if (!(hours >= 1)) return t('waiting for less than an hour');
+  if (hours < 24) return hours === 1 ? t('waiting for 1 hour') : t('waiting for {count} hours', { count: hours });
+  const days = Math.floor(hours / 24);
+  return days === 1 ? t('waiting for 1 day') : t('waiting for {count} days', { count: days });
+}
+
+/**
+ * An entry of "Waiting for someone else's review" (src/decisions.mjs thirdPartyCard): nothing asked of you, so no level,
+ * no kind word and no attention color. At a glance: the project and its number, its state on GitHub (with its mark),
+ * who reviews it and how long it has waited; the delivery's brief and links (deliveredHtml); the opinion written for the reviewer folded, its verdict in the summary;
+ * then your own outcomes (remind on GitHub, close).
+ */
+function followCardHtml(c, { outcomes, buttons, links }) {
+  const f = c.followUp ?? {};
+  const state = f.state ?? 'unknown';
+  const words = {
+    open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
+    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'),
+  };
+  const who = f.reviewer ? t('Reviewer: {name}', { name: f.reviewer }) : t('Reviewer: nobody named on GitHub');
+  const facts = [esc(who), f.since ? esc(waitedFor(f.since)) : ''].filter(Boolean).join(' · ');
+  const summary = c.opinion?.short
+    ? `${esc(t('Opinion for the reviewer'))}: <strong>${esc(c.opinion.short)}</strong>` : esc(t('Details'));
+  const body = [
+    signsHtml(c.signs?.filter(s => !Object.values(words).includes(s.text)), esc),
+    c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
+    links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
+  ].join('');
+  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${words[state] ?? t('Not read from GitHub yet')}: ${c.title}`)}">
+      <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c) ? ` · ${esc(refOf(c))}` : ''}</span></div>
+      <div class="decision-title">${esc(c.title)}</div>
+      <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
+      <p class="follow-facts">${facts}</p>
+      ${f.overdue ? `<p class="follow-overdue">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
+      ${deliveredHtml(c)}
+      <details class="decision-detail follow-opinion" data-detail="${esc(c.id)}"><summary>${summary}</summary>${body}</details>
+      ${outcomes}
+      <div class="decision-buttons">${buttons}</div>
+    </article>`;
+}
+
 function decisionCardHtml(c) {
   const facts = [
     [t('If you approve'), c.change],
@@ -2432,6 +2479,8 @@ function decisionCardHtml(c) {
   // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
   // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
+  // Work someone else reviews: an entry of its own follow-up fold, with the opinion for its reviewer.
+  if (c.thirdParty) return followCardHtml(c, { outcomes, buttons, links });
   const detail = [
     c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
     c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
@@ -2451,8 +2500,7 @@ function decisionCardHtml(c) {
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(c.hold && !(c.approve && !c.hold.retry) ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
-      ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>` : ''}
+      ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${reply}
@@ -2510,25 +2558,36 @@ function tellClosed(cards) {
 function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
-  const yours = cards.filter(c => !managerSettles(c));
+  // Work someone else reviews waits for that person: its own fold, after the rest, never counted (countedCard).
+  // Changes asked or a week waiting first (a reminder may help), then the oldest.
+  const stirs = c => Number(c.followUp?.state === 'changes_requested' || !!c.followUp?.overdue);
+  const elsewhere = cards.filter(c => c.thirdParty).sort((a, b) => stirs(b) - stirs(a) || String(a.followUp?.since ?? '').localeCompare(String(b.followUp?.since ?? '')));
+  const yours = cards.filter(c => !managerSettles(c) && !c.thirdParty);
   const { now: fresh, held } = needsOrder(yours.filter(c => !c.seen));
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const laterCalls = attnItems().filter(callLater);
-  const fold = (key, title, list, notices = []) => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
-  const rest = fold('later', t('Left for later ({count})', { count: later.length + laterCalls.length }), later, laterCalls)
-    + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers);
+  const fold = (key, title, list, notices = [], intro = '') => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${title}</summary>${intro}${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
+  // Work someone else reviews: what may call for a reminder (changes asked, a week waiting) said in its fold's title.
+  const asked = elsewhere.filter(c => c.followUp?.state === 'changes_requested').length;
+  const overdue = elsewhere.filter(c => c.followUp?.overdue).length;
+  const thirdTitle = [esc(t("Waiting for someone else's review ({count})", { count: elsewhere.length })),
+    ...[asked && t('{count} with changes requested', { count: asked }), overdue && t('{count} waiting for over a week', { count: overdue })].filter(Boolean).map(x => `<span class="follow-sum">${esc(x)}</span>`)].join(' · ');
+  const thirdIntro = `<p class="follow-intro">${esc(t('Someone else reviews and merges these pull requests: nothing here waits for you. Remind the reviewer if it takes long; closing one is up to you.'))}</p>`;
+  const rest = fold('later', esc(t('Left for later ({count})', { count: later.length + laterCalls.length })), later, laterCalls)
+    + fold('manager', esc(t('The manager will settle it ({count})', { count: managers.length })), managers)
+    + fold('third', thirdTitle, elsewhere, [], thirdIntro);
   const log = decisionLogNow();
   const carded = cardedIds();
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
   const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
   const calls = callsNow();
   const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('');
-  const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || board.length
+  const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || elsewhere.length || board.length
     ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
   const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
   const html = (online ? list + empty + waits : '') + rest
-    + fold('board', t('On the board, waiting for your action ({count})', { count: board.length }), [], board)
+    + fold('board', esc(t('On the board, waiting for your action ({count})', { count: board.length })), [], board)
     + decisionHistoryHtml(log);
   // How many wait, above: read out when it changes.
   const line = needsLine(needsItems().map(n => {
@@ -2600,6 +2659,14 @@ function talkAbout(c) {
   box.setSelectionRange(box.value.length, box.value.length);
 }
 
+// "Remind on GitHub": the link opens the pull request; the reminder goes to the clipboard, to paste there.
+$('#decisions').addEventListener('click', ({ target }) => {
+  const link = target.closest('[data-remind]');
+  const text = link?.dataset.remind;
+  if (!text || !navigator.clipboard?.writeText) return;
+  navigator.clipboard.writeText(text).then(() => toast(t('Reminder copied: paste it on GitHub.')), () => null);
+});
+
 $('#decisions').addEventListener('click', async event => {
   const button = event.target.closest('[data-decide]');
   if (!button) return;
@@ -2613,7 +2680,10 @@ $('#decisions').addEventListener('click', async event => {
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
     : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
-  if (c.kind === 'merge' && action === 'discard' && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
+  // Work someone else reviews: closing it is yours alone, and whoever reviews it sees it closed.
+  if (c.kind === 'merge' && action === 'discard' && c.thirdParty && c.url
+    && !(await confirmDialog(t('Close this pull request'), `${c.label}: ${c.title}. ${closes} ${t('Whoever reviews it sees it closed, with nothing merged.')}`, t('Close'), t("This can't be undone from Chiefmate.")))) return;
+  if (c.kind === 'merge' && action === 'discard' && !(c.thirdParty && c.url) && !(await confirmDialog(t('Discard this work'), `${c.label}: ${c.title}. ${closes}`, t('Discard'), t("This can't be undone from Chiefmate.")))) return;
   // Allowing a main-branch push is confirmed too: it lets the manager send that branch to GitHub once, with its risk.
   // The permission can be taken back until it is used; what is sent stays sent.
   const used = t('You can take the permission back until it is used; what is sent to GitHub then stays there.');
@@ -2641,11 +2711,11 @@ $('#decisions').addEventListener('click', async event => {
     if (r.done === 'answered') replyDrafts.delete(`card:${c.id}`);
     // What can be undone gets the band ("Done: … Undo"); the rest (a merge, a discard, a restart) only the toast.
     const answer = [r.answer, r.note].filter(Boolean).join(' — ');
-    const word = r.done === 'answered' ? t('answered "{answer}"', { answer }) : r.done === 'later' && c.thirdParty ? t('hidden') : decisionWord(r.done);
+    const word = r.done === 'answered' ? t('answered "{answer}"', { answer }) : decisionWord(r.done);
     if (r.logged) showUndo(r.logged, word, c.title);
     else {
       toast({
-        merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: t('Discarded.'),
+        merged: [t('Merged.'), r.merge?.copiesNote].filter(Boolean).join(' '), discarded: c.thirdParty && c.url ? t('Closed on GitHub.') : t('Discarded.'),
         already_merged: c.sessionPr ? t('It was already merged.') : t('Branch already merged'), branch_deleted: t('Local branch deleted'),
         already_closed: t('It was already closed on GitHub.'), changed: t('It changed since it was shown: nothing was merged. Look at it again.'),
         waiting_fix: c.sessionPr ? t('Nothing was merged: see why on the card.') : t('Already approved: nothing was merged again. The card shows how its fix goes.'),
