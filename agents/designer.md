@@ -8,7 +8,7 @@ max_minutes: 75
 order: 4
 color: "#a98bf0"
 face: beret
-look: {"features": "strong", "age": "adult", "skin": "brown", "shape": "angular", "nose": "broad", "brows": "arched", "eyes": "dark", "hair": "shaved", "hairColor": "black", "beard": "full", "glasses": "round", "clothes": "turtleneck", "clothesColor": "#1b1b1f", "accent": "#a98bf0", "backdrop": "#6a4c8c", "accessory": "none"}
+look: {"features": "strong", "head": "even", "kit": "beret"}
 tools:
   - Bash
   - Read

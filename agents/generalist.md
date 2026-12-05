@@ -8,7 +8,7 @@ max_minutes: 60
 order: 1
 color: "#9aa5b4"
 face: hardhat
-look: {"features": "strong", "age": "adult", "skin": "bronze", "shape": "oval", "nose": "broad", "brows": "straight", "eyes": "brown", "hair": "curly", "hairColor": "black", "beard": "none", "glasses": "none", "clothes": "hoodie", "clothesColor": "#3c4b57", "accent": "#c98a3a", "backdrop": "#2d6b7e", "accessory": "none"}
+look: {"features": "strong", "head": "square", "kit": "hardhat", "color": "#ec8a3a"}
 tools:
   - Bash
   - Read

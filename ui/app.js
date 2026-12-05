@@ -1,6 +1,6 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
 import { offered, onThisComputer } from './afar.js';
-import { face } from './faces.js';
+import { face, faceColor, faceStates, keepFaces } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
 import { resetLabel, spare } from './countdown.js';
 import { energyControls } from './energy.js';
@@ -546,7 +546,9 @@ function draw(selector, signature, html, { force = false } = {}) {
   signatures[selector] = signature;
   // What the owner opened ([data-keep-open] details) stays open when the content is drawn again.
   const opened = [...box.querySelectorAll('details[data-keep-open][open]')].map(d => d.dataset.keepOpen);
+  const faces = faceStates(box);
   box.innerHTML = html;
+  keepFaces(box, faces); // the portraits keep their movement, and show a change of state
   for (const d of box.querySelectorAll('details[data-keep-open]')) if (opened.includes(d.dataset.keepOpen)) d.open = true;
   for (const area of box.querySelectorAll('[data-reply]')) fitField(area);
   const again = typing && [...box.querySelectorAll('[data-reply]')].find(x => x.dataset.reply === typing.key);
@@ -613,7 +615,7 @@ const agentContextMeter = a => contextMeter(t('Context: {agent}', { agent: agent
 
 // ---------- The crew ----------
 
-const FALLBACK_MANAGER = { id: 'manager', name: 'Chiefmate', title: 'Manager', color: '#c9a45d', look: { hair: 'crew', clothes: 'uniform', accessory: 'cap' }, status: 'idle' };
+const FALLBACK_MANAGER = { id: 'manager', name: 'Chiefmate', title: 'Manager', color: '#c9a45d', look: { features: 'strong', head: 'square', kit: 'cap' }, status: 'idle' };
 function member(id, project) {
   const team = project ? state?.teams?.find(x => x.project === project) : null;
   return (team?.lead?.id === id ? team.lead : null)
@@ -1960,7 +1962,7 @@ function callHtml(c, count) {
   const whole = callsWhole.has(key);
   return `<div class="call">
       <span class="call-level"><span class="attn-mark" data-level="urgent" aria-hidden="true">${count > 1 ? count : ''}</span>${esc(t('Calling you'))}</span>
-      <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'queued', 30)}</span>
+      <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'waiting', 30)}</span>
       <div class="call-body">
         <div class="call-head"><span class="call-who">${esc(c.agent ? memberLabel(c.agent, c.project) : t('A step'))}</span>${where ? `<span class="call-where">${esc(where)}</span>` : ''}</div>
         <div class="call-what${whole ? ' whole' : ''}">${esc(c.what)}</div>
@@ -4042,7 +4044,7 @@ function drawCrew() {
     let last = t('No work yet');
     if (a.last) last = a.last.chat ? t('Answered you {when}', { when: relative(a.last.at) }) : t('{when}: {title}', { when: relative(a.last.at), title: a.last.title });
     const rank = a.id === 'manager' ? '' : rankMark(agentByKey(a.id)?.rank ?? a.rank);
-    return `<article class="crew-card${a.inactive ? ' inactive' : ''}" style="--agent:${esc(a.color ?? '#8a93a0')}"${online ? opensPanel(a.runs?.[0]) : ''}>
+    return `<article class="crew-card${a.inactive ? ' inactive' : ''}" style="--agent:${esc(faceColor(a))}"${online ? opensPanel(a.runs?.[0]) : ''}>
       ${face(a, faceState(a), 88, `${t(a.name)}: ${status[0]}`)}
       <div>
         <div class="crew-top"><div><h2>${esc(t(a.name))} ${rank}</h2><div class="hint">${esc(t(a.title ?? ''))}</div></div><span class="marks">${toolBadge(a)}<span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></span></div>

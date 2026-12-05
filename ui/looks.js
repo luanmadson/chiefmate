@@ -1,33 +1,23 @@
 // An agent's look: what its portrait (ui/faces.js) is drawn from. The "look" of its settings (docs/crew.md) is checked
-// field by field: kinds only from the lists below, colors only as a name of theirs or #rrggbb. Whatever is missing or
-// wrong comes from the agent's id, always the same, so every agent has a face of its own.
+// field by field: kinds only from the lists below, the color only as #rrggbb. Whatever is missing or wrong comes from the
+// agent's id, always the same, so every agent has a portrait of its own. Gender is never drawn from the id: an agent
+// whose look does not declare its features is neutral.
 
 export const KINDS = {
   features: ['strong', 'soft'],
-  shape: ['oval', 'round', 'square', 'long', 'heart', 'angular'],
-  nose: ['straight', 'broad', 'aquiline', 'small'],
-  brows: ['straight', 'arched', 'thick', 'thin'],
-  hair: ['bald', 'shaved', 'crew', 'side', 'swept', 'quiff', 'receding', 'horseshoe', 'curly', 'afro', 'shaggy', 'bob', 'bangs', 'long', 'wavy', 'bun', 'ponytail'],
-  beard: ['none', 'stubble', 'moustache', 'goatee', 'short', 'full', 'long'],
-  glasses: ['none', 'round', 'square', 'browline', 'half'],
-  age: ['young', 'adult', 'mature', 'senior'],
-  clothes: ['suit', 'blazer', 'shirt', 'polo', 'tee', 'turtleneck', 'sweater', 'hoodie', 'vest', 'jacket', 'blouse', 'uniform'],
-  accessory: ['none', 'cap', 'beret', 'hardhat', 'headset', 'earrings', 'pencil', 'scarf'],
+  head: ['square', 'broad', 'long', 'oval', 'round', 'even'],
+  kit: ['none', 'cap', 'comms', 'loupe', 'butler', 'pen', 'hardhat', 'beret', 'phones', 'goggles', 'visor', 'monocle', 'scarf', 'headphones', 'tie', 'scholar', 'bowler'],
 };
 
-export const COLORS = {
-  skin: { porcelain: '#f2d2bd', fair: '#eac0a0', rosy: '#e2ad90', beige: '#d8a47c', olive: '#c49468', tan: '#b27d52', bronze: '#9a6640', brown: '#7e4f30', deep: '#623b25', ebony: '#4a2d1f' },
-  eyes: { brown: '#5c3a20', dark: '#2e1c12', hazel: '#83622e', green: '#4d7a55', blue: '#4a7fb0', grey: '#728594' },
-  hairColor: { black: '#1b1716', espresso: '#33221a', brown: '#54351f', chestnut: '#75432a', auburn: '#8c3f22', copper: '#b4602c', blond: '#c39a58', ash: '#8d7d68', iron: '#5d5f63', silver: '#a5a8ac', white: '#dedcd6' },
-};
-
-const CLOTHES = ['#2f4a6d', '#6d2f38', '#2f5d4c', '#5b4a7a', '#8a5a2b', '#3d4650', '#a3462f', '#23606b', '#7a6a3a', '#4b3a35', '#8c8577', '#1f3350'];
-const BACKDROPS = ['#27506b', '#6b4a2a', '#2c5a47', '#553a63', '#70392f', '#4a5560', '#7a6230', '#26595c', '#5f2f47', '#3f4a78'];
+// The kits an id may get by itself: none with a moustache or a beard plate, so the id never hints at a gender.
+const ANY_KIT = ['none', 'comms', 'loupe', 'hardhat', 'beret', 'phones', 'goggles', 'visor', 'monocle', 'scarf', 'headphones'];
+// What an agent's "face" setting (its role's accessory) asks of a look that doesn't say.
+const FROM_FACE = { cap: 'cap', hardhat: 'hardhat', beret: 'beret', headset: 'phones', glasses: 'pen', monocle: 'loupe' };
 
 const hex = v => (typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v) ? v.toLowerCase() : null);
 const own = (o, k) => (typeof k === 'string' && Object.hasOwn(o, k) ? o[k] : null);
 
-// A number from a text (FNV-1a), then a sequence of numbers from it (mulberry32): the same id, the same face.
+// A number from a text (FNV-1a), then a sequence of numbers from it (mulberry32): the same id, the same portrait.
 function sequence(text) {
   let h = 2166136261;
   for (const ch of String(text)) h = Math.imul(h ^ ch.codePointAt(0), 16777619);
@@ -39,47 +29,32 @@ function sequence(text) {
   };
 }
 
-const HAIR = {
-  strong: ['crew', 'side', 'swept', 'quiff', 'receding', 'curly', 'shaggy', 'shaved', 'afro', 'horseshoe'],
-  soft: ['bob', 'bangs', 'long', 'wavy', 'bun', 'ponytail', 'curly', 'afro'],
-};
-const HAIR_COLORS = {
-  young: ['black', 'espresso', 'brown', 'chestnut', 'auburn', 'copper', 'blond'],
-  adult: ['black', 'espresso', 'brown', 'chestnut', 'auburn', 'blond', 'ash'],
-  mature: ['espresso', 'brown', 'ash', 'iron', 'iron', 'silver'],
-  senior: ['iron', 'silver', 'silver', 'white'],
-};
-// What an agent's "face" setting (its role's accessory) asks of a look that doesn't say.
-const FROM_FACE = { glasses: { glasses: 'square' }, monocle: { glasses: 'round' }, beret: { accessory: 'beret' }, headset: { accessory: 'headset' } };
+// A color of its own for an agent with none: a hue from the id, bright enough on the dark tile.
+function hue(h) {
+  const f = k => {
+    const x = (k + h / 30) % 12;
+    return Math.round(255 * (0.6 - 0.3 * Math.max(-1, Math.min(x - 3, 9 - x, 1))));
+  };
+  return `#${[0, 8, 4].map(k => f(k).toString(16).padStart(2, '0')).join('')}`;
+}
 
-/** A whole, safe look from the agent's "look" (anything), filled in from its id. Never throws. */
-export function lookOf(look, seed = '', legacyFace = null) {
+/**
+ * A whole, safe look from the agent's "look" (anything): { features: strong, soft or neutral, head, kit, color }.
+ * `color` is the agent's own (its settings' "color"), used when the look gives none; `legacyFace` its role's accessory.
+ * Never throws.
+ */
+export function lookOf(look, seed = '', legacyFace = null, color = null) {
   const given = look && typeof look === 'object' && !Array.isArray(look) ? look : {};
   const next = sequence(seed);
   const any = list => list[Math.floor(next() * list.length)];
   const kind = (field, value) => (KINDS[field].includes(given[field]) ? given[field] : value);
-  const color = (field, value) => own(COLORS[field], given[field]) ?? hex(given[field]) ?? COLORS[field][value];
-  const legacy = own(FROM_FACE, legacyFace) ?? {};
-  const features = kind('features', any(KINDS.features));
-  const age = kind('age', any(['young', 'adult', 'adult', 'mature', 'mature', 'senior']));
-  const skin = color('skin', any(Object.keys(COLORS.skin)));
-  const hair = kind('hair', any(HAIR[features]));
-  const beard = any(['none', 'none', 'stubble', 'short', 'full', 'goatee', 'moustache']);
-  const glasses = any(['none', 'none', 'none', 'round', 'square', 'browline']);
-  const accessory = any(features === 'soft' ? ['none', 'earrings', 'earrings', 'scarf'] : ['none', 'none', 'none', 'scarf']);
+  const head = any(KINDS.head);
+  const kit = own(FROM_FACE, legacyFace) ?? any(ANY_KIT);
+  const tone = hue(Math.floor(next() * 360));
   return {
-    features, age, skin, hair,
-    hairColor: color('hairColor', any(HAIR_COLORS[age])),
-    shape: kind('shape', any(KINDS.shape)),
-    nose: kind('nose', any(KINDS.nose)),
-    brows: kind('brows', any(features === 'soft' ? ['arched', 'thin', 'straight'] : ['straight', 'thick', 'arched'])),
-    eyes: color('eyes', any(Object.keys(COLORS.eyes))),
-    beard: kind('beard', features === 'soft' ? 'none' : beard),
-    glasses: kind('glasses', legacy.glasses ?? glasses),
-    clothes: kind('clothes', any(KINDS.clothes.filter(x => x !== 'uniform' && x !== (features === 'soft' ? 'vest' : 'blouse')))),
-    clothesColor: hex(given.clothesColor) ?? any(CLOTHES),
-    accent: hex(given.accent) ?? any(CLOTHES),
-    backdrop: hex(given.backdrop) ?? any(BACKDROPS),
-    accessory: kind('accessory', legacy.accessory ?? accessory),
+    features: KINDS.features.includes(given.features) ? given.features : 'neutral',
+    head: kind('head', head),
+    kit: kind('kit', kit),
+    color: hex(given.color) ?? hex(color) ?? tone,
   };
 }
