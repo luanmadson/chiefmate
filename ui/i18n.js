@@ -18,10 +18,22 @@ export async function setLanguage(code) {
 export const language = () => current;
 export const locale = () => (current.startsWith('en') ? 'en-US' : current);
 
-/** t('Send'), or with values: t('On duty: {title}', { title }). */
+// {name:one|other}: the word for one, or the words for any other number; either may hold {name} itself.
+export const CHOICE = /\{(\w+):((?:[^{}|]|\{\w+\})*)\|((?:[^{}|]|\{\w+\})*)\}/g;
+
+/**
+ * Fills a text: {name} takes values.name, and {name:one|other} picks by values.name, so a count reads
+ * "1 file", "2 files" with no "(s)": '{count} {count:file|files}' with { count }. src/i18n.mjs keeps the same rule.
+ */
+export function fill(template, values = {}) {
+  return template
+    .replace(CHOICE, (match, key, one, other) => (key in values ? (Number(values[key]) === 1 ? one : other) : match))
+    .replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
+}
+
+/** t('Send'), or with values: t('On duty: {title}', { title }); a count picks its word as fill says. */
 export function t(text, values = {}) {
-  const template = dictionary[text] ?? text;
-  return template.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
+  return fill(dictionary[text] ?? text, values);
 }
 
 /**

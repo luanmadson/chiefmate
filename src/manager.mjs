@@ -1197,7 +1197,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     fresh.manager = state.manager;
     saveState(fresh);
     if (compacted) {
-      addMessage('system', t('Claude Code compacted this conversation on its own to make room ({count} time(s) so far).', { count: state.manager.context?.compactions ?? compacted }));
+      addMessage('system', t('Claude Code compacted this conversation on its own to make room ({count} {count:time|times} so far).', { count: state.manager.context?.compactions ?? compacted }));
     }
   } catch (error) {
     // Chiefmate's own code broke. Before Claude Code got anything (gathering the situation, say), what the answer was

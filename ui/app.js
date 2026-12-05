@@ -616,7 +616,7 @@ function contextMeter(label, c, more = []) {
   const tokens = n => Number(n ?? 0).toLocaleString(locale());
   const hint = [
     measured ? t('{used} of {window} tokens', { used: tokens(c.used), window: tokens(c.window) }) : t('not measured yet'),
-    t('{count} compaction(s)', { count: c?.compactions ?? 0 }),
+    t('{count} {count:compaction|compactions}', { count: c?.compactions ?? 0 }),
     ...more,
   ];
   return meter(label, measured ? c.used / c.window : 0, measured ? percent(c.used / c.window) : '—', esc(hint.join(' · ')));
@@ -679,7 +679,7 @@ function reviewerText(r) {
   if (!b) return t('No review');
   const who = agentName(b.agent, r.project);
   if (b.agent === 'lead') {
-    return b.delegated ? t('{lead}, final review of a level 1 run ({count} round(s))', { lead: who, count: b.rounds }) : t('{lead}, first review only', { lead: who });
+    return b.delegated ? t('{lead}, final review of a level 1 run ({count} {count:round|rounds})', { lead: who, count: b.rounds }) : t('{lead}, first review only', { lead: who });
   }
   if (b.why) return t('{manager}, after {lead}: {why}', { manager: who, lead: agentName('lead', r.project), why: escalationText(b.why) });
   return b.rounds ? t('{manager}, after the first review by {lead}', { manager: who, lead: agentName('lead', r.project) }) : who;
@@ -1387,7 +1387,7 @@ async function confirmPower(action) {
         ? t('Live sessions open: {names}. Their turns pause; a session in its own window ends with the computer.', { names: preview.sessions.map(s => s.name).join('; ') })
         : t('Live sessions open: {names}. Their turns pause and carry on at the next start.', { names: preview.sessions.map(s => s.name).join('; ') }));
     }
-    if (preview.unsaved.length) lines.push(t('Changes not committed: {folders}.', { folders: preview.unsaved.map(u => t('{folder} ({count} file(s))', { folder: u.folder, count: u.files })).join('; ') }));
+    if (preview.unsaved.length) lines.push(t('Changes not committed: {folders}.', { folders: preview.unsaved.map(u => t('{folder} ({count} {count:file|files})', { folder: u.folder, count: u.files })).join('; ') }));
     if (notSent) lines.push(t('There is text not sent in the app: it will be lost.'));
   }
   // Stopping Chiefmate and shutting down take a strong confirmation: no accidental click.
@@ -2956,7 +2956,7 @@ function drawChat() {
   $('#interrupt').disabled = !!g.interrupting;
   // It acts at once, so what it does is on the button itself.
   const waiting = g.pending?.length ?? 0;
-  $('#interrupt').title = `${t('The manager stops what it is doing now. The conversation goes on in the same session, and your next message tells it the answer was interrupted.')}${waiting ? ` ${t('The {count} message(s) in the queue go right after.', { count: waiting })}` : ''}`;
+  $('#interrupt').title = `${t('The manager stops what it is doing now. The conversation goes on in the same session, and your next message tells it the answer was interrupted.')}${waiting ? ` ${t('{count:The message in the queue goes|The {count} messages in the queue go} right after.', { count: waiting })}` : ''}`;
   // The last action, the queue and Interrupt beside the field change the height: the end comes into view after them.
   const queued = drawChatQueue();
   if ((drawn || queued) && (atBottom || !chatScrolled)) {
@@ -3072,7 +3072,7 @@ function drawBridge() {
   // An update going on: what it is doing now. Waiting for the manager, the owner may interrupt its answer.
   const job = online ? update.installing : null;
   if (job) {
-    const paused = job.paused?.length ? ` ${t('{count} run(s) paused for it resume after the restart.', { count: job.paused.length })}` : '';
+    const paused = job.paused?.length ? ` ${t('{count} {count:run|runs} paused for it {count:resumes|resume} after the restart.', { count: job.paused.length })}` : '';
     // Pausing: the runs it still waits for, each with what it is doing (a download, a step's action).
     const waiting = (job.waitingFor ?? []).map(w => (w.doing ? `${w.title ?? w.run} (${w.doing})` : w.title ?? w.run));
     if (job.stage === 'pausing' && waiting.length) updateLine = t('Updating: waiting for {runs} to pause at a safe point…', { runs: waiting.join('; ') }) + paused;
@@ -3636,7 +3636,7 @@ function sessionTable(open) {
 
 /** The profiles, each with its Open button. */
 const profileCards = profiles => profiles.map(p => `<div class="session-profile">
-      <div><div class="name">${esc(p.name)}</div><div class="hint">${esc([toolName(p.tool), p.project ? projectName(p.project) : p.folder ?? '', p.blocks.length ? t('{count} block(s) of the prompt builder', { count: p.blocks.length }) : '', p.auto ? t('automatic, in your clone') : ''].filter(Boolean).join(' · '))}</div></div>
+      <div><div class="name">${esc(p.name)}</div><div class="hint">${esc([toolName(p.tool), p.project ? projectName(p.project) : p.folder ?? '', p.blocks.length ? t('{count} {count:block|blocks} of the prompt builder', { count: p.blocks.length }) : '', p.auto ? t('automatic, in your clone') : ''].filter(Boolean).join(' · '))}</div></div>
       <button type="button" class="button secondary small" data-session-open="${esc(p.id)}" title="${esc(p.blocks.join(', '))}">${esc(t('Open'))}</button>
     </div>`).join('');
 
@@ -3924,7 +3924,7 @@ function drawLive() {
     : x.work && !ended && x.stale ? `<div class="live-phase">${esc(t('Quiet for over a day: your next message ends this conversation with its summary and starts a new one, with the project as it is now.'))}</div>`
       : x.work && !ended && x.quiet ? `<div class="live-phase">${esc(t('Quiet since {time}: the crew is free to work on this project meanwhile. When you write again, its task here pauses at a safe point, once the agent answers.', { time: shortDate(x.quiet) }))}</div>` : '';
   const head = `<div class="live-title"><span class="primary">${sessionChip(x, 28, true)}${esc(x.name)}${work}</span><span class="secondary">${esc([toolName(x.tool), sessionWhere(x), x.cwd ?? '', x.model ?? ''].filter(Boolean).join(' · '))}</span></div>
-    <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} turn(s)', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
+    <div class="live-facts">${stateHtml(sessionState(x))}${queueTag(x)}<span>${esc(t('Memory'))} <span class="num">${x.ram ? bytes(x.ram) : '—'}</span></span><span>${esc(t('Open for'))} ${ended ? '—' : ticking(x.started)}</span><span>${esc(t('{count} {count:turn|turns}', { count: x.turns ?? 0 }))}</span><span class="compose-buttons">${actions}</span></div>
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
   draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
 
@@ -4078,7 +4078,7 @@ function drawCrew() {
         <p class="crew-role">${esc(t(a.role ?? ''))}</p>
         <dl class="facts">
           <dt>${esc(t('Last work'))}</dt><dd>${esc(last)}</dd>
-          <dt>${esc(t('This week'))}</dt><dd>${esc(a.id === 'manager' ? t('{count} answer(s) · {steps} review(s)', { count: a.week.answers, steps: a.week.steps }) : t('{count} step(s) · {minutes} min', { count: a.week.steps, minutes: a.week.minutes }))}</dd>
+          <dt>${esc(t('This week'))}</dt><dd>${esc(a.id === 'manager' ? t('{count} {count:answer|answers} · {steps} {steps:review|reviews}', { count: a.week.answers, steps: a.week.steps }) : t('{count} {count:step|steps} · {minutes} min', { count: a.week.steps, minutes: a.week.minutes }))}</dd>
           <dt>${esc(t('Time limit'))}</dt><dd class="num">${a.maxMinutes ? esc(t('{minutes} min per step', { minutes: a.maxMinutes })) : '—'}</dd>
           <dt>${esc(a.id === 'manager' ? t('Effort (reviews)') : t('Effort'))}</dt><dd>${effortPick(a)}</dd>
           ${a.id === 'manager' ? `<dt>${esc(t('Effort (conversation)'))}</dt><dd>${effortPick(a, { chat: true })}</dd>` : ''}
@@ -4117,7 +4117,7 @@ function teamLead(a, project, bubbles = false) {
     t('Team lead'),
     a.base ? t('Based on {agent}', { agent: agentName(a.base) }) : '',
     a.extra ? t('with instructions for this project') : '',
-    a.memory ? t('memory: {count} line(s), updated {when}', { count: a.memory.lines, when: relative(a.memory.updated) }) : t('no memory yet'),
+    a.memory ? t('memory: {count} {count:line|lines}, updated {when}', { count: a.memory.lines, when: relative(a.memory.updated) }) : t('no memory yet'),
     // Its review: the final one of level 1 runs (delegated review) or a first one; and what its crew wrote to it.
     a.delegated ? t('final review of level 1 runs') : t('first review only'),
     a.open ? t('{count} open from the crew', { count: a.open }) : '',
@@ -4141,19 +4141,19 @@ const share = (part, whole) => (whole ? `${Math.round((part / whole) * 100)}%` :
 const dayLabel = day => (day ? new Date(`${day}T12:00:00`).toLocaleDateString(locale()) : '—');
 
 /** A record in one short line: its tasks and the share approved with no correction. */
-const recordShort = s => (s?.count ? t('{count} task(s) · {rate} with no correction', { count: s.count, rate: share(s.clean, s.count) }) : t('No task recorded yet'));
+const recordShort = s => (s?.count ? t('{count} {count:task|tasks} · {rate} with no correction', { count: s.count, rate: share(s.clean, s.count) }) : t('No task recorded yet'));
 
 /** The whole record in words: tasks, approved with no correction, corrected by the review, failed and the mean time. */
 function recordLong(s) {
   if (!s?.count) return t('No task recorded yet');
   const mean = s.meanMs ? t('{minutes} min', { minutes: Math.max(1, Math.round(s.meanMs / 60000)) }) : '—';
-  return t('{count} task(s): {clean} approved with no correction ({rate}), {corrected} corrected by the review, {failed} failed; mean time {mean}', {
+  return t('{count} {count:task|tasks}: {clean} approved with no correction ({rate}), {corrected} corrected by the review, {failed} failed; mean time {mean}', {
     count: s.count, clean: s.clean, rate: share(s.clean, s.count), corrected: s.corrected, failed: s.failed, mean,
   });
 }
 
 /** The record by the model and effort the steps ran with, one line each: tasks, with no correction, mean time and tokens. */
-const levelsHtml = list => list.map(x => `<div>${esc(t('{model} · {effort}: {count} task(s), {rate} with no correction, {minutes} min, {tokens} tokens', {
+const levelsHtml = list => list.map(x => `<div>${esc(t('{model} · {effort}: {count} {count:task|tasks}, {rate} with no correction, {minutes} min, {tokens} tokens', {
   model: x.model ?? t('default'), effort: x.effort ?? t('default'), count: x.count, rate: share(x.clean, x.count),
   minutes: x.meanMs ? Math.max(1, Math.round(x.meanMs / 60000)) : '—', tokens: x.meanTokens ? `${Math.round(x.meanTokens / 1000)}k` : '—',
 }))}</div>`).join('');
@@ -4198,7 +4198,7 @@ function memoryHtml(a, project) {
   const info = a.memory?.[project] ?? null;
   const id = `${a.key}|${project}`;
   const known = memoryTexts[id];
-  const label = info ? t('Memory in this project: {lines} line(s), updated {when}', { lines: info.lines, when: relative(info.updated) }) : t('Memory in this project: none yet');
+  const label = info ? t('Memory in this project: {lines} {lines:line|lines}, updated {when}', { lines: info.lines, when: relative(info.updated) }) : t('Memory in this project: none yet');
   const empty = state.agents?.memoryOn === false
     ? t('The memory is off in this installation ("agent_memory": false).')
     : t('It starts at the end of its next task here: short lessons for the next ones (what worked, your preferences, the pitfalls). It never goes to another project.');
@@ -4220,7 +4220,7 @@ function agentCard(a, m, project) {
     [t('Track record'), esc(recordLong(a.record.all))],
     ...(here ? [[t('In this project'), esc(recordShort(here))]] : []),
     ...(a.record.byLevels?.length ? [[t('By model and effort'), levelsHtml(a.record.byLevels)]] : []),
-    ...(a.record.defects ? [[t('Defects found'), esc(t('{count} defect(s) of Chiefmate reported', { count: a.record.defects }))]] : []),
+    ...(a.record.defects ? [[t('Defects found'), esc(t('{count} {count:defect|defects} of Chiefmate reported', { count: a.record.defects }))]] : []),
     [t('Last activity'), esc(a.record.all.last ? relative(a.record.all.last) : '—')],
   ];
   const latest = a.record.latest ?? [];
@@ -4321,7 +4321,7 @@ function rankRulesHtml(v) {
     senior: t('Larger tasks and work in several parts; later, reviewing colleagues.'),
     lead: t("Leads a project's team; later, plans and supervises the requests between agents."),
   };
-  const up = r => (r ? t('Up: at least {tasks} tasks, {clean} or more with no correction, at most {failed} failure(s).', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
+  const up = r => (r ? t('Up: at least {tasks} tasks, {clean} or more with no correction, at most {failed} {failed:failure|failures}.', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
   const down = r => (r ? t('Down: under {clean} with no correction, or {failed} failures or more (from {tasks} tasks on).', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
   return `<p class="hint">${esc(t('A higher rank means more autonomy and responsibility. The criteria weigh the latest {window} tasks of each agent; the manager proposes a change and you decide it on its card.', { window: v.window }))}</p>
     <dl class="facts rank-facts">${(v.ranks ?? []).map(r => `<dt>${rankMark(r)}</dt><dd>${esc(does[r] ?? '')}<div class="hint">${esc([up(v.rules?.[r]?.up), down(v.rules?.[r]?.down)].filter(Boolean).join(' '))}</div></dd>`).join('')}</dl>`;
@@ -4336,9 +4336,9 @@ function drawTeamSummary() {
   const waiting = v.list.filter(a => a.proposal);
   const advised = active.filter(a => a.advice && !a.proposal);
   const counts = [
-    t('{count} active agent(s) in {projects} project(s)', { count: active.length, projects: new Set(active.flatMap(a => a.projects)).size }),
+    t('{count} active {count:agent|agents} in {projects} {projects:project|projects}', { count: active.length, projects: new Set(active.flatMap(a => a.projects)).size }),
     off ? t('{count} deactivated', { count: off }) : '',
-    waiting.length ? t("{count} proposal(s) of the manager waiting for you", { count: waiting.length }) : '',
+    waiting.length ? t("{count} {count:proposal|proposals} of the manager waiting for you", { count: waiting.length }) : '',
   ].filter(Boolean).join(' · ');
   const html = `<div class="panel team-summary">
       <div class="team-counts">${esc(counts)}</div>
@@ -4632,7 +4632,7 @@ async function refreshDetail(force = false) {
   const canCancel = ['running', 'queued', 'waiting', 'paused'].includes(r.status);
   const reports = steps.map((s, i) => {
     const chosen = s.status === 'pending' && !s.review && !['manager', 'lead'].includes(s.agent) ? s.toolAsked ?? r.tool : null;
-    const facts = [s.tool && s.tool !== 'claude' ? TOOL_LABELS[s.tool] ?? s.tool : chosen && chosen !== 'claude' ? t('to run on {tool}', { tool: TOOL_LABELS[chosen] ?? chosen }) : '', s.model ? shortModel(s.model) : '', s.status !== 'pending' && 'effort' in s ? effortName(s.effort) : '', s.durationMs ? t('{minutes} min', { minutes: Math.round(s.durationMs / 60000) }) : '', s.turns ? t('{count} turns', { count: s.turns }) : '', s.subagents ? t('{count} subagent(s)', { count: s.subagents }) : ''].filter(Boolean);
+    const facts = [s.tool && s.tool !== 'claude' ? TOOL_LABELS[s.tool] ?? s.tool : chosen && chosen !== 'claude' ? t('to run on {tool}', { tool: TOOL_LABELS[chosen] ?? chosen }) : '', s.model ? shortModel(s.model) : '', s.status !== 'pending' && 'effort' in s ? effortName(s.effort) : '', s.durationMs ? t('{minutes} min', { minutes: Math.round(s.durationMs / 60000) }) : '', s.turns ? t('{count} turns', { count: s.turns }) : '', s.subagents ? t('{count} {count:subagent|subagents}', { count: s.subagents }) : ''].filter(Boolean);
     let body = s.report || s.error;
     if (!body) body = s.status === 'pending' ? t('Not started yet.') : s.status === 'running' ? t('Working…') : t('No report.');
     return `
@@ -4844,7 +4844,7 @@ function accountsPanel() {
       ${a.credit ? creditCard(a) : `${meter(t('5-hour window'), u.five_hour?.used, percent(u.five_hour?.used), esc([renews(u.five_hour), spare].filter(Boolean).join(' · ')))}
       ${meter(t("Plan's week"), u.seven_day?.used, percent(u.seven_day?.used), esc([renews(u.seven_day), a.week_pause ? t('the crew pauses at {pause}', { pause: percent(a.week_pause) }) : ''].filter(Boolean).join(' · ')))}
       <div class="tabs autopilot-modes" role="group" aria-label="${esc(t('Session mode'))}">${tabs}</div>
-      <div class="hint">${esc(t('{mode}: {count} run(s) at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
+      <div class="hint">${esc(t('{mode}: {count} {count:run|runs} at a time, pausing at {pause}. Running now: {running}.', { mode, count: s.parallel ?? '—', pause: percent(s.limit), running: a.running ?? 0 }))}</div>
       ${startLine(s)}`}
       <div class="hint">${esc(t('Projects: {list}', { list: (a.projects ?? []).map(id => names.get(id) ?? id).join(', ') || t('none') }))}</div>
       ${resets.length ? `<div class="hint">${esc(t('Free resets: {count}, the first until {when}', { count: resets.length, when: resets[0].expires ? shortDate(resets[0].expires) : '—' }))}</div>` : ''}
@@ -4946,7 +4946,7 @@ function sessionSentence(sp) {
     });
   }
   const own = SESSION_MODES().find(m => m[0] === s.mode);
-  return own ? own[2] : t('Custom: {count} run(s) at a time, {pause}.', { count: s.parallel, pause: pause(s.pause) });
+  return own ? own[2] : t('Custom: {count} {count:run|runs} at a time, {pause}.', { count: s.parallel, pause: pause(s.pause) });
 }
 
 /** From what share no new step starts (src/spending.mjs, startShare), when below the pause: why a run waits at 72%. */
@@ -5050,7 +5050,7 @@ function autopilotWait(b) {
 /** The card's "Now" line: working, or stopped and the exact reason (src/autopilot.mjs, autopilotNow). */
 function autopilotNowLine(n) {
   const going = n.running ? ' ' + t('Runs going on: {count}.', { count: n.running }) : '';
-  if (n.state === 'working') return t('Now: working ({count} run(s) going on).', { count: n.running });
+  if (n.state === 'working') return t('Now: working ({count} {count:run|runs} going on).', { count: n.running });
   if (n.state === 'ready') return t('Now: ready; the next item "do now" goes on the queue as soon as a queue empties.');
   const why = n.reason === 'off' ? t('Now: stopped, because the autopilot is off.')
     : n.reason === 'limits' ? t('Now: stopped, because the queue pauses every run at {limit} of {window} (Limits, above), and it is at {used}.', { limit: percent(n.limit), used: percent(n.used), window: n.which === '5h' ? t('the 5-hour window') : t("the plan's week") })
@@ -5154,7 +5154,7 @@ function drawAutopilot() {
     ${modeHtml}
     <div class="label autopilot-today-label">${esc(t('Today'))}</div>
     ${items.length ? `<ul class="autopilot-today">${items.join('')}</ul>` : `<p class="hint">${esc(t('It put nothing on the queue today.'))}</p>`}
-    <p class="hint">${esc(woke.length ? t('It woke the manager {count} time(s) for an empty queue: {projects}.', { count: a.wakes.length, projects: woke.map(projectName).join(', ') }) : t('It woke the manager for no empty queue today.'))}${items.length ? ` <a href="#planning">${esc(t('See on the board'))}</a>` : ''}</p>
+    <p class="hint">${esc(woke.length ? t('It woke the manager {count} {count:time|times} for an empty queue: {projects}.', { count: a.wakes.length, projects: woke.map(projectName).join(', ') }) : t('It woke the manager for no empty queue today.'))}${items.length ? ` <a href="#planning">${esc(t('See on the board'))}</a>` : ''}</p>
     <p class="hint">${esc(t('Items recommended "later" always wait for you. With the away mode on, it carries on within these limits; the daily report tells you what it did.'))}</p>
     <div class="label autopilot-today-label">${esc(t('Latest changes'))}</div>
     ${changes.length ? `<ul class="autopilot-today">${changes.join('')}</ul>` : `<p class="hint">${esc(t('No change recorded yet.'))}</p>`}`;
@@ -5269,7 +5269,7 @@ function drawComputer() {
     const open = has && expanded.has(p.id);
     const canStop = p.processes.some(x => !x.crew && !x.guarded);
     return `<tr class="${has ? 'clickable' : ''}${open ? ' selected' : ''}"${has ? ` data-expand="${esc(p.id)}"` : ''}>
-      <td><span class="primary${has ? ' opens' : ''}">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} process(es)', { count: p.processes.length }))}</span></td>
+      <td><span class="primary${has ? ' opens' : ''}">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} {count:process|processes}', { count: p.processes.length }))}</span></td>
       <td>${stateHtml(projectState(p))}</td>
       <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
@@ -5646,7 +5646,7 @@ function drawProjectSummary(id, p, info) {
     ? `<span class="primary">${esc(last.title)}</span><span class="hint">${stateHtml(runLabel(last))} · <span class="num">${shortDate(last.created)}</span></span>`
     : `<span class="primary">${esc(info ? t('No runs yet') : t('Loading…'))}</span>`;
   const board = items.length
-    ? `<span class="primary">${esc(t('{count} open item(s)', { count: items.length }))}</span><span class="hint">#${items[0].id} ${esc(items[0].title)}</span>`
+    ? `<span class="primary">${esc(t('{count} open {count:item|items}', { count: items.length }))}</span><span class="hint">#${items[0].id} ${esc(items[0].title)}</span>`
     : `<span class="primary">${esc(t('Nothing open'))}</span>`;
   const note = state.charge?.[id]?.work?.notes?.[0];
   const cut = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n - 1)}…` : String(s ?? ''));
@@ -5671,10 +5671,10 @@ function drawProjectOpen(id, info) {
   const stale = m.deliveries.filter(d => d.stale).length;
   // The summary line names only what there is.
   const parts = [
-    m.deliveries.length ? t('{count} delivery(ies) waiting for you', { count: m.deliveries.length }) + (stale ? ` (${t('{count} stalled', { count: stale })})` : '') : '',
-    m.plan.length ? t('{count} open item(s)', { count: m.plan.length }) : '',
-    m.recent.length ? t('{count} run(s) in the last 7 days', { count: m.recent.length }) : '',
-    m.sessions.length ? t('{count} live session(s)', { count: m.sessions.length }) : '',
+    m.deliveries.length ? t('{count} {count:delivery|deliveries} waiting for you', { count: m.deliveries.length }) + (stale ? ` (${t('{count} stalled', { count: stale })})` : '') : '',
+    m.plan.length ? t('{count} open {count:item|items}', { count: m.plan.length }) : '',
+    m.recent.length ? t('{count} {count:run|runs} in the last 7 days', { count: m.recent.length }) : '',
+    m.sessions.length ? t('{count} live {count:session|sessions}', { count: m.sessions.length }) : '',
   ].filter(Boolean);
   const row = (main, hints, side = '') => `<div class="charge-request"><div class="charge-request-main"><span class="primary">${main}</span>${hints.filter(Boolean).map(h => `<span class="hint">${h}</span>`).join('')}</div><div class="charge-request-state">${side}</div></div>`;
   const runLink = (run, label) => `<a href="#log" data-select="${esc(run)}">${esc(label)}</a>`;
@@ -5807,7 +5807,7 @@ function drawProjectComputer(id, info) {
   const notes = [state.computer.supported ? '' : t("The projects' processes are read on Windows only."), state.computer.error ? t("Couldn't read the processes: {error}", { error: state.computer.error }) : ''].filter(Boolean);
   const html = `<h2 class="section-title">${esc(t('On this computer'))}</h2>
     <div class="panel">
-      <div class="computer-line">${stateHtml(projectState(c))}<span class="num">${c.ram ? bytes(c.ram) : '—'}</span><span class="hint">${esc(t('{count} process(es)', { count: c.processes.length }))}</span>${canStop ? `<button type="button" class="button danger small" data-stop="${esc(id)}">${esc(t('Stop processes'))}</button>` : ''}</div>
+      <div class="computer-line">${stateHtml(projectState(c))}<span class="num">${c.ram ? bytes(c.ram) : '—'}</span><span class="hint">${esc(t('{count} {count:process|processes}', { count: c.processes.length }))}</span>${canStop ? `<button type="button" class="button danger small" data-stop="${esc(id)}">${esc(t('Stop processes'))}</button>` : ''}</div>
       ${devLine}
       ${notes.map(n => `<div class="hint">${esc(n)}</div>`).join('')}
       ${c.processes.length ? processTable(c) : ''}
@@ -5926,14 +5926,14 @@ const contextPart = (title, source, tokens, body, extra = '') => `<details class
 const contextBlocks = blocks => blocks?.length
   ? `<table class="table inner context-blocks"><thead><tr><th>${esc(t('Block'))}</th><th>${esc(t('How it came in'))}</th><th>${esc(t('Size'))}</th></tr></thead><tbody>${blocks.map(b => `<tr>
       <td><span class="primary">${esc(b.name)}</span><span class="secondary">${esc(b.section)}</span></td>
-      <td>${esc(blockHow(b))}${b.adapted ? `<span class="secondary">${esc(t("{count} line(s) adapted to the crew's rules", { count: b.adapted }))}</span>` : ''}</td>
+      <td>${esc(blockHow(b))}${b.adapted ? `<span class="secondary">${esc(t("{count} {count:line|lines} adapted to the crew's rules", { count: b.adapted }))}</span>` : ''}</td>
       <td class="num">${tokenCount(b.tokens)}</td></tr>`).join('')}</tbody></table>`
   : '';
 
 const diffLines = (removed = [], added = [], max = 60) => {
   const lines = [...removed.map(l => `<span class="del">- ${esc(l)}</span>`), ...added.map(l => `<span class="add">+ ${esc(l)}</span>`)];
   if (!lines.length) return '';
-  return `<pre class="context-diff">${lines.slice(0, max).join('\n')}${lines.length > max ? `\n${esc(t('… and {count} more line(s)', { count: lines.length - max }))}` : ''}</pre>`;
+  return `<pre class="context-diff">${lines.slice(0, max).join('\n')}${lines.length > max ? `\n${esc(t('… and {count} more {count:line|lines}', { count: lines.length - max }))}` : ''}</pre>`;
 };
 
 function contextChangeLabel(c) {
@@ -5996,7 +5996,7 @@ function contextMemberHtml(m) {
         <dt>${esc(t('Model'))}</dt><dd>${m.tool && m.tool !== 'claude' ? `${toolBadge(m)} ` : ''}${esc(m.model ? shortModel(m.model) : '—')}${m.effort ? ` · ${esc(t('effort {effort}', { effort: m.effort }))}` : ''} · ${esc(t('up to {minutes} min per step', { minutes: m.maxMinutes }))}</dd>
         <dt>${esc(t('Working copy'))}</dt><dd><code>${esc(a.workingCopy)}</code></dd>
         <dt>${esc(t('Folders allowed'))}</dt><dd>${list(a.addDirs)}</dd>
-        <dt>${esc(t('Paths denied'))}</dt><dd><details><summary>${esc(t('{count} rule(s)', { count: a.deniedPaths.length }))}</summary><pre class="context-text">${esc(a.deniedPaths.join('\n'))}</pre></details></dd>
+        <dt>${esc(t('Paths denied'))}</dt><dd><details><summary>${esc(t('{count} {count:rule|rules}', { count: a.deniedPaths.length }))}</summary><pre class="context-text">${esc(a.deniedPaths.join('\n'))}</pre></details></dd>
         <dt>${esc(t('Tools allowed'))}</dt><dd>${a.tools.length ? list(a.tools) : esc(t("the agent's defaults"))}</dd>
         <dt>${esc(t('Tools denied'))}</dt><dd>${list(a.deniedTools)}</dd>
         <dt>${esc(t('External tools (MCP)'))}</dt><dd>${list(a.mcp)}${a.mcpUnknown.length ? ` <span class="state state-warn">${esc(t('released but not configured: {list}', { list: a.mcpUnknown.join(', ') }))}</span>` : ''}</dd>
@@ -6011,7 +6011,7 @@ function contextSummaryHtml(d) {
       <td><span class="primary">${esc(t(m.name))}</span><span class="secondary">${esc(memberRoleLabel(m))}</span></td>
       <td class="num" data-th="${esc(t('System prompt'))}">${tokenCount(m.tokens.system)}</td><td class="num" data-th="${esc(t('Repository'))}">${tokenCount(m.tokens.repository)}</td><td class="num" data-th="${esc(t('First message'))}">${tokenCount(m.tokens.prompt)}</td>
       <td class="num" data-th="${esc(t('Total'))}"><strong>${tokenCount(m.tokens.total)}</strong></td>
-      <td>${m.diff ? (m.diff.changes.length ? stateHtml([t('{count} change(s)', { count: m.diff.changes.length }), 'warn']) : stateHtml([t('as in the last run'), 'ok'])) : `<span class="hint">${esc(t('no run yet'))}</span>`}</td>
+      <td>${m.diff ? (m.diff.changes.length ? stateHtml([t('{count} {count:change|changes}', { count: m.diff.changes.length }), 'warn']) : stateHtml([t('as in the last run'), 'ok'])) : `<span class="hint">${esc(t('no run yet'))}</span>`}</td>
     </tr>`);
   return `<table class="table"><thead><tr><th>${esc(t('Who works on the project'))}</th><th>${esc(t('System prompt'))}</th><th>${esc(t('Repository'))}</th><th>${esc(t('First message'))}</th><th>${esc(t('Total'))}</th><th>${esc(t('Since the last run'))}</th></tr></thead><tbody>${rows.join('')}</tbody></table>`;
 }
@@ -6131,7 +6131,7 @@ function drawContextPreview() {
   const fields = p.changed.map(c => `<li><code>${esc(c.field)}</code>${diffLines(c.before ? c.before.split('\n') : [], c.after ? c.after.split('\n') : [])}</li>`).join('');
   const effect = list => list.map(x => {
     const changed = x.removed.length || x.added.length;
-    return `<li><span class="primary">${esc(t(x.name))}</span> <span class="num">${tokenCount(x.before)} → ${tokenCount(x.after)}</span>${changed ? `<details><summary>${esc(t('{out} line(s) out, {in} in', { out: x.removed.length, in: x.added.length }))}</summary>${diffLines(x.removed, x.added, 120)}</details>` : ` <span class="hint">${esc(t('unchanged'))}</span>`}</li>`;
+    return `<li><span class="primary">${esc(t(x.name))}</span> <span class="num">${tokenCount(x.before)} → ${tokenCount(x.after)}</span>${changed ? `<details><summary>${esc(t('{out} {out:line|lines} out, {in} in', { out: x.removed.length, in: x.added.length }))}</summary>${diffLines(x.removed, x.added, 120)}</details>` : ` <span class="hint">${esc(t('unchanged'))}</span>`}</li>`;
   }).join('');
   box.innerHTML = `<div class="panel context-preview">
       <div class="label">${esc(t('Preview: nothing is saved yet'))}</div>
@@ -6990,10 +6990,10 @@ function drawPlanning(force = false) {
       <ol>${deciding.map(decision).join('')}</ol></details>`
     : '';
   const line = needs
-    ? `<p class="plan-needs">${esc(t('{count} item(s) of the board wait for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
+    ? `<p class="plan-needs">${esc(t('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: needs }))} <a class="button small" href="#needs-you">${esc(t('Open Needs you'))}</a></p>`
     : '';
   const hereLine = here
-    ? `<p class="plan-needs plan-here">${esc(t('{count} item(s) wait for your action here, on the board.', { count: here }))} <button type="button" class="button secondary small" data-plan-quick="waiting_owner">${esc(t('Show them'))}</button></p>`
+    ? `<p class="plan-needs plan-here">${esc(t('{count} {count:item waits|items wait} for your action here, on the board.', { count: here }))} <button type="button" class="button secondary small" data-plan-quick="waiting_owner">${esc(t('Show them'))}</button></p>`
     : '';
   const decisions = line || hereLine || order ? `<div class="panel plan-decisions">${line}${hereLine}${order}</div>` : '';
   const turn = approved.length
@@ -7201,12 +7201,12 @@ function drawRadar() {
   const discarded = ideas.filter(i => i.status === 'discarded');
   const fresh = ideas.filter(i => i.status === 'new').length;
   draw('#counter-radar', String(fresh), fresh ? String(fresh) : '');
-  $('#counter-radar').parentElement.title = fresh ? t('{count} new idea(s) on the radar', { count: fresh }) : '';
+  $('#counter-radar').parentElement.title = fresh ? t('{count} new {count:idea|ideas} on the radar', { count: fresh }) : '';
 
   // First the plain summary: how many ideas, and what is up to you.
   const counts = RADAR_ORDER.map(s => [s, ideas.filter(i => i.status === s).length]).filter(([, n]) => n);
   const summary = ideas.length
-    ? `<div class="panel radar-overview"><p>${esc(fresh ? t('{count} new idea(s) wait for you. Start at the top: the highest potential comes first.', { count: fresh }) : t('No new idea waiting for you. The crew adds more each week.'))}</p>
+    ? `<div class="panel radar-overview"><p>${esc(fresh ? t('{count} new {count:idea waits|ideas wait} for you. Start at the top: the highest potential comes first.', { count: fresh }) : t('No new idea waiting for you. The crew adds more each week.'))}</p>
       <div class="radar-counts">${counts.map(([s, n]) => `${stateHtml(radarState(s))}<span class="num">${n}</span>`).join('')}</div></div>`
     : `<div class="empty">${esc(t('The radar is empty. A weekly mission researches 2 to 4 ideas, with sources; ask the manager to create it.'))}</div>`;
   draw('#radar-summary', summary, summary);
@@ -8046,7 +8046,7 @@ $('#bridge').addEventListener('click', async event => {
   if (!interrupt) {
     const runs = going().length;
     const text = [
-      runs ? t('The {count} run(s) going on pause at a safe point: each agent finishes the action under way, and its step resumes the same session after the update, told that Chiefmate was updated.', { count: runs }) : t('No run is going on.'),
+      runs ? t('{count:The run going on pauses|The {count} runs going on pause} at a safe point: each agent finishes the action under way, and its step resumes the same session after the update, told that Chiefmate was updated.', { count: runs }) : t('No run is going on.'),
       state.manager.responding ? t('The manager is answering: the update waits for the answer to end (you can interrupt it here meanwhile).') : '',
       t('Then Chiefmate installs the new version, checks it and restarts. The paused runs and the messages in the queue resume by themselves. If the checks fail, Chiefmate stays on the current version and resumes the same way.'),
     ].filter(Boolean).join(' ');
@@ -8261,12 +8261,12 @@ async function stopProject(id) {
   if (processes.length > shown.length) shown.push(t('and {count} more', { count: processes.length - shown.length }));
   const ok = await confirmDialog(
     t('Stop {project}', { project: projectName(id) }),
-    `${t('These {count} process(es) will be ended, and anything unsaved in them is lost. Chiefmate and the crew at work are never stopped.', { count: processes.length })}\n\n${shown.join('\n')}`,
+    `${t('{count:This process|These {count} processes} will be ended, and anything unsaved in {count:it|them} is lost. Chiefmate and the crew at work are never stopped.', { count: processes.length })}\n\n${shown.join('\n')}`,
     t('Stop them'),
   );
   if (!ok) return;
   const { stopped } = await api('/api/stop-project', { project: id, pids: processes.map(x => x.pid) });
-  toast(t('{count} process(es) stopped.', { count: stopped.length }));
+  toast(t('{count} {count:process|processes} stopped.', { count: stopped.length }));
 }
 
 $('#limits-form').addEventListener('submit', async event => {
@@ -8442,7 +8442,7 @@ document.addEventListener('click', async event => {
       // The click is the owner's authorization: Chiefmate merges (src/merge.mjs).
       const m = await api('/api/merge', { run: target.dataset.merge, preview: true });
       const where = m.kind === 'pr' ? t('The pull request {address} is merged on GitHub.', { address: m.url }) : t('The branch {branch} is merged into {base} in {path}. Nothing is sent to GitHub.', { branch: m.branch, base: m.base, path: m.dir });
-      const checks = m.failedChecks ? ` ${t('{count} check(s) failed.', { count: m.failedChecks })}` : '';
+      const checks = m.failedChecks ? ` ${t('{count} {count:check|checks} failed.', { count: m.failedChecks })}` : '';
       if (!(await confirmDialog(t('Merge'), `${where}${checks}`, t('Merge'), t("A merge can't be undone from Chiefmate.")))) return;
       target.disabled = true;
       const done = await api('/api/merge', { run: target.dataset.merge });

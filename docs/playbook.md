@@ -82,7 +82,7 @@ Chiefmate improves itself: the crew works on a copy of this repository and every
 ## Rules
 
 1. **English everywhere**: code, comments, documentation and commit messages.
-2. **Every text the user sees is translated.** On the server it goes through `t()` (`src/i18n.mjs`); in the app, through `t()` (`ui/i18n.js`) or a `data-t` attribute in `ui/index.html`. Write `t()` with a plain quoted string, and add each new text to `ui/locales/pt-BR.json` with a Brazilian Portuguese translation. `npm run check` fails when one is missing.
+2. **Every text the user sees is translated.** On the server it goes through `t()` (`src/i18n.mjs`); in the app, through `t()` (`ui/i18n.js`) or a `data-t` attribute in `ui/index.html`. Write `t()` with a plain quoted string, and add each new text to `ui/locales/pt-BR.json` with a Brazilian Portuguese translation. `npm run check` fails when one is missing. A count says its word in the singular or the plural, never with "(s)": `{count:one|other}` takes the first form when `count` is 1 and the second otherwise, and either may hold `{count}` (`t('{count} {count:file|files}', { count })`, translated `"{count} {count:arquivo|arquivos}"`; `fill` in `ui/i18n.js`, shared with the server). A translation may choose even where the English needs none (`"{count} paused"`: `"{count} {count:pausado|pausados}"`). `npm run check` fails on a broken choice and warns on a "(s)".
 3. **No dependencies.** Node.js built-ins and plain browser APIs only. No build step. The one exception is optional: `playwright-core`, loaded on demand for the prompt builder's copy, with a clear message when it is missing. Nothing else may need it.
 4. **Keep the settings compatible.** Installations update themselves, and their settings are not in this repository. A new setting needs a default in the code. Never rename or remove a setting without migrating it automatically.
 5. **Security is not negotiable.** Don't weaken any of these:
@@ -144,6 +144,7 @@ Pick one thing and finish it. Say in your report which issue it closes, if any.
 
 - `npm run check`: the syntax of every script, and the translations.
 - `npm test`: the unit tests (`scripts/unit.mjs` and `scripts/energy.test.mjs`, `node:test`), with made-up files in a temporary folder.
+  - `scripts/unit.mjs` runs on the installation's own records, so it sets `CHIEFMATE_TEST`: `reportEvent` (`src/news.mjs`) then drops every news and `notify` (`src/notify.mjs`) shows and records nothing, so no test reaches the manager or the owner. A function that tells someone takes its teller as an option (the assisted sign-in's `tell` and `alarm`, the identity alarm passed on to `changeRecords`): give the tests a recorder.
   - `scripts/needs-cards.test.mjs` (the cards of the pull requests with no run, the manager's questions) uses a made-up GitHub, and passes again on the same data folder.
   - `scripts/actions.test.mjs` (the cards of what only the owner can do) does too, with made-up runs and notices.
 - `npm run smoke`: starts a temporary Chiefmate on a spare port, with records of its own in a temporary folder, and checks that the app and the API answer. Never let it send a real message to the manager: that starts Claude Code. Never let it open a window, a browser or a program on the owner's computer either: test what opens things with `dryRun` (or `--dry-run`) and made-up settings.

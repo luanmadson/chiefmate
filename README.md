@@ -1322,7 +1322,7 @@ English is the source. The app, the notifications and the reports follow `langua
 
 ## Development
 
-- `npm run check` checks the syntax of every script and lists any text without a translation. A script it couldn't check is named with the reason and the error's code (for example `EPERM`, when a sandbox refuses to start Node.js), and the check ends with "Check failed".
+- `npm run check` checks the syntax of every script and lists any text without a translation, or with a broken count choice (`{count:one|other}`, so a count reads "1 file", "2 files"; a "(s)" only gets a warning). A script it couldn't check is named with the reason and the error's code (for example `EPERM`, when a sandbox refuses to start Node.js), and the check ends with "Check failed".
 - `npm test` runs the unit tests (`scripts/unit.mjs`, with `node:test`, and `scripts/energy.test.mjs` for energy saving, with a made-up Windows: the computer never sleeps nor restarts): the file viewer's checks of paths, the opening on the computer of a file of your user folder (with nothing really opened) and its CSV and XLSX readers; the deliveries' choice of files, study folders, titles and summaries, and their new and read state (in temporary folders, with nothing written in the project).
   - `scripts/needs-cards.test.mjs`: the cards of your pull requests with no run and the manager's questions, with a made-up GitHub (nothing reaches the real one).
   - `scripts/actions.test.mjs`: the cards of what only you can do: each kind shows up, has its buttons, leaves when its cause ends and is never counted twice.

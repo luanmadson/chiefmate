@@ -195,7 +195,7 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
     if (ready.length && !installing && !held && running.length < (state.parallel?.max ?? 3)) {
       const on = r => (accounts.length > 1 && accountOf(r.project) ? `, account ${accountOf(r.project).name ?? accountOf(r.project).id}` : '');
       const text = `The queue is stuck: ${ready.map(r => `"${r.title}" [${r.id}] (${r.project}${on(r)})`).join(', ')} ready to start, with room for it, and nothing starts.`;
-      if (lasting('queue_stuck')) add('queue_stuck', 'stuck', text, t('The queue is stuck: {count} run(s) ready and nothing starts.', { count: ready.length }));
+      if (lasting('queue_stuck')) add('queue_stuck', 'stuck', text, t('The queue is stuck: {count} {count:run|runs} ready and nothing starts.', { count: ready.length }));
       else add('queue_stuck', 'pending', text, '');
     }
     // Runs that wait, not stuck: for the working copy a paused run of their project keeps, or for their account's
@@ -206,7 +206,7 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
     if (waits.length && !held) {
       const why = r => (r.waitsForCopy ? `waits for the working copy of ${r.project}, kept by its paused run ${r.waitsForCopy}` : `waits for the account ${accountOf(r.project).name ?? accountOf(r.project).id}, at its usage limit until ${out(accountOf(r.project)).until}`);
       const text = `The queue waits, it is not stuck: ${waits.map(r => `"${r.title}" [${r.id}] (${r.project}) ${why(r)}`).join('; ')}.`;
-      add('queue_waits', lasting('queue_waits') ? 'warn' : 'pending', text, t('The queue is waiting, not stuck: {count} run(s) wait for the working copy of a paused run or for an account at its usage limit.', { count: waits.length }));
+      add('queue_waits', lasting('queue_waits') ? 'warn' : 'pending', text, t('The queue is waiting, not stuck: {count} {count:run waits|runs wait} for the working copy of a paused run or for an account at its usage limit.', { count: waits.length }));
     }
     for (const r of running) {
       const last = r.actions?.at(-1)?.at ?? r.stepStarted ?? r.started;
@@ -244,7 +244,7 @@ export function findProblems({ health, state, memory, orphans = [], seen = {}, l
     add('memory_low', 'warn', `This computer has only ${Math.round((memory.free / memory.total) * 100)}% of its memory free.`, t('Only {percent}% of the memory is free.', { percent: Math.round((memory.free / memory.total) * 100) }));
   }
   if (orphans.length) {
-    add('orphans', 'stuck', `Orphan processes left by the crew's work: ${orphans.map(p => `${p.name} ${p.pid} (${Math.round(p.ram / 1024 ** 2)} MB, since ${p.created})`).join(', ')}.`, t('{count} orphan process(es) left by the crew.', { count: orphans.length }));
+    add('orphans', 'stuck', `Orphan processes left by the crew's work: ${orphans.map(p => `${p.name} ${p.pid} (${Math.round(p.ram / 1024 ** 2)} MB, since ${p.created})`).join(', ')}.`, t('{count} orphan {count:process|processes} left by the crew.', { count: orphans.length }));
   }
   return problems;
 }

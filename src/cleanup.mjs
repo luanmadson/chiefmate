@@ -455,7 +455,7 @@ const listed = (title, items, total) => (items?.length
 function repoCard(r) {
   const values = { repo: r.repo, minutes: GRANT_MINUTES, stars: formatNumber(r.stars), watchers: formatNumber(r.watchers), forks: formatNumber(r.forks) };
   const what = [
-    t('{visibility} repository: {stars} star(s), {forks} fork(s), {issues} open issue(s) and pull request(s), {size}; last push {when}.', {
+    t('{visibility} repository: {stars} {stars:star|stars}, {forks} {forks:fork|forks}, {issues} open {issues:issue or pull request|issues and pull requests}, {size}; last push {when}.', {
       ...values, visibility: visibilityWord(r.visibility), issues: formatNumber(r.issues), size: formatSize(r.size), when: r.pushed ? formatDateTime(r.pushed) : '—',
     }),
     r.archived ? t('Already archived.') : '',
@@ -473,8 +473,8 @@ function repoCard(r) {
       title: t('Make the repository {repo} private', values),
       change: t('From then on only you and the collaborators you invite see it. Only this change is allowed: this repository, once, within {minutes} minutes. Chiefmate never makes a repository public.', values),
       risk: [
-        t("Its {stars} star(s) and {watchers} watcher(s) are erased for good: making it public again won't bring them back.", values),
-        r.forks ? t('Its {forks} public fork(s) stay public, detached from it.', values) : '',
+        t("Its {stars} {stars:star|stars} and {watchers} {watchers:watcher|watchers} are erased for good: making it public again won't bring them back.", values),
+        r.forks ? t('{forks:Its public fork stays|Its {forks} public forks stay} public, detached from it.', values) : '',
         r.pages ? t('On GitHub Free, its GitHub Pages site goes offline.') : '',
         t('Links, sites or tools that read it without signing in stop working.'), used,
       ],
@@ -484,7 +484,7 @@ function repoCard(r) {
       title: t('Delete the repository {repo} from GitHub', values),
       change: t("The repository leaves GitHub with its code, issues, pull requests, wiki, releases and settings. GitHub lets you restore it for 90 days (on GitHub: Settings, Repositories, Deleted repositories), unless it belongs to a fork network that is not empty; team permissions don't come back. Only this deletion is allowed: this repository as shown, once, within {minutes} minutes.", values),
       risk: [
-        r.visibility === 'private' && r.forks ? t('Its {forks} fork(s) are deleted with it.', values) : '',
+        r.visibility === 'private' && r.forks ? t('{forks:Its fork is|Its {forks} forks are} deleted with it.', values) : '',
         t('After the 90 days, whatever exists only there is lost for good: keep a copy of what matters.'), used,
       ],
       after: t('GitHub lets you restore it for 90 days.'),
@@ -500,13 +500,13 @@ function gitLine(r) {
   if (g?.isTop) {
     const values = { changes: g.changes, unpushed: g.unpushed, stashes: g.stashes };
     return g.remotes?.length
-      ? t('A git repository: {changes} change(s) not committed, {unpushed} commit(s) on no remote, {stashes} stash(es).', values)
-      : t('A git repository with no remote: its {unpushed} commit(s) exist only here; {changes} change(s) not committed, {stashes} stash(es).', values);
+      ? t('A git repository: {changes} {changes:change|changes} not committed, {unpushed} {unpushed:commit|commits} on no remote, {stashes} {stashes:stash|stashes}.', values)
+      : t('A git repository with no remote: {unpushed:its commit exists|its {unpushed} commits exist} only here; {changes} {changes:change|changes} not committed, {stashes} {stashes:stash|stashes}.', values);
   }
-  if (g) return t('A folder inside the git repository {top}: {changes} change(s) not committed in it.', { top: g.top, changes: g.changes });
+  if (g) return t('A folder inside the git repository {top}: {changes} {changes:change|changes} not committed in it.', { top: g.top, changes: g.changes });
   if (r.nested?.length) {
     const each = r.nested.map(n => (n.unreadable ? t('{name}: git could not read it', { name: n.name })
-      : t('{name}: {changes} change(s) not committed, {unpushed} commit(s) on no remote', { name: n.name, changes: n.changes ?? 0, unpushed: n.unpushed ?? 0 })));
+      : t('{name}: {changes} {changes:change|changes} not committed, {unpushed} {unpushed:commit|commits} on no remote', { name: n.name, changes: n.changes ?? 0, unpushed: n.unpushed ?? 0 })));
     return t('Not a git repository; inside it: {list}.', { list: each.join('; ') });
   }
   return t('Neither a git repository nor holding one: whatever is in it exists only here, unless you keep a copy elsewhere.');
@@ -517,7 +517,7 @@ const onlyHere = r => [r.git, ...(r.nested ?? [])].filter(Boolean).reduce((n, g)
 
 function folderCard(r) {
   const values = { folder: r.dir, minutes: GRANT_MINUTES };
-  const size = t('{size} in {files} file(s) and {folders} folder(s).', { size: formatSize(r.size), files: formatNumber(r.files), folders: formatNumber(r.folders) });
+  const size = t('{size} in {files} {files:file|files} and {folders} {folders:folder|folders}.', { size: formatSize(r.size), files: formatNumber(r.files), folders: formatNumber(r.folders) });
   return {
     title: t('Move the folder {folder} to the Recycle Bin', values),
     what: [size, r.partial ? t('(At least: part of it could not be read or counted.)') : '', gitLine(r)].filter(Boolean).join(' '),

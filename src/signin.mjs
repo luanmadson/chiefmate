@@ -23,7 +23,7 @@ import path from 'node:path';
 import { accountHome, accountLabel, findAccount, knownHomes, listAccounts, sameFolder } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { assistNotice, assistView, changeRecords, identityRead, identityStore, identityText, maskEmail, pendingAssist } from './identity.mjs';
+import { assistNotice, assistView, changeRecords, identityRead, identityStore, identityText, maskEmail, pendingAssist, tellOwner } from './identity.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { ROOT, clip, now, readJson, writeJson } from './util.mjs';
@@ -82,7 +82,7 @@ export function expectation({ email = null, expectPlan = null } = {}) {
  * urgent notification; the notice is identityNotices'). place: "private" (a private browser window) or "profile" (the
  * account's own claude.ai reading profile). Returns { account, dir, fresh, opened, expect }.
  */
-export function startAssist(id, { email = null, expectPlan = null, move = false, dir = null, place = 'private', by = 'manager' } = {}, { config = loadConfig(), users = () => [], open, store = identityStore, at = now(), home = os.homedir(), tell = notifyOwner } = {}) {
+export function startAssist(id, { email = null, expectPlan = null, move = false, dir = null, place = 'private', by = 'manager' } = {}, { config = loadConfig(), users = () => [], open, store = identityStore, at = now(), home = os.homedir(), tell = notifyOwner, alarm = tellOwner } = {}) {
   const account = findAccount(config, id);
   if (!String(id ?? '').trim() || account.missing) throw new Error(`Unknown Claude account: ${String(id ?? '')} (the ids: node src/cli.mjs accounts)`);
   if (!['private', 'profile'].includes(place)) throw new Error('The sign-in page opens in a private window ("private") or the account\'s reading profile ("profile").');
@@ -98,7 +98,7 @@ export function startAssist(id, { email = null, expectPlan = null, move = false,
     if (before) r.assists = [...(r.assists ?? []), { ...before, ...(pendingAssist(r, at) ? { status: 'replaced', ended: at } : {}) }].slice(-KEEP);
     r.assist = { status: 'waiting', since: at, by, dir: folder.dir, fresh: folder.fresh, move: !!move, place, expect };
     return r.assist;
-  }, { config, at, store });
+  }, { config, at, store, tell: alarm });
   if (folder.fresh) mkdirSync(folder.dir, { recursive: true });
   const args = ['account-login', account.id, '--assist-window', '--dir', folder.dir, '--place', place, ...(email ? ['--email', String(email).trim()] : [])];
   const opened = open(t('Sign in to {name}', { name: account.name }), args);
@@ -278,7 +278,7 @@ export function carryUserSetup(from, to, { globalFile = path.join(from, '.claude
  * "account_signin") and the owner gets the notice (identityNotices). Returns { status, account, dir, fresh, identity,
  * reasons, carried }.
  */
-export async function verifyAssist(id, { exited = null } = {}, { config = loadConfig(), read, save = saveConfig, store = identityStore, at = now(), home = os.homedir(), tell = tellResult, carry = carryUserSetup } = {}) {
+export async function verifyAssist(id, { exited = null } = {}, { config = loadConfig(), read, save = saveConfig, store = identityStore, at = now(), home = os.homedir(), tell = tellResult, alarm = tellOwner, carry = carryUserSetup } = {}) {
   const account = findAccount(config, id);
   if (!String(id ?? '').trim() || account.missing) throw new Error(`Unknown Claude account: ${String(id ?? '')}`);
   const waiting = store.read(account)?.assist;
@@ -319,7 +319,7 @@ export async function verifyAssist(id, { exited = null } = {}, { config = loadCo
       delete r.event;
     }
     return { status: 'verified', identity: seen };
-  }, { config, at, store });
+  }, { config, at, store, tell: alarm });
   const out = { ...result, account: account.id, dir: waiting.dir, fresh: !!waiting.fresh, reasons: result.reasons ?? [] };
   if (out.status === 'verified' && waiting.fresh) {
     try {

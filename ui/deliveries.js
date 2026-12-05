@@ -176,7 +176,7 @@ export class Deliveries {
     const fresh = list && (!counts?.at || counts.at === this.data.at) ? listCounts(list).new : (counts?.new ?? 0);
     this.ui.draw('#counter-deliveries', String(fresh), fresh ? String(fresh) : '');
     const link = document.querySelector('#counter-deliveries')?.parentElement;
-    if (link) link.title = fresh === 1 ? t('1 new delivery') : fresh ? t('{count} new delivery(ies)', { count: fresh }) : '';
+    if (link) link.title = fresh ? t('{count} new {count:delivery|deliveries}', { count: fresh }) : '';
   }
 
   /**
@@ -193,8 +193,7 @@ export class Deliveries {
     const who = (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : '');
     const meta = [project ? esc(e.projectName ?? e.project) : '', who ? `<span class="delivery-who">${who}</span>` : '', this.dateHtml(e.date)]
       .filter(Boolean).join('<span aria-hidden="true"> · </span>');
-    const n = e.companions?.length ?? 0;
-    const more = n ? ` <span class="delivery-more">${esc(n === 1 ? t('+1 file with it') : t('+{count} file(s) with it', { count: n }))}</span>` : '';
+    const more = e.companions?.length ? `<span class="delivery-more">${esc(t('+{count} {count:file|files} with it', { count: e.companions.length }))}</span>` : '';
     const key = esc(e.key);
     const buttons = deliveryLinks(e, t).map(l => {
       const title = l.title ? ` title="${esc(l.title)}"` : '';

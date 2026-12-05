@@ -4710,7 +4710,7 @@ try {
   const card = id => cards.find(c => c.id === id);
   const pr = card('pr:d-pr');
   expect(pr?.label === t('PR #{number} of {project}', { number: 34, project: 'Proj' }) && pr.approve && pr.what === 'Cards with buttons.' && pr.change.includes('You decide with one click.')
-    && pr.risk.includes(t('{count} check(s) failed: look at them before approving.', { count: 1 })) && !pr.thirdParty, `a pull request's card is wrong: ${JSON.stringify(pr)}`);
+    && pr.risk.includes(t('{count} {count:check|checks} failed: look at {count:it|them} before approving.', { count: 1 })) && !pr.thirdParty, `a pull request's card is wrong: ${JSON.stringify(pr)}`);
   const shared = card('pr:d-shared');
   expect(shared?.thirdParty && !shared.approve && shared.level === 'info' && !shared.change, `a pull request someone else reviews is not a card without Approve: ${JSON.stringify(shared)}`);
   let refused = false;
