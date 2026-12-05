@@ -2252,9 +2252,7 @@ const decisionKind = c => (c.kind === 'cleanup'
 // rule as managerSettles in src/pulse.mjs).
 const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore);
 const approvalBadge = c => {
-  if (c.kind === 'action') return ''; // not an approval: nothing to settle
-  // Work someone else reviews has no level here: who reviews it, instead.
-  if (c.thirdParty) return `<span class="decision-approval" data-approval="other">${esc(t('Reviewed by someone else'))}</span>`;
+  if (c.kind === 'action' || c.thirdParty) return ''; // not an approval (work someone else reviews: no level either)
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
   // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
   // With no level given it says nothing: being in this section is already what it means.
@@ -2376,19 +2374,47 @@ function requestCardHtml(i) {
     </article>`;
 }
 
-/** Work someone else reviews, at a glance: who reviews it, how long it has waited, its state on GitHub. */
-function followUpHtml(f) {
-  if (!f) return '';
-  const state = {
+/** How long work someone else reviews has waited, in words ("waiting for 9 days"). */
+function waitedFor(since) {
+  const hours = Math.floor((Date.now() - Date.parse(since)) / 3600_000);
+  if (!(hours >= 1)) return t('waiting for less than an hour');
+  if (hours < 24) return hours === 1 ? t('waiting for 1 hour') : t('waiting for {count} hours', { count: hours });
+  const days = Math.floor(hours / 24);
+  return days === 1 ? t('waiting for 1 day') : t('waiting for {count} days', { count: days });
+}
+
+/**
+ * An entry of "Waiting for someone else's review" (src/decisions.mjs thirdPartyCard): nothing asked of you, so no level,
+ * no kind word and no attention color. At a glance: the project and its number, its state on GitHub (with its mark),
+ * who reviews it and how long it has waited; the opinion written for the reviewer folded, its verdict in the summary;
+ * then your own outcomes (remind on GitHub, close).
+ */
+function followCardHtml(c, { outcomes, buttons, links }) {
+  const f = c.followUp ?? {};
+  const state = f.state ?? 'unknown';
+  const words = {
     open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
     merged: t('Merged on GitHub'), closed: t('Closed on GitHub'),
-  }[f.state] ?? t('Not read from GitHub yet');
-  const parts = [
-    t('Reviewer: {name}', { name: f.reviewer ?? t('someone else') }),
-    f.since ? t('delivered {when}', { when: relative(f.since) }) : '',
-    state,
-  ].filter(Boolean);
-  return `<p class="decision-follow" data-state="${esc(f.state ?? 'unknown')}"${f.overdue ? ' data-overdue' : ''}>${esc(parts.join(' · '))}${f.overdue ? ` · <strong>${esc(t('Waiting for over a week: a reminder may help.'))}</strong>` : ''}</p>`;
+  };
+  const who = f.reviewer ? t('Reviewer: {name}', { name: f.reviewer }) : t('Reviewer: nobody named on GitHub');
+  const facts = [esc(who), f.since ? esc(waitedFor(f.since)) : ''].filter(Boolean).join(' · ');
+  const summary = c.opinion?.short
+    ? `${esc(t('Opinion for the reviewer'))}: <strong>${esc(c.opinion.short)}</strong>` : esc(t('Details'));
+  const body = [
+    signsHtml(c.signs?.filter(s => !Object.values(words).includes(s.text)), esc),
+    c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
+    links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
+  ].join('');
+  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${words[state] ?? t('Not read from GitHub yet')}: ${c.title}`)}">
+      <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c) ? ` · ${esc(refOf(c))}` : ''}</span></div>
+      <div class="decision-title">${esc(c.title)}</div>
+      <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
+      <p class="follow-facts">${facts}</p>
+      ${f.overdue ? `<p class="follow-overdue">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
+      <details class="decision-detail follow-opinion" data-detail="${esc(c.id)}"><summary>${summary}</summary>${body}</details>
+      ${outcomes}
+      <div class="decision-buttons">${buttons}</div>
+    </article>`;
 }
 
 function decisionCardHtml(c) {
@@ -2427,8 +2453,8 @@ function decisionCardHtml(c) {
   // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
   // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
-  // Work someone else reviews: its review's opinion, written for that person, never a recommendation to the owner.
-  const opinion = c.opinion?.short ? t('Opinion for the reviewer: {what}', { what: c.opinion.short }) : '';
+  // Work someone else reviews: an entry of its own follow-up fold, with the opinion for its reviewer.
+  if (c.thirdParty) return followCardHtml(c, { outcomes, buttons, links });
   const detail = [
     c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
     c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
@@ -2448,8 +2474,6 @@ function decisionCardHtml(c) {
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
       ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
-      ${opinion ? `<div class="decision-verdict" data-opinion>${esc(opinion)}</div>` : ''}
-      ${c.thirdParty ? `<p class="decision-third">${esc(t('Someone else reviews and merges the work of this project: nothing for you to approve here.'))}</p>${followUpHtml(c.followUp)}` : ''}
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${reply}
@@ -2508,16 +2532,24 @@ function drawDecisions() {
   const cards = decisionsNow();
   const box = $('#decisions');
   // Work someone else reviews waits for that person: its own fold, after the rest, never counted (countedCard).
-  const elsewhere = cards.filter(c => c.thirdParty);
+  // Changes asked or a week waiting first (a reminder may help), then the oldest.
+  const stirs = c => Number(c.followUp?.state === 'changes_requested' || !!c.followUp?.overdue);
+  const elsewhere = cards.filter(c => c.thirdParty).sort((a, b) => stirs(b) - stirs(a) || String(a.followUp?.since ?? '').localeCompare(String(b.followUp?.since ?? '')));
   const yours = cards.filter(c => !managerSettles(c) && !c.thirdParty);
   const { now: fresh, held } = needsOrder(yours.filter(c => !c.seen));
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const laterCalls = attnItems().filter(callLater);
-  const fold = (key, title, list, notices = []) => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${esc(title)}</summary>${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
-  const rest = fold('later', t('Left for later ({count})', { count: later.length + laterCalls.length }), later, laterCalls)
-    + fold('manager', t('The manager will settle it ({count})', { count: managers.length }), managers)
-    + fold('third', t("Waiting for someone else's review ({count})", { count: elsewhere.length }), elsewhere);
+  const fold = (key, title, list, notices = [], intro = '') => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${title}</summary>${intro}${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
+  // Work someone else reviews: what may call for a reminder (changes asked, a week waiting) said in its fold's title.
+  const asked = elsewhere.filter(c => c.followUp?.state === 'changes_requested').length;
+  const overdue = elsewhere.filter(c => c.followUp?.overdue).length;
+  const thirdTitle = [esc(t("Waiting for someone else's review ({count})", { count: elsewhere.length })),
+    ...[asked && t('{count} with changes requested', { count: asked }), overdue && t('{count} waiting for over a week', { count: overdue })].filter(Boolean).map(x => `<span class="follow-sum">${esc(x)}</span>`)].join(' · ');
+  const thirdIntro = `<p class="follow-intro">${esc(t('Someone else reviews and merges these pull requests: nothing here waits for you. Remind the reviewer if it takes long; closing one is up to you.'))}</p>`;
+  const rest = fold('later', esc(t('Left for later ({count})', { count: later.length + laterCalls.length })), later, laterCalls)
+    + fold('manager', esc(t('The manager will settle it ({count})', { count: managers.length })), managers)
+    + fold('third', thirdTitle, elsewhere, [], thirdIntro);
   const log = decisionLogNow();
   const carded = cardedIds();
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
@@ -2528,7 +2560,7 @@ function drawDecisions() {
     ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
   const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
   const html = (online ? list + empty + waits : '') + rest
-    + fold('board', t('On the board, waiting for your action ({count})', { count: board.length }), [], board)
+    + fold('board', esc(t('On the board, waiting for your action ({count})', { count: board.length })), [], board)
     + decisionHistoryHtml(log);
   // How many wait, above: read out when it changes.
   const line = needsLine(needsItems().map(n => {

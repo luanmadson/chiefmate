@@ -7,6 +7,7 @@
 // notices shown last time ("attention_shown"), the archive ("attention_archive") and when a cause left for later ended
 // ("attention_gone"). What depends on the owner also has its card in "Needs you" (src/decisions.mjs, src/actions.mjs). A
 // notice whose matter another one's card already shows carries its id ("covered"): the app shows the matter once.
+import { readFileSync } from 'node:fs';
 import { isAction } from './actions.mjs';
 import { formatDateTime, formatPercent, locale, t } from './i18n.mjs';
 import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
@@ -358,7 +359,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const newest = Object.values(archive).sort((a, b) => b.archived.localeCompare(a.archived)).slice(0, ARCHIVE_MAX);
     saveState({ ...readState(), attention_seen: keptSeen, attention_shown: nowShown, attention_gone: gone, attention_archive: Object.fromEntries(newest.map(i => [i.id, i])) });
   }
-  if (!process.env.CHIEFMATE_SMOKE) checkLater(pullRequestTargets([...active, ...held.filter(i => !archive[i.id])], runs, items), config);
+  if (!process.env.CHIEFMATE_SMOKE || prStandIn()) checkLater(pullRequestTargets([...active, ...held.filter(i => !archive[i.id])], runs, items), config);
   const rank = i => LEVELS.indexOf(i.level);
   // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
   const marked = active.map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }));
@@ -505,6 +506,10 @@ export function pullRequestReview(url) {
   return { state: entry.state ?? null, review: entry.review ?? null, reviewers: entry.reviewers ?? [], checked: new Date(entry.checked).toISOString() };
 }
 
+// The phone tests' scenes (scripts/phone-keyboard): GitHub as a made-up file tells it (CHIEFMATE_PR_STATES, url -> gh's
+// reading), never asked; only with CHIEFMATE_SMOKE.
+const prStandIn = () => (process.env.CHIEFMATE_SMOKE && process.env.CHIEFMATE_PR_STATES) || null;
+
 function checkLater(targets, config) {
   if (!targets.length || checking || Date.now() - lastCheck < CHECK_EVERY) return;
   checking = checkPullRequests(targets, config)
@@ -517,6 +522,17 @@ function checkLater(targets, config) {
  * else reviews), { state, review, reviewers } in one call.
  */
 async function ghState(url, { review = false } = {}) {
+  const stand = prStandIn();
+  if (stand) {
+    let data = null;
+    try {
+      data = JSON.parse(readFileSync(stand, 'utf8'))[url] ?? null;
+    } catch {
+      data = null;
+    }
+    const state = String(data?.state ?? '').toLowerCase();
+    return review ? (data ? reviewOf(data) : { state: null }) : ['open', 'merged', 'closed'].includes(state) ? state : null;
+  }
   if (review) {
     const r = await exec('gh', ['pr', 'view', url, '--json', 'state,reviewDecision,reviewRequests,latestReviews'], ROOT, { maxMinutes: 1 });
     // stdout and stderr come together: gh may add an upgrade notice after the JSON.

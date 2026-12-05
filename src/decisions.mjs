@@ -769,7 +769,7 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
       { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
       failed ? { state: 'bad', text: t('{count} check(s) failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
     ].filter(Boolean),
-    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve, thirdParty: false,
+    url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve, thirdParty: false, checksFailed: !!failed,
     approval: run.level ?? item?.level ?? null, hold,
     // The fix of a conflict whose work the owner approved already: the manager merges it after its review.
     approvedBefore: run.ownerApproved ? { at: run.ownerApproved.at, run: run.ownerApproved.run, text: t('You already approved the content; the manager merges it after the review.') } : null,

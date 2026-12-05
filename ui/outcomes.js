@@ -40,16 +40,17 @@ export function cardOutcomes(c, t) {
   } else if (c.kind === 'merge' && c.thirdParty) {
     // Work someone else reviews: nothing to approve nor to leave for later. Remind the reviewer on GitHub (the one
     // recommended once it has waited over a week), or close it, the owner's own click with its confirmation.
-    if (c.url) add({ act: 'remind', label: t('Remind on GitHub'), line: t('Opens the pull request on GitHub, with a reminder for the reviewer copied to paste there.'), recommended: !!c.followUp?.overdue, quiet: true });
+    if (c.url) add({ act: 'remind', label: t('Remind on GitHub'), line: t('Opens it on GitHub, with a reminder copied to paste there.'), recommended: !!c.followUp?.overdue, quiet: true });
     add({
       action: 'discard', label: c.url ? t('Close') : t('Discard'), danger: true,
-      line: c.url ? t('Closes the pull request on GitHub without merging; whoever reviews it sees it closed, and it can be reopened there.') : t('Leaves the branch in your clone, not merged.'),
+      line: c.url ? t('Closes it on GitHub without merging; it can be reopened there.') : t('Leaves the branch in your clone, not merged.'),
     });
   } else if (c.kind === 'merge') {
     if (c.hold?.retry) add({ action: 'retry', label: t('Try again'), line: t('Tries the merge again now: once its cause is fixed.') });
     else if (c.approve) {
+      // Failed checks never make Approve the main button: with no recommendation, none is in brass.
       add({
-        action: 'approve', label: t('Approve'), main: true,
+        action: 'approve', label: t('Approve'), main: !c.checksFailed,
         line: c.url ? t("Merges the pull request on GitHub now; a merge can't be undone from here.") : t("Merges the branch into your clone now (nothing goes to GitHub); it can't be undone from here."),
       });
     }

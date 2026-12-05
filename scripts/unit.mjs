@@ -7386,6 +7386,7 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
   assert.deepEqual(marked(cardOutcomes({ ...delivery, advice: 'discard' }, t)).map(r => r.action), ['discard']);
   assert.deepEqual([marked(cardOutcomes(delivery, t)).length, primary(cardOutcomes(delivery, t)).map(r => r.action)], [0, ['approve']]);
   assert.deepEqual(cardOutcomes({ ...delivery, seen: true }, t).map(r => r.action), ['approve', 'discard'], 'left for later already: no Not now again');
+  assert.deepEqual(primary(cardOutcomes({ ...delivery, checksFailed: true }, t)), [], 'failed checks: Approve is not the main button');
   assert.deepEqual(cardOutcomes({ ...delivery, approve: false, hold: { retry: true } }, t).map(r => r.action), ['retry', 'discard', 'later']);
   // Work someone else reviews: no Approve, nothing to leave for later; Remind on GitHub (quiet, recommended only after a
   // week) and the owner's Close. A branch someone else reviews has no reminder.

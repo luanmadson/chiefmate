@@ -58,9 +58,9 @@ test('nothing scrolls sideways on a phone', { skip: BROWSERS.some(existsSync) ? 
 });
 
 // Needs you in each of its scenes (scripts/phone-keyboard/seed-needs.mjs): a few matters, one of each kind, the states of
-// a pull request and a question, about fifteen, long texts and none. Nothing sideways, no text cut without "…", nothing
-// to tap under 44 px.
-const NEEDS = ['few', 'each', 'states', 'many', 'long', 'empty'].map(name => `needs-${name}`);
+// a pull request and a question, about fifteen, long texts, work someone else reviews (its fold open) and none. Nothing
+// sideways, no text cut without "…", nothing to tap under 44 px.
+const NEEDS = ['few', 'each', 'states', 'many', 'long', 'third', 'empty'].map(name => `needs-${name}`);
 test('Needs you, in each of its scenes, fits a phone', { skip: BROWSERS.some(existsSync) ? false : 'no Edge or Chrome here', timeout: 1_200_000 }, async t => {
   rmSync(OUT, { recursive: true, force: true });
   const results = await walk(NEEDS.join(','), 'needs');

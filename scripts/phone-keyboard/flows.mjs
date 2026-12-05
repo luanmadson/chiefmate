@@ -378,7 +378,19 @@ const needsFlow = name => ({
     await page.eval("fetch('/api/attention/seen', { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1' }, body: JSON.stringify({ ids: ['question:44'] }) }).then(r => r.status)"); // left for later
     await afterReading();
     await afterReading();
+    // Work someone else reviews: its state read from the made-up GitHub (in the background), the merged and closed gone.
+    const third = '[data-detail="third"] .decision';
+    for (let i = 0; i < 30 && (await page.eval(`!!document.querySelector('[data-detail="third"]') && document.querySelectorAll('${third}').length !== 4 || !!document.querySelector('${third} [data-state="unknown"]')`)); i++) await afterReading();
     await capture(`needs-${name}`);
+    // its fold opened, as the owner would to follow it
+    if (await page.eval(`(() => { const d = document.querySelector('[data-detail="third"]'); if (!d) return false; d.open = true; d.scrollIntoView({ block: 'start' }); return true; })()`)) {
+      await sleep(300);
+      await capture(`needs-${name}-third`);
+      // the first one's opinion for its reviewer, unfolded
+      await page.eval(`(() => { const d = document.querySelector('[data-detail="third"] .follow-opinion'); d.open = true; d.closest('.decision').scrollIntoView({ block: 'start' }); })()`);
+      await sleep(300);
+      await capture(`needs-${name}-opinion`);
+    }
     const seen = await faults(ctx);
     const more = await page.eval("(() => { const v = document.querySelector('.view.active'); return v.scrollHeight - v.clientHeight; })()");
     if (more > 4) {
@@ -392,7 +404,7 @@ const needsFlow = name => ({
 });
 
 export const FLOWS = {
-  ...Object.fromEntries(['few', 'each', 'states', 'many', 'long', 'empty'].map(name => [`needs-${name}`, needsFlow(name)])),
+  ...Object.fromEntries(['few', 'each', 'states', 'many', 'long', 'third', 'empty'].map(name => [`needs-${name}`, needsFlow(name)])),
   // Every screen with long paths, links, words, tables and code: what scrolls sideways (width.mjs, scripts/phone-width.test.mjs).
   width: { ...width, run: ctx => width.run(ctx, { openAs }) },
   // Every screen of the width check, captured whole: to look at them one by one.
