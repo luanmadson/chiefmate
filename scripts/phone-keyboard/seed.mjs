@@ -120,7 +120,15 @@ Quem lê o blog e o que procura: 214 respostas no formulário de novembro, a mai
 const PACKS_MD = `# Fornecedores de embalagem reciclável
 
 Três fornecedores comparados pelo preço por mil unidades com frete: a Caixa Verde sai mais barata para o volume da loja.
+
+## Recomendação
+
+Fechar com a Caixa Verde por seis meses: custa 18% menos que a embalagem atual e entrega em 4 dias.
 `;
+// A design review's before and after page, as the crew writes one (its captures beside it).
+const COMPARE_HTML = `<!doctype html><meta charset="utf-8"><title>Antes e depois: frete no checkout</title>
+<style>body{margin:24px;background:#101318;color:#d7dbe1;font:15px system-ui}figure{display:inline-block;margin:0 16px 16px 0}img{border:1px solid #2e3541}</style>
+<h1>Frete no checkout: antes e depois</h1><figure><img src="before.png" alt="Antes"><figcaption>Antes</figcaption></figure><figure><img src="after.png" alt="Depois"><figcaption>Depois</figcaption></figure>`;
 const FAQ_MD = `# Perguntas frequentes sobre trocas
 
 As dez dúvidas mais comuns dos clientes sobre trocas e devoluções, com a resposta curta de cada uma.
@@ -185,25 +193,58 @@ export function seedDeliveries(data, clones) {
   file('loja', 'estudos/fornecedores-de-embalagem.md', PACKS_MD, 6);
   file('blog', 'estudos/pesquisa-de-publico.md', PUBLIC_MD, 2);
   file('manual', 'estudos/perguntas-frequentes.md', FAQ_MD, 9);
+  // a design review's before and after, delivered by the checkout's pull request
+  const review = 'docs/design-review/2026-12-04-frete-checkout';
+  file('loja', `${review}/before-after.html`, COMPARE_HTML, 0.05);
+  file('loja', `${review}/before.png`, barsPng([300, 120], [80, 260], 240, 120), 0.05);
+  file('loja', `${review}/after.png`, barsPng([140, 300], [260, 90], 240, 120), 0.05);
   const runs = path.join(data, 'runs');
-  const run = (id, project, agent, title, days) => write(path.join(runs, `${id}.json`), {
+  const run = (id, project, agent, title, days, extra = {}) => write(path.join(runs, `${id}.json`), {
     id, kind: 'task', project, title, summary: title, created: day(days + 0.1).toISOString(), started: day(days + 0.1).toISOString(), ended: day(days).toISOString(),
     status: 'done', origin: 'app', branch: `chiefmate/${id}`, steps: [{ agent, status: 'done', instruction: title, started: day(days + 0.1).toISOString(), ended: day(days).toISOString() }],
+    requests: [], talk: [], ...extra,
   });
   const loja = '2026-11-30-1010-generalist';
-  run(loja, 'loja', 'generalist', 'Registro de ganhos e economias', 0.2);
+  run(loja, 'loja', 'generalist', 'Registro de ganhos e economias', 0.2, {
+    outcome: { done: ['Planilha de ganhos e economias do semestre, com gráfico por mês'], change: 'A loja somou R$ 11.851,50 entre ganhos e economias; o maior peso foi o frete renegociado.', needs: '' },
+  });
   run('2026-11-29-1500-writer', 'blog', 'writer', 'Pesquisa de público', 2);
+  // A pull request with a long brief and a before and after; a branch delivered in the clone; a routine's result.
+  const pr = '2026-12-04-1500-designer';
+  run(pr, 'loja', 'designer', 'Frete por região no checkout, com valor e prazo de cada região antes do pagamento', 0.05, {
+    delivered: true, level: 2, pullRequest: 'https://github.com/exemplo-ana/loja-virtual/pull/31', checks: [{ command: 'npm test', ok: true }],
+    outcome: {
+      done: ['O checkout mostra o valor e o prazo do frete de cada região antes do pagamento', 'Testes do cálculo para as cinco regiões'],
+      change: 'O cliente vê quanto paga de frete e quando recebe antes de digitar o cartão, sem surpresa no fim da compra.',
+      needs: 'Escolher se o Nordeste mostra o prazo de 5 ou de 8 dias úteis antes de juntar.',
+    },
+  });
+  write(path.join(runs, pr, 'pull-request.md'), "Frete por região no checkout\n\n## Manager's verdict\n\nTestei o frete nas cinco regiões.\n\nRecommendation: aprovar com ressalvas. O prazo do Nordeste ainda é estimado.\n");
+  const branch = '2026-12-03-0900-writer';
+  run(branch, 'manual', 'writer', 'Página de trocas em passos curtos', 1, {
+    delivered: path.join(clones, 'manual'), level: 1,
+    outcome: { done: ['A página de trocas reescrita em cinco passos curtos'], change: 'O cliente entende como trocar um produto sem ligar para a loja.', needs: '' },
+  });
+  const routine = '2026-12-04-0700-promoter';
+  run(routine, 'blog', 'promoter', 'Resumo semanal de visitas', 0.3, {
+    kind: 'mission', mission: 'resumo-semanal', origin: 'schedule', branch: null,
+    outcome: { done: ['Leu as visitas da semana no painel do blog'], change: 'As receitas rápidas tiveram 38% das visitas; a de bolo de caneca foi a mais lida.', needs: '' },
+  });
   const key = (project, rel) => createHash('sha1').update(`${project}\0${rel}`).digest('hex').slice(0, 16);
   write(path.join(data, 'deliveries.json'), {
     runs: {
       [loja]: { at: day(0.2).toISOString(), candidates: [
         { file: 'estudos/ganhos-e-economias.md', status: 'A', kind: 'markdown' }, { file: 'estudos/ganhos-e-economias.csv', status: 'A', kind: 'table' },
-      ] },
-      '2026-11-29-1500-writer': { at: day(2).toISOString(), candidates: [{ file: 'estudos/pesquisa-de-publico.md', status: 'A', kind: 'markdown' }] },
+      ], compare: [] },
+      '2026-11-29-1500-writer': { at: day(2).toISOString(), candidates: [{ file: 'estudos/pesquisa-de-publico.md', status: 'A', kind: 'markdown' }], compare: [] },
+      [pr]: { at: day(0.05).toISOString(), candidates: [], compare: [{ file: `${review}/before-after.html`, kind: 'html' }] },
+      [branch]: { at: day(1).toISOString(), candidates: [], compare: [] },
+      [routine]: { at: day(0.3).toISOString(), candidates: [], compare: [] },
     },
     read: { [key('manual', 'estudos/perguntas-frequentes.md')]: { at: new Date().toISOString(), date: new Date().toISOString() } },
+    kindsSince: day(30).toISOString(), // the runs with no file are listed already: the new ones show as new
   });
-  return { loja };
+  return { loja, pr, branch, routine };
 }
 
 // ---------- The accounts scene: who is signed in to each made-up account's folder ----------

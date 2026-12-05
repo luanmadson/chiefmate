@@ -1207,7 +1207,7 @@ export const FLOWS = {
   deliveries: {
     scene: 'deliveries',
     desktop: true,
-    async run({ open, capture, sleep, page }) {
+    async run({ open, capture, sleep, page, server }) {
       const wait = async (selector, ms = 45_000) => {
         for (let i = 0; i < ms / 250; i++) {
           if (await page.eval(`!!document.querySelector(${JSON.stringify(selector)})`)) return true;
@@ -1244,6 +1244,26 @@ export const FLOWS = {
         await sleep(500);
         await capture('list');
         result.list = await sideways();
+        // further down the list: the pull request with a long brief, the branch and the routine
+        const down = async (selector, name) => {
+          if (!(await page.eval(`(() => { const e = document.querySelectorAll('#deliveries-view .delivery')[${JSON.stringify(selector)}]; if (!e) return false; e.scrollIntoView({ block: 'start' }); return true; })()`))) return;
+          await sleep(400);
+          await capture(name);
+          result[name] = await sideways();
+        };
+        await down(2, 'list-more');
+        await down(4, 'list-end');
+        // the filter by kind, where the app has one: the pull requests only
+        if (await page.eval("!!document.querySelector('[data-deliveries-type=\"pr\"]')")) {
+          await click('[data-deliveries-type="pr"]');
+          await sleep(400);
+          await page.eval("document.querySelector('#view-deliveries').scrollIntoView({ block: 'start' })");
+          await capture('filter');
+          result.filter = await page.eval("document.querySelectorAll('#deliveries-view .delivery').length");
+          await click('[data-deliveries-type=""]');
+          await sleep(300);
+        }
+        await page.eval("document.querySelector('#view-deliveries').scrollIntoView({ block: 'start' })");
         await click('[data-delivery][title$="ganhos-e-economias.md"]');
       } else await fromFiles('ganhos-e-economias.md');
       await wait('#viewer[open] .viewer-doc');
@@ -1271,6 +1291,29 @@ export const FLOWS = {
         await page.eval("document.querySelector('#viewer').close()");
         await sleep(3200);
         result.counter = await page.eval("document.querySelector('#counter-deliveries')?.textContent ?? null");
+      }
+      // The pull request's run page (its brief and links at the top), then its card in Needs you, Details open.
+      const pr = server.runs?.pr;
+      if (pr) {
+        if (await page.eval("!!document.querySelector('#viewer[open]')")) await page.eval("document.querySelector('#viewer').close()");
+        await open(`#log/${pr}`);
+        await wait('#log-detail h2');
+        await sleep(900);
+        await page.eval("document.querySelector('#log-detail').scrollIntoView({ block: 'start' })");
+        await sleep(300);
+        await capture('run');
+        result.run = await sideways();
+        await open('#decisions');
+        if (await wait('.decision[data-kind="delivery"]', 20_000)) {
+          await page.eval("document.querySelector('.decision[data-kind=\"delivery\"]').scrollIntoView({ block: 'start' })");
+          await sleep(400);
+          await capture('card');
+          result.card = await sideways();
+          await page.eval("(() => { const d = document.querySelector('.decision[data-kind=\"delivery\"] details'); if (d) { d.open = true; d.scrollIntoView({ block: 'start' }); } })()");
+          await sleep(400);
+          await capture('card-open');
+          result.cardOpen = await sideways();
+        }
       }
       return result;
     },

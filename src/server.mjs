@@ -34,7 +34,7 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
-import { deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, validKey } from './deliveries.mjs';
+import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -43,7 +43,7 @@ import { gatherFacts } from './energyfacts.mjs';
 import { readWindows } from './winpower.mjs';
 import { askOwner, callsView, confirmByOwnerWords, deferRequest, finishRequest, openCalls, openRequests, parkRun, pollRequest, setMaxWait, settleByManager } from './needs.mjs';
 import { quarantineList, releaseQuarantine } from './quarantine.mjs';
-import { cancelStop, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
+import { cancelStop, held, logPower, powerInfo, powerPreview, rebootRefusal, setStandby, stopSystem } from './power.mjs';
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
 import { describePr, openPrs, settlePr } from './openprs.mjs';
@@ -366,9 +366,9 @@ async function filesRoute(req, res, url) {
     if (route === 'list') return reply(res, 200, listFolder(params.path, viewerRoots(config)));
     if (['info', 'text', 'table'].includes(route)) return reply(res, 200, await viewFile(route, params, { config, readRun: runById }));
     if (route === 'raw') {
-      const { body, headers, place } = await viewFile('raw', params, { config, readRun: runById, dest: req.headers['sec-fetch-dest'] ?? '' });
+      const { body, headers, place, original } = await viewFile('raw', params, { config, readRun: runById, dest: req.headers['sec-fetch-dest'] ?? '' });
       // A file the owner may return later: the version they got is remembered (src/returns.mjs).
-      noteDownload(place, body, { config }).catch(error => console.error(`Returns: ${error.message}`));
+      noteDownload(place, original ?? body, { config }).catch(error => console.error(`Returns: ${error.message}`));
       res.writeHead(200, { ...headers, 'content-length': body.length });
       return res.end(body);
     }
@@ -996,6 +996,9 @@ export function startServer() {
   const deliveriesBuild = () => deliveriesIndex({ maxAge: 60_000 }).catch(error => console.error(`Deliveries: ${error.message}`));
   setTimeout(deliveriesBuild, 20_000).unref();
   setInterval(deliveriesBuild, 10 * 60_000).unref();
+  // Better briefs for the deliveries with no result line, from the quick model: a few a minute, a cap a day, never while
+  // Chiefmate stops, naps or is on standby (src/deliveries.mjs briefTick).
+  if (!process.env.CHIEFMATE_SMOKE) setInterval(() => (held() ? null : briefTick()), 60_000).unref();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();
@@ -1076,8 +1079,11 @@ export function startServer() {
           // Opened in the app: what an older run is missing (title, summary, final summary) is generated now.
           describeLater(run.id, run);
           outcomeLater(run.id);
-          // The effort changes made while it went on (src/effort.mjs), for its report.
-          return reply(res, 200, { ...run, efforts: runEffortChanges(run) });
+          // The effort changes made while it went on (src/effort.mjs), for its report; its before and after files; and,
+          // once it delivered something, its delivery's brief (src/deliveries.mjs), shown first on its page.
+          const compare = await runCompare(run).catch(() => []);
+          const brief = run.status === 'done' && runDelivered(run) ? runBrief(run) : null;
+          return reply(res, 200, { ...run, efforts: runEffortChanges(run), compare, brief });
         }
         if (!url.pathname.startsWith('/api/')) return serveFile(res, url.pathname);
         return reply(res, 404, { error: 'not found' });

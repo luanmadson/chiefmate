@@ -43,29 +43,94 @@ const INLINE_TYPES = {
   svg: 'image/svg+xml', pdf: 'application/pdf',
 };
 
+// A before and after of a change (a design review's comparison): before-after, before_and_after, antes-depois,
+// antes-e-depois... in a file's name, whole words.
+const COMPARE_NAME = /(?:^|[^a-z0-9])(?:before[-_ .]?(?:and[-_ .]?|&[-_ .]?|vs[-_ .]?)?after|antes[-_ .]?(?:e[-_ .]?|x[-_ .]?)?depois)(?![a-z0-9])/i;
+
+/** A before and after file's kind by its name ('html', 'pdf' or 'md'), or null for any other file. */
+export function compareKind(name) {
+  const base = path.posix.basename(String(name ?? '').replace(/\\/g, '/'));
+  if (!COMPARE_NAME.test(base.replace(/\.[^.]+$/, ''))) return null;
+  return { html: 'html', htm: 'html', pdf: 'pdf', md: 'md', markdown: 'md' }[extension(base)] ?? null;
+}
+
+/** A page shown in its own tab: a before and after HTML only (no other HTML is ever shown, see rawHeaders). */
+export const comparePage = name => compareKind(name) === 'html';
+
 /**
  * The headers of a file's bytes. Never run in the app's context: a sandbox with no script for anything opened in a tab,
  * no use by other sites (Cross-Origin-Resource-Policy), no cache (the owner may open it on someone else's computer).
  * A PDF may be framed by the app (its viewer), and is not sandboxed, as browsers refuse to show a PDF in a sandbox.
- * HTML, SVG opened outside <img>, and every other type go as a download.
+ * A before and after HTML (comparePage) opened as a page is shown in the same sandbox, no script and no origin of its
+ * own, its images only as data: (embedImages puts them in); framed, fetched or loaded as anything else, it goes as a
+ * download, as does any other HTML, SVG opened outside <img>, and every other type.
  */
 export function rawHeaders(name, { dest = '', head = null } = {}) {
   const ext = extension(name);
   let type = INLINE_TYPES[ext] ?? (['text', 'markdown'].includes(kindOf(name)) && !['html', 'htm', 'xml'].includes(ext) ? 'text/plain; charset=utf-8' : null);
   if (ext === 'svg' && dest !== 'image') type = null;
   if (ext === 'pdf' && head && head.subarray(0, 5).toString('latin1') !== '%PDF-') type = null;
+  const page = comparePage(name) && ['', 'document'].includes(dest);
+  if (page) type = 'text/html; charset=utf-8';
   const filename = `filename*=UTF-8''${encodeURIComponent(path.basename(name))}`;
   const pdf = type === 'application/pdf';
+  const sandboxed = "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'";
   return {
     'content-type': type ?? 'application/octet-stream',
     'content-disposition': `${type ? 'inline' : 'attachment'}; ${filename}`,
     'x-content-type-options': 'nosniff',
-    'referrer-policy': 'same-origin',
+    'referrer-policy': page ? 'no-referrer' : 'same-origin',
     'cache-control': 'no-store',
     'cross-origin-resource-policy': 'same-origin',
-    'content-security-policy': pdf ? "frame-ancestors 'self'" : "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'",
+    'content-security-policy': pdf ? "frame-ancestors 'self'" : page ? `${sandboxed}; base-uri 'none'; form-action 'none'` : sandboxed,
     'x-frame-options': pdf ? 'SAMEORIGIN' : 'DENY',
   };
+}
+
+const MAX_EMBEDDED = 300; // the images a page gets
+const EMBED_BYTES = 40 * 1024 ** 2; // ... and their bytes, all together
+
+/**
+ * A before and after page with its own images inside (data: addresses): its sandbox has no origin of its own, so it
+ * could not load them from here. Only an <img> or <source> "src" that is a relative path is looked up, with
+ * load(relative path) → bytes or null (the same copy or run branch as the page, see viewFile); an address with a scheme
+ * (http:, data:, javascript:...), an absolute one or one that is not an image is left as it is, never fetched.
+ */
+export async function embedImages(html, load, { max = MAX_EMBEDDED, budget = EMBED_BYTES } = {}) {
+  const found = new Map(); // relative path -> data address or null
+  const wanted = [];
+  const TAG = /<(img|source)\b[^>]*>/gi;
+  const SRC = /(\ssrc\s*=\s*)("([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
+  const relOf = raw => {
+    const value = String(raw ?? '').replace(/&amp;/g, '&').trim();
+    if (!value || /^[a-z][a-z0-9+.-]*:/i.test(value) || /^[\\/#?]/.test(value)) return null;
+    let rel = value.split(/[?#]/)[0];
+    try {
+      rel = decodeURIComponent(rel);
+    } catch {
+      return null;
+    }
+    return INLINE_TYPES[extension(rel)]?.startsWith('image/') && !rel.includes('\0') ? rel : null;
+  };
+  for (const m of html.matchAll(TAG)) {
+    const s = m[0].match(SRC);
+    const rel = s && relOf(s[3] ?? s[4] ?? s[5]);
+    if (rel && !found.has(rel) && wanted.length < max) {
+      found.set(rel, null);
+      wanted.push(rel);
+    }
+  }
+  let used = 0;
+  for (const rel of wanted) {
+    const bytes = await Promise.resolve().then(() => load(rel)).catch(() => null);
+    if (!bytes?.length || used + bytes.length > budget) continue;
+    used += bytes.length;
+    found.set(rel, `data:${INLINE_TYPES[extension(rel)]};base64,${bytes.toString('base64')}`);
+  }
+  return html.replace(TAG, tag => tag.replace(SRC, (whole, before, quoted, a, b, c) => {
+    const rel = relOf(a ?? b ?? c);
+    return rel && found.get(rel) ? `${before}"${found.get(rel)}"` : whole;
+  }));
 }
 
 // ---------- The roots and what is never opened ----------
@@ -420,6 +485,33 @@ async function resolveRef(params, config, roots, blocked, readRun) {
   throw await notFound(rel, places);
 }
 
+/** A file next to a page on the disk ("rel" from the page's folder): its bytes, once checkPath lets it be opened. */
+function nearDisk(page, rel, roots, blocked) {
+  const { real } = checkPath(path.resolve(path.dirname(page), rel), roots, { blocked });
+  const s = statOf(real);
+  return s?.isFile() && s.size <= MAX_FILE ? readFileSync(real) : null;
+}
+
+/**
+ * A file next to a page of a run's branch: from the branch when the run created or changed it (runSource's rules), else
+ * from the project's copies (newestCopy); never above the repository's top.
+ */
+async function nearSource(source, rel, { config, readRun, roots, blocked }) {
+  const file = path.posix.normalize(path.posix.join(path.posix.dirname(source.file), rel.replace(/\\/g, '/')));
+  if (file === '..' || file.startsWith('../') || path.posix.isAbsolute(file)) return null;
+  const run = readRun(String(source.run));
+  if (!run) return null;
+  try {
+    const s = await runSource(run, file, config);
+    return s.size > MAX_FILE ? null : await git(s.dir, ['cat-file', 'blob', `${s.branch}:${s.file}`], { buffer: true });
+  } catch (error) {
+    if (error.code !== 404) return null;
+  }
+  const copy = newestCopy(file, projectPlaces(config, run.project, roots), roots, blocked);
+  const s = copy && statOf(copy.real);
+  return s?.isFile() && s.size <= MAX_FILE ? readFileSync(copy.real) : null;
+}
+
 /**
  * The viewer's reading of a file, by its reference ({ path } or { run, file }, with "project" for a relative path):
  * its facts (info), its bytes (raw), its text (text) or its table (table, with "sheet"). readRun reads a run's record.
@@ -430,16 +522,24 @@ export async function viewFile(what, params, { config, readRun, dest = '' }) {
   const found = await resolveRef(params, config, roots, blocked, readRun);
   if (what === 'info') {
     // "from": the copy a relative path was found in (the newest of "copies").
-    if (found.real) return { ...diskInfo(found.real, roots, blocked), ...(found.from ? { from: { ...found.from, name: placeName(found.from) }, copies: found.copies } : {}) };
+    // "page": a before and after HTML, opened in its own tab (rawHeaders), not downloaded.
+    if (found.real) return { ...diskInfo(found.real, roots, blocked), ...(found.from ? { from: { ...found.from, name: placeName(found.from) }, copies: found.copies } : {}), ...(comparePage(found.real) ? { page: true } : {}) };
     const s = found.source;
-    return { ref: { run: s.run, file: s.file }, name: s.name, size: s.size, mtime: null, kind: s.kind, folder: null };
+    return { ref: { run: s.run, file: s.file }, name: s.name, size: s.size, mtime: null, kind: s.kind, folder: null, ...(comparePage(s.name) ? { page: true } : {}) };
   }
   const name = found.real ? path.basename(found.real) : found.source.name;
   const size = found.real ? statOf(found.real)?.size ?? 0 : found.source.size ?? 0;
   if (found.real && statOf(found.real)?.isDirectory()) throw new Refused(t('This is a folder.'), 400);
   if (size > MAX_FILE) throw new Refused(t('This file is too large to open here ({size} MB; at most {max} MB).', { size: Math.round(size / 1024 ** 2), max: MAX_FILE / 1024 ** 2 }), 413);
   const bytes = found.real ? readFileSync(found.real) : await git(found.source.dir, ['cat-file', 'blob', `${found.source.branch}:${found.source.file}`], { buffer: true });
-  if (what === 'raw') return { body: bytes, headers: rawHeaders(name, { dest, head: bytes.subarray(0, 8) }), place: found.real ?? found.source.file };
+  if (what === 'raw') {
+    const headers = rawHeaders(name, { dest, head: bytes.subarray(0, 8) });
+    if (!headers['content-type'].startsWith('text/html')) return { body: bytes, headers, place: found.real ?? found.source.file };
+    // A before and after page: its images from the same copy, or the same run's branch (then the project's copies).
+    const load = found.real ? rel => nearDisk(found.real, rel, roots, blocked) : rel => nearSource(found.source, rel, { config, readRun, roots, blocked });
+    const body = Buffer.from(await embedImages(decodeText(bytes), load), 'utf8');
+    return { body, headers, place: found.real ?? found.source.file, original: bytes };
+  }
   if (what === 'text') {
     if (!looksText(bytes.subarray(0, 8192))) throw new Refused(t('This file is not text.'), 415);
     const text = decodeText(bytes.subarray(0, MAX_TEXT + 4));
