@@ -108,7 +108,7 @@ test("only the owner's own ready pull requests of a project they merge on GitHub
   assert.equal(c.head, sha(mine));
   assert.ok(c.approve && !c.hold && !c.run);
   const glance = [...c.signs.map(s => `${s.state}: ${s.text}`), ...c.facts].join(' ');
-  for (const piece of [`Branch fix-${mine} into main: 3 file(s), +12 −4.`, 'good: The 1 check(s) on GitHub passed.', 'Opened outside the tasks of the crew.', 'warn: Nobody of the crew reviewed it.']) assert.ok(glance.includes(piece), `${piece} in ${glance}`);
+  for (const piece of [`Branch fix-${mine} into main: 3 files, +12 −4.`, 'good: The check on GitHub passed.', 'Opened outside the tasks of the crew.', 'warn: Nobody of the crew reviewed it.']) assert.ok(glance.includes(piece), `${piece} in ${glance}`);
 
   // A project changed to another's review, or to a local delivery, has no card; nor the one of a run known later.
   const changed = { ...config, projects: { shop: { ...config.projects.shop, merge_by_owner: false } } };

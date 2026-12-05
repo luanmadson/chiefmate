@@ -251,7 +251,7 @@ export function tableSummary(rows, total = rows.length) {
   if (!columns) return null;
   const names = header.filter(Boolean);
   const shown = names.slice(0, 4).join(', ') + (names.length > 4 ? ', …' : '');
-  return oneLine(t('{rows} row(s) and {columns} column(s): {names}', { rows: Math.max(0, total - 1), columns, names: shown || '-' }));
+  return oneLine(t('{rows} {rows:row|rows} and {columns} {columns:column|columns}: {names}', { rows: Math.max(0, total - 1), columns, names: shown || '-' }));
 }
 
 /** The title and summary of a file's bytes, by its kind: { title, summary } (null when there is none). */

@@ -312,7 +312,7 @@ export function tableViewHtml(data, view, ui) {
   const period = totals.from ? (totals.from === totals.to ? dateText(totals.from, locale) : t('{from} to {to}', { from: dateText(totals.from, locale), to: dateText(totals.to, locale) })) : '';
   const line = [
     `<strong>${esc(chart.agg === 'mean' ? t('Average of {column}: {value}', { column: value.name, value: money }) : t('Total of {column}: {value}', { column: value.name, value: money }))}</strong>`,
-    esc(t('{count} row(s)', { count: totals.rows })),
+    esc(t('{count} {count:row|rows}', { count: totals.rows })),
     esc(period),
   ].filter(Boolean).join(' · ');
   const select = (attr, label, list, chosen) => list.length < 2 ? '' : `<label><span>${esc(label)}</span><select ${attr}>${list.map(c => `<option value="${c.index}"${c.index === chosen.index ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>`;
@@ -320,7 +320,7 @@ export function tableViewHtml(data, view, ui) {
   const caption = chart.unit === 'day' ? t('{value} by day', { value: value.name }) : chart.unit === 'month' ? t('{value} by month', { value: value.name })
     : chart.unit === 'year' ? t('{value} by year', { value: value.name }) : t('{value} by {group}', { value: value.name, group: group.name });
   const notes = [
-    totals.skipped ? t('{count} row(s) left out: no number or no {column} in them.', { count: totals.skipped, column: group.name }) : '',
+    totals.skipped ? t('{count} {count:row|rows} left out: no number or no {column} in {count:it|them}.', { count: totals.skipped, column: group.name }) : '',
     data.truncated ? t('The chart covers the first {count} rows of the file.', { count: data.rows.length - 1 }) : '',
   ].filter(Boolean).map(n => `<p class="hint">${esc(n)}</p>`).join('');
   // Months of one year: the month alone under each column (the year is in the period above).

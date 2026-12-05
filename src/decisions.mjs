@@ -679,8 +679,8 @@ export const recordPrMerge = (m, { by = 'owner', via = 'cli' } = {}, config = lo
 /** The checks of a pull request on GitHub, in words (prChecks in src/merge.mjs). */
 function checksWords({ total, failed, pending } = {}) {
   if (!total) return t('No check runs on GitHub for it.');
-  if (failed) return t('{failed} of the {total} check(s) on GitHub failed.', { failed, total });
-  return pending ? t('{pending} of the {total} check(s) on GitHub still going on.', { pending, total }) : t('The {total} check(s) on GitHub passed.', { total });
+  if (failed) return t('{failed} of the {total} {total:check|checks} on GitHub failed.', { failed, total });
+  return pending ? t('{pending} of the {total} {total:check|checks} on GitHub still going on.', { pending, total }) : t('{total:The check on GitHub passed|The {total} checks on GitHub passed}.', { total });
 }
 
 const checksState = ({ total, failed, pending } = {}) => (failed ? 'bad' : !total ? 'none' : pending ? 'wait' : 'good');
@@ -706,10 +706,10 @@ function sessionPrCard(notice, p, config) {
       { state: checksState(p.checks), text: checksWords(p.checks) },
       { state: 'none', text: p.session ? t('Opened by the live session {name}.', { name: p.session.name ?? p.session.id }) : t('Opened outside the tasks of the crew.') },
     ],
-    facts: [t('Branch {branch} into {base}: {files} file(s), +{additions} −{deletions}.', { branch: p.branch, base: p.base, files: p.files, additions: p.additions, deletions: p.deletions })],
+    facts: [t('Branch {branch} into {base}: {files} {files:file|files}, +{additions} −{deletions}.', { branch: p.branch, base: p.base, files: p.files, additions: p.additions, deletions: p.deletions })],
     checksFailed: !!p.checks?.failed, bySession: !!p.session,
     change: t('Chiefmate merges the pull request on GitHub.'),
-    risk: p.checks?.failed ? t('{count} check(s) failed: look at them before approving.', { count: p.checks.failed }) : '',
+    risk: p.checks?.failed ? t('{count} {count:check|checks} failed: look at {count:it|them} before approving.', { count: p.checks.failed }) : '',
     recommend: note.recommend ? [note.recommend, old].filter(Boolean).join(' ') : '', recommendShort: advice?.short ?? '', advice: advice?.act ?? null,
     detail: note.summary && p.what && p.what !== note.summary ? p.what : '',
     url: p.url, pr: p.key, head: p.head, run: null, item: p.item ?? null, items: p.items ?? [], approve: !hold, thirdParty: false, approval: p.level ?? null, hold,
@@ -729,7 +729,7 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
   const byLead = found?.by === 'lead' || !!run.review?.delegated;
   const needs = run.outcome?.needs && !/^(no|não|nao|none|nenhum)\b/i.test(run.outcome.needs) ? run.outcome.needs : '';
   const risk = [
-    failed ? t('{count} check(s) failed: look at them before approving.', { count: failed }) : (run.checks ?? []).length ? t('The checks passed.') : '',
+    failed ? t('{count} {count:check|checks} failed: look at {count:it|them} before approving.', { count: failed }) : (run.checks ?? []).length ? t('The checks passed.') : '',
     review ? '' : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.'),
     byLead ? t('Reviewed by the team lead {lead} (delegated review, level 1), not by the manager.', { lead: t(projectLeadName(config, project)) }) : '',
     needs,
@@ -750,7 +750,7 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
     reviewedBy: byLead ? 'lead' : review ? 'manager' : null,
     signs: [
       { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
-      failed ? { state: 'bad', text: t('{count} check(s) failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
+      failed ? { state: 'bad', text: t('{count} {count:check|checks} failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
     ].filter(Boolean),
     url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: byOwner && inClone && !hold, thirdParty: !byOwner,
     approval: run.level ?? item?.level ?? null, hold,
@@ -807,12 +807,12 @@ function pushCard(notice, p, config) {
   return {
     id: notice.id, kind: 'push', level: notice.level, seen: false, at: p.at, project: p.project ?? null,
     label: t('Main branch of {project}, asked by {who}', { project: projectName(config, p.project) || p.repo, who }),
-    title: t('Send the main branch ({branch}) to GitHub: {count} commit(s), {files} file(s), {migrations} migration(s)', { branch: p.branch, count: p.count ?? 0, files: p.fileCount ?? 0, migrations: p.migrationCount ?? 0 }),
+    title: t('Send the main branch ({branch}) to GitHub: {count} {count:commit|commits}, {files} {files:file|files}, {migrations} {migrations:migration|migrations}', { branch: p.branch, count: p.count ?? 0, files: p.fileCount ?? 0, migrations: p.migrationCount ?? 0 }),
     what: t('From {folder} straight into the main branch {branch} of {repo}, with no pull request.', { folder: p.dir, branch: p.branch, repo: p.repo }),
     change: t('Only this push is allowed: the main branch of this repository, from this folder, with exactly the commits listed, once, within {minutes} minutes; {who} then sends it. A new commit needs a new card. Never a forced push, never a deleted branch.', { minutes: GRANT_MINUTES, who }),
     risk: [
       t('Whoever uses the main branch gets these commits at once, and undoing them takes a new commit.'),
-      p.migrationCount ? t('It carries {count} migration(s): the database changes wherever this is applied.', { count: p.migrationCount }) : '',
+      p.migrationCount ? t('It carries {count} {count:migration|migrations}: the database changes wherever this is applied.', { count: p.migrationCount }) : '',
     ].filter(Boolean).join(' '),
     recommend: '', recommendShort: '',
     detail: [listed(t('Commits'), p.commits, p.count), listed(t('Migrations'), p.migrations, p.migrationCount, true), listed(t('Files'), p.files, p.fileCount, true), `${t('Command')}: \`${p.command}\``].filter(Boolean).join('\n\n'),

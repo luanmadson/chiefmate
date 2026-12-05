@@ -422,7 +422,7 @@ export function retryRun(id, { step, agent, tool, model, effort } = {}, { by = '
   if (!asked && left < 0) throw new Error(t('Every step of this run is done: resume it to redo what stopped after them, or choose a step with --step.'));
   const n = asked ? Number(step) : left + 1;
   const target = steps[n - 1];
-  if (!Number.isInteger(n) || !target) throw new Error(t('Step {n} does not exist: this run has {count} step(s).', { n: step ?? '-', count: steps.length }));
+  if (!Number.isInteger(n) || !target) throw new Error(t('Step {n} does not exist: this run has {count} {count:step|steps}.', { n: step ?? '-', count: steps.length }));
   if (agent != null && String(agent).trim()) target.agent = stepAgent(run, target, agent, config);
   if (tool != null) {
     const chosen = parseTool(tool);
@@ -547,7 +547,7 @@ const accountNote = () => t("Waits for its Claude account: its folder shows anot
 export const holdsCopy = run => !!run?.prepared && ['queued', 'waiting', 'paused'].includes(run.status) && !!(run.shelf || run.halfway || (run.resumeFirst && !run.parked?.committed));
 
 /** The Git operation a stopped step left in the copy, in the logbook's words ({ operation, files }, see gitHalfway). */
-export const halfwayLine = half => t('A Git {operation} is under way in the working copy ({count} file(s) in conflict): nothing was committed and the copy stays as it is until the run resumes.', {
+export const halfwayLine = half => t('A Git {operation} is under way in the working copy ({count} {count:file|files} in conflict): nothing was committed and the copy stays as it is until the run resumes.', {
   operation: half.operation ?? t('operation'), count: half.files.length,
 });
 
@@ -592,7 +592,7 @@ export function halfwayDelivery(half) {
   if (!half) return '';
   const operation = half.operation ?? t('operation');
   return half.files.length
-    ? t('Not delivered: the working copy is still in the middle of a Git {operation}, with {count} file(s) in conflict ({files}). The branch would go out without it. Retry the last step so it finishes the operation.', {
+    ? t('Not delivered: the working copy is still in the middle of a Git {operation}, with {count} {count:file|files} in conflict ({files}). The branch would go out without it. Retry the last step so it finishes the operation.', {
       operation, count: half.files.length, files: clip(half.files.join(', '), 300),
     })
     : t('Not delivered: the working copy is still in the middle of a Git {operation} that was not concluded (no file in conflict). The branch would go out without it. Retry the last step so it finishes the operation.', { operation });
@@ -1266,7 +1266,7 @@ async function refreshBase(run, step, dir, project, base, log, signal) {
     if (fresh.files) log(t("{base} moved on, but it conflicts with the run's branch ({files}): the branch stays as it was.", { base, files: clip(fresh.files.join(', '), 200) }));
     else {
       run.baseCommit = fresh.to;
-      log(t("The run's branch was brought up to date with {base} ({count} new commit(s)).", { base, count: fresh.behind }));
+      log(t("The run's branch was brought up to date with {base} ({count} new {count:commit|commits}).", { base, count: fresh.behind }));
       await installSetup(dir, project, log).catch(error => log(error.message));
     }
     step.freshBase = { ...fresh, step: true };
@@ -1439,7 +1439,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const stopped = await stopLeftovers([...programs.values()]).catch(() => []);
     programs.clear();
     if (!stopped.length) return null;
-    logAction(l, { type: 'action', text: t('Stopped {count} program(s) the step had left running in the background, so they do not run on during the pause: {list}', {
+    logAction(l, { type: 'action', text: t('Stopped {count} {count:program|programs} the step had left running in the background, so {count:it does|they do} not run on during the pause: {list}', {
       count: stopped.length, list: clip(stopped.map(p => p.name).join(', '), 200),
     }) });
     return stopped.map(p => ({ name: p.name, command: clip(p.command, 120) }));
@@ -1698,7 +1698,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   } else stopped(step.status === 'done' ? 'done' : l.cancelRequest || r.canceled ? 'canceled' : 'failed', step.error);
   addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', ...endLine(step, waitUntil) });
   if (r.context?.used) {
-    logAction(l, { type: 'action', text: t('Context at the end of the step: {used} of {window} tokens ({percent}), {count} compaction(s)', {
+    logAction(l, { type: 'action', text: t('Context at the end of the step: {used} of {window} tokens ({percent}), {count} {count:compaction|compactions}', {
       used: formatNumber(r.context.used), window: formatNumber(r.context.window), percent: formatPercent(r.context.used / r.context.window), count: step.context.compactions,
     }) });
   }
@@ -1770,7 +1770,7 @@ function settleAnswers(run, answers, leadName, log) {
     else reportEvent('lead_forward', `The team lead ${leadName} of project ${run.project} passes on a message its crew wrote to you, for you to decide: "${clip(x.forward, 400)}". The message (#${x.id}, ${formatDateTime(x.at)}, by ${senderLabel(x.sender)}): ${clip(x.text, 1200)}`);
   }
   if (answered.length || forwarded.length) {
-    log(t('{lead} answered {answered} message(s) from the crew and passed {forwarded} on to the manager', { lead: t(leadName), answered: answered.length, forwarded: forwarded.length }));
+    log(t('{lead} answered {answered} {answered:message|messages} from the crew and passed {forwarded} on to the manager', { lead: t(leadName), answered: answered.length, forwarded: forwarded.length }));
   }
 }
 
@@ -1811,7 +1811,7 @@ function afterLead(run, step, agents, log, canceled = false) {
   if (step.role === 'plan') {
     const plan = applyPlan(run, step, agents);
     log(plan.tasks.length
-      ? t('{lead} planned {count} task(s): {list}', { lead: name, count: plan.tasks.length, list: plan.tasks.map(x => t(agents[x.agent]?.name ?? x.agent)).join(', ') })
+      ? t('{lead} planned {count} {count:task|tasks}: {list}', { lead: name, count: plan.tasks.length, list: plan.tasks.map(x => t(agents[x.agent]?.name ?? x.agent)).join(', ') })
       : t('{lead} planned no task: {note}', { lead: name, note: plan.note || plan.error || t('no reason given') }));
     if (plan.dropped.length) log(t('{lead} left out of the plan: {list}', { lead: name, list: plan.dropped.join('; ') }));
   } else if (step.role === 'review' && step.final) {
@@ -2266,7 +2266,7 @@ export async function execute(run) {
         }
       }
       const result = failed
-        ? t('Ready on {where}, but {count} check(s) failed. Nothing was sent to GitHub.', { where, count: failed })
+        ? t('Ready on {where}, but {count} {count:check|checks} failed. Nothing was sent to GitHub.', { where, count: failed })
         : t('Ready on {where}. Nothing was sent to GitHub.', { where });
       Object.assign(run, {
         status: 'done', ended: now(), result, delivered: project.local_clone ?? dir,
@@ -2284,7 +2284,7 @@ export async function execute(run) {
     run.pullRequest = await openPullRequest(dir, {
       base, branch: run.branch, title: `${run.prOutcome?.title || run.title} (${formatDate(run.created)})`, body, bodyFile,
     });
-    const result = failed ? t('Pull request opened, but {count} check(s) failed.', { count: failed }) : t('Pull request opened and verified.');
+    const result = failed ? t('Pull request opened, but {count} {count:check|checks} failed.', { count: failed }) : t('Pull request opened and verified.');
     Object.assign(run, { status: 'done', ended: now(), result });
     saveRun(run);
     notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
