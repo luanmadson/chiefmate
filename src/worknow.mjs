@@ -1,6 +1,7 @@
 // "Work now": the owner acts on a project at once, as they would opening Claude Code in a terminal, but inside the app,
 // with the project's context ready and the manager told. One click on the project's page opens a live session in the
-// app (src/sessions.mjs) with the project's agent in charge (its name and role, src/charge.mjs) that really acts: it
+// app (src/sessions.mjs) with the project's agent in charge (its name and role, src/charge.mjs), or any active agent of its
+// crew the owner chooses (workMember, with its own instructions and memory), that really acts: it
 // reads, edits, runs commands and uses the project's external tools. It takes no place in the queue and doesn't count
 // in max_parallel: it is the owner working. It opens at once in the owner's clone; when a run of the crew is going on
 // in the same project, "work_now_mode" decides, without a question by default: "pause" (the default: the run pauses at
@@ -120,7 +121,7 @@ export function workProfile(config, projectId, tool = 'claude', builderBlocks = 
     tool, project: projectId, library_folder: null, prompt_blocks: builderBlocks,
     model: tool === 'claude' ? m.model ?? config.default_model ?? null : null, cwd: null, mcp: [], auto: true,
     work: true, member: who.id, memberName: m.name ?? who.id, memberRole: m.title ?? m.role ?? '', lead: who.lead,
-    chosen: !who.inCharge, specialty: m.specialty || m.role || '', key: who.key, base: m.base ?? who.id,
+    chosen: !who.inCharge, specialty: m.specialty || m.role || '', key: who.key, base: who.lead ? null : m.base ?? who.id,
   };
 }
 
