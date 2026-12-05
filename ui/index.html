@@ -543,6 +543,29 @@
       </div>
     </form>
   </dialog>
+  <!-- "Choose the agent" on a project's page: whom to work now with (ui/workwith.js pickListHtml). -->
+  <dialog id="pick-dialog" class="confirm pick-dialog" aria-labelledby="pick-dialog-title">
+    <form method="dialog">
+      <div class="label" id="pick-dialog-title" data-t="Work now with whom?">Work now with whom?</div>
+      <p data-t="A live session in your clone, with the agent's own memory and instructions in this project.">A live session in your clone, with the agent's own memory and instructions in this project.</p>
+      <div id="pick-dialog-list" class="task-choices"></div>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- Another agent's "Work now" session is open in the project: end it for this one, or go back to it (ui/workwith.js switchTexts). -->
+  <dialog id="switch-dialog" class="confirm">
+    <form method="dialog">
+      <div class="label" id="switch-title"></div>
+      <p id="switch-text"></p>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+        <button value="back" class="button secondary" id="switch-back"></button>
+        <button value="switch" class="button" id="switch-yes"></button>
+      </div>
+    </form>
+  </dialog>
   <!-- A strong confirmation (strongConfirm in app.js): hold the button for 2 seconds, or type the word. -->
   <dialog id="strong-confirm" class="confirm strong-confirm">
     <form method="dialog">

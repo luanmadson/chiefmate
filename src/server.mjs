@@ -14,7 +14,7 @@ import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, s
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
 import { answerRequest, chargeProfileId, inCharge, openMatters, projectRequests } from './charge.mjs';
 import { openCleanups } from './cleanup.mjs';
-import { openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
+import { callableAgents, openWork, releaseWork, sayToWork, workNotesView } from './worknow.mjs';
 import { openTerminal, releaseTerminal } from './terminal.mjs';
 import { setCardsReader } from './actions.mjs';
 import { accountHome, findAccount, legacyAccount, listAccounts, sessionAccount } from './accounts.mjs';
@@ -62,7 +62,7 @@ import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
-  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, readSession, removeQueued, replyToSession, resumeSession, withManager,
+  answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, resumeSession, withManager,
   sessionRequests, sessionsState, sessionView,
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
@@ -521,19 +521,25 @@ const STARTED = now();
 
 /**
  * Per project: { agent, name, lead, profile, session (its conversation: the open one, else the latest), requests,
- * work: { session (the "Work now" session open, else null), notes (the latest summaries) } }.
+ * work: { session (the "Work now" session open, else null), member and memberName (its agent), notes (the latest
+ * summaries), agents (whom the owner can call to "Work now": callableAgents, src/worknow.mjs) } }. talk: the projects'
+ * tasks to talk with (talkTargets), by project.
  */
-function chargeState(config, agents) {
+function chargeState(config, agents, talk = {}) {
   const all = listSessions();
   const sessions = all.filter(s => s.charge && s.mode === 'app');
   return Object.fromEntries(Object.keys(config.projects ?? {}).map(id => {
     const who = inCharge(config, id, agents);
     const own = sessions.filter(s => s.project === id);
     const session = own.find(s => s.status !== 'ended') ?? own[0] ?? null;
+    const work = all.find(s => s.work && s.project === id && s.mode === 'app' && s.status !== 'ended') ?? null;
     return [id, who ? {
       agent: who.member.id, name: who.member.name ?? who.member.id, base: who.member.base ?? who.member.id, lead: who.lead, profile: chargeProfileId(id),
       session: session?.id ?? null, requests: projectRequests(id, 8),
-      work: { session: all.find(s => s.work && s.project === id && s.mode === 'app' && s.status !== 'ended')?.id ?? null, notes: workNotesView(id) },
+      work: {
+        session: work?.id ?? null, member: work?.member ?? null, memberName: work?.memberName ?? null, notes: workNotesView(id),
+        agents: callableAgents(config, id, { agents, targets: talk[id]?.targets ?? [], sessions: all }),
+      },
     } : null];
   }));
 }
@@ -599,6 +605,7 @@ function buildState() {
   const failing = managerFailing();
   const attention = attentionItems({ config, runs, needs, usage, machine, items, update: updateInfo, questions, prs, pushes, cleanups, quarantine: quarantineList(), spare: accounts.length > 1 ? accounts.map(a => a.offer).filter(Boolean) : spending.offer, windowResets: resetNotices(config, { runs }), managerFailing: failing && { ...failing, project: chiefmateProject(config) }, sessionHeld: heldBySessions() });
   const lastOf = id => runs.find(r => r.mission === id && !['queued', 'waiting'].includes(r.status));
+  const taskTalk = Object.fromEntries(Object.keys(config.projects ?? {}).map(id => [id, talkTargets(id, { config, runs })]).filter(([, v]) => v.targets.length || v.queued.length));
   const state = {
     now: now(),
     version: VERSION,
@@ -610,12 +617,13 @@ function buildState() {
     returns: returnsView(config),
     ai: { claude: { ...claudeInfo }, account: { status: usage.status ?? null, updated: usage.updated ?? null } },
     update: { ...updateInfo, mode: updateMode(config) },
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null })),
+    // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it)
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p) })),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
-    charge: chargeState(config, agents),
+    charge: chargeState(config, agents, taskTalk),
     // By project, the tasks whose agent the owner may talk with live ("Work now" then opens that conversation, src/talk.mjs),
     // and those only queued: projects with neither are left out.
-    taskTalk: Object.fromEntries(Object.keys(config.projects ?? {}).map(id => [id, talkTargets(id, { config, runs })]).filter(([, v]) => v.targets.length || v.queued.length)),
+    taskTalk,
     missions: Object.entries(config.missions ?? {}).map(([id, m]) => ({
       id, name: m.name, description: m.description, project: m.project,
       crew: [...(m.steps ?? []).map(s => s.agent), ...(m.review ? [m.review.agent] : [])],
@@ -1235,8 +1243,10 @@ export function startServer() {
           // "Call engineering" (from the app and from the notice of the manager failing alike): the whole picture comes with it.
           const about = body.incident ? engineeringNow() : null;
           // With a task of the crew going on in the project, the live conversation with its agent ({ talk }, or { choose }
-          // among several); "separate": the session with the agent in charge, as before; "run": the task chosen.
-          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null }));
+          // among several); "separate": the session with the agent in charge, as before; "run": the task chosen. "member": the
+          // agent the owner chose (its key), else the agent in charge; with another member's session open, { switch } asks
+          // first, and "switch": true ends that one (its summary kept) and opens this one.
+          return reply(res, 200, await openWork(String(body.project ?? ''), { tool, choice, dryRun: !!body.dryRun, about, separate: !!body.separate, run: body.run ? String(body.run) : null, member: body.member ? String(body.member) : null, replace: body.switch === true }));
         }
         case '/api/work-now/release':
           // "Let it go on": the crew's runs paused by a "Work now" session go on now, in their own working copy.
