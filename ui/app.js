@@ -2396,7 +2396,6 @@ function decisionCardHtml(c) {
     [t('If you approve'), c.change],
     [t('Watch out'), c.risk],
     [t('The manager recommends'), c.recommend],
-    [t('Opinion for the reviewer'), c.opinion?.text],
   ].filter(([, text]) => text);
   const links = [
     c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
