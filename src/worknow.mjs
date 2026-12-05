@@ -407,10 +407,48 @@ export function openWork(projectId, options = {}) {
   return next;
 }
 
-async function openNow(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, config = loadConfig() }) {
+async function openNow(projectId, { tool = 'claude', choice = null, dryRun = false, about = null, message = null, separate = false, run = null, config = loadConfig() }) {
   const sessions = await import('./sessions.mjs');
   const project = config.projects?.[projectId];
   if (!project) throw new Error(t('Unknown project: {id}', { id: projectId }));
+  // A task of the crew going on (or paused in the middle of its step) in this project: the owner talks live with its own
+  // agent, in the task's session (src/talk.mjs), instead of a separate one that knows nothing of it. "separate" (the
+  // owner's choice), "Call engineering" (about) and a conversation started again (message) open the session as before.
+  const notes = [];
+  if (!separate && !about && !message && tool === 'claude') {
+    const routed = await taskConversation(projectId, { run, dryRun, config });
+    if (routed.talk || routed.choose) return routed;
+    notes.push(...routed.notes);
+  }
+  const opened = await openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config });
+  if (notes.length && !dryRun && !opened.existing && opened.id) for (const line of notes) sessions.noteSession(opened.id, line);
+  return notes.length ? { ...opened, notes } : opened;
+}
+
+/**
+ * Where "Work now" goes with a task of the crew in the project (talkTargets, src/talk.mjs): { talk } (the conversation
+ * opened with its agent: the one at work first; "run", the one the owner chose), { choose } (several tasks: the owner
+ * picks one, or the separate session), or { notes } (none to talk with: the lines that say why, for the separate
+ * session: a task only queued, one on Codex or Grok, a team lead's step).
+ */
+export async function taskConversation(projectId, { run = null, dryRun = false, config = loadConfig(), targets = null } = {}) {
+  const talk = await import('./talk.mjs');
+  const found = targets ?? talk.talkTargets(projectId, { config });
+  const ready = found.targets.filter(x => !x.fallback);
+  const target = run ? ready.find(x => x.run === run) : ready.length === 1 ? ready[0] : null;
+  if (run && !target) throw new Error(t('That task has no agent to talk with now: it ended, or it is not going on.'));
+  if (!target && ready.length > 1) return { choose: ready };
+  if (target) return { talk: dryRun ? target : { ...target, ...talk.openTalk(target.run, { from: 'work-now', config }) } };
+  const notes = found.targets.map(x => talk.fallbackLine(x.fallback, x.title, config));
+  if (found.queued.length) {
+    notes.push(t('A task of this project is in the queue, not started yet: this session is separate from it ({titles}).', { titles: found.queued.slice(0, 3).map(q => `"${q.title}"`).join(', ') + (found.queued.length > 3 ? ` ${t('and {count} more', { count: found.queued.length - 3 })}` : '') }));
+  }
+  return { notes };
+}
+
+/** "Work now"'s separate session with the agent in charge, as it always opened (see openWork). */
+async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, message, config }) {
+  const project = config.projects[projectId];
   const profileId = workProfileId(projectId, tool);
   const open = sessions.listSessions().find(s => s.work && s.project === projectId && s.mode === 'app' && ['open', 'login', 'starting'].includes(s.status));
   const stale = staleWork(open);

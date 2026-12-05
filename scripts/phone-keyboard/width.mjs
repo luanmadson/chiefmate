@@ -153,6 +153,9 @@ export const SCREENS = [
   { name: 'live session', hash: '#session/pesquisa-solta', has: '#live-feed .msg' },
   { name: 'ended live session', hash: '#project/loja/live/encerrada', has: '#live-feed .msg' },
   { name: "agent's panel", hash: '#operations', act: "document.querySelector('#view-operations [data-agent-run]').click()", has: '#agent-panel:not([hidden]) #agent-talk .talk' },
+  // Work now with the shop's task going on: the live conversation with its agent (flows.mjs taskTalk, made up in the page)
+  { name: "agent's panel, a live conversation", hash: '#project/loja', phone: { talk: { run: '2026-12-03-0905-designer', state: 'waiting' } }, act: "document.querySelector('[data-task-talk]').click()", has: '#agent-convo:not([hidden]) .agent-convo-top' },
+  { name: 'work now, several tasks', hash: '#project/loja', phone: { talk: { run: '2026-12-03-0905-designer', state: 'several', title: 'Revisão-do-checkout-com-frete-grátis-para-todas-as-regiões e os cupons que somam com ele' } }, act: "document.querySelector('[data-task-talk]').click()", has: '#task-dialog[open] [data-choose-task]' },
   { name: 'toast', hash: '#operations', act: "const x = document.querySelector('#toast'); x.textContent = LONG; x.classList.add('visible')", has: '#toast.visible' },
   { name: 'viewer, document', hash: '#project/loja/files', files: ['estudos', '.md'], has: '#viewer[open] .viewer-doc .doc-table' },
   { name: 'viewer, code', hash: '#project/loja/files', files: ['estudos', '.js'], has: '#viewer[open] .viewer-text' },

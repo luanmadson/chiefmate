@@ -448,6 +448,8 @@
     <div class="label agent-section agent-live-label" data-t="Live, step by step">Live, step by step</div>
     <div id="agent-feed" class="agent-feed" aria-live="polite"></div>
     <div class="label agent-section" data-t="Direct talk">Direct talk</div>
+    <!-- The live conversation with the task's agent (src/talk.mjs): its state at a glance and its buttons. -->
+    <div id="agent-convo" class="agent-convo" hidden aria-live="polite"></div>
     <div id="agent-talk" class="agent-talk"></div>
     <form id="agent-form" class="agent-form">
       <textarea name="text" rows="3" maxlength="4000" data-t-placeholder="Write to the agent. Enter sends, Shift+Enter breaks the line." placeholder="Write to the agent. Enter sends, Shift+Enter breaks the line."></textarea>
@@ -526,6 +528,18 @@
         <button value="" class="button secondary" data-t="Cancel">Cancel</button>
         <button value="copy" class="button secondary" data-t="Work in a separate copy">Work in a separate copy</button>
         <button value="pause" class="button" data-t="Pause the crew's task">Pause the crew's task</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- "Work now" with several tasks of the crew going on in the project: which task's agent to talk with. -->
+  <dialog id="task-dialog" class="confirm">
+    <form method="dialog">
+      <div class="label" data-t="Several tasks are going on in this project">Several tasks are going on in this project</div>
+      <p data-t="Choose the task whose agent you want to talk with. It answers you in the task's own session, then waits for your next message.">Choose the task whose agent you want to talk with. It answers you in the task's own session, then waits for your next message.</p>
+      <div id="task-dialog-list" class="task-choices"></div>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+        <button value="separate" class="button secondary" data-t="Open a separate session">Open a separate session</button>
       </div>
     </form>
   </dialog>

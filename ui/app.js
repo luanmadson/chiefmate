@@ -806,6 +806,12 @@ function passText(p) {
   const what = p.step ? t('only step {n} runs past the limits', { n: p.step }) : t('only the step it resumes runs past the limits');
   return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
 }
+/** A run whose agent is in a live conversation with you (src/talk.mjs), in a line of its own: brass while it waits for your message. */
+function liveTalkLine(r) {
+  if (!r?.liveTalk) return '';
+  const [words, level] = liveTalkLook(r.liveTalk.state) ?? [t('Working on the task'), 'info'];
+  return `<div class="live-talk-line">${stateHtml([`${t('Live conversation')} · ${words}`, level])}</div>`;
+}
 /** A run going past the limits this once: its tag, the facts in its title. */
 const passTag = r => (r?.pastLimits ? `<span class="tag past-limits" title="${esc(passText(r.pastLimits))}">${esc(t('Past the limits'))}</span>` : '');
 /** The same facts in a line of their own, for where a title can't be read (a phone). */
@@ -3407,6 +3413,7 @@ function liveCard(a, key) {
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
         ${passLine(a, 'div')}
+        ${liveTalkLine(a)}
       </div>
       <div class="live-clock"><span class="label">${esc(t('Elapsed'))}</span><strong>${ticking(a.started)}</strong></div>
       <div class="live-speech" id="${key}-speech"></div>
@@ -3457,7 +3464,7 @@ function drawRun(a) {
   if (block && block.dataset.level !== (a.needsYou ? 'urgent' : '')) block.dataset.level = a.needsYou ? 'urgent' : '';
   const statuses = a.steps.map(s => s.status);
   const working = a.agent ? member(a.agent, a.project) : null;
-  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits]), liveCard(a, k))) {
+  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits, a.liveTalk?.state]), liveCard(a, k))) {
     delete signatures[`#${k}-last`];
     delete signatures[`#${k}-speech`];
   }
@@ -5405,9 +5412,26 @@ function drawProjectActions(id, info) {
   const c = state.charge?.[id];
   const agent = c ? t(c.name) : t('The agent in charge');
   const work = workSession(id);
+  // A task of the crew going on (or paused in the middle of its step): "Work now" is the live conversation with its own
+  // agent, which knows what the task did (src/talk.mjs); the separate session with the agent in charge comes second.
+  const tasks = state.taskTalk?.[id] ?? { targets: [], queued: [] };
+  const ready = tasks.targets.filter(x => !x.fallback);
+  const taskTitle = x => `<span class="action-task">"${esc(x.title)}"</span>`;
+  const talkNow = !ready.length ? ''
+    : ready.length === 1
+      ? `<button type="button" class="action-big primary" data-task-talk="${esc(ready[0].run)}" title="${esc(`"${ready[0].title}" · ${talkHint(ready[0])}`)}"><span class="action-title">${faceChip(ready[0].agent, id)}${esc(t('Talk with {agent}', { agent: agentName(ready[0].agent, id) }))}</span><span class="action-hint">${taskTitle(ready[0])} · ${esc(talkHint(ready[0]))}</span></button>`
+      : big('data-task-talk=""', t('Talk with an agent at work'), t('{count} tasks going on here: choose one; its agent knows what it did', { count: ready.length }), ' primary');
+  const apart = ready.length ? t('{name} in your clone, apart from the task; the manager is told', { name: agent }) : null;
+  // no agent to talk with: one plain line why the session is separate (a task on Codex or Grok, at its team lead's step, or queued)
+  const other = tasks.targets[0];
+  const waits = ready.length ? ''
+    : other?.fallback === 'tool' ? t('The task at work runs on Codex or Grok, with no live session to talk in: this session is separate from it')
+      : other?.fallback === 'lead' ? t("The task is at its team lead's step, which only reads: this session is separate from it")
+        : tasks.queued.length ? t('A task of this project is in the queue, not started yet: this session is separate from it') : '';
   const workNow = !c ? ''
-    : work ? big(`data-work-open="${esc(work.id)}"`, t('Back to your session'), `${agent} · ${sessionState(work)[0]}`, ' primary')
-      : big(`data-work-now="claude"${noClone}`, t('Work now'), t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
+    : work ? big(`data-work-open="${esc(work.id)}"`, ready.length ? t('Back to your separate session') : t('Back to your session'), `${agent} · ${sessionState(work)[0]}`, ready.length ? '' : ' primary')
+      : ready.length ? big(`data-work-now="claude" data-separate="1"${noClone}`, t('Open a separate session'), apart)
+        : big(`data-work-now="claude"${noClone}`, t('Work now'), waits || t('{name} acts with you in your clone; the manager is told', { name: agent }), ' primary');
   const term = terminalOf(id);
   const terminal = !offered('terminal-open') ? ''
     : !term ? big(`data-terminal-open${noClone}`, t('Open in terminal'), t('Claude Code in a window of its own, free: you approve each action'))
@@ -5417,8 +5441,17 @@ function drawProjectActions(id, info) {
   const talk = big('data-project-manager', t('Talk to {name} (manager)', { name: manager }), t('Here, without leaving the project'));
   const lead = c ? big(`data-charge-open="${esc(id)}"`, c.lead ? t('Talk to the team lead') : t('Talk to the agent in charge'), t('{name} plans with you; the manager authorizes', { name: agent })) : '';
   const crew = big('data-project-task', t('Ask the crew to do it'), t('It goes to the queue; you approve the result'));
-  const html = [workNow, terminal, talk, lead, crew].join('');
+  const html = [talkNow, workNow, terminal, talk, lead, crew].join('');
   draw('#project-actions', html, html);
+}
+
+/** The line under "Talk with <agent>", after the task's title: where the task is, in plain words. */
+function talkHint(x) {
+  if (x.on) return t('Your live conversation is open');
+  if (x.state === 'parked') return t('Paused waiting for you; your message resumes it');
+  if (x.state === 'waiting') return t("Paused at its account's limit; the answer comes once it can go on");
+  if (x.state === 'paused') return t('Paused; your message resumes it in the same session');
+  return t('Knows what the task did; answers you and waits, then the task goes on');
 }
 
 // ---------- The project's agent in charge: the conversation and its requests to the manager ----------
@@ -6224,7 +6257,22 @@ function placeBuilder(inProject) {
 async function workNow(id, tool, button, extra = {}) {
   button.disabled = true;
   try {
-    let r = await api('/api/work-now', { project: id, tool, ...extra });
+    let r = await inTime(api('/api/work-now', { project: id, tool, ...extra }));
+    // Several tasks of the crew going on: which agent to talk with, or the separate session.
+    if (r.choose) {
+      const run = await chooseTask(r.choose, id);
+      if (!run) return;
+      r = await inTime(api('/api/work-now', { project: id, tool, ...extra, ...(run === 'separate' ? { separate: true } : { run }) }));
+    }
+    // A task going on: the live conversation with its own agent, in its panel.
+    if (r.talk) {
+      openAgentPanel(r.talk.run);
+      // short: on a phone the toast sits over the panel's top while it shows; the strip says the rest
+      toast(t('Live conversation with {agent}: write below.', { agent: agentName(r.talk.agent, id) }));
+      refresh();
+      return;
+    }
+    if (r.notes?.length) toast(r.notes.join(' '));
     if (r.conflict) {
       const choice = await workChoice(r.conflict);
       if (!choice) return;
@@ -6232,12 +6280,43 @@ async function workNow(id, tool, button, extra = {}) {
     }
     const held = r.work?.pauseAfter?.length ? ` ${t("The crew's task pauses once the agent answers, and resumes when you end or after 30 minutes with no activity.")}` : '';
     const opened = r.fresh ? t('Your conversation had been quiet for over a day: it ended with its summary, and a new one opens from it.') : t('Session open: the agent reads the project and answers in a moment.');
-    toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
+    if (!r.notes?.length) toast(r.existing ? t('Your session was already open: here it is.') : r.status === 'login' ? t('Codex is not signed in: see the request at the top.') : `${opened}${held}`);
     await refresh();
     location.hash = sessionHash(r);
+  } catch (error) {
+    toast(error.message);
   } finally {
     button.disabled = false;
   }
+}
+
+/** A request to Chiefmate with no answer in 15 seconds fails with a plain message, so no control stays frozen. */
+function inTime(request, ms = 15_000) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(t('Chiefmate did not answer in 15 seconds: check that it is running, then try again.'))), ms);
+  });
+  return Promise.race([request, late]).finally(() => clearTimeout(timer));
+}
+
+/** "Work now" with several tasks going on: the run chosen, "separate" (the separate session) or '' (cancel). */
+function chooseTask(tasks, project) {
+  const dialog = $('#task-dialog');
+  $('#task-dialog-list').innerHTML = tasks.map(x => `<button type="button" class="action-big" data-choose-task="${esc(x.run)}"><span class="action-title">${faceChip(x.agent, project)}${esc(t('Talk with {agent}', { agent: agentName(x.agent, project) }))}</span><span class="action-hint"><span class="action-task">"${esc(x.title)}"</span> · ${esc(talkHint(x))}</span></button>`).join('');
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => {
+    const pick = event => {
+      const button = event.target.closest('[data-choose-task]');
+      if (!button) return;
+      dialog.close(button.dataset.chooseTask);
+    };
+    $('#task-dialog-list').addEventListener('click', pick);
+    dialog.addEventListener('close', () => {
+      $('#task-dialog-list').removeEventListener('click', pick);
+      resolve(dialog.returnValue);
+    }, { once: true });
+  });
 }
 
 /** The owner's choice when the crew is working on the project: "pause", "copy" or '' (cancel). */
@@ -7087,10 +7166,14 @@ $('#plan-form').addEventListener('submit', async event => {
 // ---------- The agent's panel: live, and the direct talk ----------
 
 // The run whose agent the panel shows, the step it reads and where its log was read up to.
-const agentPanel = { run: null, step: null, next: null, timer: null, loading: false };
+const agentPanel = { run: null, step: null, next: null, timer: null, loading: false, liveOn: false };
 
 function openAgentPanel(id) {
-  Object.assign(agentPanel, { run: id, step: null, next: null });
+  // another agent's panel replaces this one: a live conversation open here ends, as on Close
+  if (agentPanel.run && agentPanel.run !== id && agentPanel.liveOn) closeAgentPanel();
+  Object.assign(agentPanel, { run: id, step: null, next: null, liveOn: agentPanel.run === id && agentPanel.liveOn });
+  $('#agent-convo').hidden = true;
+  delete signatures['#agent-convo'];
   $('#agent-feed').innerHTML = '';
   for (const key of ['#agent-head', '#agent-talk']) delete signatures[key];
   $('#agent-panel').hidden = false;
@@ -7103,6 +7186,11 @@ function openAgentPanel(id) {
 
 function closeAgentPanel() {
   clearInterval(agentPanel.timer);
+  // Closing a live conversation ends it: the task goes on with it in its context (src/talk.mjs).
+  if (agentPanel.run && agentPanel.liveOn) {
+    inTime(api('/api/run/talk-live', { run: agentPanel.run, action: 'end', why: 'closed' })).then(() => toast(t('Conversation closed: the task goes on, with it in its context.')), error => toast(error.message));
+  }
+  agentPanel.liveOn = false;
   agentPanel.run = null;
   $('#agent-panel').hidden = true;
   stopDictation($('#agent-form').text);
@@ -7127,8 +7215,10 @@ function appendFeed(f, first) {
 
 function drawAgentHead(f) {
   const who = f.agent ? member(f.agent, f.project) : member('manager');
-  const look = online ? stepFace({ status: f.stepStatus, review: f.review }) : 'offline';
-  const status = f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status);
+  // a live conversation open: its state (waiting for your message, answering…) in the face and the tag
+  const talking = f.liveTalk?.on ? liveTalkLook(f.liveTalk.state) : null;
+  const look = !online ? 'offline' : talking ? talking[2] : stepFace({ status: f.stepStatus, review: f.review });
+  const status = talking ?? (f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status));
   const where = [projectName(f.project), t('Step {n} of {total}', { n: f.step, total: f.total })].join(' · ');
   const html = `${face(who, look, 64)}<div style="min-width:0">
       <div class="name">${esc(f.agent ? agentName(f.agent, f.project) : t('Chiefmate, preparing the working copy'))}</div>
@@ -7137,17 +7227,107 @@ function drawAgentHead(f) {
       <div class="hint">${esc(where)}${f.live && f.stepStatus === 'running' && f.stepStarted ? ` · ${ticking(f.stepStarted)}` : ''}</div>
       ${stateHtml(status)}
     </div>`;
-  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, face(who, look, 64)]), html);
-  $('#agent-form').querySelector('button').disabled = !f.talking;
-  $('#agent-form-hint').textContent = f.talking
-    ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
-    : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
+  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, status, face(who, look, 64)]), html);
+  // A task paused in the middle of its step can be written to as well: the message resumes it (src/talk.mjs).
+  const lt = f.liveTalk;
+  const resumable = !!lt && !lt.fallback && lt.paused;
+  $('#agent-form').querySelector('button').disabled = !f.talking && !resumable;
+  // a live conversation open: its strip above says what happens next
+  $('#agent-form-hint').textContent = lt?.on ? ''
+    : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
+      : resumable ? t('The task is paused: your message resumes it in the same session, and the agent answers you.')
+        : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
 }
+
+/**
+ * A live conversation's state (src/talk.mjs) at a glance: [words, level, face]. Waiting for your message is the one
+ * that needs you, in brass; the rest are the agent's.
+ */
+const liveTalkLook = state => ({
+  starting: [t('Resuming the task'), 'info', 'working'],
+  pending: [t('Waiting for a safe point'), 'info', 'working'],
+  answering: [t('Answering you'), 'info', 'thinking'],
+  waiting: [t('Waiting for your message'), 'accent', 'waiting'],
+  working: [t('Working on the task'), 'info', 'working'],
+})[state] ?? null;
+
+/**
+ * The live conversation's strip (src/talk.mjs): its state at a glance (the task resuming, your message waiting for a
+ * safe point, the agent answering, the agent waiting for you, the task going on), one line of what happens next and
+ * its one button: "Talk live" to open it, "Let the task go on" to end it. Why there is none (a Codex or Grok step, a
+ * team lead's) in one line. Send stays the panel's one brass button: these are secondary.
+ */
+function drawAgentLive(f) {
+  const lt = f.liveTalk;
+  const box = $('#agent-convo');
+  const name = lt?.agent ? agentName(lt.agent, f.project) : t('The agent');
+  let state = null;
+  let text = '';
+  let button = '';
+  if (!lt) {
+    const ended = [...(f.talk ?? [])].reverse().find(m => m.kind === 'talk-end');
+    const why = { done: t('The run finished: the live conversation is over.'), failed: t('The run failed: the live conversation is over.'), canceled: t('The run was canceled: the live conversation is over.') }[f.status];
+    if (ended && why) [state, text] = [[t('Conversation over'), 'neutral'], why];
+  } else if (lt.fallback) {
+    state = [t('No live conversation'), 'neutral'];
+    text = lt.fallback === 'tool' ? t('This step runs on Codex or Grok, with no live session to talk in: your message goes at a safe point, and the agent goes on.')
+      : t("This is a team lead's step (planning or review), which only reads: your message goes at a safe point, and it goes on.");
+  } else if (!lt.on) {
+    state = lt.paused ? [t('Task paused'), 'warn'] : [t('Live conversation'), 'neutral'];
+    text = lt.paused ? t('Your message resumes the task in the same session; {agent} answers and waits for you.', { agent: name })
+      : t('{agent} stops at a safe point, answers you and waits for your next message; the task goes on when you are done.', { agent: name });
+    button = `<button type="button" class="button secondary small" data-live-open>${esc(t('Talk live'))}</button>`;
+  } else {
+    state = liveTalkLook(lt.state);
+    text = {
+      starting: f.note ? t('Your message goes as soon as the task resumes. {note}', { note: f.note }) : t('Your message goes as soon as the task resumes, in the same session.'),
+      pending: t('{agent} reads your message once the action under way finishes.', { agent: name }),
+      answering: t('{agent} is answering, and may act on what you asked.', { agent: name }),
+      waiting: t('Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.'),
+      working: t('Write: {agent} stops at a safe point, answers you and waits.', { agent: name }),
+    }[lt.state] ?? '';
+    button = `<button type="button" class="button secondary small" data-live-end>${esc(t('Let the task go on'))}</button>`;
+  }
+  const html = text ? `<div class="agent-convo-top">${state ? stateHtml(state) : ''}${button}</div><div class="hint agent-convo-text">${esc(text)}</div>` : '';
+  box.hidden = !html;
+  box.dataset.level = state?.[1] ?? 'neutral';
+  box.toggleAttribute('data-on', !!lt?.on);
+  draw('#agent-convo', html, html);
+}
+
+/** Opens or ends the live conversation from the panel; a request with no answer leaves the button usable (inTime). */
+async function liveAction(button, action) {
+  const run = agentPanel.run;
+  if (!run) return;
+  button.disabled = true;
+  try {
+    await inTime(api('/api/run/talk-live', { run, action, ...(action === 'end' ? { why: 'owner' } : {}) }));
+    toast(action === 'end' ? t('The task goes on now, with your conversation in its context.') : t('Live conversation open: write below.'));
+    if (action === 'open') $('#agent-form').text.focus();
+    pollAgent();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+$('#agent-convo').addEventListener('click', event => {
+  const button = event.target.closest('[data-live-open],[data-live-end]');
+  if (button) liveAction(button, button.dataset.liveEnd !== undefined ? 'end' : 'open');
+});
 
 function drawAgentTalk(f) {
   const open = new Map(f.requests.map(r => [r.id, r]));
   const entries = f.talk.map(m => {
     const meta = [clockTime(m.at), t('step {n}', { n: m.step })];
+    // Chiefmate's lines: the live conversation opened, and why it ended
+    if (m.who === 'system') {
+      const said = m.kind === 'talk-open' ? t('Live conversation opened: {agent} answers, then waits for you.', { agent: agentName(m.agent, f.project) })
+        : m.why === 'ended' ? t('Live conversation ended: the task stopped.')
+          : t('Live conversation ended ({why}): the task goes on.', { why: liveEndWords(m.why) });
+      // one line between the messages, its time first: Chiefmate's, not the agent's nor yours
+      return `<div class="talk system"><time>${esc(clockTime(m.at))}</time><span class="talk-text">${esc(said)}</span></div>`;
+    }
     if (m.who === 'owner' || m.who === 'manager') {
       const status = { pending: t('waiting for a safe point'), delivered: m.via === 'request' ? t('delivered as the answer to the request') : t('delivered'), undelivered: t('not delivered') }[m.status];
       // The manager's guidance (cli.mjs guide) shows on your side, with its name.
@@ -7165,6 +7345,9 @@ function drawAgentTalk(f) {
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
   if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;
 }
+
+/** Why a live conversation ended, in words (as endWords in src/talk.mjs). */
+const liveEndWords = why => (why === 'idle' ? t('30 minutes with no message') : why === 'closed' ? t('you closed it') : t('you let the task go on'));
 
 async function pollAgent() {
   const id = agentPanel.run;
@@ -7188,6 +7371,8 @@ async function pollAgent() {
     appendFeed(f, first);
     drawAgentHead(f);
     drawAgentTalk(f);
+    drawAgentLive(f);
+    agentPanel.liveOn = !!f.liveTalk?.on;
   } catch (error) {
     $('#agent-form-hint').textContent = error.message;
   } finally {
@@ -7963,7 +8148,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('click', async event => {
-  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
+  const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
   if (!target) return;
   // A project's name inside a row that opens on a click (Projects) goes to its page, and nothing else.
   if (event.target.closest('a.project-link') && !target.matches('a')) return;
@@ -7979,7 +8164,11 @@ document.addEventListener('click', async event => {
       await workLive(pageProject());
       return;
     } else if (target.dataset.workNow) {
-      await workNow(pageProject(), target.dataset.workNow, target);
+      await workNow(pageProject(), target.dataset.workNow, target, target.dataset.separate ? { separate: true } : {});
+      return;
+    } else if (target.dataset.taskTalk !== undefined) {
+      // the live conversation with a task's agent (one task, or the choice among several)
+      await workNow(pageProject(), 'claude', target, target.dataset.taskTalk ? { run: target.dataset.taskTalk } : {});
       return;
     } else if (target.dataset.callEngineering) {
       // "Call engineering", on the notice of the manager failing: "Work now" on Chiefmate's own project, with the

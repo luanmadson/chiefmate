@@ -548,6 +548,9 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * then ends the turn going on at a safe point (once the actions under way finish) with Claude Code's own interrupt,
  * keeping the process, so nextTurn hands over a message at once; false when there is no turn to end. The result sums
  * the tokens and turns of every turn and carries the last one's text; "turns" counts the agent's turns in all of them.
+ * nextTurn may give a promise of that text: the process then waits between turns, its input open, until it settles
+ * (the agent waiting for the owner's next message in a live conversation, src/talk.mjs); interrupt() meanwhile stops it
+ * at once, "interrupted", as nothing is under way.
  * interrupt({ cutWaits: true }) does not wait for the actions that are only waits (isWaitAction): with nothing else
  * under way, it stops at once, and a wait started after it is cut as it starts.
  * Each "action" carries its call's "id" and "wait" (isWaitAction); "done" ({ id }) says that call got its result.
@@ -635,9 +638,18 @@ export function runClaude(options) {
   let begun = false;
   let interrupting = null;
   let cutWaits = false;
+  // Between two turns, nextTurn's promise not settled yet (the agent waits for the owner's next message, src/talk.mjs):
+  // nothing is under way, so an interruption stops the process at once (idleCut), the session kept for --resume.
+  let idle = false;
+  let idleCut = false;
   // Nothing under way that the interruption waits for.
   const settled = () => [...inFlight.values()].every(wait => cutWaits && wait);
   function interrupt(options = {}) {
+    if (idle && !cancelReason && !idleCut && child.exitCode === null) {
+      idleCut = true;
+      stop(child);
+      return true;
+    }
     if (cancelReason || interrupting || child.exitCode !== null || final) return false;
     interrupting = setTimeout(() => stop(child), 120_000);
     cutWaits = !!options.cutWaits;
@@ -790,6 +802,18 @@ export function runClaude(options) {
       }
     }
     stopAsked = false;
+    // A promise: the process waits, its input open, until it gives the next turn (or null to end).
+    if (typeof next?.then === 'function') {
+      idle = true;
+      next.then(text => text, () => null).then(text => {
+        idle = false;
+        if (!cancelReason && !idleCut && inputOpen && child.exitCode === null) send(text);
+      });
+      return;
+    }
+    send(next);
+  }
+  function send(next) {
     if (next) {
       [final, said, begun] = [null, null, false];
       child.stdin.write(userLine(next));
@@ -811,7 +835,7 @@ export function runClaude(options) {
       clearTimeout(interrupting);
       clearTimeout(delivering);
       logStream?.end();
-      const interrupted = !cancelReason && (((!!interrupting || cut) && !final) || !!final?.ourStop);
+      const interrupted = !cancelReason && (idleCut || ((!!interrupting || cut) && !final) || !!final?.ourStop);
       const result = {
         ok: !!final && !final.is_error && !cancelReason && !interrupted,
         canceled: !!cancelReason,
