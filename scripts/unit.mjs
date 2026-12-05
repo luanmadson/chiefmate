@@ -111,6 +111,8 @@ import {
 } from '../src/owner.mjs';
 import { FRESH_HOURS, holdsCrew, staleWork, workLine } from '../src/worknow.mjs';
 
+// these tests run on the installation's own records: what they report never reaches the manager nor the owner
+process.env.CHIEFMATE_TEST = '1';
 const windows = process.platform === 'win32';
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-unit-'));
 after(() => rmSync(temp, { recursive: true, force: true }));
@@ -5575,7 +5577,7 @@ test('assisted sign-in: where it goes, refused in a folder in use, the crew held
   const opened = [];
   const told = [];
   const at = '2026-11-30T10:00:00.000Z';
-  const o = { config, store, home, at, open: (title, args) => (opened.push(args), 'terminal'), tell: (a, v) => told.push(v.status) };
+  const o = { config, store, home, at, open: (title, args) => (opened.push(args), 'terminal'), tell: (a, v) => told.push(v.status), alarm: () => {} };
   assert.throws(() => startAssist('max', {}, { ...o, users: () => ['the step of run r1'] }), /Not now: the step of run r1 runs on .*--dir <folder>/);
   assert.equal(opened.length, 0, 'a window opened over a folder in use');
   // free: the window opens, the crew waits, the e-mail only masked and hashed
@@ -5599,6 +5601,22 @@ test('assisted sign-in: where it goes, refused in a folder in use, the crew held
   assert.throws(() => startAssist('max', { place: 'usual' }, o), /private window/);
 });
 
+test('the unit tests never reach the manager: the news of an identity alarm is dropped while CHIEFMATE_TEST is set', () => {
+  assert.equal(process.env.CHIEFMATE_TEST, '1');
+  // in a child on records of its own, kept on disk only (later): even a broken guard never hands it to the manager
+  const script = `import(${JSON.stringify(pathToFileURL(path.resolve('src/news.mjs')).href)}).then(m => console.log(JSON.stringify(m.reportEvent('account_identity', 'A made-up alarm from a test.', { config: { owner: 'Ana', projects: {} }, later: true }))))`;
+  const news = test => {
+    const data = mkdtempSync(path.join(temp, 'news-'));
+    const env = { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_TEST: test };
+    delete env.CHIEFMATE_SMOKE;
+    const out = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env, encoding: 'utf8' });
+    assert.equal(out.status, 0, out.stderr);
+    return [JSON.parse(out.stdout)?.kind ?? null, existsSync(path.join(data, 'manager', 'news.json'))];
+  };
+  assert.deepEqual(news('1'), [null, false]);
+  assert.deepEqual(news(''), ['account_identity', true], 'the check itself sees the news kept');
+});
+
 test('assisted sign-in: the right account is pinned and the hold lifted; the wrong plan, e-mail or the same account as another changes nothing', async () => {
   const { startAssist, verifyAssist } = await import('../src/signin.mjs');
   const { identityHold, identityNotices, identityRead, noteIdentity } = await import('../src/identity.mjs');
@@ -5610,8 +5628,11 @@ test('assisted sign-in: the right account is pinned and the hold lifted; the wro
   const store = memoryStore();
   const reads = {};
   const news = [];
+  const alarms = [];
   const at = '2026-11-30T10:00:00.000Z';
-  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? JSON.stringify({ loggedIn: false })), tell: (a, out) => news.push(out.status), save: () => assert.fail('the settings changed for a sign-in in place') };
+  // alarm: the identity alarm (tellOwner by default), never the real one in a test
+  const alarm = (a, event) => alarms.push(`${a.id}:${event.kind}`);
+  const o = { config, store, home, at, alarm, read: dir => Promise.resolve(reads[dir] ?? JSON.stringify({ loggedIn: false })), tell: (a, out) => news.push(out.status), save: () => assert.fail('the settings changed for a sign-in in place') };
   const start = options => startAssist('team', options, { ...o, open: () => 'terminal', tell: () => {} });
   const max = authStatus('luca@example.com', 'org-max', 'Example Max', 'max');
   const ana = authStatus('ana@example.com', 'org-team-1', 'Example Team', 'team');
@@ -5626,6 +5647,7 @@ test('assisted sign-in: the right account is pinned and the hold lifted; the wro
   assert.equal(wrong.status, 'wrong');
   assert.ok(wrong.reasons.includes("the same identity as the account Max (max)'s") && wrong.reasons.includes('plan max, not team'), wrong.reasons.join('; '));
   assert.deepEqual([store.records.team.pin, identityHold(team, store, at)?.state, news], [undefined, 'changed', ['wrong']]);
+  assert.deepEqual(alarms, ['team:changed'], 'the folder held as changed is told through the alarm given');
   // started again and signed in with its own account: pinned as verified, the hold lifted, the owner's info notice
   start({ expectPlan: 'team', email: 'ana@example.com' });
   reads[dirT] = ana;
@@ -5666,7 +5688,7 @@ test("assisted sign-in: the move points the account on Claude Code's own folder 
   let saved = null;
   const reads = {};
   const at = '2026-11-30T10:00:00.000Z';
-  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? ''), tell: () => {}, save: c => (saved = c) };
+  const o = { config, store, home, at, read: dir => Promise.resolve(reads[dir] ?? ''), tell: () => {}, alarm: () => {}, save: c => (saved = c) };
   const max = authStatus('luca@example.com', 'org-max', 'Example Max', 'max');
   noteIdentity('max', identityRead(max), { config, store, tell: () => {} });
   noteIdentity('team', identityRead(max), { config, store, tell: () => {} });

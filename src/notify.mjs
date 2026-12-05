@@ -27,6 +27,8 @@ export function toastXml(title, text, target = 'chiefmate:operations', { urgent 
 }
 
 export function notify(title, text, target = 'chiefmate:operations', { urgent = false } = {}) {
+  // The unit tests run on the installation's own records: they never reach the owner's notices.
+  if (process.env.CHIEFMATE_TEST) return;
   recordNotification(title, text, urgent ? 'urgent' : null);
   // The smoke test shows nothing on the owner's screen.
   if (process.platform !== 'win32' || process.env.CHIEFMATE_SMOKE) return;
