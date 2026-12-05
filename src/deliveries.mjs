@@ -1011,6 +1011,9 @@ export function runBrief(run, config = null) {
   return { lines: b.lines, needs: b.needs ?? null, source: b.source };
 }
 
+/** Whether a run delivered something the list shows: a pull request, a local branch, a mission's result or a file. */
+export const runDelivered = run => !!runType(run) || !!cache.index?.entries.some(e => e.run === run.id);
+
 const compareMemo = new Map(); // run id -> { at, items }
 
 /**

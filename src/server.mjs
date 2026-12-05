@@ -34,7 +34,7 @@ import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
 import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
-import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runCompare, validKey } from './deliveries.mjs';
+import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayInfo, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -1079,9 +1079,11 @@ export function startServer() {
           // Opened in the app: what an older run is missing (title, summary, final summary) is generated now.
           describeLater(run.id, run);
           outcomeLater(run.id);
-          // The effort changes made while it went on (src/effort.mjs), for its report; its before and after files.
+          // The effort changes made while it went on (src/effort.mjs), for its report; its before and after files; and,
+          // once it delivered something, its delivery's brief (src/deliveries.mjs), shown first on its page.
           const compare = await runCompare(run).catch(() => []);
-          return reply(res, 200, { ...run, efforts: runEffortChanges(run), compare });
+          const brief = run.status === 'done' && runDelivered(run) ? runBrief(run) : null;
+          return reply(res, 200, { ...run, efforts: runEffortChanges(run), compare, brief });
         }
         if (!url.pathname.startsWith('/api/')) return serveFile(res, url.pathname);
         return reply(res, 404, { error: 'not found' });

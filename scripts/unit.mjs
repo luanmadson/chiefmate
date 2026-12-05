@@ -90,7 +90,7 @@ import { clamped, markMore, moreOf } from '../ui/strips.js';
 import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
 import { face } from '../ui/faces.js';
 import { KINDS } from '../ui/looks.js';
-import { compareLinks, deliveriesOf, deliveriesProject, listCounts, projectChips, relatedOf } from '../ui/deliveries.js';
+import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
@@ -1161,6 +1161,35 @@ test('deliveries in the app: filtered by project, newest first, opened ones read
   assert.deepEqual(relatedOf(withCompare).map(r => [r.name, r.kind]), [['a.md', 'markdown'], ['a.csv', 'table'], ['before-after.html', 'html'], ['before-after.pdf', 'pdf'], ['README.md', 'markdown']]);
   assert.equal(deliveriesProject('#deliveries/demo%209'), 'demo 9');
   assert.equal(deliveriesProject('#deliveries'), null);
+});
+
+test('deliveries in the app: the brief first, its owner line marked, then the buttons in words, and the filter by kind', () => {
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  const pr = {
+    key: 'p', status: 'new', type: 'pr', ref: null, links: { pr: 'https://example.com/demo/pull/7', page: '#log/r7', branch: null },
+    brief: { lines: ['A new checkout page.', 'Shipping shows before paying.', 'Needs you: pick the delivery time <b>'], needs: 'pick the delivery time <b>' },
+    compare: [{ name: 'before-after.html', kind: 'html', ref: { run: 'r7', file: 'docs/x/before-after.html' } }],
+  };
+  // the line that asks the owner is marked, the one that says nothing is needed is quiet, and every text is escaped
+  assert.deepEqual(briefLines(pr).map(l => l.tone), ['', '', 'needs']);
+  assert.deepEqual(briefLines({ brief: { lines: ['A study.', "Doesn't need you."], needs: null } }).map(l => l.tone), ['', 'quiet']);
+  assert.deepEqual(briefLines({ summary: 'Old entry, no brief.' }).map(l => l.text), ['Old entry, no brief.']);
+  assert.deepEqual(briefLines({}), []);
+  const html = briefHtml(pr, { t: s => s, esc });
+  assert.match(html, /<p class="needs">Needs you: pick the delivery time &lt;b&gt;<\/p>/);
+  assert.ok(html.indexOf('A new checkout page.') < html.indexOf('Needs you'), 'the lines in their order');
+  // the buttons: the pull request, the before and after (the app's own address), the run's report; never another scheme
+  assert.deepEqual(deliveryLinks(pr).map(l => [l.what, l.label]), [['pr', 'See the PR'], ['compare', 'Before and after'], ['report', 'Full report']]);
+  assert.match(deliveryLinks(pr)[1].href, /^\/api\/files\/raw\?/);
+  assert.deepEqual(deliveryLinks({ ...pr, links: { ...pr.links, pr: 'javascript:alert(1)' } }).map(l => l.what), ['compare', 'report']);
+  const file = { key: 'f', status: 'read', type: 'file', ref: { path: 'C:/x/a.md' }, path: 'docs/a.md', routine: true, links: { pr: null, page: '#log/r8', branch: null } };
+  const branch = { key: 'b', status: 'new', type: 'branch', ref: null, links: { pr: null, page: '#log/r9', branch: 'chiefmate/demo-9' } };
+  assert.deepEqual(deliveryLinks(file).map(l => l.what), ['file', 'report']);
+  assert.deepEqual(deliveryLinks(branch).map(l => [l.what, l.href]), [['branch', '#log/r9']], 'its button leads to the run page already');
+  // the filter by kind: a file a routine delivered counts under both; only when the list has two kinds or more
+  assert.deepEqual(typeChips([pr, file, branch]).map(c => [c.type, c.total, c.new]), [['file', 1, 0], ['pr', 1, 1], ['branch', 1, 1], ['routine', 1, 0]]);
+  assert.deepEqual(typeChips([pr, { ...pr, key: 'q' }]), []);
+  assert.ok(ofType(file, 'routine') && ofType(file, 'file') && !ofType(file, 'pr') && ofType(file, ''));
 });
 
 // ---------- A table's chart (ui/charts.js): Brazilian formats, the chart offered, points and totals ----------
