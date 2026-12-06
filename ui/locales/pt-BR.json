@@ -2984,6 +2984,8 @@
   "of a plan week": "de uma semana do plano",
   "{used} used · {left} left": "{used} usado · sobram {left}",
   "{used} used in all": "{used} usado no total",
+  "Ceiling {ceiling}": "Teto de {ceiling}",
+  "Ceiling {ceiling}: {past} over": "Teto de {ceiling}: {past} acima",
   "Estimate: each reading of the plan is shared out among the calls Chiefmate recorded on this account, by their tokens.": "Estimativa: cada leitura do plano é repartida entre as chamadas que o Chiefmate registrou nesta conta, pelos tokens de cada uma.",
   "{value} of the reading has no call recorded by Chiefmate (Claude used in your terminal or on claude.ai, or before Chiefmate kept this record).": "{value} da leitura não tem chamada registrada pelo Chiefmate (Claude usado no seu terminal ou no claude.ai, ou antes de o Chiefmate guardar este registro).",
   "{value} of the work in this period has no reading of the plan, so it is not in the figures.": "{value} do trabalho neste período não tem leitura do plano e por isso fica fora dos números.",
