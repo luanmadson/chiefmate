@@ -21,6 +21,7 @@ import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
 import { Audience, audienceAddress } from './audience.js';
+import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters } from './radar.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
@@ -7478,29 +7479,136 @@ function radarCard(i) {
   </article>`;
 }
 
+// The owner's filters and order (ui/radar.js), kept in this browser.
+let radarFilters = readRadarFilters(localStorage.getItem(RADAR_KEY));
+function setRadarFilters(changes) {
+  radarFilters = { ...radarFilters, ...changes };
+  try {
+    localStorage.setItem(RADAR_KEY, JSON.stringify(radarFilters));
+  } catch { /* a full or blocked storage only loses the choice */ }
+  drawRadar();
+}
+
+/** Above the ideas: the search and the order, then the filters (folded on a phone until the owner opens them). */
+function radarFiltersHtml(f, tracks, inUse) {
+  const option = (value, label, now) => `<option value="${esc(value)}"${String(now) === String(value) ? ' selected' : ''}>${esc(label)}</option>`;
+  const pick = (key, label, options) => `<label class="radar-pick radar-pick-${key}"><span>${esc(label)}</span><select data-radar-filter="${key}">${options}</select></label>`;
+  const levels = (key, words) => option(0, t('Any'), f[key]) + words.map(([n, word]) => option(n, word, f[key])).join('');
+  const sorts = [['potential', t('Highest potential')], ['best', t('Best bet')], ['newest', t('Newest')], ['updated', t('Updated most recently')], ['effort', t('Least effort')]];
+  const when = [['created:7', t('Added in the last 7 days')], ['created:30', t('Added in the last 30 days')], ['created:90', t('Added in the last 90 days')], ['updated:7', t('Updated in the last 7 days')], ['updated:30', t('Updated in the last 30 days')]];
+  const trackOptions = tracks.length
+    ? pick('track', t('Track'), option('', t('All tracks'), f.track) + tracks.map(x => option(x.track, `${x.track === NO_TRACK ? t('No track') : x.track} (${x.count})`, f.track)).join(''))
+    : '';
+  const open = f.open ?? wideQuery.matches;
+  const more = inUse ? ` <span class="counter">${inUse}</span>` : '';
+  return `<div class="radar-filters">
+    <div class="radar-find">
+      <label class="radar-search"><span class="visually-hidden">${esc(t('Search the ideas'))}</span><input type="search" data-radar-filter="q" value="${esc(f.q)}" placeholder="${esc(t('Search title or summary'))}" maxlength="80" autocomplete="off" enterkeyhint="search"></label>
+      ${pick('sort', t('Order'), sorts.map(([v, label]) => option(v, label, f.sort)).join(''))}
+      <button type="button" class="button secondary small radar-more-toggle${inUse ? ' in-use' : ''}" data-radar-more aria-expanded="${open}" aria-controls="radar-filter-more">${esc(t('Filters'))}${more}</button>
+    </div>
+    <div class="radar-filter-more" id="radar-filter-more"${open ? '' : ' hidden'}>
+      ${trackOptions}
+      ${pick('potential', t('Potential'), levels('potential', [[3, t('3 or more')], [4, t('4 or more')], [5, t('Only 5')]]))}
+      ${pick('effort', t('Effort'), levels('effort', [[2, t('Up to 2')], [3, t('Up to 3')], [4, t('Up to 4')]]))}
+      ${pick('risk', t('Risk'), levels('risk', [[2, t('Up to 2')], [3, t('Up to 3')], [4, t('Up to 4')]]))}
+      ${pick('when', t('Date'), option('', t('Any date'), f.when) + when.map(([v, label]) => option(v, label, f.when)).join(''))}
+    </div>
+  </div>`;
+}
+
+/** The Filters button's count of filters in use, without drawing the block (and its search box) again. */
+function markRadarInUse(inUse) {
+  const button = document.querySelector('#radar-filters [data-radar-more]');
+  if (!button) return;
+  button.classList.toggle('in-use', inUse > 0);
+  let counter = button.querySelector('.counter');
+  if (!inUse) {
+    counter?.remove();
+    button.textContent = t('Filters');
+    return;
+  }
+  if (!counter) {
+    button.append(' ');
+    counter = button.appendChild(document.createElement('span'));
+    counter.className = 'counter';
+  }
+  counter.textContent = String(inUse);
+}
+
 function drawRadar() {
   if (!state?.radar) return;
   const ideas = radarIdeasNow();
-  const shown = ideas.filter(i => i.status !== 'discarded');
-  const discarded = ideas.filter(i => i.status === 'discarded');
+  const f = radarFilters;
+  const view = radarView(ideas, f);
   const fresh = ideas.filter(i => i.status === 'new').length;
   draw('#counter-radar', String(fresh), fresh ? String(fresh) : '');
   $('#counter-radar').parentElement.title = fresh ? t('{count} new {count:idea|ideas} on the radar', { count: fresh }) : '';
 
-  // First the plain summary: how many ideas, and what is up to you.
+  // First the plain summary: how many ideas, and what is up to you. Its counts by status are the status filter.
   const counts = RADAR_ORDER.map(s => [s, ideas.filter(i => i.status === s).length]).filter(([, n]) => n);
+  const chip = ([s, n]) => {
+    const on = f.statuses.includes(s);
+    return `<button type="button" class="kind-chip radar-status${on ? ' active' : ''}" aria-pressed="${on}" data-radar-status="${s}">${stateHtml(radarState(s))}<span class="num">${n}</span></button>`;
+  };
+  const waiting = f.sort === 'potential'
+    ? t('{count} new {count:idea waits|ideas wait} for you. Start at the top: the highest potential comes first.', { count: fresh })
+    : t('{count} new {count:idea waits|ideas wait} for you.', { count: fresh });
   const summary = ideas.length
-    ? `<div class="panel radar-overview"><p>${esc(fresh ? t('{count} new {count:idea waits|ideas wait} for you. Start at the top: the highest potential comes first.', { count: fresh }) : t('No new idea waiting for you. The crew adds more each week.'))}</p>
-      <div class="radar-counts">${counts.map(([s, n]) => `${stateHtml(radarState(s))}<span class="num">${n}</span>`).join('')}</div></div>`
+    ? `<div class="panel radar-overview"><p>${esc(fresh ? waiting : t('No new idea waiting for you. The crew adds more each week.'))}</p>
+      <div class="radar-counts" role="group" aria-label="${esc(t('Show only these statuses'))}">${counts.map(chip).join('')}</div></div>`
     : `<div class="empty">${esc(t('The radar is empty. A weekly mission researches 2 to 4 ideas, with sources; ask the manager to create it.'))}</div>`;
   draw('#radar-summary', summary, summary);
-  const chart = radarChart(shown);
+
+  // The filters: the search box is not drawn again while the owner types in it. Its text and the count of filters in
+  // use (which the first letter changes) are out of the signature; the Filters button's count is set in place.
+  const tracks = view.tracks.map(x => `${x.track}:${x.count}`).join('|');
+  const bar = ideas.length ? radarFiltersHtml(f, view.tracks, view.inUse) : '';
+  draw('#radar-filters', ideas.length ? JSON.stringify({ ...f, q: null, tracks, lang: t('Filters') }) : '', bar);
+  markRadarInUse(view.inUse);
+  const clear = view.inUse && view.shown ? `<button type="button" class="link-button" data-radar-clear>${esc(t('Clear filters'))}</button>` : '';
+  const count = ideas.length
+    ? `<p class="radar-count"><span>${esc(t('Showing {shown} of {count} {count:idea|ideas}.', { shown: view.shown, count: view.total }))}${f.sort === 'best' ? ` <span class="hint">${esc(t('Best bet: high potential with low effort and risk.'))}</span>` : ''}</span>${clear}</p>`
+    : '';
+  draw('#radar-count', count, count);
+
+  const chart = radarChart(view.cards);
   draw('#radar-chart', chart, chart);
-  const list = `${shown.map(radarCard).join('')}${discarded.length
-    ? `<details class="panel radar-discarded"><summary>${esc(t('Discarded ideas ({count})', { count: discarded.length }))}</summary><ul>${discarded.map(i => `<li data-idea="${i.id}"><span><span class="num">#${i.id}</span> ${esc(i.title)}${i.discard_reason ? ` <span class="hint">· ${esc(i.discard_reason)}</span>` : ''}</span><button type="button" class="button secondary small" data-radar="restore">${esc(t('Back to the radar'))}</button></li>`).join('')}</ul></details>`
+  const { discarded } = view;
+  const none = ideas.length && !view.shown
+    ? `<div class="empty">${esc(t('No idea matches these filters.'))} <button type="button" class="link-button" data-radar-clear>${esc(t('Clear filters'))}</button></div>`
+    : '';
+  const list = `${none}${view.cards.map(radarCard).join('')}${discarded.length
+    ? `<details class="panel radar-discarded"${f.statuses.includes('discarded') ? ' open' : ''}><summary>${esc(t('Discarded ideas ({count})', { count: discarded.length }))}</summary><ul>${discarded.map(i => `<li data-idea="${i.id}"><span><span class="num">#${i.id}</span> ${esc(i.title)}${i.discard_reason ? ` <span class="hint">· ${esc(i.discard_reason)}</span>` : ''}</span><button type="button" class="button secondary small" data-radar="restore">${esc(t('Back to the radar'))}</button></li>`).join('')}</ul></details>`
     : ''}`;
   draw('#radar-list', list, list);
 }
+$('#radar-summary').addEventListener('click', event => {
+  const status = event.target.closest('[data-radar-status]')?.dataset.radarStatus;
+  if (!status) return;
+  const on = radarFilters.statuses.includes(status);
+  setRadarFilters({ statuses: on ? radarFilters.statuses.filter(s => s !== status) : [...radarFilters.statuses, status] });
+});
+$('#radar-filters').addEventListener('input', event => {
+  if (event.target.dataset.radarFilter === 'q') setRadarFilters({ q: event.target.value.slice(0, 80) });
+});
+$('#radar-filters').addEventListener('change', event => {
+  const key = event.target.dataset.radarFilter;
+  if (!key || key === 'q') return;
+  const value = event.target.value;
+  setRadarFilters({ [key]: ['potential', 'effort', 'risk'].includes(key) ? Number(value) : value });
+});
+$('#radar-filters').addEventListener('click', event => {
+  const button = event.target.closest('[data-radar-more]');
+  if (!button) return;
+  const open = button.getAttribute('aria-expanded') !== 'true';
+  setRadarFilters({ open });
+});
+$('#view-radar').addEventListener('click', event => {
+  if (!event.target.closest('[data-radar-clear]')) return;
+  delete signatures['#radar-filters']; // the search box is emptied too
+  setRadarFilters(clearedFilters(radarFilters));
+});
 $('#radar-chart').addEventListener('click', event => {
   const id = event.target.closest('[data-radar-goto]')?.dataset.radarGoto;
   if (id) document.getElementById(`radar-idea-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
