@@ -8924,6 +8924,11 @@ test('project sections in the app: the strip in blocks, More, the headings and t
   // while the owner reaches for a tab the blocks keep their places; a new one comes last
   assert.deepEqual(stripTabs({ focus: [asks, a], queued: [], current: [] }, tab, { ...ui, held: ['', 'home'] }).order, ['', 'home']);
   assert.deepEqual(stripTabs({ focus: [asks, a], queued: [], current: [] }, tab, { ...ui, held: ['home', 'gone'] }).order, ['home', '']);
+  // a tab new since the last drawing comes after the blocks, so none moves while the owner reaches for one
+  const fresh = p('n');
+  const placed = new Set(['g1', 'a']);
+  assert.deepEqual(stripTabs({ focus: [a], queued: [], current: [fresh, g1] }, tab, { ...ui, held: ['', 'home'], placed }).html, tab(a) + label + tab(g1) + bare + tab(fresh));
+  assert.equal(stripTabs({ focus: [a], queued: [], current: [fresh] }, tab, { ...ui, held: [''], placed: new Set(['a']) }).html, stripTabs({ focus: [a], queued: [], current: [fresh] }, tab, ui).html, 'in the last block it stays there');
   // nothing in focus: the calm line first, as before
   assert.equal(stripTabs({ focus: [], queued: [c, g2], current: [] }, tab, ui).html, noneHtml(ui.t, ui.esc) + sep + tab(c) + label + tab(g2));
 

@@ -1203,7 +1203,7 @@ function tabLook(p) {
 }
 
 /** What the strip drew last (the places of each project, the project on screen) and when the owner last reached for it. */
-const tabStrip = { places: null, order: null, here: null, touched: 0 };
+const tabStrip = { places: null, base: null, order: null, here: null, touched: 0 };
 
 /** Draws a list of projects again, the keyboard's focus kept on the same project (else on "after"). */
 function drawTabs(selector, html, after) {
@@ -1228,7 +1228,10 @@ function drawProjectStrip() {
   const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
   const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
   const tab = p => tabHtml(p, tabLook(p), { current: p.id === here, esc });
-  const { html: tabs, order } = stripTabs({ focus, queued, current }, tab, { t, esc, held: reaching ? tabStrip.order : null });
+  // the tabs drawn when the owner began to reach: a tab not among them stays after the blocks until it ends
+  tabStrip.base = reaching ? tabStrip.base ?? placedIds(tabStrip.places) : null;
+  const placed = tabStrip.base;
+  const { html: tabs, order } = stripTabs({ focus, queued, current }, tab, { t, esc, held: reaching ? tabStrip.order : null, placed });
   const button = $('#pstrip-more-button');
   // the button first: its width is the tabs' room
   const label = t('More ({count})', { count: more.length });
@@ -1250,6 +1253,8 @@ function drawProjectStrip() {
   const ids = list => list.map(p => p.id);
   Object.assign(tabStrip, { here, order, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
 }
+
+const placedIds = places => (places ? new Set([...places.focus, ...places.queued, ...places.current]) : null);
 
 /** More's list, opened and closed; "back": the focus returns to its button. */
 function setTabList(open, { back = false } = {}) {
@@ -1294,7 +1299,12 @@ function showCurrentTab() {
   const c = currentTab();
   if (!c || currentTabSeen()) return;
   const { box, left, right } = c;
-  box.scrollLeft = Math.max(0, left < box.scrollLeft || right - left > box.clientWidth ? left - 24 : Math.min(left - 8, right - box.clientWidth + 24));
+  if (left < box.scrollLeft || right - left > box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
+  else {
+    // the strip snaps to the tabs' starts (scroll-snap, proximity): land on the first start that leaves it whole, else the tab's own
+    const starts = [...box.querySelectorAll('.ptab')].map(x => x.offsetLeft - box.offsetLeft).filter(x => x >= right - box.clientWidth && x <= left);
+    box.scrollLeft = Math.min(...starts, left);
+  }
 }
 
 // ---------- Fixed parts: presence, counters and the status bar ----------

@@ -121,9 +121,10 @@ const SEP = '<span class="pstrip-sep" aria-hidden="true"></span>';
  * section, its name before its tabs, each block's focus, queued and current apart as above; the projects with none
  * first, then the sections in the setting's order, but a block with something urgent comes first and one with what
  * needs the owner next, so a project that needs the owner is never further than without the sections. "held": the
- * blocks' order drawn last, kept while the owner reaches for a tab (a new block comes last). Returns { html, order }.
+ * blocks' order drawn last, kept while the owner reaches for a tab (a new block comes last); "placed": the ids drawn last
+ * (with "held"), so a tab new since then comes after the blocks. Returns { html, order }.
  */
-export function stripTabs({ focus, queued, current }, tab, { t, esc, held = null }) {
+export function stripTabs({ focus, queued, current }, tab, { t, esc, held = null, placed = null }) {
   const tabs = list => list.map(tab).join('');
   const shown = [...focus, ...queued, ...current];
   if (!shown.some(p => p.section)) {
@@ -138,12 +139,18 @@ export function stripTabs({ focus, queued, current }, tab, { t, esc, held = null
   };
   const natural = keys.map((k, i) => [k, rank(k), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(([k]) => k);
   const order = held ? [...held.filter(k => keys.includes(k)), ...natural.filter(k => !held.includes(k))] : natural;
-  const html = order.map((k, i) => {
-    const parts = [focus, queued, current].map(list => list.filter(p => key(p) === k)).filter(list => list.length).map(tabs).join(SEP);
+  // held: a tab that is new since the last drawing goes after all the blocks (its section's name again), so none moves
+  const isNew = p => !!placed && !placed.has(p.id);
+  const lastKey = order.at(-1);
+  const apart = p => isNew(p) && key(p) !== lastKey;
+  const block = (k, i, keep) => {
+    const parts = [focus, queued, current].map(list => list.filter(p => key(p) === k && keep(p))).filter(list => list.length).map(tabs).join(SEP);
+    if (!parts) return '';
     if (!k) return (i ? '<span class="pstrip-section" aria-hidden="true"></span>' : focus.length ? '' : SEP) + parts;
     const { name } = shown.find(p => key(p) === k).section;
     return `<span class="pstrip-section" title="${esc(name)}">${esc(name)}</span>${parts}`;
-  }).join('');
+  };
+  const html = order.map((k, i) => block(k, i, p => !apart(p))).join('') + order.map(k => block(k, 1, apart)).join('');
   return { html: (focus.length ? '' : noneHtml(t, esc)) + html, order };
 }
 
