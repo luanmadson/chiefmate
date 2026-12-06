@@ -1,14 +1,15 @@
-// Energy saving ("energy" in the settings, off by default, the owner's to turn on; apart from away mode): when nothing is
-// going on and the next work is more than an hour away, the computer sleeps, with a Windows alarm five minutes before
-// that work. At most once a night, when that alarm wakes it and no one used it, Windows restarts (src/power.mjs). With
-// hours set, it naps only inside them, and the alarm is never later than their end.
+// Energy saving ("energy" in the settings, off by default, the owner's to turn on): when nothing is going on and the
+// next work is more than an hour away, the computer sleeps, with a Windows alarm five minutes before that work.
+// At most once a night, when that alarm wakes it and no one used it, Windows restarts (src/power.mjs). With hours set, it
+// naps only inside them, and the alarm is never later than their end. Turning it on turns on away mode too
+// (src/news.mjs): the owner is out; the owner turning it off, or using the app again, brings them back.
 // The decision (decide) is pure: facts (src/energyfacts.mjs), settings and the time in, what to do out. What touches
 // Windows (src/winpower.mjs) comes as hooks given at the start; without them (the smoke test) nothing is ever done.
 import { inQuietHours, parseQuietHours, quietHoursEnd } from './autopilot.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { ownerWordsFound } from './needs.mjs';
-import { reportEvent } from './news.mjs';
+import { reportEvent, setAway } from './news.mjs';
 import { notify } from './notify.mjs';
 import { beat, bootTime, cancelStop, held, holdForNap, powerInfo, powerLog, stopSystem } from './power.mjs';
 import { readState, saveState } from './store.mjs';
@@ -65,7 +66,8 @@ export function energySettings(config = engine.config()) {
 
 /**
  * Changes the settings: any of { enabled, hours ("23:00-07:00"; "" or "off": any time), restart }. Saved at once and read
- * again on every check. Each change is kept with who made it and when ("energy.changes" in data/state.json).
+ * again on every check. Each change is kept with who made it and when ("energy.changes" in data/state.json). Turned on, it
+ * turns on away mode too; turned off by the owner (not by the manager: the owner is still out), it ends away mode ("back").
  * dryRun: only validated. Returns the new "energy".
  */
 export function changeEnergy(body, { config = engine.config(), dryRun = false, by = 'owner', save = engine.save } = {}) {
@@ -88,8 +90,11 @@ export function changeEnergy(body, { config = engine.config(), dryRun = false, b
   const diff = Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(changes)])]
     .filter(k => JSON.stringify(before[k]) !== JSON.stringify(changes[k])).map(k => [k, [before[k] ?? null, changes[k] ?? null]]));
   const turnedOn = changes.enabled === true && before.enabled !== true;
+  const turnedOff = changes.enabled !== true && before.enabled === true;
   keep({ changes: [...(kept().changes ?? []), { at: now(), by: clip(String(by), 120), changes: diff }].slice(-MAX_CHANGES), ...(turnedOn ? { canceledAt: null, failedAt: null, cut: 0, cutUntil: null } : {}) });
   if (turnedOn) engine.busyAt = engine.clock();
+  if (turnedOn) setAway(true, config, { by: 'energy', who: by });
+  else if (turnedOff && by !== 'manager') setAway(false, config, { why: 'energy' });
   soon();
   return changes;
 }
@@ -669,6 +674,6 @@ export function energyLine(config = engine.config()) {
     n.action === 'nap' || i.countdownUntil ? `The computer is about to sleep until ${n.wakeAt ? when(n.wakeAt) : '?'}.` : `Now it waits: ${n.blockers.map(b => b.id).join(', ') || 'checking'}.`,
     n.next ? `Next work: ${n.next.what}, ${when(n.next.at)}.` : 'No next work known.',
     i.last ? `Last sleep: ${when(i.last.sleptAt)} to ${when(i.last.wokeAt)}${i.last.restarted ? ', then restarted' : ''}.` : '',
-    'While it sleeps nothing runs. "node src/cli.mjs energy off" and "energy cancel" are yours; on, only on the owner\'s word (--owner-said).',
+    'Turning it on turned on away mode too; turning it off yourself leaves away mode as it is (the owner is still out). While it sleeps nothing runs. "node src/cli.mjs energy off" and "energy cancel" are yours; on, only on the owner\'s word (--owner-said).',
   ].filter(Boolean).join(' ');
 }

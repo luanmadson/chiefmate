@@ -2500,6 +2500,18 @@ try {
   const summary = readPending().find(m => m.from === 'chiefmate');
   expect(!news.awayInfo() && summary?.events.map(e => e.kind).join() === 'run_failed,back' && composeMessage('Owner', [summary]).includes('summary of the time away'), `back from away mode, the held events did not go with "back": ${JSON.stringify(summary)}`);
   removePending(summary.id);
+  // Away mode turned on with energy saving: the manager is told why, and the owner back by using the app is said so.
+  news.setAway(true, away, { by: 'energy', who: 'app' });
+  await news.flushNews();
+  await settle();
+  const withEnergy = readPending().find(m => m.from === 'chiefmate');
+  expect(news.awayInfo()?.by === 'energy' && /Energy saving was turned on by Owner, and away mode with it/.test(withEnergy?.events[0]?.text ?? ''), `energy saving's away mode was not told as such: ${JSON.stringify(withEnergy)}`);
+  removePending(withEnergy.id);
+  const used = news.backOnUse(away, Date.now() + news.BACK_ON_USE_AFTER_MS + 1000);
+  await settle();
+  const backByUse = readPending().find(m => m.from === 'chiefmate');
+  expect(used.back && !news.awayInfo() && /is back: away mode off \(they used the app again\)/.test(backByUse?.events.at(-1)?.text ?? ''), `back by using the app was not told: ${JSON.stringify(backByUse)}`);
+  removePending(backByUse.id);
   // An owner's merge that fails on a conflict (a local branch, in a made-up clone): the manager is told at once, without
   // waiting for the minute, with git's output and the board item; the error says so. The manager's own failure is not news.
   const { mergeRun } = await import(pathToFileURL(path.join(root, 'src', 'merge.mjs')).href);

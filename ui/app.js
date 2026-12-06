@@ -1314,9 +1314,10 @@ function drawAway() {
   if (!online) return;
   const since = $('#away-since');
   const sinceText = away ? t('Since {time}', { time: clockTime(away.since) }) : '';
-  const help = away
-    ? t('Away since {time}. Notices that can wait are held ({count} so far). Click when you are back to get a summary from the manager.', { time: clockTime(away.since), count: away.held })
-    : t('Stepping away? The team keeps working as configured, and the manager summarizes notices that can wait when you return.');
+  const help = !away ? t('Stepping away? The team keeps working as configured, and the manager summarizes notices that can wait when you return.')
+    : away.by === 'energy' ? t('Away since {time}, turned on with energy saving. Notices that can wait are held ({count} so far). Using the app again, or turning energy saving off, brings you back with a summary from the manager.', { time: clockTime(away.since), count: away.held })
+      : away.by === 'manager' ? t('Away since {time}, turned on by the manager at your word. Notices that can wait are held ({count} so far). Using the app again brings you back with a summary from the manager.', { time: clockTime(away.since), count: away.held })
+        : t('Away since {time}. Notices that can wait are held ({count} so far). Click when you are back to get a summary from the manager.', { time: clockTime(away.since), count: away.held });
   button.setAttribute('aria-pressed', String(!!away));
   // the name stays when narrow screens show the icon only
   button.setAttribute('aria-label', away ? `${t('Away mode')} · ${sinceText}` : t('Away mode'));
@@ -1351,6 +1352,34 @@ $('#away').addEventListener('click', async () => {
     button.disabled = false;
   }
 });
+
+// Back by using the app: the away mode energy saving or the manager turned on ends with a press or a key after
+// RETURN_GAP_MS without any on this page (the page reading by itself is no use). The click that turned it on and the
+// ones right after it are the same sitting; the button's own away waits for its click (backOnUse in src/news.mjs).
+const RETURN_GAP_MS = 5 * 60_000;
+let lastUse = 0;
+let returning = false;
+async function usedApp(event) {
+  const at = Date.now();
+  const gap = at - lastUse;
+  lastUse = at;
+  // the away button itself says "I'm back" with its own click
+  if (event?.target?.closest?.('#away')) return;
+  if (!online || !state?.away?.by || returning || gap < RETURN_GAP_MS) return;
+  returning = true;
+  try {
+    const r = await api('/api/away', { on: false, use: true });
+    if (!r?.back) return;
+    doneUndo(r, t("Away mode off: you're back"), t('Welcome back: the manager is writing the summary of the time away.'));
+    await refresh();
+  } catch {
+    // a lost connection: the next use tries again
+    lastUse = 0;
+  } finally {
+    returning = false;
+  }
+}
+for (const type of ['pointerdown', 'keydown']) globalThis.document?.addEventListener(type, usedApp, { capture: true, passive: true });
 
 $('#away-pace').addEventListener('change', async event => {
   if (pendingAwayPace) {

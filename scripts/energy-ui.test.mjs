@@ -149,11 +149,11 @@ function panel({ energy = off(), here = true, answerMs } = {}) {
   for (const id of IDS) {
     nodes[id] = { value: '', textContent: '', dataset: {}, listeners: {}, addEventListener(type, fn) { this.listeners[type] = fn; }, setAttribute(key, value) { this[key] = value; }, showModal() { this.open = true; }, focus() {} };
   }
-  const server = { energy, online: true, fail: null, hang: false, calls: [], toasts: [] };
+  const server = { energy, away: null, online: true, fail: null, hang: false, calls: [], toasts: [] };
   const signatures = {};
   const controls = energyControls({
     $: selector => nodes[selector.slice(1)], t, esc, clockTime, shortDate: ui.shortDate, tick() {}, skew: () => 0,
-    state: () => ({ energy: server.energy }), online: () => server.online, here: () => here,
+    state: () => ({ energy: server.energy, away: server.away }), online: () => server.online, here: () => here,
     toast: text => server.toasts.push(text), answerMs,
     refresh: async () => controls.draw(),
     draw(selector, signature, content) {
@@ -171,6 +171,9 @@ function panel({ energy = off(), here = true, answerMs } = {}) {
       if (body.action === 'set') {
         const { action, restart, ...rest } = body;
         server.energy = { ...server.energy, ...rest, ...(restart === undefined ? {} : { restart: { ...server.energy.restart, on: restart } }) };
+        // as src/energy.mjs: turned on, away mode comes on with it; turned off by the owner, they are back
+        if (rest.enabled === true) server.away ??= { since: at(10, 22, 30), held: 0, by: 'energy' };
+        if (rest.enabled === false) server.away = null;
       }
       return server.energy;
     },
@@ -188,11 +191,11 @@ test('energy saving: the page has every part the controls use, right after the a
   assert.equal(app.split('energyUi.draw();').length, 3);
 });
 
-test('energy saving: away mode keeps its button and knows nothing of it', () => {
+test('energy saving: away mode keeps its button, and the server (not the panel) turns it on with energy saving', () => {
   assert.match(html, /<button type="button" id="away" class="away" aria-pressed="false" hidden><svg[^]*?<span class="away-label" data-t="Away mode">Away mode<\/span><span id="away-since" aria-hidden="true" hidden><\/span><\/button>/);
-  const away = app.slice(app.indexOf('// ---------- Away mode'), app.indexOf('// ---------- Power modes'));
-  assert.doesNotMatch(away, /energy/i);
   assert.doesNotMatch(readUi('energy.js'), /\/api\/away|#away/);
+  // the panel itself says that away mode comes with it
+  assert.match(html, /data-t="Turning it on turns on away mode too: [^"]*"/);
   const { server, act, nodes } = panel();
   return act('energy-on', 'click').then(() => assert.deepEqual(server.calls.map(c => c.action), ['set', 'preview']));
 });
@@ -222,11 +225,16 @@ test('energy saving: the button saves at once, and a failed save shows what is r
   assert.equal(nodes['energy-dialog'].open, true);
   server.energy = { ...planned(), enabled: false };
   assert.equal(nodes['energy-on'].textContent, 'Ligar a economia de energia');
+  assert.equal(nodes['energy-on-what'].textContent, 'Está desligada. Ao ligar, o PC dorme quando não há nada a fazer, e o “Não estou aqui” liga junto.');
   await act('energy-on', 'click');
   assert.deepEqual(server.calls.find(c => c.action === 'set'), { action: 'set', enabled: true });
   assert.equal(nodes['energy-on'].textContent, 'Desligar a economia de energia');
-  assert.equal(nodes['energy-on-what'].textContent, 'Está ligada. Ao desligar, o PC fica acordado.');
+  assert.equal(nodes['energy-on-what'].textContent, 'Está ligada, com o “Não estou aqui”. Ao desligar, o PC fica acordado e você volta.');
   assert.match(nodes['energy-said'].textContent, /^Ligada\./);
+  // back by using the app: energy saving stays on, and the line no longer promises a return
+  server.away = null;
+  await act('energy', 'click');
+  assert.equal(nodes['energy-on-what'].textContent, 'Está ligada. Ao desligar, o PC fica acordado.');
   server.fail = 'Could not save';
   await act('energy-on', 'click');
   assert.equal(nodes['energy-on'].textContent, 'Desligar a economia de energia');

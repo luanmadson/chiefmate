@@ -38,7 +38,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
-import { awayInfo, reportEvent, setAway } from './news.mjs';
+import { awayByManager, awayInfo, backOnUse, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
 import { cancelEnergy, changeByManager, changeEnergy, energyInfo, energyPreview, isRemoteUse, noteRemote } from './energy.mjs';
 import { gatherFacts } from './energyfacts.mjs';
@@ -945,6 +945,8 @@ const KEYLESS = {
   // Energy saving (src/energy.mjs): what it would do now, and the manager's cancel and changes (turning it on only on
   // the owner's words, changeByManager).
   '/api/energy': b => (b.action ?? 'preview') === 'preview' || (b.by === 'manager' && ['set', 'cancel'].includes(b.action)),
+  // Away mode (src/news.mjs): the manager's switch, on only on the owner's words (awayByManager).
+  '/api/away': b => b.by === 'manager',
   // The agents (src/agents.mjs): the manager adjusts them and proposes a rank; hiring, the status and the rank are the owner's.
   // Why a change to the instructions was made, said after it (src/instructions.mjs): the manager's, from its command line.
   '/api/instructions/note': b => b.by === 'manager',
@@ -1556,9 +1558,16 @@ export function startServer() {
         case '/api/update-check':
           return reply(res, 200, await checkNow());
         case '/api/away':
-          // The owner stepped out or is back: the manager is told at once (src/news.mjs).
+          // The owner stepped out or is back: the manager is told at once (src/news.mjs). "use": the owner used the app
+          // again, which ends only the away mode energy saving or the manager turned on (backOnUse). by "manager": its
+          // switch (cli.mjs away), on only on the owner's words.
           {
+            if (body.by === 'manager') return reply(res, 200, { away: awayByManager(!!body.on, { ownerSaid: body.ownerSaid, conversation: readConversation(), answering: chat.responding }) });
             const before = modeBefore('away');
+            if (body.use === true) {
+              const { away, back } = backOnUse();
+              return reply(res, 200, { away, back, ...(back ? { undo: keepUndo('away', before) } : {}) });
+            }
             const away = setAway(!!body.on);
             return reply(res, 200, { away, undo: keepUndo('away', before) });
           }
