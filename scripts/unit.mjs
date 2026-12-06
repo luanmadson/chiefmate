@@ -41,6 +41,7 @@ import { group, startedAt } from '../src/machine.mjs';
 import {
   briefTick, briefVersion, buildIndex, codePath, compareCached, compareOf, composeBrief, conclusionOf, countsOf, deliveryKey, excerpt, expandFolder, fileFacts, folderFiles, folderTest, markdownFacts, markRead,
   MAX_COMPARE, metaFile, oneLine, pickDeliveries, readableName, runBrief, runCandidates, runCompare, runText, runType, studyFolders, tableSummary, withStatus,
+  ASIDE, restingProjects, setAside,
 } from '../src/deliveries.mjs';
 import { parseCsv, readXlsx, zipEntries } from '../src/sheets.mjs';
 import { copyHolders, copyWait, copyWaitText, heldByDoNow, holdOf, lastRan, passMark, passText, pickNext, placeFor, releaseWindowWaits, turnOrder } from '../src/queue.mjs';
@@ -94,7 +95,7 @@ import { clamped, markMore, moreOf } from '../ui/strips.js';
 import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
 import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
-import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
+import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, forOwner, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
 import { changeCounts, changesLine, changesOf, filterChoices, gapBetween, hunkRange, inFilter, instructionsAddress, instructionsHash, markedRows, NO_PROJECT, originLinks, splitRows, viaWord, whoOf } from '../ui/instructions.js';
 import {
   addDays, Audience, audienceAddress, audienceHash, countryName, dateIn, dayChartSvg, exitPages, hasGap, openDay, pageLink, share, rangeChoices, rangeDays, searchConsoleUrl, shownProject, trendBetween, trendShort, trendWords, weekWindows,
@@ -1032,6 +1033,54 @@ test('deliveries: pull requests, local branches and routines in the list, one en
   assert.equal(await briefTick({ data: dataDir, config, index: await buildIndex(options), ask, read: async () => ({ about: 'x', text: 'y' }) }), 0);
   // Its card in Needs you takes the same brief; a run not in the list gets one from its final summary.
   assert.deepEqual(runBrief({ id: 'zz', title: 'Other', outcome: outcome('It works.') }, { language: 'en' }).lines, ['Did the work', 'It works.', 'Nothing to do besides reviewing it.']);
+  // A study, a pull request and a branch waiting, a mission's latest result: all the owner's, none set aside.
+  assert.deepEqual(index.entries.map(e => e.aside), [null, null, null, null]);
+});
+
+test('deliveries: only what is the owner\'s to read or decide by default, the rest set aside with its reason', () => {
+  const day = 864e5;
+  const at = Date.parse('2026-06-10T12:00:00Z');
+  const ago = d => new Date(at - d * day).toISOString();
+  const config = {
+    projects: { app: { repository: 'https://github.com/example/chiefmate' }, shop: {}, old: {}, home: {} },
+    missions: { daily: { project: 'shop', schedule: { days: ['mon', 'thu'], time: '09:00' } }, sleepy: { project: 'old', schedule: { time: '09:00' } }, idle: { project: 'old', schedule: { days: [] } } },
+  };
+  const entries = [
+    { key: 'study', project: 'shop', type: 'file', path: 'docs/pricing.md', state: 'merged', date: ago(20) },
+    { key: 'pr-open', project: 'shop', type: 'pr', state: 'waiting', date: ago(30) },
+    { key: 'pr-done', project: 'shop', type: 'pr', state: 'merged', date: ago(1) },
+    { key: 'branch-done', project: 'home', type: 'branch', state: 'merged', date: ago(1) },
+    { key: 'daily-new', project: 'shop', type: 'routine', routine: true, mission: 'daily', state: 'merged', date: ago(1) },
+    { key: 'daily-old', project: 'shop', type: 'routine', routine: true, mission: 'daily', state: 'merged', date: ago(2) },
+    { key: 'daily-doc', project: 'shop', type: 'file', routine: true, mission: 'daily', path: 'report.md', state: 'merged', date: ago(3) },
+    { key: 'note', project: 'home', type: 'file', path: 'tarefas/2026-06-01-bank.md', state: 'merged', date: ago(2) },
+    { key: 'note-asks', project: 'home', type: 'file', path: 'tarefas/2026-06-08-bank.md', state: 'merged', date: ago(2), brief: { needs: 'Pick a bank.' } },
+    { key: 'note-asked-long-ago', project: 'home', type: 'file', path: 'Tasks/old.md', state: 'merged', date: ago(8), brief: { needs: 'Pick a bank.' } },
+    { key: 'note-waiting', project: 'home', type: 'file', path: 'tarefas/x.md', state: 'waiting', date: ago(9) },
+    { key: 'study-folder', project: 'home', type: 'file', path: 'tasks/plan.md', folder: true, state: null, date: ago(30) },
+    { key: 'review-done', project: 'shop', type: 'file', path: 'docs/design-review/2026-06-01-top/README.md', state: 'merged', date: ago(5) },
+    { key: 'review-open', project: 'shop', type: 'file', path: 'docs/antes-depois/top/comparacao.pdf', state: 'waiting', date: ago(5) },
+    { key: 'app-doc', project: 'app', type: 'file', path: 'docs/effort.md', state: 'merged', date: ago(1) },
+    { key: 'app-open', project: 'app', type: 'file', path: 'docs/design-review/x/README.md', state: 'waiting', date: ago(1) },
+    { key: 'resting', project: 'old', type: 'file', path: 'docs/study.md', state: 'waiting', date: ago(1) },
+  ];
+  assert.deepEqual([...restingProjects(config)], ['old']);
+  const marked = setAside(entries, { config, at });
+  assert.deepEqual(Object.fromEntries(marked.map(e => [e.key, e.aside])), {
+    study: null, 'pr-open': null, 'pr-done': 'merged', 'branch-done': 'merged', 'daily-new': null, 'daily-old': 'older', 'daily-doc': null,
+    note: 'notes', 'note-asks': null, 'note-asked-long-ago': 'notes', 'note-waiting': null, 'study-folder': null,
+    'review-done': 'reviewed', 'review-open': null, 'app-doc': 'app', 'app-open': null, resting: 'resting',
+  });
+  assert.ok(marked.every(e => ASIDE.includes(e.aside) || e.aside === null));
+  assert.equal(entries[0].aside, undefined, 'the entries given were changed');
+  // "new" counts only what is shown by default; the total keeps every one.
+  const counts = countsOf(marked, {});
+  assert.deepEqual([counts.total, counts.new, counts.projects.old], [17, 9, { total: 1, new: 0 }]);
+  // The app: the list by default, and every one with "Show all".
+  assert.equal(forOwner(marked).length, 9);
+  assert.equal(forOwner(marked, true).length, 17);
+  // With all of them shown, the ones set aside never count (nor show) as new.
+  assert.deepEqual(listCounts(forOwner(marked.map(e => ({ ...e, status: 'new' })), true)), { total: 17, new: 9 });
 });
 
 test("deliveries: the quick model's briefs in the background, a few a minute, a cap a day, one try per version, never throwing", async () => {

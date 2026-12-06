@@ -257,9 +257,31 @@ export function seedDeliveries(data, clones) {
     kind: 'mission', mission: 'resumo-semanal', origin: 'schedule', branch: null,
     outcome: { done: ['Leu as visitas da semana no painel do blog'], change: 'As receitas rápidas tiveram 38% das visitas; a de bolo de caneca foi a mais lida.', needs: '' },
   });
+  // Set aside by default ("Show all" brings them back): two pull requests already merged, the routine's older result,
+  // a task's note and a design review of merged work.
+  const merged = { at: day(3).toISOString() };
+  run('2026-11-27-1100-generalist', 'loja', 'generalist', 'Cupom de primeira compra', 4, {
+    pullRequest: 'https://github.com/exemplo-ana/loja-virtual/pull/28', merged, outcome: { done: ['Cupom de 10% na primeira compra'], change: 'O cupom vale uma vez por cliente.', needs: '' },
+  });
+  run('2026-11-26-1400-writer', 'blog', 'writer', 'Tempo de preparo nas receitas', 5, {
+    pullRequest: 'https://github.com/exemplo-ana/blog-receitas/pull/12', merged, outcome: { done: ['Tempo de preparo no topo de cada receita'], change: 'O leitor vê quanto tempo leva antes de rolar a página.', needs: '' },
+  });
+  run('2026-11-27-0700-promoter', 'blog', 'promoter', 'Resumo semanal de visitas', 7.3, {
+    kind: 'mission', mission: 'resumo-semanal', origin: 'schedule', pullRequest: 'https://github.com/exemplo-ana/blog-receitas/pull/11', merged,
+    outcome: { done: ['Leu as visitas da semana no painel do blog'], change: 'As visitas subiram 12% na semana.', needs: '' },
+  });
+  file('loja', 'tarefas/2026-11-25-boletos.md', '# Boletos de novembro conferidos\n\nOs três boletos do mês foram pagos no prazo.\n', 8);
+  run('2026-11-25-0900-generalist', 'loja', 'generalist', 'Conferir boletos de novembro', 8, { delivered: path.join(clones, 'loja'), merged });
+  file('blog', 'docs/design-review/2026-11-20-capa/README.md', '# Design review: a capa do blog\n\nA capa nova, antes e depois.\n', 10);
+  run('2026-11-20-1500-designer', 'blog', 'designer', 'Capa do blog mais clara', 10, { pullRequest: 'https://github.com/exemplo-ana/blog-receitas/pull/9', merged });
   const key = (project, rel) => createHash('sha1').update(`${project}\0${rel}`).digest('hex').slice(0, 16);
   write(path.join(data, 'deliveries.json'), {
     runs: {
+      '2026-11-27-1100-generalist': { at: day(4).toISOString(), candidates: [], compare: [] },
+      '2026-11-26-1400-writer': { at: day(5).toISOString(), candidates: [], compare: [] },
+      '2026-11-27-0700-promoter': { at: day(7.3).toISOString(), candidates: [], compare: [] },
+      '2026-11-25-0900-generalist': { at: day(8).toISOString(), candidates: [{ file: 'tarefas/2026-11-25-boletos.md', status: 'A', kind: 'markdown' }], compare: [] },
+      '2026-11-20-1500-designer': { at: day(10).toISOString(), candidates: [{ file: 'docs/design-review/2026-11-20-capa/README.md', status: 'A', kind: 'markdown' }], compare: [] },
       [loja]: { at: day(0.2).toISOString(), candidates: [
         { file: 'estudos/ganhos-e-economias.md', status: 'A', kind: 'markdown' }, { file: 'estudos/ganhos-e-economias.csv', status: 'A', kind: 'table' },
       ], compare: [] },

@@ -5,7 +5,8 @@
 // scheduled missions' results, are entries too (type pr, branch, routine). Each entry carries a brief: 2 to 4 short
 // lines in the owner's language (what it is, its conclusion or result, whether it needs the owner), made once per
 // version of its content and kept; a quick model's better one comes later in the background (briefTick). Each one also
-// carries its before and after files (compareOf), as does its run's page. Nothing here
+// carries its before and after files (compareOf), as does its run's page, and whether it is set aside from the list the
+// owner sees by default (setAside: settled or internal work, a hibernating project's). Nothing here
 // writes in a project's folder or its git (read-only git commands, no fetch, no network): the picks, the briefs and
 // what the owner read stay in data/deliveries.json.
 import { execFile } from 'node:child_process';
@@ -15,6 +16,7 @@ import path from 'node:path';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { generateDeliveryBrief, quickModel } from './digest.mjs';
 import { blockedName, blockedPlaces, checkPath, compareKind, kindOf, newestCopy, runFiles, viewerRoots } from './files.mjs';
+import { chiefmateProject } from './gaps.mjs';
 import { t } from './i18n.mjs';
 import { decodeText, parseCsv, readXlsx } from './sheets.mjs';
 import { listRuns, readRun } from './store.mjs';
@@ -814,6 +816,7 @@ export async function buildIndex({
     });
   }
   result.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || a.title.localeCompare(b.title));
+  const marked = setAside(result, { config });
 
   // What changed, written once: the new picks, the new briefs and, the first time runs with no file are listed, those
   // that ended before it marked read (they were seen in Needs you; the list does not light up with all of them at once).
@@ -834,7 +837,62 @@ export async function buildIndex({
       }
     });
   }
-  return { at: now(), entries: result };
+  return { at: now(), entries: marked };
+}
+
+// ---------- What is for the owner ----------
+
+/** How long a task's note that asks the owner something stays in the list shown by default, in days. */
+export const NOTE_DAYS = 7;
+const NOTES_DIR = /^(tarefas|tasks)$/i;
+const REVIEW_DIR = /^(design-review|antes-depois|before-after)$/i;
+const scheduled = mission => (Array.isArray(mission?.schedule?.days) ? mission.schedule.days : []).some(d => /^(sun|mon|tue|wed|thu|fri|sat)/i.test(String(d)));
+
+/** The hibernating projects: those with missions, none of them on a day of the week (all only when the owner asks). */
+export function restingProjects(config = {}) {
+  const by = new Map();
+  for (const m of Object.values(config.missions ?? {})) {
+    if (!m?.project) continue;
+    by.set(m.project, (by.get(m.project) ?? false) || scheduled(m));
+  }
+  return new Set([...by].filter(([, any]) => !any).map(([id]) => id));
+}
+
+/** Why an entry is left out of the list shown by default ("aside"); the app's "Show all" brings them back. */
+export const ASIDE = ['resting', 'older', 'merged', 'notes', 'reviewed', 'app'];
+
+/**
+ * The entries with "aside": null for what is the owner's to read or decide, else why it is set aside: "resting" (a
+ * hibernating project's), "older" (a mission's result a newer one of the same mission and kind, file or not, replaced), "merged" (a pull
+ * request or a local branch with no file, already merged), "notes" (a task's note in a tarefas or tasks folder that is
+ * no study folder, unless it asks the owner something and is under NOTE_DAYS days old), "reviewed" (a before and
+ * after or a design review of work already merged) and "app" (Chiefmate's own documents, once merged). Waiting for the
+ * owner's merge keeps an entry in, except in a hibernating project.
+ */
+export function setAside(entries, { config = {}, at = Date.now() } = {}) {
+  const resting = restingProjects(config);
+  const app = chiefmateProject(config);
+  // a mission's files and its results with no file apart: a newer "nothing changed" keeps its document in
+  const group = e => `${e.project}\0${e.mission}\0${e.type === 'file' ? 'file' : 'run'}`;
+  const newest = new Map();
+  for (const e of entries) {
+    if (!e.mission) continue;
+    const k = group(e);
+    if (!newest.has(k) || String(e.date ?? '') > String(newest.get(k).date ?? '')) newest.set(k, e);
+  }
+  const reason = e => {
+    if (resting.has(e.project)) return 'resting';
+    if (e.state === 'waiting') return null;
+    if (e.mission && newest.get(group(e)) !== e) return 'older';
+    if (e.type !== 'file') return e.state === 'merged' && !e.routine ? 'merged' : null;
+    const dirs = String(e.path ?? '').split('/').slice(0, -1);
+    const asks = !!e.brief?.needs && at - (Date.parse(e.date ?? '') || 0) <= NOTE_DAYS * 864e5;
+    if (!e.folder && dirs.some(d => NOTES_DIR.test(d)) && !asks) return 'notes';
+    if (e.state === 'merged' && dirs.some(d => REVIEW_DIR.test(d))) return 'reviewed';
+    if (e.state === 'merged' && app && e.project === app) return 'app';
+    return null;
+  };
+  return entries.map(e => ({ ...e, aside: reason(e) }));
 }
 
 // ---------- New and read ----------
@@ -845,14 +903,14 @@ export const isNew = (entry, read) => {
   return !r || (!!entry.date && !!r.date && Date.parse(entry.date) > Date.parse(r.date));
 };
 
-/** The new and total counts, overall and per project. */
+/** The total and new counts, overall and per project; "new" counts only what is not set aside (setAside). */
 export function countsOf(entries, read) {
   const projects = {};
   let fresh = 0;
   for (const e of entries) {
     const p = (projects[e.project] ??= { total: 0, new: 0 });
     p.total++;
-    if (isNew(e, read)) {
+    if (!e.aside && isNew(e, read)) {
       p.new++;
       fresh++;
     }

@@ -24,8 +24,17 @@ export function deliveriesOf(entries, { project = null, read = new Set() } = {})
     .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
 }
 
+/** Whether an entry shows as new: never opened, and not set aside (one set aside asks nothing of the owner). */
+export const isFresh = e => e.status === 'new' && !e.aside;
+
 /** The new and total counts of a list. */
-export const listCounts = list => ({ total: list.length, new: list.filter(e => e.status === 'new').length });
+export const listCounts = list => ({ total: list.length, new: list.filter(isFresh).length });
+
+/**
+ * What the list shows: by default only what is the owner's to read or decide, the entries the server set aside
+ * ("aside", src/deliveries.mjs setAside: merged, notes, a hibernating project's...) left out; "all" shows every one.
+ */
+export const forOwner = (list, all = false) => (all ? list : list.filter(e => !e.aside));
 
 /** The project chips of the view: the projects with deliveries, the ones with new ones first, then by name. */
 export function projectChips(projects, entries) {
@@ -33,7 +42,7 @@ export function projectChips(projects, entries) {
   for (const e of entries) {
     const c = have.get(e.project) ?? { total: 0, new: 0 };
     c.total++;
-    if (e.status === 'new') c.new++;
+    if (isFresh(e)) c.new++;
     have.set(e.project, c);
   }
   return (projects ?? []).filter(p => have.has(p.id)).map(p => ({ id: p.id, name: p.name ?? p.id, ...have.get(p.id) }))
@@ -81,7 +90,7 @@ export const ofType = (e, type) => !type || (type === 'file' ? !!e.ref : type ==
 export function typeChips(entries) {
   const list = TYPES.map(type => {
     const of = (entries ?? []).filter(e => ofType(e, type));
-    return { type, total: of.length, new: of.filter(e => e.status === 'new').length };
+    return { type, total: of.length, new: of.filter(isFresh).length };
   }).filter(c => c.total);
   return list.length > 1 ? list : [];
 }
@@ -135,6 +144,7 @@ export class Deliveries {
     this.readAt = 0; // when it was read
     this.read = new Set(); // the keys opened or marked here since then
     this.type = ''; // the kind the view shows ("": every kind; TYPES), for this visit only
+    this.all = false; // "Show all": the entries set aside too, for this visit only
   }
 
   /** Reads the list when it is on screen and missing, older than a minute, or rebuilt on the server since. */
@@ -169,10 +179,10 @@ export class Deliveries {
     if (this.ui.view() === 'project' && this.ui.project()) this.drawPanel(this.ui.project());
   }
 
-  /** The new ones on the side nav: the state's count, less what was opened here since the list was read. */
+  /** The new ones on the side nav (never the ones set aside): the state's count, less what was opened here since. */
   drawCounter(counts) {
     const { t } = this.ui;
-    const list = this.data ? deliveriesOf(this.data.entries, { read: this.read }) : null;
+    const list = this.data ? forOwner(deliveriesOf(this.data.entries, { read: this.read })) : null;
     const fresh = list && (!counts?.at || counts.at === this.data.at) ? listCounts(list).new : (counts?.new ?? 0);
     this.ui.draw('#counter-deliveries', String(fresh), fresh ? String(fresh) : '');
     const link = document.querySelector('#counter-deliveries')?.parentElement;
@@ -188,13 +198,15 @@ export class Deliveries {
     const { t, esc } = this.ui;
     // A run with no file (a pull request, a local branch, a mission's result) says what it is instead.
     const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? { pr: t('Pull request'), branch: t('Local branch'), routine: t('Routine') }[e.type] ?? e.kind ?? '';
-    const fresh = e.status === 'new';
+    const fresh = isFresh(e);
     const state = { waiting: [t('Waiting for the merge'), 'warn'], merged: [t('Merged'), 'ok'] }[e.state];
     const who = (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : '');
     const meta = [project ? esc(e.projectName ?? e.project) : '', who ? `<span class="delivery-who">${who}</span>` : '', this.dateHtml(e.date)]
       .filter(Boolean).join('<span aria-hidden="true"> · </span>');
     const more = e.companions?.length ? `<span class="delivery-more">${esc(t('+{count} {count:file|files} with it', { count: e.companions.length }))}</span>` : '';
     const key = esc(e.key);
+    // Shown with "Show all": why it is out of the list by default ("merged" already says it in its state).
+    const aside = e.aside ? this.asideWord(e.aside) : '';
     const buttons = deliveryLinks(e, t).map(l => {
       const title = l.title ? ` title="${esc(l.title)}"` : '';
       // the file opens in the viewer, a README's before and after too; the rest are addresses (a new tab when outside)
@@ -202,9 +214,9 @@ export class Deliveries {
       if (!l.href) return `<button type="button" class="button secondary small" data-delivery-compare="${key}" data-index="${l.index}"${title}>${esc(l.label)}</button>`;
       return `<a class="button secondary small" href="${esc(l.href)}" data-delivery-link="${key}"${l.external ? ' target="_blank" rel="noopener"' : ''}${title}>${esc(l.label)}${l.external ? '<span class="out" aria-hidden="true">↗</span>' : ''}</a>`;
     });
-    return `<li class="delivery${fresh ? ' new' : ''}" data-key="${key}" data-type="${esc(e.type ?? 'file')}"${e.brief?.needs ? ' data-needs' : ''}>
+    return `<li class="delivery${fresh ? ' new' : ''}${aside ? ' aside' : ''}" data-key="${key}" data-type="${esc(e.type ?? 'file')}"${e.brief?.needs ? ' data-needs' : ''}${e.aside ? ` data-aside="${esc(e.aside)}"` : ''}>
         <div class="delivery-head">
-          <span class="delivery-kind">${esc(kind)}</span>${fresh ? `<span class="tag delivery-new">${esc(t('New'))}</span>` : ''}${state ? `<span class="state state-${state[1]}">${esc(state[0])}</span>` : ''}
+          <span class="delivery-kind">${esc(kind)}</span>${fresh ? `<span class="tag delivery-new">${esc(t('New'))}</span>` : ''}${state && e.aside !== 'merged' ? `<span class="state state-${state[1]}">${esc(state[0])}</span>` : ''}${aside ? `<span class="delivery-aside">${esc(t('Set aside: {reason}', { reason: aside }))}</span>` : ''}
           <span class="delivery-meta">${meta}${more}</span>
         </div>
         <div class="delivery-title" title="${esc(e.path ?? e.runTitle ?? e.title)}">${esc(e.title)}</div>
@@ -218,6 +230,24 @@ export class Deliveries {
     const date = new Date(iso);
     const text = date.toLocaleDateString(this.ui.locale(), { day: '2-digit', month: '2-digit', year: 'numeric' });
     return `<time class="num" datetime="${this.ui.esc(iso)}" title="${this.ui.esc(date.toLocaleString(this.ui.locale()))}">${this.ui.esc(text)}</time>`;
+  }
+
+  /** Why an entry is set aside, in a few words (src/deliveries.mjs ASIDE). */
+  asideWord(reason) {
+    const { t } = this.ui;
+    return {
+      resting: t('hibernating project'), older: t('older routine result'), merged: t('already merged'), notes: t('task note'),
+      reviewed: t('review of merged work'), app: t("Chiefmate's internal document"),
+    }[reason] ?? reason;
+  }
+
+  /** The line under the count: what the list leaves out by default, or that it shows everything. */
+  asideLine(count) {
+    const { t } = this.ui;
+    if (!count) return '';
+    return this.all
+      ? t('Showing everything, with the {count} {count:delivery|deliveries} set aside marked.', { count })
+      : t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count });
   }
 
   /** How many are new of how many, in words (one and many apart). */
@@ -240,8 +270,11 @@ export class Deliveries {
     const { t, esc } = this.ui;
     const project = deliveriesProject(location.hash);
     if (!this.data) return this.ui.draw('#deliveries-view', `wait-${this.error}`, this.statusHtml());
-    const all = deliveriesOf(this.data.entries, { read: this.read });
+    const every = deliveriesOf(this.data.entries, { read: this.read });
+    // by default, only what is the owner's to read or decide; "Show all" brings back what was set aside
+    const all = forOwner(every, this.all);
     const mine = deliveriesOf(all, { project });
+    const asideCount = deliveriesOf(every, { project }).filter(e => e.aside && ofType(e, this.type)).length;
     // the filter by kind, when the list has more than one; a kind gone from the list shows them all again
     const types = typeChips(mine);
     if (!types.some(x => x.type === this.type)) this.type = '';
@@ -252,6 +285,8 @@ export class Deliveries {
       ? this.countLine(c)
       : '';
     const chips = projectChips(this.data.projects, all);
+    // the project open keeps its chip when all of its deliveries are set aside
+    if (project && !chips.some(p => p.id === project) && every.some(e => e.project === project)) chips.push({ id: project, name, total: 0, new: 0 });
     const chip = (id, label, n) => `<a class="tab${(id ?? null) === project ? ' active' : ''}"${(id ?? null) === project ? ' aria-current="page"' : ''} href="#deliveries${id ? `/${encodeURIComponent(id)}` : ''}">${esc(label)}${n ? ` <span class="counter">${n}</span>` : ''}</a>`;
     const filter = chips.length > 1 || project ? `<nav class="tabs deliveries-filter" aria-label="${esc(t('Filter by project'))}">${chip(null, t('All deliveries'), listCounts(all).new)}${chips.map(p => chip(p.id, p.name, p.new)).join('')}</nav>` : '';
     const typeWord = { file: t('Files'), pr: t('Pull requests'), branch: t('Local branches'), routine: t('Routines') };
@@ -260,11 +295,19 @@ export class Deliveries {
     const option = (type, label, n) => `<option value="${type}"${this.type === type ? ' selected' : ''}>${esc(label)} (${n})</option>`;
     const kinds = types.length ? `<div class="deliveries-types" role="group" aria-label="${esc(t('Filter by kind'))}">${typeChip('', t('Every kind'), mine.length)}${types.map(x => typeChip(x.type, typeWord[x.type], x.total)).join('')}</div>
       <label class="deliveries-type-pick"><span>${esc(t('Kind'))}</span><select data-deliveries-type-pick>${option('', t('Every kind'), mine.length)}${types.map(x => option(x.type, typeWord[x.type], x.total)).join('')}</select></label>` : '';
-    const empty = project
-      ? t('No deliveries in {project} yet.', { project: name })
-      : t('No deliveries yet. A run that delivers a document, a table or a PDF shows here, as do the files of each project\'s study folders ("deliveries.folders" in its settings).');
-    const head = `<div class="deliveries-head"><p class="deliveries-line">${esc(line)}</p>${c.new ? `<button type="button" class="button secondary small" data-deliveries-read="${esc(project ?? '')}">${esc(t('Mark all as read'))}</button>` : ''}</div>`;
-    const html = `${filter}${kinds}${c.total ? head : ''}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : `<div class="empty">${esc(empty)}</div>`}`;
+    const empty = asideCount && !this.all
+      ? t('Nothing here waits for you to read or decide.')
+      : project
+        ? t('No deliveries in {project} yet.', { project: name })
+        : t('No deliveries yet. A run that delivers a document, a table or a PDF shows here, as do the files of each project\'s study folders ("deliveries.folders" in its settings).');
+    const shown = this.all ? c.total : c.total + asideCount;
+    const toggle = asideCount ? `<button type="button" class="kind-chip deliveries-all${this.all ? ' active' : ''}" aria-pressed="${this.all}" data-deliveries-all>${esc(t('Show all'))} <span class="num">${shown}</span></button>` : '';
+    const read = c.new ? `<button type="button" class="button secondary small" data-deliveries-read="${esc(project ?? '')}">${esc(t('Mark all as read'))}</button>` : '';
+    const note = this.asideLine(asideCount);
+    const head = c.total || asideCount
+      ? `<div class="deliveries-head"><p class="deliveries-line">${esc(line)}</p><div class="deliveries-actions">${toggle}${read}</div></div>${note ? `<p class="deliveries-aside-line">${esc(note)}</p>` : ''}`
+      : '';
+    const html = `${filter}${kinds}${head}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : `<div class="empty">${esc(empty)}</div>`}`;
     this.ui.draw('#deliveries-view', html, html);
   }
 
@@ -275,13 +318,19 @@ export class Deliveries {
     let body;
     if (!this.data) body = this.statusHtml();
     else {
-      const list = deliveriesOf(this.data.entries, { project: id, read: this.read });
+      const every = deliveriesOf(this.data.entries, { project: id, read: this.read });
+      // only what is the owner's to read or decide; the rest stays one tap away in Deliveries ("Show all")
+      const list = forOwner(every);
       const c = listCounts(list);
+      const aside = every.length - list.length;
+      const more = `<a class="button secondary small" href="#deliveries/${encodeURIComponent(id)}">${esc(t('See all deliveries'))}</a>`;
       body = c.total
         ? `<p class="deliveries-line">${esc(this.countLine(c))}</p>
            <ul class="deliveries in-panel">${list.slice(0, PANEL_ROWS).map(e => this.rowHtml(e, { project: false })).join('')}</ul>
-           <a class="button secondary small" href="#deliveries/${encodeURIComponent(id)}">${esc(t('See all deliveries'))}</a>`
-        : `<div class="empty">${esc(t('No deliveries yet: the studies, documents and results the crew delivers in this project show here.'))}</div>`;
+           ${more}`
+        : aside
+          ? `<div class="empty">${esc(t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count: aside }))}</div>${more}`
+          : `<div class="empty">${esc(t('No deliveries yet: the studies, documents and results the crew delivers in this project show here.'))}</div>`;
     }
     const html = `<div class="panel project-deliveries"><div class="label">${esc(t('Deliveries'))}</div>${body}</div>`;
     this.ui.draw('#project-deliveries', html, html);
@@ -303,7 +352,9 @@ export class Deliveries {
     for (const k of keys) this.read.add(k);
     this.draw(this.counts);
     try {
-      await this.ui.api('/api/deliveries/read', body);
+      // the server takes up to 500 keys a call
+      if (body.keys) for (let i = 0; i < body.keys.length; i += 500) await this.ui.api('/api/deliveries/read', { keys: body.keys.slice(i, i + 500) });
+      else await this.ui.api('/api/deliveries/read', body);
     } catch (error) {
       for (const k of keys) this.read.delete(k);
       this.draw(this.counts);
@@ -339,12 +390,21 @@ export class Deliveries {
       this.drawView();
       return true;
     }
+    const toggle = event.target.closest('[data-deliveries-all]');
+    if (toggle) {
+      this.all = !this.all;
+      this.drawView();
+      return true;
+    }
     const all = event.target.closest('[data-deliveries-read]');
     if (all) {
       const project = all.dataset.deliveriesRead;
-      // with a kind picked, only the ones shown
-      if (this.type) this.markRead({ keys: deliveriesOf(this.data?.entries, { project: project || null, read: this.read }).filter(e => e.status === 'new' && ofType(e, this.type)).map(e => e.key) });
-      else this.markRead(project ? { all: true, project } : { all: true });
+      // with a kind picked or entries set aside out of sight, only the ones shown
+      const shown = forOwner(deliveriesOf(this.data?.entries, { project: project || null, read: this.read }), this.all);
+      if (this.type || shown.length < deliveriesOf(this.data?.entries, { project: project || null }).length) {
+        const keys = shown.filter(e => e.status === 'new' && ofType(e, this.type)).map(e => e.key);
+        if (keys.length) this.markRead({ keys });
+      } else this.markRead(project ? { all: true, project } : { all: true });
       return true;
     }
     return false;
