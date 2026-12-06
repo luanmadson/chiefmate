@@ -19,6 +19,7 @@ import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
+import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 
@@ -866,13 +867,40 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 // The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
-const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
+const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
   : VIEWS.includes(hashView()) ? hashView() : 'manager');
-// The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
+// The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js); its list stays out of
+// the way while the section shows its Instructions tab.
 const deliveries = new Deliveries({
-  api, t, esc, locale, draw, toast, openFile, view: currentView, faceChip: (id, project) => faceChip(id, project),
+  api, t, esc, locale, draw, toast, openFile, view: () => (instructionsAddress(location.hash) ? 'instructions' : currentView()), faceChip: (id, project) => faceChip(id, project),
   project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
 });
+// The instructions' history (ui/instructions.js): Deliveries' Instructions tab, and a project's in its Context tab.
+const narrowQuery = matchMedia('(max-width: 999px)'); // the list and a change open take turns on the screen
+const instructionsUi = {
+  api, t, esc, locale, draw, toast, openFile, agentName, projectName,
+  face: (id, project, size) => face(member(id, project), faceState(member(id, project)), size),
+  look: (id, project) => (id ? faceState(member(id, project || null)) : ''),
+  run: id => {
+    const r = [...(state?.history ?? []), ...(state?.queue ?? [])].find(x => x.id === id);
+    return r ? { title: r.title, pr: r.pullRequest } : null;
+  },
+  phone: () => phoneQuery.matches, narrow: () => narrowQuery.matches,
+};
+const instructions = new Instructions(instructionsUi, {
+  box: '#instructions-view', counter: '#counter-instructions', routed: true, shown: () => currentView() === 'deliveries' && !!instructionsAddress(location.hash),
+});
+const contextInstructions = new Instructions(instructionsUi, {
+  box: '#context-instructions', get project() { return pageProject(); }, shown: () => currentView() === 'project' && pageTab() === 'context' && !!$('#context-instructions'),
+});
+/** Both places of the instructions' history, and the Deliveries tab's own counter (the side nav's). */
+function drawInstructions() {
+  if (!state) return;
+  instructions.draw(state.instructions);
+  contextInstructions.draw(state.instructions);
+  const n = $('#counter-deliveries')?.textContent ?? '';
+  draw('#counter-deliveries-tab', n, n);
+}
 const touchScreen = () => matchMedia('(pointer: coarse)').matches;
 const phoneQuery = matchMedia('(max-width: 600px)'); // the phone layout of ui/style.css
 /** In a message field, Enter sends and Shift+Enter starts a new line; on a touch screen, Enter starts a new line and the Send button sends. */
@@ -1010,6 +1038,15 @@ function showView() {
   if (view !== 'session' && !(view === 'project' && ['live', 'charge'].includes(pageTab()))) stopLive();
   if (view === 'session' && state) drawSessionPage();
   if (state) deliveries.draw(state.deliveries);
+  // Deliveries' two tabs: the delivered work, and the changes to the instructions (#instructions)
+  const tab = instructionsAddress(location.hash) ? 'instructions' : 'deliveries';
+  $('#view-deliveries').classList.toggle('instructions-on', tab === 'instructions');
+  for (const a of document.querySelectorAll('[data-deliveries-tab]')) {
+    a.classList.toggle('active', a.dataset.deliveriesTab === tab);
+    if (a.dataset.deliveriesTab === tab) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
+  drawInstructions();
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
   // A project's page lights Projects; a session's page, Operations (where the sessions are listed).
   const section = { project: 'projects', session: 'operations' }[view] ?? view;
@@ -1641,7 +1678,7 @@ document.addEventListener('click', event => {
 });
 
 document.addEventListener('change', event => {
-  if (deliveries.change(event)) return;
+  if (deliveries.change(event) || instructions.change(event)) return;
   if (event.target.id === 'steer-until') steerUntil = event.target.value;
   const pick = event.target.closest('[data-steer-pick]');
   if (!pick) return;
@@ -4304,6 +4341,8 @@ function agentCard(a, m, project) {
     online && m?.runs?.[0] ? `<button type="button" class="button secondary small" data-agent-run="${esc(m.runs[0])}">${esc(t('Watch live'))}</button>` : '',
     inactive ? '' : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}" data-assign-project="${esc(project)}">${esc(t('Assign a task'))}</button>`,
     `<button type="button" class="button secondary small" data-agent-adjust="${esc(a.key)}">${esc(t('Adjust'))}</button>`,
+    // what was changed in what it is told, wherever it was (ui/instructions.js)
+    `<a class="button secondary small" href="${esc(instructionsHash({ agent: a.id }))}">${esc(t('Changes to the instructions'))}</a>`,
     `<button type="button" class="button secondary small" data-agent-status="${esc(a.key)}" data-to="${inactive ? 'active' : 'inactive'}">${esc(inactive ? t('Reactivate') : t('Deactivate'))}</button>`,
   ];
   return `<div class="agent-card">
@@ -6162,6 +6201,8 @@ function drawProjectContext() {
     return;
   }
   const d = c.data;
+  // The instructions' changes are in their own history, below; the tab's log keeps the rest (the main branch's setting).
+  const others = (d.history ?? []).map(h => ({ ...h, changes: h.changes.filter(x => /\.main_push$/.test(x.field)) })).filter(h => h.changes.length);
   const skeleton = `<div class="section-head context-top">
       <p class="hint">${esc(t("Everything each member of the crew gets when it works on this project, put together the way the runs do it, in order and with the source of each part. Sizes are estimates (about 4 characters per token); Claude Code's own system prompt and tool definitions are not counted."))}</p>
       <button type="button" class="button secondary small" data-context-refresh>${esc(t('Refresh'))}</button>
@@ -6173,9 +6214,14 @@ function drawProjectContext() {
     <div class="panel">${contextSessionsHtml(d.sessions)}</div>
     <h2 class="section-title">${esc(t('Change'))}</h2>
     ${contextFormHtml(d)}
-    <h2 class="section-title">${esc(t('History of changes'))}</h2>
-    ${contextHistoryHtml(d.history)}`;
-  if (draw('#project-context', JSON.stringify(['data', c.id, d.generated]), skeleton)) drawContextPreview();
+    <div class="section-head context-history-head"><h2 class="section-title">${esc(t('Changes to the instructions'))}</h2><a class="instr-link" href="${esc(instructionsHash({ project: c.id }))}">${esc(t('See them in Deliveries'))}</a></div>
+    <div id="context-instructions"></div>
+    ${others.length ? `<h2 class="section-title">${esc(t('Other changes made here'))}</h2>${contextHistoryHtml(others)}` : ''}`;
+  if (draw('#project-context', JSON.stringify(['data', c.id, d.generated]), skeleton)) {
+    drawContextPreview();
+    delete signatures['#context-instructions']; // a new, empty place for the instructions' history
+  }
+  contextInstructions.draw(state?.instructions);
   const m = d.members.find(x => x.id === c.member) ?? d.members[0];
   draw('#context-summary', JSON.stringify([d.generated, m?.id]), contextSummaryHtml(d));
   draw('#context-member', JSON.stringify([d.generated, m?.id]), m ? contextMemberHtml(m) : '');
@@ -8049,6 +8095,7 @@ async function refresh() {
     refreshProjectPage();
   }
   deliveries.draw(state.deliveries);
+  drawInstructions();
   if (currentView() === 'builder') {
     placeBuilder(false);
     if (builder.project !== builderProjectOf() || !builder.data) openBuilder(builderProjectOf());
@@ -8956,8 +9003,14 @@ function drawProjectFiles(id) {
   draw('#project-files', html, html);
 }
 
+// The instructions' history: why a change was made, written in place (ui/instructions.js); a wider or narrower window
+// puts the list and the change open side by side, or one after the other.
+document.addEventListener('input', event => instructions.input(event) || contextInstructions.input(event));
+document.addEventListener('submit', event => instructions.submit(event) || contextInstructions.submit(event));
+for (const query of [narrowQuery, phoneQuery]) query.addEventListener('change', drawInstructions);
+
 document.addEventListener('click', event => {
-  if (deliveries.click(event)) return;
+  if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event)) return;
   const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root]');
   if (!el) return;
   event.preventDefault();

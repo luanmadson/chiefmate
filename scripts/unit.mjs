@@ -91,6 +91,7 @@ import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js
 import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
 import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
+import { changeCounts, changesLine, changesOf, filterChoices, gapBetween, hunkRange, inFilter, instructionsAddress, instructionsHash, markedRows, NO_PROJECT, originLinks, splitRows, viaWord, whoOf } from '../ui/instructions.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
@@ -1211,6 +1212,79 @@ test('deliveries in the app: the brief first, its owner line marked, then the bu
   assert.deepEqual(typeChips([pr, file, branch]).map(c => [c.type, c.total, c.new]), [['file', 1, 0], ['pr', 1, 1], ['branch', 1, 1], ['routine', 1, 0]]);
   assert.deepEqual(typeChips([pr, { ...pr, key: 'q' }]), []);
   assert.ok(ofType(file, 'routine') && ofType(file, 'file') && !ofType(file, 'pr') && ofType(file, ''));
+});
+
+test("instructions in the app: the tab's address, the filter by project and agent, what is new and its count in words", () => {
+  assert.deepEqual(instructionsAddress('#instructions'), { id: null, project: null, agent: null });
+  assert.deepEqual(instructionsAddress('#instructions/0a1b2c3d?project=shop&agent=writer'), { id: '0a1b2c3d', project: 'shop', agent: 'writer' });
+  assert.deepEqual(instructionsAddress('#instructions/../x?agent=writer'), { id: null, project: null, agent: 'writer' });
+  assert.equal(instructionsAddress('#instructionsx'), null);
+  assert.equal(instructionsAddress('#deliveries'), null);
+  assert.equal(instructionsHash({ id: '0a1b2c3d', project: 'shop', agent: 'writer' }), '#instructions/0a1b2c3d?project=shop&agent=writer');
+  assert.equal(instructionsHash({ id: 'nope', agent: 'a b' }), '#instructions?agent=a+b');
+  assert.deepEqual(instructionsAddress(instructionsHash({ project: 'café', agent: 'w@shop' })), { id: null, project: 'café', agent: 'w@shop' });
+  const e = (id, scope, extra = {}) => ({ id, scope, new: true, at: `2026-01-0${id.at(-1)}T10:00:00Z`, ...extra });
+  const list = [e('aaaaaaa1', { project: 'shop', agent: 'writer' }), e('aaaaaaa2', { agent: 'writer' }), e('aaaaaaa3', { project: 'blog' }, { new: false }), e('aaaaaaa4', { project: 'shop' })];
+  assert.deepEqual(changesOf(list, { project: 'shop' }).map(x => x.id), ['aaaaaaa1', 'aaaaaaa4']);
+  assert.deepEqual(changesOf(list, { project: NO_PROJECT }).map(x => x.id), ['aaaaaaa2']);
+  assert.deepEqual(changesOf(list, { agent: 'writer' }).map(x => x.id), ['aaaaaaa1', 'aaaaaaa2']);
+  assert.ok(inFilter(list[0], {}) && !inFilter(list[2], { agent: 'writer' }));
+  // opened here since the list was read: no longer new, the list itself untouched
+  const read = changesOf(list, { read: new Set(['aaaaaaa1']) });
+  assert.deepEqual(changeCounts(read), { total: 4, new: 2 });
+  assert.equal(list[0].new, true);
+  // the filter's choices: projects counted on the agent picked, agents on the project picked; "every project" last
+  const names = { project: x => ({ shop: 'Shop', blog: 'Blog' })[x] ?? x, agent: x => x };
+  const all = filterChoices(list, {}, names);
+  assert.deepEqual(all.projects.map(p => [p.id, p.total, p.new]), [['blog', 1, 0], ['shop', 2, 2], [NO_PROJECT, 1, 1]]);
+  assert.deepEqual(all.agents.map(a => [a.id, a.total]), [['writer', 2]]);
+  assert.deepEqual(filterChoices(list, { agent: 'writer' }, names).projects.map(p => p.id), ['shop', NO_PROJECT]);
+  assert.deepEqual(filterChoices(list, { project: 'blog', agent: 'designer' }, names).agents.map(a => [a.id, a.total]), [['designer', 0]]);
+  // counts in words: one and many apart, never "(s)"
+  const t = (s, v = {}) => serverFill(s, v);
+  assert.equal(changesLine({ total: 0, new: 0 }, t), '');
+  assert.equal(changesLine({ total: 1, new: 1 }, t), '1 new change');
+  assert.equal(changesLine({ total: 7, new: 1 }, t), '1 new of 7 changes');
+  assert.equal(changesLine({ total: 1, new: 0 }, t), '1 change, already read');
+  assert.equal(changesLine({ total: 7, new: 0 }, t), '7 changes, all read');
+});
+
+test('instructions in the app: who made a change, how, and where it came from as links', () => {
+  assert.deepEqual(whoOf({ by: 'owner' }), { kind: 'owner', agent: null, likely: false });
+  assert.deepEqual(whoOf({ by: 'manager', inferred: true }), { kind: 'manager', agent: 'manager', likely: true });
+  assert.deepEqual(whoOf({ by: 'agent:writer' }), { kind: 'agent', agent: 'writer', likely: false });
+  assert.deepEqual(whoOf({ by: 'outside', inferred: true }), { kind: 'outside', agent: null, likely: false });
+  assert.deepEqual(whoOf({ by: 'agent:' }).kind, 'outside');
+  assert.equal(viaWord('file'), 'by hand in the settings');
+  assert.equal(viaWord('nope'), '');
+  const run = id => (id === '2026-01-02-0304-writer' ? { title: 'Shorter notes', pr: 'https://github.com/example/shop/pull/7' } : null);
+  const links = originLinks({ ref: { run: '2026-01-02-0304-writer', pr: 7, plan: 41 }, audit: { library: 'notes', path: 'audits/week-1.md', proposal: '3', open: { path: 'C:/x/audits/week-1.md' } } }, { run });
+  assert.deepEqual(links.map(l => [l.what, l.label, l.href]), [
+    ['run', 'Run: Shorter notes', '#log/2026-01-02-0304-writer'], ['pr', 'PR #7', 'https://github.com/example/shop/pull/7'],
+    ['plan', 'Board item #41', '#planning'], ['audit', 'Audit proposal 3 (week-1.md)', null],
+  ]);
+  assert.deepEqual(links[3].open, { path: 'C:/x/audits/week-1.md' });
+  // a pull request with no run known has no address; one from git counts too; only http(s) goes out
+  assert.deepEqual(originLinks({ git: { pr: 9 } }).map(l => [l.label, l.href]), [['PR #9', null]]);
+  assert.equal(originLinks({ ref: { run: 'r1', pr: 2 } }, { run: () => ({ pr: 'javascript:alert(1)' }) })[1].href, null);
+  assert.deepEqual(originLinks({ ref: { run: 'r1' } }).map(l => l.label), ['Run r1']);
+  assert.deepEqual(originLinks({ audit: { library: 'notes', path: 'a.md', proposal: '2' } })[0].open, null);
+  assert.deepEqual(originLinks({}), []);
+});
+
+test('instructions in the app: a changed region as marked lines and side by side, its lines and the gap to the next', () => {
+  const hunk = { before: 3, after: 3, lines: [[' ', 'a'], ['-', 'b'], ['+', 'B'], ['-', 'c'], ['+', 'C'], ['+', 'D'], [' ', 'e']] };
+  assert.deepEqual(markedRows(hunk).map(r => [r.op, r.a, r.b]), [[' ', 3, 3], ['-', 4, null], ['+', null, 4], ['-', 5, null], ['+', null, 5], ['+', null, 6], [' ', 6, 7]]);
+  // side by side: removed on the left, added on the right, paired from the top even when they come in turns
+  const rows = splitRows(hunk).map(r => [r.left?.text ?? null, r.right?.text ?? null]);
+  assert.deepEqual(rows, [['a', 'a'], ['b', 'B'], ['c', 'C'], [null, 'D'], ['e', 'e']]);
+  assert.deepEqual(splitRows({ before: 1, after: 1, lines: [['-', 'x'], ['-', 'y']] }).map(r => [r.left.a, r.right]), [[1, null], [2, null]]);
+  assert.deepEqual(hunkRange(hunk), { from: 3, to: 7, after: true });
+  assert.deepEqual(hunkRange({ before: 8, after: 8, lines: [['-', 'x'], ['-', 'y']] }), { from: 8, to: 9, after: false });
+  // the unchanged lines between two regions, counted in the text before
+  assert.equal(gapBetween(hunk, { before: 20, after: 21, lines: [['-', 'z']] }), 13);
+  assert.equal(gapBetween(null, hunk), 0);
+  assert.equal(gapBetween(hunk, { before: 7, after: 8, lines: [] }), 0);
 });
 
 // ---------- A table's chart (ui/charts.js): Brazilian formats, the chart offered, points and totals ----------

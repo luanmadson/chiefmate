@@ -96,6 +96,19 @@ const openDialog = id => `(() => {
 })()`;
 const click = selector => `(() => { const x = document.querySelector(${JSON.stringify(selector)}); x?.click(); return !!x; })()`;
 
+// Clicks the first shown element of "selector" whose text says "words", once the page has it (a list still loading).
+const CLICK_WHEN = (selector, words = '') => `(() => {
+  let tries = 0;
+  const go = () => {
+    const x = [...document.querySelectorAll(${JSON.stringify(selector)})].find(x => x.getClientRects().length && x.textContent.includes(${JSON.stringify(words)}));
+    if (x) x.click();
+    else if (++tries < 30) setTimeout(go, 200);
+  };
+  go();
+})()`;
+// The made-up changes to the instructions opened by their address (INSTRUCTION_IDS of seed-instructions.mjs).
+const CHANGE = { shop: '#instructions/3d4e5f60', writer: '#instructions/2c3d4e5f' };
+
 // The same, without the calls and the notices above the screen (what a capture of the screen itself needs).
 const OPEN_VIEW = OPEN_ALL.replace('#alerts, ', '');
 
@@ -120,6 +133,10 @@ export const SCREENS = [
   { name: 'in progress', hash: '#operations', has: '#op-queue .queue-place' },
   { name: 'projects', hash: '#projects', has: '#view-projects .view-header' },
   { name: 'deliveries', hash: '#deliveries', has: '#deliveries-view .delivery' },
+  // the Instructions tab of Deliveries (ui/instructions.js): the list, a change open in marked lines, its reason written
+  { name: 'instructions', hash: '#instructions', has: '#instructions-view .instr-row' },
+  { name: 'instructions, a change open', hash: CHANGE.shop, has: '#instructions-view .instr-detail .il.add' },
+  { name: 'instructions, saying why', hash: CHANGE.writer, act: CLICK_WHEN('#instructions-view [data-instr-note-open]'), has: '#instructions-view [data-instr-reason]' },
   { name: 'planning', hash: '#planning', has: '#view-planning .plan-row' },
   { name: 'radar', hash: '#radar', has: '#view-radar .radar-card' },
   { name: 'missions', hash: '#missions', has: '#missions .mission' },
@@ -148,6 +165,7 @@ export const SCREENS = [
   { name: 'project, planning', hash: '#project/loja/planning', has: '#project-planning > *' },
   { name: 'project, files', hash: '#project/loja/files', has: '#project-files .file-row' },
   { name: 'project, context', hash: '#project/loja/context', has: '#project-context > *' },
+  { name: 'project, context, a change to the instructions open', hash: '#project/loja/context', act: CLICK_WHEN('#context-instructions [data-instr-open]', 'Notas do projeto'), has: '#context-instructions .instr-detail .il' },
   { name: 'project, builder', hash: '#project/loja/builder', has: '#project-builder .builder-grid' },
   { name: 'a project with a name that does not break', hash: '#project/atendimento', has: '#project-title h1' },
   { name: 'live session', hash: '#session/pesquisa-solta', has: '#live-feed .msg' },

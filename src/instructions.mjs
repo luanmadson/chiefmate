@@ -513,12 +513,15 @@ export function watchTick(options = {}) {
 const matches = (e, { project, agent, global }) =>
   (!project || e.scope?.project === project || (global && !e.scope?.project)) && (!agent || e.scope?.agent === agent);
 
-const seenAt = (file = SEEN_FILE) => {
+// The owner's read mark: { at, ids }, everything recorded until "at" read, and the entries opened one by one since.
+const readMark = (file = SEEN_FILE) => {
   const s = readJson(file, null);
-  return typeof s?.at === 'string' ? s.at : null;
+  return { at: typeof s?.at === 'string' ? s.at : null, ids: new Set(Array.isArray(s?.ids) ? s.ids.filter(x => typeof x === 'string') : []) };
 };
-// New for the owner: recorded after the owner last opened the list, and not the owner's own.
-const isNew = (e, seen) => e.by !== 'owner' && (!seen || e.at > seen);
+// New for the owner: recorded after the owner last marked them all read, not opened since, and not the owner's own.
+const isNew = (e, seen) => e.by !== 'owner' && (!seen.at || e.at > seen.at) && !seen.ids.has(e.id);
+// The entries opened one by one that are kept: the newest, at most.
+const MAX_READ_IDS = 500;
 
 /**
  * The history, newest first: { entries, total, new, seenAt }. project: its entries (global: with the ones of the whole
@@ -526,13 +529,13 @@ const isNew = (e, seen) => e.by !== 'owner' && (!seen || e.at > seen);
  * default); id: that entry only. Each entry says whether it is new for the owner ("new").
  */
 export function instructionsView({ project = null, agent = null, global = false, limit = 50, id = null, file = HISTORY_FILE, seen: seenFile = SEEN_FILE, config = null, workspaces = undefined } = {}) {
-  const seen = seenAt(seenFile);
+  const seen = readMark(seenFile);
   const all = readEntries(file).reverse();
   const list = id ? all.filter(e => e.id === id) : all.filter(e => matches(e, { project, agent, global }));
   const n = Math.min(200, Math.max(1, Number(limit) || 50));
   return {
     entries: list.slice(0, n).map(e => ({ ...e, ...(e.audit ? { audit: auditView(e.audit, config ?? (config = loadConfig()), workspaces) } : {}), new: isNew(e, seen) })),
-    total: list.length, new: list.filter(e => isNew(e, seen)).length, seenAt: seen,
+    total: list.length, new: list.filter(e => isNew(e, seen)).length, seenAt: seen.at,
   };
 }
 
@@ -541,20 +544,37 @@ let counted = null;
 export function instructionCounts(file = HISTORY_FILE) {
   const key = JSON.stringify([stampOf(file), stampOf(SEEN_FILE)]);
   if (counted?.key !== key) {
-    const seen = seenAt();
+    const seen = readMark();
     const all = readEntries(file);
     counted = { key, value: { total: all.length, new: all.filter(e => isNew(e, seen)).length } };
   }
   return counted.value;
 }
 
-/** The owner opened the list: what was recorded until "until" (the newest entry by default) is no longer new. */
-export function markInstructionsRead({ until = null, file = HISTORY_FILE, seen: seenFile = SEEN_FILE } = {}) {
+/**
+ * The owner read them: with "ids" (entries' ids, at most 200), those entries, opened one by one; else what was recorded
+ * until "until" (the newest entry by default), every one. Returns { seenAt }.
+ */
+export function markInstructionsRead({ until = null, ids = null, file = HISTORY_FILE, seen: seenFile = SEEN_FILE } = {}) {
   if (until != null && (typeof until !== 'string' || Number.isNaN(Date.parse(until)))) throw fail(t('Not a date: {value}', { value: clip(String(until), 40) }));
+  if (ids != null && (!Array.isArray(ids) || ids.length > 200 || ids.some(id => typeof id !== 'string' || !/^[a-f0-9]{8}$/.test(id)))) {
+    throw fail(t("Not an entry of the instructions' history: {id}", { id: clip(String(Array.isArray(ids) ? ids.find(id => typeof id !== 'string' || !/^[a-f0-9]{8}$/.test(id)) : ids), 40) }));
+  }
+  const was = readMark(seenFile);
+  if (ids) {
+    // only the ones still new by date are worth keeping; the newest first when there are too many
+    const at = new Map(readEntries(file).map(e => [e.id, e.at]));
+    const keep = [...new Set([...was.ids, ...ids])].filter(id => at.has(id) && (!was.at || at.get(id) > was.at))
+      .sort((a, b) => String(at.get(b)).localeCompare(String(at.get(a)))).slice(0, MAX_READ_IDS);
+    writeJson(seenFile, { at: was.at, ids: keep });
+    return { seenAt: was.at };
+  }
   const at = until ?? readEntries(file).at(-1)?.at ?? now();
-  const was = seenAt(seenFile);
-  if (!was || at > was) writeJson(seenFile, { at });
-  return { seenAt: !was || at > was ? at : was };
+  if (!was.at || at > was.at) {
+    const ids = readEntries(file).filter(e => was.ids.has(e.id) && e.at > at).map(e => e.id);
+    writeJson(seenFile, { at, ...(ids.length ? { ids } : {}) });
+  }
+  return { seenAt: !was.at || at > was.at ? at : was.at };
 }
 
 /**

@@ -1382,8 +1382,12 @@ export function startServer() {
           }
         }
         case '/api/instructions/read':
-          // The owner opened the instructions' history: what was recorded until "until" is no longer new.
-          return reply(res, 200, markInstructionsRead({ until: body.until ?? null }));
+          // The owner read the instructions' history: the entries opened ("ids"), or every one recorded until "until".
+          try {
+            return reply(res, 200, markInstructionsRead({ until: body.until ?? null, ids: body.ids ?? null }));
+          } catch (error) {
+            return reply(res, typeof error.code === 'number' ? error.code : 400, { error: error.message });
+          }
         case '/api/session/end':
           return reply(res, 200, await endSession(String(body.id ?? '')));
         case '/api/prompt-builder/compose':

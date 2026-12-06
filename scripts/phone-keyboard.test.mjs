@@ -1,5 +1,5 @@
 // The on-screen keyboard never covers the field nor Send (nor a live session's "@" list) in the manager's conversation, a live session, an agent's
-// panel and the answers of Needs you: walked on simulated phones with the phone check (scripts/phone-keyboard/), the keyboard cutting the visible area,
+// panel, the answers of Needs you and the reason of a change to the instructions: walked on simulated phones with the phone check (scripts/phone-keyboard/), the keyboard cutting the visible area,
 // in each state of the blocks, zoomed and with the keyboard not recognized. Headless Edge or Chrome needed (skipped
 // without one); about 9 minutes.
 //   node --test scripts/phone-keyboard.test.mjs
@@ -18,7 +18,7 @@ const PHONES = { small: 'Android 360x780', android: 'Android 412x915', iphone: '
 
 function walk() {
   const from = process.env.CHIEFMATE_APP_FROM ? ['--app-from', process.env.CHIEFMATE_APP_FROM] : [];
-  const args = [path.join(HERE, 'phone-keyboard', 'run.mjs'), '--screens', 'keyboard-states,keyboard-needs,needs-use', '--phones', Object.keys(PHONES).join(','), '--prefix', 'test', '--out', OUT, ...from];
+  const args = [path.join(HERE, 'phone-keyboard', 'run.mjs'), '--screens', 'keyboard-states,keyboard-needs,needs-use,keyboard-instructions', '--phones', Object.keys(PHONES).join(','), '--prefix', 'test', '--out', OUT, ...from];
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     let said = '';
@@ -34,7 +34,7 @@ test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge 
     const found = results.filter(r => r.model === model);
     await t.test(phone, async t => {
       for (const r of found) assert.ok(!r.error, r.error);
-      assert.equal(found.length, 3, 'the phone was not walked');
+      assert.equal(found.length, 4, 'the phone was not walked');
       const result = { states: Object.assign({}, ...found.map(r => r.states ?? {})), pinch: found.find(r => r.pinch)?.pinch ?? { walked: false } };
       for (const [name, state] of Object.entries(result.states)) {
         await t.test(name, () => {

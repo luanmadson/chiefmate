@@ -220,15 +220,25 @@ test('reading the history: filters, what is new for the owner, the read mark and
   assert.deepEqual(ins.instructionsView({ project: 'shop', global: true, file: f.history, seen: f.seen }).entries.map(e => e.id), [managers.id, mine.id]);
   assert.deepEqual(ins.instructionsView({ agent: 'writer', file: f.history, seen: f.seen }).entries.map(e => e.id), [managers.id]);
   assert.deepEqual(ins.instructionsView({ id: mine.id, file: f.history, seen: f.seen }).entries.map(e => e.id), [mine.id]);
-  // Opened by the owner: nothing new until the next change.
+  // One opened by the owner: only that one is read, and opening it twice changes nothing; a bad id is refused.
+  ins.markInstructionsRead({ ids: [managers.id], file: f.history, seen: f.seen });
+  ins.markInstructionsRead({ ids: [managers.id], file: f.history, seen: f.seen });
+  assert.deepEqual(ins.instructionsView({ file: f.history, seen: f.seen }).entries.map(e => e.new), [false, false]);
+  assert.deepEqual(JSON.parse(readFileSync(f.seen, 'utf8')), { at: null, ids: [managers.id] });
+  const [later] = make(settings('B'), settings('C'), 'manager');
+  assert.deepEqual(ins.instructionsView({ file: f.history, seen: f.seen }).entries.map(e => [e.id, e.new]), [[later.id, true], [managers.id, false], [mine.id, false]]);
+  assert.throws(() => ins.markInstructionsRead({ ids: ['../x'], file: f.history, seen: f.seen }), /entry/i);
+  assert.throws(() => ins.markInstructionsRead({ ids: 'abcdef12', file: f.history, seen: f.seen }), /entry/i);
+  // Every one read: nothing new until the next change, and the ids opened before are no longer kept.
   ins.markInstructionsRead({ file: f.history, seen: f.seen });
+  assert.deepEqual(JSON.parse(readFileSync(f.seen, 'utf8')), { at: later.at });
   assert.equal(ins.instructionsView({ file: f.history, seen: f.seen }).new, 0);
   assert.throws(() => ins.markInstructionsRead({ until: 'yesterday', file: f.history, seen: f.seen }), /date/i);
   // The manager explains a hand edit: why and where it came from.
   const noted = ins.noteInstruction(managers.id, { reason: 'Asked by the owner', run: '2026-01-02-0304-writer', pr: '#7', plan: 41, by: 'manager' }, { file: f.history });
   assert.deepEqual([noted.reason, noted.ref, noted.noted.by], ['Asked by the owner', { run: '2026-01-02-0304-writer', pr: 7, plan: 41 }, 'manager']);
   assert.equal(read(f.history).find(e => e.id === managers.id).reason, 'Asked by the owner');
-  assert.equal(read(f.history).length, 2);
+  assert.equal(read(f.history).length, 3);
   assert.throws(() => ins.noteInstruction(managers.id, {}, { file: f.history }), /reason/);
   assert.throws(() => ins.noteInstruction('deadbeef', { reason: 'x' }, { file: f.history }), e => e.code === 404);
   assert.throws(() => ins.noteInstruction('../etc', { reason: 'x' }, { file: f.history }), e => e.code === 400);

@@ -258,6 +258,8 @@ const PLACES = {
   panel: { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#operations', bar: true, tap: '.call-bar [data-call-open]' },
   // Work now on the shop with its task going on: the live conversation with the task's agent, waiting for the owner (taskTalk)
   'task talk': { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#project/loja', tap: '[data-task-talk]' },
+  // A change to the instructions with no reason (seed-instructions.mjs, the writer's), "Say why" tapped: its reason
+  'instruction reason': { field: '#instructions-view [data-instr-reason]', send: '#instructions-view [data-instr-note] button[type=submit]', hash: '#instructions/2c3d4e5f', tap: '#instructions-view [data-instr-note-open]' },
 };
 /** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded, then a live
     session and an agent's panel ("at"). */
@@ -301,6 +303,14 @@ const KEYBOARD_STATES = {
 const NEEDS_STATES = Object.fromEntries(['needs call', 'needs to do', 'needs question'].flatMap(at => [
   [at, { at, shot: `keyboard-${at.replace(/ /g, '-')}` }], [`${at}, keyboard not recognized`, { at, coarse: false }], [`${at}, keyboard already there`, { at, coarse: false, unseen: true }], [`${at}, zoom 1.1`, { at, zoom: 1.1 }],
 ]));
+
+/** The same over the reason of a change to the instructions. */
+const INSTRUCTION_STATES = {
+  'the reason of a change to the instructions': { at: 'instruction reason', shot: 'keyboard-instruction-reason' },
+  'the reason of a change to the instructions, keyboard not recognized': { at: 'instruction reason', coarse: false },
+  'the reason of a change to the instructions, keyboard already there': { at: 'instruction reason', coarse: false, unseen: true },
+  'the reason of a change to the instructions, zoom 1.1': { at: 'instruction reason', zoom: 1.1 },
+};
 
 // The keyboard opened, closed and opened again over a field in each state of a list.
 async function keyboardStates(ctx, list) {
@@ -1330,6 +1340,127 @@ export const FLOWS = {
       return result;
     },
   },
+  // The changes to the agents' instructions (the deliveries scene, seed-instructions.mjs): the Instructions tab of
+  // Deliveries, a change open side by side and in marked lines (the phone: marked lines only), its reason written and
+  // saved, the shop's Context tab and one agent's changes from its card. On an app without them (--app-from an older
+  // copy), what it showed instead: Deliveries alone and the Context tab's table. No keyboard: whether it scrolls sideways.
+  instructions: {
+    scene: 'deliveries',
+    desktop: true,
+    async run({ open, capture, sleep, page, server }) {
+      const wait = async (selector, ms = 20_000) => {
+        for (let i = 0; i < ms / 250; i++) {
+          if (await page.eval(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(x => x.getClientRects().length)`)) return true;
+          await sleep(250);
+        }
+        return false;
+      };
+      const click = (selector, words = '') => page.eval(`(() => { const x = [...document.querySelectorAll(${JSON.stringify(selector)})].find(x => x.getClientRects().length && x.textContent.includes(${JSON.stringify(words)})); x?.click(); return !!x; })()`);
+      const sideways = () => page.eval('Math.max(0, document.documentElement.scrollWidth - innerWidth)');
+      const atTop = selector => page.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
+      const ids = server.instructions ?? {};
+      const result = {};
+      await open('#deliveries');
+      if (!(await page.eval("!!document.querySelector('#instructions-view')"))) {
+        await wait('#deliveries-view .delivery');
+        await sleep(500);
+        await capture('list');
+        result.list = await sideways();
+        await open('#project/loja/context');
+        await wait('#project-context table, #project-context .empty');
+        await page.eval("for (const d of document.querySelectorAll('#project-context table details')) d.open = true");
+        await page.eval("document.querySelector('#project-context table')?.closest('.view').scrollTo(0, 1e6)");
+        await sleep(500);
+        await capture('context');
+        result.context = await sideways();
+        return result;
+      }
+      await open('#instructions');
+      result.listed = await wait('#instructions-view .instr-row');
+      await sleep(700);
+      await capture('list');
+      result.list = await sideways();
+      result.counter = await page.eval("document.querySelector('#counter-instructions')?.textContent ?? null");
+      // the shop's notes, changed in two places
+      await open(`#instructions/${ids.shop}`);
+      await wait('#instructions-view .instr-detail .instr-hunk');
+      await sleep(400);
+      if (page.phone.desktop) {
+        // the two panes on the whole screen: the open change's top, then its lines each way (the pane scrolled to them)
+        await atTop('#instructions-view .instr-panes');
+        await sleep(300);
+        await capture('detail');
+        const toLines = () => page.eval("(() => { const pane = document.querySelector('#instructions-view .instr-detail-pane'); const head = pane?.querySelector('.instr-diff-head'); if (head) pane.scrollTop += head.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8; })()");
+        for (const mode of ['split', 'lines']) {
+          await click(`#instructions-view [data-instr-mode="${mode}"]`);
+          await sleep(400);
+          await atTop('#instructions-view .instr-panes');
+          await toLines();
+          await sleep(300);
+          await capture(mode);
+          result[mode] = await sideways();
+        }
+      } else {
+        await capture('detail');
+        result.detail = await sideways();
+        await atTop('#instructions-view .instr-diff');
+        await sleep(300);
+        await capture('detail-lines');
+      }
+      // the writer's change, with no reason: one written, then saved
+      await open(`#instructions/${ids.writer}`);
+      await wait('#instructions-view [data-instr-note-open]');
+      await click('#instructions-view [data-instr-note-open]');
+      result.noting = await wait('#instructions-view [data-instr-reason]');
+      await page.eval(`(() => {
+        const f = document.querySelector('#instructions-view [data-instr-reason]');
+        f.value = 'Os textos do blog estavam longos demais para ler no celular.';
+        f.dispatchEvent(new Event('input', { bubbles: true }));
+        f.blur();
+        f.closest('form').scrollIntoView({ block: 'center' });
+      })()`);
+      await sleep(400);
+      await capture('reason');
+      await page.eval("document.querySelector('#instructions-view [data-instr-note]').requestSubmit()");
+      await wait('#instructions-view .instr-detail .instr-why');
+      await sleep(400);
+      result.saved = await page.eval("document.querySelector('#instructions-view .instr-detail .instr-why')?.textContent ?? null");
+      // the shop's Context tab: the same history, the shop's changes only
+      await open('#project/loja/context');
+      result.context = await wait('#context-instructions .instr-row');
+      await atTop('.context-history-head');
+      await sleep(500);
+      await capture('context');
+      await click('#context-instructions [data-instr-open]', 'Notas do projeto');
+      await wait('#context-instructions .instr-detail .instr-hunk');
+      await sleep(400);
+      if (!page.phone.desktop) await atTop('#context-instructions .instr-detail');
+      await sleep(300);
+      await capture('context-open');
+      result.contextOpen = await sideways();
+      // below it, what the tab's log keeps: the main branch's setting
+      await page.eval("document.querySelector('#project-context').closest('.view').scrollTo(0, 1e6)");
+      await sleep(400);
+      await capture('context-end');
+      // one agent's changes, from its card in the shop's crew
+      await open('#project/loja/crew');
+      await wait('#project-team .agent-row');
+      await page.eval("(() => { const row = [...document.querySelectorAll('#project-team .agent-row')].find(d => d.querySelector('a[href$=\"#instructions?agent=designer\"]')); if (row) { row.open = true; row.scrollIntoView({ block: 'start' }); } })()");
+      await sleep(400);
+      await capture('agent-card');
+      result.agentLink = await page.eval("document.querySelector('#project-team details[open] a[href*=\"#instructions?agent=\"]')?.getAttribute('href') ?? null");
+      if (result.agentLink) {
+        await open(result.agentLink);
+        await wait('#instructions-view .instr-row');
+        await sleep(500);
+        await capture('agent');
+        result.agent = await page.eval("document.querySelectorAll('#instructions-view .instr-row').length");
+      }
+      return result;
+    },
+  },
+  // The keyboard over the reason of a change to the instructions (the deliveries scene): "Say why" tapped, then typed.
+  'keyboard-instructions': { scene: 'deliveries', desktop: false, run: async ctx => ({ states: await keyboardStates(ctx, INSTRUCTION_STATES) }) },
   // Images in the conversations (the images scene: a made-up print sent, one deleted after 30 days): three pasted in
   // the manager's field (one ready, one refused, one still going up), a file dragged over the conversation, the image
   // opened whole, the deleted one's placeholder, and a live session's conversation with its print.
