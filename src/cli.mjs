@@ -405,6 +405,15 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>]
                                                 [--audit "<library>/<document>#<proposal>"] (links it to a proposal of an audit document)
                                                 says why a change was made, or where it came from, after it
+  node src/cli.mjs audience [--json]            every project with an audience setting: visits in 7 and 14 days, the trend
+                                                against the 7 before, the share of all projects' visits, the newsletter,
+                                                the last fetch and its status (--json: the aggregates, as in
+                                                data/audience/summary.json); read only, from the local history
+  node src/cli.mjs audience show <project> [--days n] [--json]
+                                                the daily series (28 days, or n) and the top sections, entry pages and sources
+  node src/cli.mjs audience refresh [<project>] fetches the numbers now (a project once a minute at most)
+  node src/cli.mjs audience export [--json|--csv] [--days n] [--project <id>]
+                                                the per-day rows (project, date, visits, pages) of every project
   node src/cli.mjs needs-you "<what to do>" [--url <address>] [--wait] [--check "<command>"] [--id <request>]
                                                 for a step of a run: asks the owner to act and, with --wait, waits
                                                 until they click "I did it" (or the check command succeeds), at most
@@ -1262,6 +1271,108 @@ async function instructionsCommand() {
   if (!shown.length) return console.log('No change to the instructions recorded yet.');
   if (action !== 'show') console.log(`${view.total} ${view.total === 1 ? 'change' : 'changes'}${view.new ? `, ${view.new} new for the owner` : ''}${view.total > shown.length ? `; the latest ${shown.length}` : ''}.`);
   console.log(shown.map(e => ins.entryText(e, { full: action === 'show', date: formatDateTime })).join('\n'));
+}
+
+/**
+ * "audience": each project's audience numbers from the local history (src/audience.mjs), read only: no project is
+ * fetched but by "refresh". With no word, every project with an audience setting (7 and 14 days, trend, share, newsletter,
+ * last fetch and status); "show <project>", its daily series and top sections, entries and sources; "refresh
+ * [<project>]", fetches now (through the server when it runs); "export", the per-day rows of every project as text, CSV or
+ * JSON. --json prints the aggregates the portfolio routine reads (the same shape as data/audience/summary.json).
+ */
+async function audienceCommand() {
+  const au = await import('./audience.mjs');
+  const [action, name] = words();
+  const config = loadConfig();
+  const configured = Object.keys(config.projects ?? {}).filter(id => au.audienceSetting(config.projects[id]).error !== 'not_set');
+  const days = option('--days') === undefined ? null : Number(option('--days'));
+  if (days !== null && !(Number.isInteger(days) && days >= 1 && days <= 3650)) throw new Error('--days takes a whole number of days, from 1 to 3650.');
+  if (action && !['show', 'refresh', 'export'].includes(action)) throw new Error('Use: node src/cli.mjs audience | show <project> [--days n] | refresh [<project>] | export [--json|--csv] [--days n] [--project <id>]');
+  const known = id => {
+    if (!Object.hasOwn(config.projects ?? {}, id)) throw new Error(t('Project not found.'));
+    if (!configured.includes(id)) throw new Error(t('This project has no audience setting.'));
+    return id;
+  };
+  const pad = (rows, right = []) => {
+    const width = rows[0].map((_, i) => Math.max(...rows.map(r => String(r[i]).length)));
+    return rows.map(r => r.map((c, i) => (right.includes(i) ? String(c).padStart(width[i]) : String(c).padEnd(width[i]))).join('  ').trimEnd()).join('\n');
+  };
+  const n = v => (v == null ? '-' : v);
+  const trendText = ({ change, direction }) => (change == null ? (direction ?? 'n/a') : `${direction} ${change >= 0 ? '+' : ''}${Math.round(change * 100)}%`);
+  const when = at => (at ? `${String(at).slice(0, 16).replace('T', ' ')}Z` : 'never'); // UTC, the same as the files
+  const statusText = s => (s.status.ok ? 'ok' : `failed: ${s.status.error ? au.audienceMessage(s.status.error) : 'not fetched yet'}`);
+
+  if (action === 'refresh') {
+    const targets = name ? [known(name)] : configured;
+    if (!targets.length) return console.log('No project has an audience setting.');
+    for (const id of targets) {
+      try {
+        // through the server when it runs (one fetch, one history), else here
+        const view = await apiOr('/api/audience/refresh', { project: id }, async () => {
+          const done = await au.refreshNow(id, { config });
+          if (done.code) throw new Error(done.error);
+          return au.audienceView({ config, project: id }).projects[0];
+        });
+        console.log(`${id}: ${view.status.ok ? 'refreshed' : `failed: ${view.status.message ?? 'the fetch failed'}`}`);
+        if (!view.status.ok) process.exitCode = 1;
+      } catch (error) {
+        console.log(`${id}: ${error.message}`);
+        process.exitCode = 1;
+      }
+    }
+    return;
+  }
+
+  if (action === 'export') {
+    const rows = au.exportRows({ config, project: option('--project') ? known(option('--project')) : null, days });
+    if (has('--json')) return console.log(JSON.stringify({ format: 1, days, rows }, null, 2));
+    if (has('--csv')) return console.log(['project,date,visits,pages', ...rows.map(r => `${r.project},${r.date},${r.visits ?? ''},${r.pages ?? ''}`)].join('\n'));
+    return console.log(rows.length ? pad([['project', 'date', 'visits', 'pages'], ...rows.map(r => [r.project, r.date, n(r.visits), n(r.pages)])], [2, 3]) : 'No audience history yet.');
+  }
+
+  const summary = au.audienceSummary({ config });
+  if (action === 'show') {
+    if (!name) throw new Error('Use: node src/cli.mjs audience show <project> [--days n] [--json]');
+    const id = known(name);
+    const mine = summary.projects.find(p => p.id === id);
+    const view = au.projectAudience(id, config.projects[id]);
+    const top = rows => (rows ?? []).slice(0, 10);
+    const b = view.breakdowns;
+    if (has('--json')) {
+      return console.log(JSON.stringify({
+        project: mine,
+        series: view.series.slice(-(days ?? 28)),
+        breakdowns: b && { sections: mine.sections, entries: top(b.entries), sources: top(b.sources?.list), countries: top(b.countries?.list), exits: top(b.exits?.list) },
+      }, null, 2));
+    }
+    const share = summary.comparison.projects.find(p => p.id === id);
+    console.log(`${mine.name} [${id}]`);
+    console.log(`Last fetch: ${when(mine.status.at)}, ${statusText(mine)}${mine.status.ok ? '' : `; last good one ${when(mine.status.okAt)}`}`);
+    if (!mine.asOf) return console.log('No audience history yet.');
+    console.log(`Data up to ${mine.asOf}${mine.coverage.since ? `, since ${mine.coverage.since}` : ''}, ${mine.coverage.days} days${mine.coverage.missing ? `, ${mine.coverage.missing} missing` : ''}; the last day may be partial.`);
+    console.log(`7 days: ${n(mine.visits.last7)} visits, ${n(mine.pages.last7)} pages; the 7 before: ${n(mine.visits.previous7)} visits; trend ${trendText(mine.trend)}${share?.share != null ? `; ${Math.round(share.share * 100)}% of the visits of all projects (visits rank ${share.visitsRank}${share.trendRank ? `, trend rank ${share.trendRank}` : ''})` : ''}`);
+    console.log(`14 days: ${n(mine.visits.last14)} visits; 28 days: ${n(mine.visits.last28)} visits; weeks: ${mine.weeks.map(w => n(w.visits)).join(' > ')}`);
+    if (mine.newsletter) console.log(`Newsletter: ${n(mine.newsletter.confirmed)} confirmed, ${n(mine.newsletter.waiting)} waiting, ${n(mine.newsletter.new7)} new in 7 days`);
+    const series = view.series.slice(-(days ?? 28));
+    console.log(`\nDaily series (the last ${series.length} days):\n${pad([['date', 'visits', 'pages'], ...series.map(d => [d.date, n(d.visits), n(d.pages)])], [1, 2])}`);
+    if (mine.sections.length) console.log(`\nSections (pages in 7 days, against the 7 before):\n${pad(mine.sections.map(s => [s.id, n(s.pages7), n(s.previous7), trendText(s)]), [1, 2])}`);
+    const entries = top(b?.entries);
+    if (entries.length) console.log(`\nEntry pages (7 days):\n${pad(entries.map(e => [e.path, n(e.entries), `entries, ${n(e.pages)} pages`]), [1])}`);
+    const sources = top(b?.sources?.list);
+    if (sources.length) console.log(`\nSources (visits):\n${pad(sources.map(s => [s.source, n(s.visits)]), [1])}`);
+    return;
+  }
+
+  if (has('--json')) return console.log(JSON.stringify(summary, null, 2));
+  if (!summary.projects.length) return console.log('No project has an audience setting (see "Audience" in the README).');
+  const share = id => summary.comparison.projects.find(p => p.id === id)?.share;
+  console.log(pad([
+    ['project', '7 days', '14 days', 'trend', 'share', 'newsletter', 'last fetch', 'status'],
+    ...summary.projects.map(p => [
+      p.id, n(p.visits.last7), n(p.visits.last14), trendText(p.trend), share(p.id) == null ? '-' : `${Math.round(share(p.id) * 100)}%`,
+      p.newsletter ? `${n(p.newsletter.confirmed)} +${n(p.newsletter.waiting)} waiting (+${n(p.newsletter.new7)} in 7 days)` : '-', when(p.status.at), statusText(p),
+    ]),
+  ], [1, 2]));
 }
 
 /**
@@ -2222,6 +2333,9 @@ async function main() {
       return;
     case 'instructions':
       await instructionsCommand();
+      return;
+    case 'audience':
+      await audienceCommand();
       return;
     case 'update-check': {
       const u = await api('/api/update-check', {});

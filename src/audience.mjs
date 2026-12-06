@@ -12,7 +12,9 @@
 //   last 14 days, and one per fetch day ({ type: "snapshot", date, generated, totals, sections, entries, sources,
 //   countries, newsletter }) of what the endpoint only gives as windows;
 // - <project>.latest.json: the last good answer, normalized ({ fetchedAt, data });
-// - status.json: by project, the last fetch ({ at, ok, error, okAt, failures, next }).
+// - status.json: by project, the last fetch ({ at, ok, error, okAt, failures, next });
+// - summary.json: the aggregated summary of every project with the setting and their comparison, rewritten after each
+//   fetch (see "The aggregated summary" below and the README's "Audience" section).
 import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { t } from './i18n.mjs';
@@ -425,6 +427,7 @@ export function refreshAudience(projectId, { config, dir = AUDIENCE_DIR, fetch: 
     } catch {
       // the status is kept again at the next fetch
     }
+    writeSummary({ config, dir });
     if (error && error !== before.error) console.error(`Audience (${projectId}): ${audienceMessage(error)}`);
     return status;
   })().finally(() => going.delete(key));
@@ -488,7 +491,7 @@ export function startAudience({ config = () => ({}), paused = () => false } = {}
     } catch {
       return;
     }
-    audienceTick({ config: settings, start }).catch(() => {});
+    audienceTick({ config: settings, start }).then(() => (start ? writeSummary({ config: settings }) : false)).catch(() => {});
   };
   setTimeout(() => run(true), 15_000).unref();
   setInterval(() => run(false), 10 * 60_000).unref();
@@ -564,9 +567,142 @@ export function projectAudience(id, project, { dir = AUDIENCE_DIR, status = read
   };
 }
 
-/** GET /api/audience: every project (one when "project" is given), with the setting or not, in the settings' order. */
+// ---------- The aggregated summary, for the crew and the portfolio routine ----------
+
+/** The summary file's format version: the shape below is stable, a change of it raises this number. */
+export const SUMMARY_FORMAT = 1;
+const summaryFile = dir => path.join(dir, 'summary.json');
+/** Windows of the 4-week series, the longest window of the totals, and the sections kept. */
+const WEEKS = 4;
+const LONG = 28;
+const TOP_SECTIONS = 10;
+const MISSING_LISTED = 60;
+
+/** The visits and pages of the `n` days ending on `end`: null sums unless every one of the n days has its number. */
+function windowOf(byDate, end, n) {
+  const rows = Array.from({ length: n }, (_, i) => byDate.get(addDays(end, -i))).filter(Boolean);
+  const whole = rows.length === n;
+  return { from: addDays(end, 1 - n), to: end, visits: whole ? sum(rows, 'visits') : null, pages: whole ? sum(rows, 'pages') : null, days: rows.length };
+}
+
+/** A section row for the summary: this week's pages against the week before, as a fraction. */
+function sectionRow(s) {
+  const pages = s.last7?.pages ?? null;
+  const before = s.previous7?.pages ?? null;
+  const { change, direction } = trendOf(pages, before);
+  return { id: s.id, name: s.name, pages7: pages, previous7: before, change, direction, entries7: s.last7?.entries ?? null };
+}
+
+/**
+ * One project in the aggregated summary, from its view (projectAudience): the visits and pages of the last 7, 14 and
+ * 28 days (the 7 and 14 as the panel shows them, the 28 and the weeks from the daily series; null when a window lacks a
+ * day), the week-over-week trend, the 4 weeks, the newsletter, the top sections and the data coverage. Aggregates only.
+ */
+export function summaryOf(view) {
+  const series = view.series ?? [];
+  const byDate = new Map(series.filter(d => d.visits != null || d.pages != null).map(d => [d.date, d]));
+  const asOf = view.today ?? series.at(-1)?.date ?? null;
+  const s = view.summary;
+  const win = n => (asOf ? windowOf(byDate, asOf, n) : { visits: null, pages: null, days: 0 });
+  const seven = win(7);
+  const fortnight = win(14);
+  const pick = (given, own, key) => given?.[key] ?? own[key] ?? null;
+  const visits = {
+    last7: pick(s?.last7, seven, 'visits'), last14: pick(s?.last14, fortnight, 'visits'), last28: win(LONG).visits,
+    previous7: s?.previous7?.visits ?? (asOf ? windowOf(byDate, addDays(asOf, -7), 7).visits : null),
+  };
+  const pages = {
+    last7: pick(s?.last7, seven, 'pages'), last14: pick(s?.last14, fortnight, 'pages'), last28: win(LONG).pages,
+    previous7: s?.previous7?.pages ?? (asOf ? windowOf(byDate, addDays(asOf, -7), 7).pages : null),
+  };
+  const since = series[0]?.date ?? null;
+  const missingDays = [];
+  let missing = 0;
+  if (since && asOf) {
+    for (let day = since; day <= asOf; day = addDays(day, 1)) {
+      if (byDate.has(day)) continue;
+      missing++;
+      if (missingDays.length < MISSING_LISTED) missingDays.push(day);
+    }
+  }
+  const news = s?.newsletter ?? null;
+  return {
+    id: view.id,
+    name: view.name,
+    status: { ok: !!view.status?.ok, error: view.status?.error ?? null, at: view.status?.at ?? null, okAt: view.status?.okAt ?? null },
+    asOf,
+    visits,
+    pages,
+    trend: trendOf(visits.last7, visits.previous7),
+    weeks: asOf ? Array.from({ length: WEEKS }, (_, i) => windowOf(byDate, addDays(asOf, -7 * (WEEKS - 1 - i)), 7)) : [],
+    newsletter: news ? { confirmed: news.confirmed, waiting: news.waiting, new7: news.new7 } : null,
+    sections: [...(view.breakdowns?.sections ?? [])].map(sectionRow).sort((a, b) => (b.pages7 ?? -1) - (a.pages7 ?? -1) || a.id.localeCompare(b.id)).slice(0, TOP_SECTIONS),
+    coverage: { since, until: asOf, days: byDate.size, missing, missingDays },
+  };
+}
+
+/**
+ * The cross-project comparison from the projects of a summary: each project with 7-day visits counted, its share of
+ * their total, its trend and the ranks (visitsRank: 1 is the most visited; trendRank: 1 is the fastest growing, null
+ * with no trend). Projects with no 7-day number are left out.
+ */
+export function compareProjects(projects) {
+  const counted = projects.filter(p => p.visits?.last7 != null);
+  const total = counted.reduce((n, p) => n + p.visits.last7, 0);
+  const withBefore = counted.filter(p => p.visits.previous7 != null);
+  const before = withBefore.length === counted.length ? withBefore.reduce((n, p) => n + p.visits.previous7, 0) : null;
+  const byVisits = [...counted].sort((a, b) => b.visits.last7 - a.visits.last7 || a.id.localeCompare(b.id));
+  const byTrend = counted.filter(p => p.trend.change != null).sort((a, b) => b.trend.change - a.trend.change || b.visits.last7 - a.visits.last7 || a.id.localeCompare(b.id));
+  return {
+    total: { visits7: counted.length ? total : null, previous7: counted.length ? before : null, ...trendOf(counted.length ? total : null, before) },
+    projects: byVisits.map((p, i) => ({
+      id: p.id, name: p.name, visits7: p.visits.last7, share: total ? Math.round((p.visits.last7 / total) * 1000) / 1000 : null,
+      change: p.trend.change, direction: p.trend.direction, visitsRank: i + 1, trendRank: byTrend.includes(p) ? byTrend.indexOf(p) + 1 : null,
+    })),
+  };
+}
+
+/** The summary of every project with an audience setting, from the local history: nothing is fetched. */
+export function audienceSummary({ config, dir = AUDIENCE_DIR } = {}) {
+  const status = readStatus({ dir });
+  const projects = Object.entries(config?.projects ?? {})
+    .filter(([, project]) => audienceSetting(project).error !== 'not_set')
+    .map(([id, project]) => summaryOf(projectAudience(id, project, { dir, status })));
+  const fetched = projects.map(p => p.status.at).filter(Boolean).sort();
+  return { format: SUMMARY_FORMAT, updatedAt: fetched.at(-1) ?? null, projects, comparison: compareProjects(projects) };
+}
+
+/** Keeps the summary in data/audience/summary.json (written only when it changes). Never throws. */
+export function writeSummary({ config, dir = AUDIENCE_DIR } = {}) {
+  try {
+    const summary = audienceSummary({ config, dir });
+    if (!summary.projects.length && !existsSync(summaryFile(dir))) return false; // no setting anywhere: no file
+    return writeIfChanged(summaryFile(dir), `${JSON.stringify(summary, null, 2)}\n`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The daily rows of every project (or of one), oldest first: [{ project, date, visits, pages }]. `days` keeps the last n
+ * days up to the latest day of any project, so the projects are cut at the same date.
+ */
+export function exportRows({ config, dir = AUDIENCE_DIR, project = null, days = null } = {}) {
+  const ids = Object.entries(config?.projects ?? {}).filter(([id, p]) => (!project || id === project) && audienceSetting(p).error !== 'not_set').map(([id]) => id);
+  const all = ids.map(id => [id, readHistory(id, { dir }).days]);
+  const last = all.map(([, rows]) => rows.at(-1)?.date).filter(Boolean).sort().at(-1) ?? null;
+  const from = days && last ? addDays(last, 1 - days) : null;
+  return all.flatMap(([id, rows]) => rows.filter(d => !from || d.date >= from).map(d => ({ project: id, date: d.date, visits: d.visits, pages: d.pages })));
+}
+
+/**
+ * GET /api/audience: every project (one when "project" is given), with the setting or not, in the settings' order, and
+ * the comparison of the projects with an audience setting (always of all of them).
+ */
 export function audienceView({ config, dir = AUDIENCE_DIR, project = null } = {}) {
   const status = readStatus({ dir });
-  const ids = Object.keys(config?.projects ?? {}).filter(id => !project || id === project);
-  return { format: AUDIENCE_FORMAT, every: EVERY, projects: ids.map(id => projectAudience(id, config.projects[id], { dir, status })) };
+  const ids = Object.keys(config?.projects ?? {});
+  const all = ids.map(id => projectAudience(id, config.projects[id], { dir, status }));
+  const comparison = compareProjects(all.filter(p => p.configured).map(summaryOf));
+  return { format: AUDIENCE_FORMAT, every: EVERY, projects: all.filter(p => !project || p.id === project), comparison };
 }
