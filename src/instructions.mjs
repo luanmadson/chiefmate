@@ -211,7 +211,7 @@ function agentName(config, key, project) {
   }
 }
 
-/** What a source is, in words: "Notes of Shop", "Instructions of Ana in Shop", "Base text of Bruno". */
+/** What a source is, in words: "Notes of Shop", "Instructions of Ana in Shop", "Base text of Writer". */
 export function labelOf(kind, scope = {}, config = {}) {
   const project = scope.project ? config?.projects?.[scope.project]?.name ?? scope.project : '';
   const agent = agentName(config, scope.agent, scope.project);
