@@ -3512,5 +3512,13 @@
   "waiting for {count} days": "esperando há {count} dias",
   "{count} with changes requested": "{count} com mudanças pedidas",
   "{count} waiting for over a week": "{count} esperando há mais de uma semana",
-  "Someone else reviews and merges these pull requests: nothing here waits for you. Remind the reviewer if it takes long; closing one is up to you.": "Outra pessoa revisa e faz o merge destes pull requests: nada aqui espera você. Se demorar, cobre quem revisa; fechar um deles é com você."
+  "Someone else reviews and merges these pull requests: nothing here waits for you. Remind the reviewer if it takes long; closing one is up to you.": "Outra pessoa revisa e faz o merge destes pull requests: nada aqui espera você. Se demorar, cobre quem revisa; fechar um deles é com você.",
+  "Answering": "Respondendo",
+  "Online": "No ar",
+  "Account limit": "Limite da conta",
+  "Decided by itself": "Decidiu sozinho",
+  "Accounts and usage": "Contas e uso",
+  "{name} talks with you, hands the work out across the projects and reports back.": "{name} conversa com você, distribui o trabalho entre os projetos e presta contas.",
+  "What was settled without you in the last day, by the manager, the autopilot or Chiefmate itself, newest first. What has had no effect yet can still be undone.": "O que foi decidido sem você no último dia, pelo gerente, pelo piloto automático ou pelo próprio Chiefmate, do mais recente ao mais antigo. O que ainda não teve efeito pode ser desfeito.",
+  "Nothing was settled without you in the last day.": "Nada foi decidido sem você no último dia."
 }

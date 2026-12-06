@@ -848,7 +848,14 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project (also shown in the project's "builder" tab).
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'usage', 'project', 'session'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'usage', 'project', 'session', 'manager-page'];
+// The manager's page, first in the project strip: "#manager-page", and each of its tabs "#manager-page/<tab>".
+const MANAGER_TABS = ['talk', 'decided', 'needs', 'queue', 'usage'];
+const managerPage = () => /^#manager-page(\/|$)/.test(location.hash);
+const managerTab = () => {
+  const tab = managerPage() ? location.hash.split('/')[1] : null;
+  return MANAGER_TABS.includes(tab) ? tab : 'talk';
+};
 const pageProject = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[0]) : null);
 const PROJECT_TABS = ['overview', 'charge', 'live', 'manager', 'crew', 'tasks', 'planning', 'files', 'context', 'builder'];
 const pageTab = () => {
@@ -866,7 +873,7 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 // The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
-const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
+const currentView = () => (pageProject() ? 'project' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) ? 'deliveries'
   : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js).
 const deliveries = new Deliveries({
@@ -1006,13 +1013,14 @@ function showView() {
     }
   }
   if (view !== 'manager' && focusMode()) setFocusMode(false);
-  if (!(view === 'project' && pageTab() === 'manager')) placeChat();
+  if (!(view === 'project' && pageTab() === 'manager') && !(view === 'manager-page' && managerTab() === 'talk')) placeChat();
+  if (view !== 'manager-page') giveBack();
   if (view !== 'session' && !(view === 'project' && ['live', 'charge'].includes(pageTab()))) stopLive();
   if (view === 'session' && state) drawSessionPage();
   if (state) deliveries.draw(state.deliveries);
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
-  // A project's page lights Projects; a session's page, Operations (where the sessions are listed).
-  const section = { project: 'projects', session: 'operations' }[view] ?? view;
+  // A project's page lights Projects; a session's page, Operations (where the sessions are listed); the manager's, Conversation.
+  const section = { project: 'projects', session: 'operations', 'manager-page': 'manager' }[view] ?? view;
   for (const a of document.querySelectorAll('.nav a')) a.classList.toggle('active', a.dataset.view === section);
   $('#nav-more').classList.toggle('active', !!document.querySelector('.nav a.nav-extra.active'));
   setNavMore(false);
@@ -1042,6 +1050,8 @@ function showView() {
     placeBuilder(false);
     openBuilder(builderProjectOf());
   }
+  if (view === 'manager-page' && state) enterManagerPage();
+  else if (view !== 'manager-page') managerShown = null;
   // Coming into a project's In charge, Live or Manager tab: its conversation is brought into view, ready to write.
   const charge = view === 'project' && ['charge', 'live', 'manager'].includes(pageTab()) && state ? `${pageProject()}/${pageTab()}/${pageLiveSession() ?? ''}` : null;
   if (charge && charge !== chargeShown) showChargeChat();
@@ -1073,6 +1083,113 @@ function placeChat(home = $('#view-manager')) {
   const column = $('#manager-form').closest('.chat-column');
   if (column.parentElement !== home) home.append(column);
   column.classList.toggle('in-project', home.id !== 'view-manager');
+}
+
+// ---------- The manager's page (#manager-page): its conversation and what it does across the projects ----------
+
+// The parts of other sections the manager's page shows in place: each goes back where it was (a mark left there) when
+// the page closes or another of its tabs opens. They keep their own listeners, drawn as always by their sections' code.
+const lent = new Map();
+function lend(selector, home) {
+  const node = $(selector);
+  if (!lent.has(node)) {
+    const mark = document.createComment(selector);
+    node.before(mark);
+    lent.set(node, mark);
+  }
+  if (node.parentElement !== home) home.append(node);
+}
+/** Gives back what was lent, but the parts in "keep" (moving a part would take the focus off a field in it). */
+function giveBack(keep = []) {
+  for (const [node, mark] of lent) {
+    if (keep.some(selector => node.matches(selector))) continue;
+    mark.replaceWith(node);
+    lent.delete(node);
+  }
+}
+
+let managerShown = null; // the manager page's conversation on screen (its address), brought into view once
+/** The manager's page drawn; coming into its conversation (from another page, or at the first reading), it is brought into view. */
+function enterManagerPage() {
+  drawManagerPage();
+  const talk = managerTab() === 'talk' ? location.hash : null;
+  if (talk && talk !== managerShown) showManagerTalk();
+  managerShown = talk;
+}
+/** Coming into the manager page's conversation: on a phone, its column down to the field; elsewhere, the field focused. */
+function showManagerTalk() {
+  const column = $('#manager-form').closest('.chat-column');
+  if (column.parentElement !== $('#mpage-talk')) return;
+  if (phoneQuery.matches) column.scrollIntoView({ block: 'end', behavior: calm() ? 'auto' : 'smooth' });
+  if (!touchScreen()) $('#message').focus({ preventScroll: true });
+}
+
+/** What the manager decided without the owner, from the record of decisions (src/decisions.mjs): newest first. */
+const managerDecisions = () => decisionLogNow().filter(e => e.by !== 'owner');
+
+/** The manager's tab in the project strip: its portrait in the state it is in, its name and that state in a word. */
+function drawStripManager() {
+  const [text, kind, look] = presence();
+  const word = { working: t('Crew at work'), thinking: t('Answering'), idle: t('Online'), waiting: t('Account limit'), offline: t('Offline') }[look] ?? text;
+  const label = `${t('Manager')}: ${text}`;
+  const html = `${face(member('manager'), look, 30)}<span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(t('Manager'))}</span><span class="ptab-state" data-kind="${esc(kind)}">${esc(word)}</span></span>`;
+  const link = $('#pstrip-manager');
+  draw('#pstrip-manager', html, html);
+  link.setAttribute('aria-label', label);
+  link.title = label;
+  if (managerPage()) link.setAttribute('aria-current', 'page');
+  else link.removeAttribute('aria-current');
+}
+
+/**
+ * The manager's page, in a project page's shape: who it is and how it is, then its tabs. The conversation (borrowed as a
+ * project's Manager tab does), what it decided by itself, what waits for the owner (the Needs you cards), the queue of
+ * every project and the accounts' usage.
+ */
+function drawManagerPage() {
+  if (!state || !managerPage()) return;
+  const manager = member('manager');
+  const [text, kind, look] = presence();
+  const title = `${face(manager, look, 72, `${t(manager.name)}: ${text}`)}<div><h1>${esc(t('Manager'))}</h1>
+    <p>${esc(t('{name} talks with you, hands the work out across the projects and reports back.', { name: t(manager.name) }))}</p></div>`;
+  draw('#mpage-title', JSON.stringify([online, look, manager.name, manager.look, manager.color, language()]), title);
+  const needs = needsItems().length;
+  const queued = online ? queueOrder().length : 0;
+  const runs = going().length;
+  const status = [
+    `<span class="project-status-run">${look === 'working' || look === 'thinking' ? liveDot() : ''} ${stateHtml([text, kind])}</span>`,
+    `<span>${esc(t('Model'))} <span class="num">${esc(shortModel(manager.model))}</span></span>`,
+    runs ? `<span>${esc(t('{count} running', { count: runs }))}</span>` : '',
+  ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
+  draw('#mpage-status', status, status);
+  const decided = managerDecisions();
+  const tab = managerTab();
+  const count = n => (n ? ` <span class="counter">${n}</span>` : '');
+  const tabs = [['talk', t('Conversation')], ['decided', t('Decided by itself'), decided.length], ['needs', t('Needs you'), needs], ['queue', t('Queue'), queued], ['usage', t('Accounts and usage')]]
+    .map(([key, label, n]) => `<a href="#manager-page${key === 'talk' ? '' : `/${key}`}" class="tab${key === tab ? ' active' : ''}"${key === tab ? ' aria-current="page"' : ''}>${esc(label)}${count(n)}</a>`).join('');
+  if (draw('#mpage-tabs', tabs, tabs)) {
+    const strip = $('#mpage-tabs');
+    const open = strip.querySelector('.active');
+    if (open) strip.scrollLeft = open.offsetLeft - strip.offsetLeft - (strip.clientWidth - open.offsetWidth) / 2;
+  }
+  for (const key of MANAGER_TABS) $(`#mpage-${key}`).hidden = key !== tab;
+  giveBack({ needs: ['#needs-line', '#decisions'], usage: ['#usage'] }[tab] ?? []);
+  if (tab === 'talk') {
+    placeChat($('#mpage-talk'));
+    drawChat();
+  } else placeChat();
+  if (tab === 'decided') {
+    const html = `<p class="hint">${esc(t('What was settled without you in the last day, by the manager, the autopilot or Chiefmate itself, newest first. What has had no effect yet can still be undone.'))}</p>
+      ${decided.length ? `<ol class="mpage-decided">${decided.map(historyRowHtml).join('')}</ol>` : `<div class="panel empty">${esc(t('Nothing was settled without you in the last day.'))}</div>`}`;
+    draw('#mpage-decided', JSON.stringify([decided, language()]), html);
+  } else if (tab === 'needs') {
+    lend('#needs-line', $('#mpage-needs'));
+    lend('#decisions', $('#mpage-needs'));
+  } else if (tab === 'queue') {
+    drawQueue();
+  } else if (tab === 'usage') {
+    lend('#usage', $('#mpage-usage'));
+  }
 }
 window.addEventListener('hashchange', showView);
 phoneQuery.addEventListener('change', () => {
@@ -1147,6 +1264,7 @@ function drawProjectStrip() {
   const strip = $('#project-strip');
   strip.hidden = !pulse?.projects.length;
   if (strip.hidden) return setTabList(false);
+  drawStripManager();
   const here = pageProject();
   const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
   const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
@@ -1238,7 +1356,7 @@ function presence() {
 
 function drawPresence() {
   const [text, kind, look] = presence();
-  const html = `${face(member('manager'), look, 22, text)}${stateHtml([text, kind])}`;
+  const html = `${face(member('manager'), look, 28, text)}${stateHtml([text, kind])}`;
   draw('#presence', html, html);
 }
 
@@ -1982,7 +2100,7 @@ function callHtml(c, count) {
   const whole = callsWhole.has(key);
   return `<div class="call">
       <span class="call-level"><span class="attn-mark" data-level="urgent" aria-hidden="true">${count > 1 ? count : ''}</span>${esc(t('Calling you'))}</span>
-      <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'waiting', 30)}</span>
+      <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'waiting', 48)}</span>
       <div class="call-body">
         <div class="call-head"><span class="call-who">${esc(c.agent ? memberLabel(c.agent, c.project) : t('A step'))}</span>${where ? `<span class="call-where">${esc(where)}</span>` : ''}</div>
         <div class="call-what${whole ? ' whole' : ''}">${esc(c.what)}</div>
@@ -2007,7 +2125,7 @@ function callsBar() {
   if (!calls.length || callsListed()) return '';
   const { shown, more, count } = callsLayout(calls, callsOpen, callAnswer);
   const who = c => [callerName(c), c.project ? projectName(c.project) : ''].filter(Boolean).join(', ');
-  const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 22) });
+  const stack = callStack(calls, { shown, more, count }, { open: callsOpen, t, esc, who, chip: c => faceChip(c.agent ?? 'manager', c.project, 28) });
   const label = count > 1 ? t('Calling you ({count})', { count }) : t('Calling you');
   if (callsFolded()) return `<section class="call-bar folded" role="alert" aria-label="${esc(label)}">${callLine(shown[0], count, { t, esc, who: callerName })}</section>`;
   const fold = phoneQuery.matches ? `<button type="button" class="call-fold" data-calls-fold="1" aria-expanded="true" aria-label="${esc(t('Minimize the calls'))}" title="${esc(t('Minimize the calls'))}">${FOLD_UP}</button>` : '';
@@ -2371,7 +2489,7 @@ function callCardHtml(c) {
       : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`));
   const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
   return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
-      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 24), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
+      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 36), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
       <div class="decision-title call-text">${longText(`call:${key}`, esc(c.what))}</div>
       ${question ? requestWhy(c) : ''}
       <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
@@ -2388,7 +2506,7 @@ function requestCardHtml(i) {
   const word = permission ? t('Permission') : t('To do');
   const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
   return `<article class="decision" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}">
-      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 24), about: [i.project ? projectName(i.project) : t('Live session')], age: ageHtml(i.at) })}
+      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 36), about: [i.project ? projectName(i.project) : t('Live session')], age: ageHtml(i.at) })}
       <div class="decision-title">${esc(i.text)}</div>
       ${permissionFacts(r.explain, r.id)}
       ${address || r.openError ? `<div class="need-meta">${[address, esc(r.openError ?? '')].filter(Boolean).join(' · ')}</div>` : ''}
@@ -2491,7 +2609,7 @@ function decisionCardHtml(c) {
   // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
   const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
   return `<article class="decision" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kindOf(c))}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}">
-      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 24, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
+      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 36, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
       ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
       ${merge ? deliveredHtml(c) : ''}
@@ -3005,13 +3123,13 @@ function drawChat() {
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
     // The manager's mark is not shown: its kind is.
     const text = you ? m.text : takeMark(m.text).text;
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 36)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
     const waiting = renewing ? t('Writing a short summary to renew the conversation…') : t('Looking at the situation…');
     const doing = g.interrupting ? t('interrupting…') : renewing ? t('renewing the conversation…') : g.pausing ? t('taking your message at the next safe point…') : t('answering…');
-    html += `<div class="msg manager typing"><div class="msg-head">${face(manager, 'thinking', 20)}<span class="msg-author">${esc(t(manager.name))}</span><span class="msg-meta">${esc(doing)}${g.since ? ` · ${ticking(g.since)}` : ''}</span></div><div class="msg-body">${g.partial && !renewing ? md(takeMark(g.partial).text) : `<span class="hint">${esc(waiting)}</span>`}</div><div class="live-last" id="manager-last"></div></div>`;
+    html += `<div class="msg manager typing"><div class="msg-head">${face(manager, 'thinking', 36)}<span class="msg-author">${esc(t(manager.name))}</span><span class="msg-meta">${esc(doing)}${g.since ? ` · ${ticking(g.since)}` : ''}</span></div><div class="msg-body">${g.partial && !renewing ? md(takeMark(g.partial).text) : `<span class="hint">${esc(waiting)}</span>`}</div><div class="live-last" id="manager-last"></div></div>`;
   }
   const signature = JSON.stringify([g.messages.length, g.messages.at(-1)?.at, g.responding, renewing, g.interrupting, g.pausing, g.since, g.partial]);
   const drawn = draw('#chat', signature, html);
@@ -3155,7 +3273,7 @@ function drawBridge() {
   else if (online && !job && update.waiting && !['changes', 'merge'].includes(update.blocked)) updateButton = `<button type="button" class="button small" data-update-now="now">${esc(t('Update now'))}</button>`;
   const roster = others.map(a => {
     const s = agentStatus(a);
-    return `<li>${face(a, faceState(a), 30, `${t(a.name)}: ${s[0]}`)}<div><div class="roster-name"><span>${esc(t(a.name))}</span>${stateHtml(s)}</div><div class="hint">${esc(agentDetail(a))} · ${esc(TOOL_LABELS[a.tool] && a.tool !== 'claude' ? `${TOOL_LABELS[a.tool]} · ` : '')}${esc(modelLabel(a))}</div>${speechBubble(speechFor(a.id))}</div></li>`;
+    return `<li>${face(a, faceState(a), 44, `${t(a.name)}: ${s[0]}`)}<div><div class="roster-name"><span>${esc(t(a.name))}</span>${stateHtml(s)}</div><div class="hint">${esc(agentDetail(a))} · ${esc(TOOL_LABELS[a.tool] && a.tool !== 'claude' ? `${TOOL_LABELS[a.tool]} · ` : '')}${esc(modelLabel(a))}</div>${speechBubble(speechFor(a.id))}</div></li>`;
   });
   const html = `
     <div class="bridge-head">${face(manager, faceState(manager), 72, `${t(manager.name)}: ${status[0]}`)}
@@ -3335,6 +3453,8 @@ function drawQueue() {
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
   const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, crewChips(r), r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved, r.waitsAfter]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
+  // the same queue on the manager's page, when its tab is open
+  if (currentView() === 'manager-page' && managerTab() === 'queue' && draw('#mpage-queue', JSON.stringify(signature), html || `<div class="panel empty">${esc(t('Nothing in the queue'))}</div>`)) restoreQueueFocus();
 }
 
 // After a move with ▲ or ▼, the focus stays on the same button of the run moved, so the keyboard can go on (for the
@@ -3352,7 +3472,7 @@ function restoreQueueFocus() {
   }
   // the same arrow, or the other one once the run reached the end of the list
   const { id, where } = queueFocus;
-  const buttons = [...document.querySelectorAll('[data-queue="move"]')].filter(b => b.dataset.id === id && !b.disabled && b.dataset.where !== 'top');
+  const buttons = [...document.querySelectorAll('[data-queue="move"]')].filter(b => b.dataset.id === id && !b.disabled && b.dataset.where !== 'top' && b.offsetParent); // the queue on screen (it is on the manager's page too)
   const button = buttons.find(b => b.dataset.where === where) ?? buttons[0];
   if (button && document.activeElement !== button) button.focus({ preventScroll: true });
 }
@@ -3503,7 +3623,7 @@ function liveCard(a, key) {
   const who = a.agent ? agentName(a.agent, a.project) : t('Chiefmate, preparing the working copy');
   const segments = a.steps.map((s, i) => `<span class="${s.status}" title="${esc(`${i + 1}. ${agentName(s.agent, a.project)}: ${runState(s.status)[0]}`)}"></span>`);
   return `<div class="panel live${online ? '' : ' stalled'}"${a.agent ? opensPanel(a.id) : ''}>
-      ${face(working, look, 56, `${who}: ${t('Running')}`)}
+      ${face(working, look, 72, `${who}: ${t('Running')}`)}
       <div class="live-main">
         <div class="live-label">${online ? liveDot() : ''}<span class="label">${esc(t('Running now'))}</span>${lateTag(a)}${passTag(a)}</div>
         <div class="live-title" title="${esc(a.title)}">${esc(a.title)}</div>
@@ -3569,11 +3689,11 @@ function drawRun(a) {
   draw(`#${k}-speech`, said, said);
   const last = a.actions.at(-1);
   draw(`#${k}-last`, JSON.stringify([last?.at, last?.text, a.doing]), lastAction(a));
-  const steps = a.steps.map((s, i) => `<li${s.status === 'running' ? opensPanel(a.id) : ''}>${face(member(s.agent, a.project), online ? stepFace(s) : 'offline', 30)}<div><div class="name">${i + 1}. ${esc(agentName(s.agent, a.project))}${stepRole(s) ? `, ${esc(stepRole(s))}` : ''}</div><div class="hint">${esc(runState(s.status)[0])}${s.status === 'running' && a.stepStarted ? ` · ${ticking(a.stepStarted)}` : ''}</div></div></li>`);
+  const steps = a.steps.map((s, i) => `<li${s.status === 'running' ? opensPanel(a.id) : ''}>${face(member(s.agent, a.project), online ? stepFace(s) : 'offline', 44)}<div><div class="name">${i + 1}. ${esc(agentName(s.agent, a.project))}${stepRole(s) ? `, ${esc(stepRole(s))}` : ''}</div><div class="hint">${esc(runState(s.status)[0])}${s.status === 'running' && a.stepStarted ? ` · ${ticking(a.stepStarted)}` : ''}</div></div></li>`);
   draw(`#${k}-steps`, JSON.stringify([online, statuses, a.stepStarted]), steps.join(''));
   draw(`#${k}-lead`, JSON.stringify([a.request, a.lead, statuses, faceChip('lead', a.project)]), leadPlan(a));
   draw(`#${k}-context`, JSON.stringify([a.agent, a.context]), a.agent ? `<div class="step-context">${agentContextMeter(a)}</div>` : '');
-  const head = `${working ? face(working, faceState(working), 28) : ''}<div class="label">${esc(working ? t('Logbook: {agent} at work', { agent: t(working.name) }) : t('Logbook: preparing the working copy'))}</div>`;
+  const head = `${working ? face(working, faceState(working), 36) : ''}<div class="label">${esc(working ? t('Logbook: {agent} at work', { agent: t(working.name) }) : t('Logbook: preparing the working copy'))}</div>`;
   draw(`#${k}-head`, head, head);
   const before = $(`#${k}-logbook`);
   const atBottom = before.scrollHeight - before.scrollTop - before.clientHeight < 60 || !signatures[`#${k}-logbook`];
@@ -3638,7 +3758,7 @@ function drawOperations() {
   drawSessions();
   if (!runs.length) {
     const next = nextMission();
-    const crewLine = state.crew.map(x => `<span class="crew-chip">${face(x, faceState(x), 26, t(x.name))}<span class="hint">${esc(t(x.name))}</span></span>`).join('');
+    const crewLine = state.crew.map(x => `<span class="crew-chip">${face(x, faceState(x), 36, t(x.name))}<span class="hint">${esc(t(x.name))}</span></span>`).join('');
     const nextLine = next ? `<div class="hint">${esc(t('Next scheduled mission: {name}, {when} ({relative}).', { name: next.name, when: shortDate(next.next), relative: relative(next.next) }))}</div>` : '';
     const html = `<div class="empty">${esc(t('Nothing running. The crew is standing by.'))}</div>${nextLine}<div class="crew-line" style="margin-top:14px">${crewLine}</div>`;
     draw('#op-idle', JSON.stringify([online, state.crew.map(x => x.status), next?.next, Math.floor(Date.now() / 60000)]), html);
@@ -3873,7 +3993,7 @@ function consultHtml(e, x, agent, waits) {
   const who = crewMember(e.agent, x.project, e.name);
   return consultCardHtml(e, {
     asker: e.by === 'owner' ? t('You') : agent, agent, waits, open: liveChat.opened.has(e.consult),
-    portrait: state => face(who, state, 30), when: clockTime(e.at), since: ticking(e.at),
+    portrait: state => face(who, state, 40), when: clockTime(e.at), since: ticking(e.at),
   }, { t, esc, md });
 }
 
@@ -4195,11 +4315,11 @@ function teamLead(a, project, bubbles = false) {
   // the team lead has no card: its Work now (or Talk with, on its task) sits under its facts
   const info = state.projects.find(p => p.id === project);
   const work = online ? cardActionHtml(callableAgent(callableOf(state, project), a.key ?? a.id), project, { t, esc, noClone: info?.clone === false ? noCloneAttr(info) : '' }) : '';
-  return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 34)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}${work ? `<div class="actions left">${work}</div>` : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
+  return `<div class="team-member team-lead"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 48)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc(facts.filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}${work ? `<div class="actions left">${work}</div>` : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
 }
 
 /** A member's row as it was before the agents had cards: for one the state does not list among the agents. */
-const plainRow = (a, project, bubbles) => `<div class="team-member"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 30)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc([a.base && a.base !== a.id ? t('Based on {agent}', { agent: agentName(a.base) }) : t(a.title ?? ''), a.extra ? t('with instructions for this project') : '', (a.mcp ?? []).length ? t('tools: {list}', { list: a.mcp.join(', ') }) : ''].filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
+const plainRow = (a, project, bubbles) => `<div class="team-member"${online ? opensPanel(a.runs?.[0]) : ''}>${face(a, faceState(a), 44)}<div><div class="name">${esc(t(a.name))} <span class="model" title="${esc(a.model ?? '')}">${esc(modelLabel(a))}</span></div><div class="hint">${esc([a.base && a.base !== a.id ? t('Based on {agent}', { agent: agentName(a.base) }) : t(a.title ?? ''), a.extra ? t('with instructions for this project') : '', (a.mcp ?? []).length ? t('tools: {list}', { list: a.mcp.join(', ') }) : ''].filter(Boolean).join(' · '))}</div>${bubbles ? speechBubble(speechFor(a.id, project)) : ''}</div><div class="team-side">${effortPick(a, { project })}${stateHtml(agentStatus(a))}</div></div>`;
 
 // ---------- The agents (src/agents.mjs, docs/crew.md): the org chart by project and each agent's card ----------
 
@@ -4322,7 +4442,7 @@ function agentRow(a, m, project, bubbles) {
   const status = inactive ? [t('Deactivated'), 'neutral'] : m ? agentStatus(m) : [t('Standing by'), 'ok'];
   const waiting = a.proposal ? ` <span class="attn-mark" data-level="important" title="${esc(t("The manager's proposal waits for you"))}">!</span>` : '';
   return `<details class="agent-row${inactive ? ' inactive' : ''}" data-keep-open="agent:${esc(project)}:${esc(a.key)}">
-      <summary class="team-member">${face(who, inactive ? 'still' : faceState(who), 30)}<div><div class="name">${esc(t(a.name))} ${rankMark(a.rank)}${waiting}</div><div class="hint">${esc([a.specialty ? t(a.specialty) : '', recordShort(a.record.all)].filter(Boolean).join(' · '))}</div>${bubbles && m ? speechBubble(speechFor(m.id, project)) : ''}</div><div class="team-side">${stateHtml(status)}</div></summary>
+      <summary class="team-member">${face(who, inactive ? 'still' : faceState(who), 44)}<div><div class="name">${esc(t(a.name))} ${rankMark(a.rank)}${waiting}</div><div class="hint">${esc([a.specialty ? t(a.specialty) : '', recordShort(a.record.all)].filter(Boolean).join(' · '))}</div>${bubbles && m ? speechBubble(speechFor(m.id, project)) : ''}</div><div class="team-side">${stateHtml(status)}</div></summary>
       ${agentCard(a, m, project)}
     </details>`;
 }
@@ -5633,7 +5753,7 @@ function drawProjectCharge(id) {
   const open = chargeOpen(id);
   const closed = (c?.requests ?? []).filter(r => !open.includes(r));
   const html = !c ? `<p class="hint">${esc(t('This project has no one in its crew to be in charge.'))}</p>` : `<div class="charge-head">
-      ${face(member(c.agent, id), faceState(member(c.agent, id)), 72)}
+      ${face(member(c.agent, id), faceState(member(c.agent, id)), 88)}
       <div><span class="label">${esc(t('Agent in charge'))}</span><strong class="charge-name">${esc(t(c.name))}</strong>
         <p class="hint">${esc(c.lead ? t('The team lead of this project, with its memory.') : t("The main member of this project's crew."))} ${esc(t('Talk, ask and plan here. It changes nothing by itself: what is to be done goes to the manager as a request, and the manager authorizes it, asks to wait or brings it to you.'))}</p></div>
       ${c.session ? '' : `<button type="button" class="button" data-charge-open="${esc(id)}">${esc(t('Start the conversation'))}</button>`}
@@ -5811,7 +5931,7 @@ function drawProjectRuns(id) {
   const runs = going().filter(a => a.project === id);
   const queue = online ? queueOrder().filter(r => r.project === id) : [];
   const live = runs.map(a => `<div class="project-run"${a.agent ? opensPanel(a.id) : ''}>
-      ${face(a.agent ? member(a.agent, a.project) : member('manager'), a.agent ? faceState(member(a.agent, a.project)) : 'working', 30)}
+      ${face(a.agent ? member(a.agent, a.project) : member('manager'), a.agent ? faceState(member(a.agent, a.project)) : 'working', 44)}
       <div style="min-width:0"><div class="name">${liveDot()} ${esc(a.title)}</div><div class="hint">${esc(stepLine(a))} · ${ticking(a.started)}</div>${a.agent && a.speech?.now ? speechBubble({ run: a, line: a.speech.now, quiet: false }) : a.doing ? `<div class="hint">${esc(t('Now: {what}', { what: a.doing }))}</div>` : ''}</div>
       <button type="button" class="button danger small" data-cancel="${esc(a.id)}">${esc(t('Cancel run'))}</button>
     </div>`);
@@ -7429,14 +7549,14 @@ function drawAgentHead(f) {
   const look = !online ? 'offline' : talking ? talking[2] : stepFace({ status: f.stepStatus, review: f.review });
   const status = talking ?? (f.live ? (f.stepStatus === 'running' ? [f.review ? t('Reviewing') : t('Working'), 'info'] : [t('Preparing…'), 'info']) : runState(f.status));
   const where = [projectName(f.project), t('Step {n} of {total}', { n: f.step, total: f.total })].join(' · ');
-  const html = `${face(who, look, 64)}<div style="min-width:0">
+  const html = `${face(who, look, 88)}<div style="min-width:0">
       <div class="name">${esc(f.agent ? agentName(f.agent, f.project) : t('Chiefmate, preparing the working copy'))}</div>
       <div class="hint" title="${esc([f.title, f.summary].filter(Boolean).join(' · '))}">${longText(`panel:${f.run}`, esc(f.title), 'agent-title')}</div>
       ${f.live && f.doing ? `<div class="hint agent-doing">${esc(t('Now: {what}', { what: f.doing }))}</div>` : ''}
       <div class="hint">${esc(where)}${f.live && f.stepStatus === 'running' && f.stepStarted ? ` · ${ticking(f.stepStarted)}` : ''}</div>
       ${stateHtml(status)}
     </div>`;
-  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, status, face(who, look, 64)]), html);
+  draw('#agent-head', JSON.stringify([online, f.run, f.title, f.doing, f.step, f.agent, f.stepStatus, f.live, f.status, status, face(who, look, 88)]), html);
   // A task paused in the middle of its step can be written to as well: the message resumes it (src/talk.mjs).
   const lt = f.liveTalk;
   const resumable = !!lt && !lt.fallback && lt.paused;
@@ -8048,6 +8168,7 @@ async function refresh() {
     drawProjectPage();
     refreshProjectPage();
   }
+  if (currentView() === 'manager-page') enterManagerPage();
   deliveries.draw(state.deliveries);
   if (currentView() === 'builder') {
     placeBuilder(false);

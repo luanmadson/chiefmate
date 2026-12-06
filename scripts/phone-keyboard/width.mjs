@@ -117,6 +117,12 @@ export const SCREENS = [
   { name: "the other projects, the tabs' More", hash: '#operations', phone: {}, act: "document.querySelector('#pstrip-more-button').click()", has: '#pstrip-list:not([hidden]) .pmore-row' },
   { name: 'notices', hash: '#operations', phone: {}, has: '#alerts [data-attn-more], #alerts .attn' },
   { name: 'decisions', hash: '#decisions', has: '#view-decisions .decision' },
+  // the manager's page (its tab in the project strip): its conversation, then each of its tabs
+  { name: "manager's page", hash: '#manager-page', has: '#mpage-talk #chat .msg' },
+  { name: "manager's page, decided by itself", hash: '#manager-page/decided', has: '#mpage-decided > *' },
+  { name: "manager's page, needs you", hash: '#manager-page/needs', has: '#mpage-needs .decision' },
+  { name: "manager's page, queue", hash: '#manager-page/queue', has: '#mpage-queue .queue-place' },
+  { name: "manager's page, accounts and usage", hash: '#manager-page/usage', has: '#mpage-usage #usage .panel' },
   { name: 'in progress', hash: '#operations', has: '#op-queue .queue-place' },
   { name: 'projects', hash: '#projects', has: '#view-projects .view-header' },
   { name: 'deliveries', hash: '#deliveries', has: '#deliveries-view .delivery' },

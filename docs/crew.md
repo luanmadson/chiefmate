@@ -45,7 +45,7 @@ Each agent has a portrait of its own, drawn by the app (`ui/faces.js`) from its 
 
 The lists are `KINDS` in `ui/looks.js`, and `lookOf` checks each field: a value not in them is left out. What is left out comes from the agent's id, always the same, so a new agent already has a portrait of its own; an id never gets a kit with a moustache or a beard plate, so it hints at no gender. Give each agent its own kit and color: with many agents, those are what tell them apart from afar.
 
-The state is not part of the look: it follows what the agent is doing, by its face and pose, the sign in the corner and the frame (orange when it waits for you, green when done, red when failed, gray and still when offline), and is always said in words beside it. Each state moves its own way (`ui/style.css`, "Portraits"); a list drawn again keeps the movement where it was and shows the passage when the state changed (`keepFaces`), and reduced motion stops it all.
+The state is not part of the look: it follows what the agent is doing, by its face and pose, the sign in the corner and the frame (orange when it waits for you, green when done, red when failed, gray and still when offline), and is always said in words beside it. Each state moves its own way (`ui/style.css`, "Portraits"); a list drawn again keeps the movement where it was and shows the passage when the state changed (`keepFaces`), and reduced motion stops it all. Below 44 px the portrait is a closer crop with fewer details (`SMALL` in `ui/faces.js`); the places seen every day (the call bar, the conversation, the cards, the crew's lists, a run's steps) use 36 px or more, so the expression and the movement read at a glance.
 
 ## Its memory, one per project
 

@@ -210,11 +210,11 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 /* The call bar (callsBar in ui/app.js): a step of the crew calls you, on every page, above the band. The urgent red,
    tinted, with its mark pulsing; the agent's face, who and where, what it needs, its wait and the buttons. */
 .call-bar { background: var(--panel); border-bottom: 1px solid var(--line); }
-.call { display: grid; grid-template-columns: 120px 30px minmax(0, 1fr) auto; align-items: start; gap: 4px 14px; padding: 10px 28px 10px 24px; background: var(--urgent-bg); border-left: 4px solid var(--urgent); border-bottom: 1px solid var(--line); color: var(--strong); }
+.call { display: grid; grid-template-columns: 120px 48px minmax(0, 1fr) auto; align-items: start; gap: 4px 14px; padding: 10px 28px 10px 24px; background: var(--urgent-bg); border-left: 4px solid var(--urgent); border-bottom: 1px solid var(--line); color: var(--strong); }
 .call:last-child { border-bottom: 0; }
 .call-level { display: inline-flex; align-items: center; gap: 7px; padding-top: 6px; color: var(--urgent); font-weight: 700; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; white-space: nowrap; }
 .call-face { display: block; padding-top: 1px; }
-.call-face .face { width: 30px; height: 30px; }
+.call-face .face { width: 48px; height: 48px; }
 .call-body { min-width: 0; display: grid; gap: 1px; }
 .call-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
 .call-who { font-weight: 600; }
@@ -257,9 +257,10 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
   .call-fold::after { content: ""; position: absolute; inset: 0 0 -14px; } /* on its mark's line, a finger's room under it */
   .call-line:focus-visible, .call-fold:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
   .call-fold + .call .call-head { padding-right: 34px; }
-  .call { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 0 10px; padding: 0 max(12px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); border-left-width: 3px; }
+  .call { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 0 10px; padding: 0 max(12px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left)); border-left-width: 3px; }
   .call-level { grid-column: 1 / -1; height: 30px; padding-top: 0; }
   .call-face { padding-top: 3px; }
+  .call-face .face { width: 44px; height: 44px; }
   .call-body { display: contents; }
   .call-head { grid-column: 2 / -1; align-content: start; row-gap: 0; line-height: 1.3; }
   .call-where { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -880,7 +881,7 @@ textarea { resize: vertical; min-height: 64px; }
 .bridge-head .hint { margin: 2px 0 6px; }
 .bridge-head .state { white-space: normal; }
 .roster { list-style: none; margin: 0 0 12px; padding: 0; }
-.roster li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.roster li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .roster li:last-child { border-bottom: 0; }
 .roster-name { display: flex; justify-content: space-between; gap: 8px; color: var(--strong); }
 .roster .hint { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -899,7 +900,7 @@ textarea { resize: vertical; min-height: 64px; }
 .session-profile { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); background: var(--raised); }
 .session-profile .name { color: var(--strong); font-weight: 500; }
 .steps { list-style: none; margin: 0; padding: 0; }
-.steps li { display: grid; grid-template-columns: 30px 1fr; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+.steps li { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .steps li:last-child { border-bottom: 0; }
 .steps .name { color: var(--strong); }
 .step-context { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -970,7 +971,7 @@ textarea { resize: vertical; min-height: 64px; }
   0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(201, 164, 93, 0.5); }
   50% { opacity: 0.4; box-shadow: 0 0 0 3px rgba(201, 164, 93, 0); }
 }
-.live { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 14px 16px; align-items: center; margin-bottom: 20px; box-shadow: inset 2px 0 0 var(--accent); animation: live-border 2.8s ease-in-out infinite; }
+.live { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 14px 16px; align-items: center; margin-bottom: 20px; box-shadow: inset 2px 0 0 var(--accent); animation: live-border 2.8s ease-in-out infinite; }
 @keyframes live-border { 50% { border-color: rgba(201, 164, 93, 0.4); } }
 .live.stalled { animation: none; box-shadow: inset 2px 0 0 var(--line-strong); }
 .live-label { display: flex; align-items: center; gap: 8px; }
@@ -1026,12 +1027,12 @@ textarea { resize: vertical; min-height: 64px; }
 .team { background: var(--panel); border: 1px solid var(--line); padding: 14px 16px; }
 .team-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 8px; }
 .team h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--strong); }
-.team-member { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
+.team-member { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-top: 1px solid var(--line); }
 .team-member .name { color: var(--strong); }
 /* The project's team lead, above its crew: a brass rule on the left and a stronger line below. */
-.team-lead { grid-template-columns: 34px minmax(0, 1fr) auto; padding: 8px 0 8px 10px; border-left: 2px solid var(--accent); border-bottom: 1px solid var(--line-strong); }
+.team-lead { grid-template-columns: 48px minmax(0, 1fr) auto; padding: 8px 0 8px 10px; border-left: 2px solid var(--accent); border-bottom: 1px solid var(--line-strong); }
 /* In the Crew section's narrow cards, the lead's effort and state go under its name, so its line keeps the width. */
-.teams .team-lead { grid-template-columns: 34px minmax(0, 1fr); }
+.teams .team-lead { grid-template-columns: 48px minmax(0, 1fr); }
 .teams .team-lead .team-side { grid-column: 2; justify-content: flex-start; }
 /* The org chart by project (src/agents.mjs): the manager, then the team lead, then the agents, each level a step in
    with a thin rule on its left; each agent's row folds its card. */
@@ -1577,7 +1578,22 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .pstrip-all:hover { color: var(--text); background: var(--hover); text-decoration: none; }
 .pstrip-all[aria-current="page"] { color: var(--strong); background: var(--raised); }
 .pstrip-all .short { display: none; }
+/* the manager's own tab, first and apart from the projects: its portrait in its state (the movement says it from afar),
+   its name and the state in a word, colored as the projects' (at work green, a problem amber or red) */
+.pstrip-manager { position: relative; flex: none; display: flex; align-items: center; gap: 9px; min-height: 42px; padding: 3px 16px 3px 10px; margin-right: 14px; color: var(--muted); border-right: 1px solid var(--line-strong); border-top: 2px solid transparent; border-bottom: 2px solid transparent; }
+.pstrip-manager:hover { background: var(--hover); text-decoration: none; color: var(--text); }
+.pstrip-manager:focus-visible { outline: 1px solid var(--accent); outline-offset: -3px; }
+.pstrip-manager .face { flex: none; }
+.pstrip-manager .ptab-name { color: var(--strong); }
+.pstrip-manager .ptab-state[data-kind="info"] { color: var(--ok); }
+.pstrip-manager .ptab-state[data-kind="warn"] { color: var(--warn); }
+.pstrip-manager .ptab-state[data-kind="error"] { color: var(--error); }
+.pstrip-manager[aria-current="page"] { background: var(--hover); border-bottom-color: var(--strong); }
 @media (max-width: 600px) {
+  .pstrip-manager { align-self: center; min-height: 36px; gap: 7px; padding: 1px 10px 1px 3px; margin-right: 0; border: 1px solid var(--line-strong); border-top-width: 2px; border-bottom-width: 2px; border-top-color: var(--line-strong); border-bottom-color: var(--line-strong); }
+  .pstrip-manager[aria-current="page"] { border-bottom-color: var(--strong); }
+  .pstrip-manager::after { content: ""; position: absolute; inset: -5px 0; }
+  .pstrip-manager .ptab-state { max-width: 14ch; overflow: hidden; text-overflow: ellipsis; }
   /* a strip that scrolls sideways, each tab drawn 36 px high with 44 px to tap, 8 px apart, so a tap near one never opens
      its neighbour; the count first, where a tab cut by the screen's edge still shows it whole */
   .pstrip { padding: 0 0 0 max(8px, env(safe-area-inset-left)); gap: 8px; }
@@ -1658,6 +1674,24 @@ a.menu-item { text-decoration: none; }
 .live-session .chat-column { height: 62vh; min-height: 380px; }
 /* The manager's conversation borrowed by a project's Manager tab (placeChat in app.js) */
 #project-manager > .hint { margin: 0 0 10px; }
+/* The manager's page (#manager-page): a project page's head with the manager's portrait, then its tabs */
+.mpage-title { display: flex; align-items: center; gap: 16px; min-width: 0; }
+.mpage-title .face { flex: none; }
+.mpage-title p { margin: 3px 0 0; color: var(--muted); }
+#mpage-talk .chat-column { margin-top: 2px; }
+#mpage-decided > .hint, #mpage-needs > .needs-line { margin: 0 0 12px; }
+.mpage-decided { list-style: none; margin: 0; padding: 0; background: var(--panel); border: 1px solid var(--line); }
+.mpage-decided > .history-row:last-child { border-bottom: 0; }
+:is(#mpage-decided, #mpage-queue) > .empty { padding: 14px 18px; }
+#mpage-queue > .label:first-child { margin-top: 0 !important; }
+/* On a wide screen its conversation takes the room left under the head and the tabs, its field always in view, as the
+   Conversation's own (the page scrolls when a small window leaves it less than 320 px) */
+@media (min-width: 601px) {
+  #view-manager-page.active:has(#mpage-talk:not([hidden])) { display: flex; flex-direction: column; }
+  #view-manager-page > * { flex: none; }
+  #view-manager-page > #mpage-talk:not([hidden]) { flex: 1 1 auto; min-height: 320px; display: flex; flex-direction: column; }
+  #mpage-talk > .chat-column.in-project { flex: 1 1 auto; height: auto; min-height: 0; }
+}
 .chat-column.in-project { height: 62vh; min-height: 380px; }
 /* "Work now" when the crew is on the project: its runs, before the choice */
 .work-runs { margin: 0 0 14px; padding-left: 18px; color: var(--text); }
@@ -1809,7 +1843,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .project-facts { grid-template-columns: 190px minmax(0, 1fr); margin: 0; }
 .project-facts code { word-break: break-all; }
 .project-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px; align-items: start; }
-.project-run { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.project-run { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.queued-run { grid-template-columns: 30px minmax(0, 1fr) auto; } /* its place, not a portrait */
 .project-run .name { color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-run[data-agent-run]:hover { background: var(--hover); }
 .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
@@ -1936,7 +1971,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   #project-tabs { flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; }
   #project-tabs .tab { flex: none; white-space: nowrap; }
   .facts, .project-facts { grid-template-columns: 110px minmax(0, 1fr); }
-  .live { grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px 12px; }
+  .live { grid-template-columns: 56px minmax(0, 1fr) auto; gap: 10px 12px; }
+  .live > .face { width: 56px; height: 56px; }
   .live-clock strong { font-size: 17px; }
   .logbook { height: 55vh; min-height: 220px; }
   .compose-footer { flex-wrap: wrap; }
@@ -2136,7 +2172,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   html.typing-panel .agent-form-foot { justify-content: flex-end; }
   html.typing-chat .app-header, html.typing-chat .view-header, html.typing-chat .focus-bar, html.typing-chat #session-page,
   html.typing-chat #view-project > :not(#project-live):not(#project-charge):not(#project-manager), html.typing-chat #project-live-list, html.typing-chat .live-head,
-  html.typing-chat #project-charge-top, html.typing-chat #project-manager > .hint { display: none; }
+  html.typing-chat #project-charge-top, html.typing-chat #project-manager > .hint, html.typing-chat #view-manager-page > :not(#mpage-talk) { display: none; }
   html.typing-chat .app { padding-top: env(safe-area-inset-top); }
   html.typing-chat .view.active { padding-top: 0; padding-bottom: 0; overflow: hidden; } /* the same width: the messages don't reflow */
   html.typing-chat #view-manager .chat-column, html.typing-chat .live-session .chat-column, html.typing-chat .chat-column.in-project { height: var(--view-h, 60dvh); min-height: 0; border-top-width: 0; border-bottom-width: 0; }
@@ -2297,9 +2333,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) > .attn-more { padding: 0; }
   .attn-band:not(:has([data-attn-more][aria-expanded="true"])):has(.attn-actions .button) .button { padding-left: 8px; padding-right: 8px; white-space: nowrap; }
 
-  /* The running work: the face smaller, the title on up to two lines */
-  .live { grid-template-columns: 40px minmax(0, 1fr) auto; padding: 12px; }
-  .live .face { width: 40px; height: 40px; }
+  /* The running work: the face a little smaller (whole, its state seen at a glance), the title on up to two lines */
+  .live { grid-template-columns: 56px minmax(0, 1fr) auto; padding: 12px; }
+  .live .face { width: 56px; height: 56px; }
   .live-title { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .live-clock .label { display: none; }
 
@@ -2338,6 +2374,9 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .project-head-top { flex-wrap: nowrap; }
   .project-head-top > :first-child { min-width: 0; }
   .project-head-top p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  .mpage-title { gap: 12px; }
+  .mpage-title .face { width: 56px; height: 56px; }
+  .mpage-title p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   .project-head { margin-bottom: 8px; padding-bottom: 12px; }
   .project-status .sep { display: none; } /* a dot left alone at a line's end */
   .project-main-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
@@ -2393,7 +2432,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .form .option input[type="checkbox"] { flex: none; width: 20px; height: 20px; }
   /* An agent's panel: its portrait beside its name, the field one line that grows, the live feed the rest */
   .agent-head { align-items: flex-start; gap: 10px; }
-  .agent-head .face { width: 48px; height: 48px; }
+  .agent-head .face { width: 64px; height: 64px; }
   .agent-form textarea { min-height: 44px; height: 44px; }
   .agent-panel-head .button, .agent-form-foot .button, .agent-convo .button { position: relative; min-height: 36px; padding-top: 0; padding-bottom: 0; }
   .agent-panel-head .button::after, .agent-form-foot .button::after, .agent-convo .button::after { content: ""; position: absolute; inset: -5px 0; }
