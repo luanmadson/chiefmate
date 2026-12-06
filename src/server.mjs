@@ -27,6 +27,7 @@ import { previewChanges, projectContext, saveChanges } from './context.mjs';
 import { cleanReason, instructionCounts, instructionsView, markInstructionsRead, noteInstruction } from './instructions.mjs';
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
+import { logSectionProblems, sectionsState } from './sections.mjs';
 import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
@@ -582,6 +583,9 @@ function engineeringNow() {
 
 function buildState() {
   const config = loadConfig();
+  const sections = sectionsState(config);
+  logSectionProblems(sections.read.problems);
+  const sectionOf = id => { const s = sections.read.of.get(id); return s ? { section: s } : {}; };
   const agents = loadAgents(config);
   let general;
   const runs = listRuns();
@@ -642,7 +646,9 @@ function buildState() {
     ai: { claude: { ...claudeInfo }, account: { status: usage.status ?? null, updated: usage.updated ?? null } },
     update: { ...updateInfo, mode: updateMode(config) },
     // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it)
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p) })),
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), ...sectionOf(id) })),
+    // The sections the owner listed projects in (src/sections.mjs); absent with no setting.
+    ...(sections.state ? { sections: sections.state } : {}),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
     charge: chargeState(config, agents, taskTalk),
     // By project, the tasks whose agent the owner may talk with live ("Work now" then opens that conversation, src/talk.mjs),

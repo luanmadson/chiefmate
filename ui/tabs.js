@@ -87,3 +87,28 @@ export function moreRow(p, [mark, word, sentence], { when = '', t, esc }) {
 
 /** Nothing in focus: a calm line where the tabs would be (its second part gives way on a phone). */
 export const noneHtml = (t, esc) => `<span class="pstrip-none">${esc(t('Nothing active now'))}<span class="pstrip-none-more">${esc(t('A project shows up here when you or the crew work on it.'))}</span></span>`;
+
+/**
+ * A project list ordered by section (a project's "section" from the owner's setting project_sections: { id, name, index, at }).
+ * The projects with none keep their order and come first, as today; then each section in the setting's order, its
+ * projects in the list's order, or in the setting's with { within: 'setting' }. No section anywhere: the list as it is.
+ */
+export function bySection(projects, { within = 'list' } = {}) {
+  if (!projects.some(p => p.section)) return projects;
+  const sectioned = projects.filter(p => p.section);
+  const rank = new Map(projects.map((p, i) => [p, i]));
+  sectioned.sort((a, b) => a.section.index - b.section.index || (within === 'setting' ? a.section.at - b.section.at : 0) || rank.get(a) - rank.get(b));
+  return [...projects.filter(p => !p.section), ...sectioned];
+}
+
+/** The same list in blocks: [{ section: null | { id, name, index }, projects }], the ungrouped block first (when it has any). */
+export function sectionBlocks(projects, options) {
+  const blocks = [];
+  for (const p of bySection(projects, options)) {
+    const id = p.section?.id ?? null;
+    const last = blocks.at(-1);
+    if (last && (last.section?.id ?? null) === id) last.projects.push(p);
+    else blocks.push({ section: p.section ? { id: p.section.id, name: p.section.name, index: p.section.index } : null, projects: [p] });
+  }
+  return blocks;
+}

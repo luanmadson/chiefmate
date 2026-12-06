@@ -90,7 +90,7 @@ import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, par
 import { docImage, mdTable } from '../ui/docs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
 import { clamped, markMore, moreOf } from '../ui/strips.js';
-import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
+import { bySection, heldGroups, moreRow, noneHtml, sectionBlocks, tabGroups, tabHtml } from '../ui/tabs.js';
 import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
 import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
@@ -8607,4 +8607,34 @@ test("a team lead runs on the leads' own base: short, without the manager's work
   assert.ok(!roster(config, agents).some(a => a.id === 'lead' || a.key === 'lead'));
   assert.ok(!Object.hasOwn(taskTakers(projectCrew(config, 'shop', agents)), 'lead'));
   assert.equal(explicitAgent({ ...config, agents: { rex: { base: 'lead', projects: ['blog'] } } }, 'rex', agents), null);
+});
+
+test('project sections: the setting is read and checked, the list is ordered by section, none set changes nothing', async () => {
+  const { readSections, sectionsState } = await import('../src/sections.mjs');
+  const config = { projects: { shop: {}, hobby: {}, garden: {}, piano: {} } };
+  assert.deepEqual(readSections(config).list, []);
+  assert.equal(sectionsState(config).state, null, 'no setting: nothing added to the state');
+  const set = { ...config, project_sections: [
+    { id: 'leisure', name: 'Leisure', projects: ['piano', 'ghost', 'hobby'] },
+    { id: 'leisure', name: 'Again', projects: ['garden'] },
+    { id: 'home', projects: ['hobby', 'garden'] },
+    { id: 'Bad Id', projects: ['shop'] },
+  ] };
+  const read = readSections(set);
+  assert.deepEqual(read.list, [{ id: 'leisure', name: 'Leisure', projects: ['piano', 'hobby'] }, { id: 'home', name: 'home', projects: ['garden'] }]);
+  assert.deepEqual(read.of.get('hobby'), { id: 'leisure', name: 'Leisure', index: 0, at: 1 }, 'a project in two sections stays in the first');
+  assert.equal(read.of.get('garden').id, 'home');
+  assert.equal(read.of.has('shop'), false);
+  assert.deepEqual(read.problems.map(p => p.code), ['unknown_project', 'repeated_section', 'in_two_sections', 'bad_id']);
+  assert.equal(readSections({ ...config, project_sections: 'x' }).problems[0].code, 'not_a_list');
+  assert.deepEqual(sectionsState(set).state.problems.map(p => typeof p.text), ['string', 'string', 'string', 'string']);
+
+  const sec = (id, index, at) => ({ id, name: id, index, at });
+  const list = [{ id: 'a', section: sec('x', 1, 0) }, { id: 'b' }, { id: 'c', section: sec('y', 0, 1) }, { id: 'd', section: sec('y', 0, 0) }, { id: 'e' }];
+  const ids = l => l.map(p => p.id).join(' ');
+  assert.equal(ids(bySection(list)), 'b e c d a');
+  assert.equal(ids(bySection(list, { within: 'setting' })), 'b e d c a');
+  const plain = list.filter(p => !p.section);
+  assert.equal(bySection(plain), plain, 'no section: the same list');
+  assert.deepEqual(sectionBlocks(list).map(b => [b.section?.id ?? null, ids(b.projects)]), [[null, 'b e'], ['y', 'c d'], ['x', 'a']]);
 });
