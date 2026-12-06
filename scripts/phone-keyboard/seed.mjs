@@ -6,6 +6,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib, { deflateSync } from 'node:zlib';
+import { keepAnswer, normalizeAudience, writeStatus } from '../../src/audience.mjs';
+import { sampleAudienceAnswer } from '../fixtures.mjs';
 import { needsConfig, needsParts } from './seed-needs.mjs';
 import { wideConfig } from './seed-wide.mjs';
 
@@ -36,8 +38,8 @@ export const config = (port, scene = null, homes = '') => ({
   port,
   default_model: 'claude-opus-5-5',
   projects: scene === 'projects' ? PROJECTS : {
-    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', ...(scene === 'accounts' ? { account: 'team' } : {}), ...clone(scene, homes, 'loja') },
-    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', ...(scene === 'accounts' ? { account: 'max' } : {}), ...clone(scene, homes, 'blog') },
+    loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', audience: audienceSetting('loja'), ...(scene === 'accounts' ? { account: 'team' } : {}), ...clone(scene, homes, 'loja') },
+    blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', audience: audienceSetting('blog'), ...(scene === 'accounts' ? { account: 'max' } : {}), ...clone(scene, homes, 'blog') },
     manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}), ...clone(scene, homes, 'manual') },
   },
   missions: [],
@@ -56,6 +58,31 @@ export const config = (port, scene = null, homes = '') => ({
     ],
   } : {}),
 });
+
+// ---------- Audience (src/audience.mjs): made-up endpoints, never fetched (the smoke test's Chiefmate asks no real site) ----------
+
+/** A made-up audience setting: the address and the key are examples only. */
+const audienceSetting = id => ({ url: `https://example.com/${id}/api/stats`, token: 'a'.repeat(64), site: `https://example.com/${id}` });
+
+/**
+ * The shop's and the blog's audience: 30 days of history, one made-up answer kept each day. The shop's visits rise
+ * and its last fetch went well; the blog's fall, its last fetch failed (a timeout) after its last good one, a day
+ * ago, and it has no newsletter. The manual has no setting: the panel's empty state.
+ */
+export function seedAudience(data, at = Date.now()) {
+  const dir = path.join(data, 'audience');
+  const day = n => new Date(at - n * 86_400_000).toISOString().slice(0, 10);
+  for (const [id, base, seed, trend, until] of [['loja', 60, 1, 0.12, 0], ['blog', 18, 2, -0.1, 1]]) {
+    for (let n = 29; n >= until; n--) {
+      const answer = sampleAudienceAnswer({ today: day(n), base, seed, trend });
+      if (id === 'blog') answer.newsletter = null;
+      keepAnswer(id, normalizeAudience(answer), { dir, at: new Date(at - n * 86_400_000 - (n ? 0 : 40 * 60_000)).toISOString() });
+    }
+  }
+  const iso = ms => new Date(ms).toISOString();
+  writeStatus('loja', { at: iso(at - 40 * 60_000), ok: true, error: null, okAt: iso(at - 40 * 60_000), failures: 0, next: iso(at + 140 * 60_000) }, { dir });
+  writeStatus('blog', { at: iso(at - 20 * 60_000), ok: false, error: 'timeout', okAt: iso(at - 86_400_000), failures: 2, next: iso(at + 40 * 60_000) }, { dir });
+}
 
 // ---------- The deliveries scene: made-up clones with studies, and the runs that delivered them ----------
 
@@ -421,6 +448,7 @@ function consultHistory() {
 
 /** What exists before the server starts: the manager's conversation and the live sessions. */
 export function seedBase(data, { charge = true, consult = false, workNow = false } = {}) {
+  seedAudience(data);
   // The temporary owner's key, made now so the stand-in can carry it from the first command (src/owner.mjs).
   write(path.join(data, 'security', 'owner-key'), `${randomBytes(32).toString('base64url')}
 `);

@@ -96,6 +96,9 @@ import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
 import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
 import { changeCounts, changesLine, changesOf, filterChoices, gapBetween, hunkRange, inFilter, instructionsAddress, instructionsHash, markedRows, NO_PROJECT, originLinks, splitRows, viaWord, whoOf } from '../ui/instructions.js';
+import {
+  addDays, Audience, audienceAddress, audienceHash, countryName, dateIn, dayChartSvg, exitPages, hasGap, openDay, pageLink, share, rangeChoices, rangeDays, searchConsoleUrl, shownProject, trendBetween, trendShort, trendWords, weekWindows,
+} from '../ui/audience.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
@@ -3301,6 +3304,149 @@ test('a phone folds a project crew and header into one line that says who waits 
   const other = sessionsLine({ open: 2, others: [{ name: 'Codex', word: 'Asks <you>', waits: true }] }, ui);
   assert.match(other, /data-level="important">[^]*<strong>Codex: Asks &lt;you><\/strong></);
   assert.doesNotMatch(other, /live sessions?/);
+
+  // The Audience section's detail: its parts are kept folds too, on every screen.
+  assert.deepEqual(readFolds({ 'audience:sources': false, 'audience:<x>': false }), { ...FOLD_DEFAULTS, 'audience:sources': false });
+  assert.equal(isFolded(readFolds(null), 'audience:countries'), true, 'the detail starts folded');
+});
+
+test('the Audience section: its address, its links, the trend in words and the daily chart', () => {
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const fmt = { t: fill, esc, locale: 'en-US' };
+  // The address: the section, or one project; anything else is another section.
+  assert.deepEqual(audienceAddress('#audience'), { project: null });
+  assert.deepEqual(audienceAddress('#audience/'), { project: null });
+  assert.deepEqual(audienceAddress('#audience/shop'), { project: 'shop' });
+  assert.deepEqual(audienceAddress('#audience/my%20shop'), { project: 'my shop' });
+  assert.deepEqual(audienceAddress('#audience/%E0'), { project: null }, 'a spoiled address shows the section');
+  for (const other of ['#audiences', '#audience/a/b', '#usage', '', null]) assert.equal(audienceAddress(other), null);
+  assert.equal(audienceHash('my shop'), '#audience/my%20shop');
+  assert.equal(audienceHash(null), '#audience');
+
+  // Search Console: a site at the root opens its Domain property (no "www."), one under a path its URL-prefix property.
+  assert.equal(searchConsoleUrl('https://www.example.com/'), `https://search.google.com/search-console?resource_id=${encodeURIComponent('sc-domain:example.com')}`);
+  assert.equal(searchConsoleUrl('https://example.com/shop'), `https://search.google.com/search-console?resource_id=${encodeURIComponent('https://example.com/shop/')}`);
+  for (const no of ['javascript:alert(1)', 'http://localhost:4747/', 'https://192.168.0.10/', 'example.com', null]) assert.equal(searchConsoleUrl(no), null, String(no));
+  // A page of the site: under the site's own path, http(s) only.
+  assert.equal(pageLink('https://example.com/shop', '/guides/a b'), 'https://example.com/shop/guides/a%20b');
+  assert.equal(pageLink('https://example.com/', '/'), 'https://example.com/');
+  assert.equal(pageLink('https://example.com', 'guides'), null);
+  assert.equal(pageLink('javascript:alert(1)', '/'), null);
+
+  // A trend says its direction in words (the arrow repeats it), flat within 5%.
+  assert.deepEqual(trendWords({ change: 0.12, direction: 'up' }, fmt), { dir: 'up', arrow: '↑', text: 'Up 12%' });
+  assert.deepEqual(trendWords({ change: -0.3, direction: 'down' }, fmt), { dir: 'down', arrow: '↓', text: 'Down 30%' });
+  assert.equal(trendWords({ change: 0.02, direction: 'flat' }, fmt).text, 'Steady (+2%)');
+  assert.equal(trendWords({ change: null, direction: 'up' }, fmt).text, 'Up from none');
+  assert.equal(trendWords(null, fmt).text, 'No comparison yet');
+  assert.equal(trendShort({ change: -0.08, direction: 'down' }, fmt).short, '-8%');
+  assert.deepEqual(trendBetween(110, 100), { change: 0.1, direction: 'up' });
+  assert.deepEqual(trendBetween(5, 0), { change: null, direction: 'up' });
+  assert.equal(trendBetween(null, 3), null);
+  assert.deepEqual([share(10 / 24000, 'en-US'), share(0.9996, 'en-US'), share(0.42, 'en-US'), share(0, 'en-US'), share(1, 'en-US')], ['<1%', '>99%', '42%', '0%', '100%'], 'a few visits are not 0%, nearly all are not 100%');
+  assert.equal(countryName('BR', 'en-US'), 'Brazil');
+  assert.equal(countryName('Elsewhere <b>', 'en-US'), 'Elsewhere <b>', 'not a code: as it came (escaped where drawn)');
+
+  // The project shown: the one asked for, or the most visited, or the first with the setting.
+  const view = { projects: [{ id: 'a', configured: false }, { id: 'b', configured: true }, { id: 'c', configured: true }], comparison: { projects: [{ id: 'c' }, { id: 'b' }] } };
+  assert.equal(shownProject(view).id, 'c');
+  assert.equal(shownProject(view, 'a').id, 'a', 'one without the setting, asked for, shows its calm state');
+  assert.equal(shownProject(view, 'gone'), null);
+  assert.equal(shownProject({ ...view, comparison: { projects: [] } }).id, 'b');
+
+  // The history: its ranges, its days (a missing one marked), its two 7-day windows.
+  const series = (n, end = '2026-12-05', skip = []) => Array.from({ length: n }, (_, i) => addDays(end, i - n + 1)).filter(d => !skip.includes(d)).map((date, i) => ({ date, visits: 10 + i, pages: 20 + i }));
+  assert.deepEqual(rangeChoices({ today: '2026-12-05', series: series(10) }).map(c => c.days), [28]);
+  assert.deepEqual(rangeChoices({ today: '2026-12-05', series: series(30) }), [{ days: 28, all: false }, { days: 30, all: true }]);
+  assert.deepEqual(rangeChoices({ today: '2026-12-05', series: series(120) }).map(c => c.days), [28, 90, 120]);
+  const p = { today: '2026-12-05', series: series(20, '2026-12-05', ['2026-12-03']) };
+  const days = rangeDays(p, 28);
+  assert.equal(days.length, 28);
+  assert.equal(days.at(-1).date, '2026-12-05');
+  assert.deepEqual(days.find(d => d.date === '2026-12-03'), { date: '2026-12-03', missing: true });
+  assert.ok(days[0].missing, 'before the history: no number');
+  const weeks = weekWindows(p);
+  assert.deepEqual([weeks.last7.from, weeks.last7.to, weeks.previous7.from, weeks.previous7.to], ['2026-11-29', '2026-12-05', '2026-11-22', '2026-11-28']);
+  assert.equal(weeks.last7.visits, p.series.filter(d => d.date >= '2026-11-29').reduce((s, d) => s + d.visits, 0));
+  assert.equal(weekWindows({ ...p, summary: { last7: { visits: 7 }, previous7: { visits: 3 } } }).last7.visits, 7, "the summary's own total first");
+
+  // Where the visits end: pages and entry pages once each, the most exits first.
+  const b = { pages: [{ path: '/a', exits: 2 }, { path: '/b', exits: 9 }, { path: '/c', exits: null }], entries: [{ path: '/b', exits: 1 }, { path: '/d', exits: 5 }] };
+  assert.deepEqual(exitPages(b).map(r => [r.path, r.exits]), [['/b', 9], ['/d', 5], ['/a', 2]]);
+
+  // The chart: a column a day (none for a missing one), the last 7 days in brass, today outlined, a tooltip per day,
+  // the windows' totals; a line above 92 days.
+  const svg = dayChartSvg(days, { width: 600, today: '2026-12-05', weeks, ...fmt });
+  assert.equal((svg.match(/<rect class="aud-bar/g) ?? []).length, 19);
+  assert.equal((svg.match(/class="aud-bar last"/g) ?? []).length, 5, 'the last 7 days, less today and the missing day');
+  assert.equal((svg.match(/class="aud-bar today"/g) ?? []).length, 1);
+  assert.equal((svg.match(/<title>/g) ?? []).length, 28);
+  assert.match(svg, /<title>Thu, Dec 3: no number<\/title>/);
+  const last = p.series.at(-1);
+  assert.ok(svg.includes(`<title>Sat, Dec 5: ${last.visits} visits · ${last.pages} pages (still counting)</title>`));
+  assert.ok(hasGap(days) && !hasGap(days.slice(0, 8)), 'a day missing inside the history is a gap, before it is not');
+  assert.match(svg, new RegExp(`aud-bracket-total"[^>]*>${weeks.last7.visits}<`));
+  assert.doesNotMatch(svg, /<path class="aud-line/);
+  const long = dayChartSvg(rangeDays({ today: '2026-12-05', series: series(120) }, 120), { width: 600, today: null, weeks: weekWindows({ today: '2026-12-05', series: series(120) }), ...fmt });
+  assert.match(long, /<path class="aud-line" d="M/);
+  assert.match(long, /<path class="aud-line last" d="M/);
+  assert.doesNotMatch(long, /aud-bar/);
+
+  // The last day is "today" only on the site's clock; a day later (a failed read since) it is the last day read, partial.
+  assert.equal(dateIn('America/Sao_Paulo', new Date('2026-12-06T02:00:00Z')), '2026-12-05', "the site's day, not the UTC one");
+  assert.equal(dateIn('Nowhere/Unknown', new Date('2026-12-06T12:00:00Z')), dateIn(undefined, new Date('2026-12-06T12:00:00Z')), "an unknown zone: this computer's day");
+  const shop = { today: '2026-12-05', summary: { today: { visits: 3 } }, series: series(5), breakdowns: { timeZone: 'UTC' } };
+  assert.deepEqual(openDay(shop, new Date('2026-12-05T20:00:00Z')), { date: '2026-12-05', current: true });
+  assert.deepEqual(openDay(shop, new Date('2026-12-06T09:00:00Z')), { date: '2026-12-05', current: false });
+  assert.equal(openDay({ ...shop, summary: { today: null } }), null, 'no number for the day: nothing to mark');
+  assert.match(dayChartSvg(days, { width: 600, today: '2026-12-05', todayNote: 'partial', weeks, ...fmt }), /pages \(partial\)<\/title>/);
+});
+
+test('the Audience panel says a failed read in words, escapes what the site sends and links only to http(s)', () => {
+  const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const ui = { t: fill, esc, locale: () => 'en-US', relative: iso => `at ${iso}`, applyFolds() {}, draw: () => true, shown: () => false, cardProject: () => null, cardChanged() {} };
+  const audience = new Audience(ui);
+  const shop = {
+    id: 'shop', name: 'Shop <b>', configured: true, site: 'https://example.com/shop',
+    status: { at: '2026-12-05T10:00:00Z', ok: false, error: 'timeout', message: 'Timeout: the address took too long to answer.', okAt: '2026-12-04T10:00:00Z', next: '2026-12-05T13:00:00Z', failures: 2 },
+    today: '2026-12-05',
+    summary: { today: { visits: 1, pages: 2 }, last7: { visits: 1234, pages: 3000, pagesPerVisit: 2.4 }, last14: { visits: 2200, pages: 5000 }, previous7: { visits: 966, pages: 2000 }, trend: { change: 0.277, direction: 'up' }, newsletter: null },
+    series: [{ date: '2026-12-05', visits: 1, pages: 2 }],
+    breakdowns: {
+      sections: [{ id: 'g', name: '<img src=x onerror=alert(1)>', revision: '3', last7: { pages: 10, entries: 1, exits: 1 }, previous7: { pages: 5, entries: 1, exits: 1 } }],
+      pages: [], entries: [{ path: '/"><script>', pages: 3, entries: 2, exits: 1, exitRate: 0.33 }],
+      exits: { from: '2026-11-29', visits: 9, total: 4, list: ['javascript:alert(1)', 'https://example.org/partner'] },
+      sources: null, countries: null, newsletter: null, period: null, since: {},
+    },
+  };
+  audience.data = { every: 3 * 3_600_000, projects: [shop, { id: 'manual', name: 'Manual', configured: false, status: null, summary: null, series: [], breakdowns: null }], comparison: { total: null, projects: [] } };
+  audience.width = 500;
+
+  const status = audience.statusHtml(shop);
+  assert.match(status, /data-state="failed" role="status"/);
+  assert.match(status, /The last read failed at 2026-12-05T10:00:00Z:<\/strong> Timeout: the address took too long to answer\./);
+  assert.match(status, /The numbers below are from the last good read, at 2026-12-04T10:00:00Z\. · 2 failed reads in a row · Next read: at 2026-12-05T13:00:00Z/);
+  assert.match(audience.tilesHtml(shop), /1,234<\/strong>[^]*Up 28%[^]*966 in the 7 days before/);
+  assert.match(audience.tilesHtml(shop), /Last day read[^]*Sat, Dec 5: partial, up to the last good read/, 'a day gone by is not "today"');
+
+  const panel = audience.projectHtml(shop);
+  assert.match(panel, /<h2 id="aud-title"><a href="#project\/shop">Shop &lt;b&gt;<\/a><\/h2>/);
+  assert.match(panel, /data-aud-refresh="shop"><span class="long">Refresh now<\/span><span class="short">Refresh<\/span>/, 'a short word on a phone');
+  assert.match(panel, /href="https:\/\/example.com\/shop"[^>]*><span class="long">Open the site<\/span><span class="short">Site<\/span>/);
+  assert.match(panel, /resource_id=https%3A%2F%2Fexample.com%2Fshop%2F/);
+  assert.doesNotMatch(panel, /<img|<script|javascript:/, 'what the site sends is text, a script address never a link');
+  assert.match(panel, /href="https:\/\/example.com\/shop\/%22%3E%3Cscript%3E"/);
+  assert.match(panel, /href="https:\/\/example.org\/partner"/);
+  assert.match(panel, /data-fold="audience:sections" aria-expanded="false"/);
+  assert.match(panel, /Chiefmate reads each site every 3 hours, and at &quot;Refresh now&quot;\./);
+
+  // A project's card on its At a glance: only with the setting, the failed read said in words.
+  assert.match(audience.card('shop'), /href="#audience\/shop"[^]*1,234 visits in 7 days[^]*The last read failed/);
+  assert.equal(audience.card('manual'), '');
+  assert.equal(audience.card('gone'), '');
+  // Without the setting: calm, with who fills it in.
+  assert.match(audience.unsetHtml(audience.data.projects[1]), /This project has no audience setting\. When it has a site, the manager fills in its local settings/);
+  assert.match(audience.compareHtml('shop', [shop], [audience.data.projects[1]]), /Without the setting: Manual\. The manager fills it in the local settings\./);
 });
 
 test('a long text on a phone shows "See more" only when it is cut', () => {

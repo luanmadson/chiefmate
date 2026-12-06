@@ -1,9 +1,13 @@
 // Phones: what folds into one line, opened with a tap, each choice kept on the device ("chiefmate.folds"). Pure: ui/app.js
-// keeps the choices and draws, ui/style.css shows the lines on phones only, scripts/unit.mjs tests this.
+// keeps the choices and draws, ui/style.css shows the lines on phones only (the Audience detail's on every screen),
+// scripts/unit.mjs tests this.
 
-/** The app's own folds and how each starts (true: folded). A project's crew in the Crew section ("crew:<id>") starts folded. */
+/**
+ * The app's own folds and how each starts (true: folded). A project's crew in the Crew section ("crew:<id>") and each
+ * part of the Audience section's detail ("audience:<part>", on every screen) start folded.
+ */
 export const FOLD_DEFAULTS = { top: false, queue: true, calls: true, project: true, steer: true, lives: true };
-const CREW = /^crew:[\w.-]+$/;
+const CREW = /^(crew|audience):[\w.-]+$/;
 
 /** The choices kept, without what is not a fold or is not a choice (a value spoiled by hand). */
 export const readFolds = saved => ({
@@ -50,6 +54,11 @@ export function projectsLine({ projects, working = 0, paused = 0 }, { t, esc }) 
 export function sessionsLine({ open, earlier = 0, others = [] }, { t, esc }) {
   const parts = [...others.map(x => `${x.waits ? '<strong>' : ''}${esc(`${x.name}: ${x.word}`)}${x.waits ? '</strong>' : ''}`), others.length ? '' : esc(t('{count} live {count:session|sessions}', { count: open })), earlier ? esc(`${t('Earlier')}: ${earlier}`) : ''].filter(Boolean);
   return line('lives', { level: others.some(x => x.waits) ? 'important' : '', title: t('Live sessions'), under: parts.join(' · '), mark: '', t, esc });
+}
+
+/** A part of a project's audience in one line (ui/audience.js): its name and its main point (HTML, escaped by the caller). */
+export function audienceLine({ part, title, under }, { t, esc }) {
+  return line(`audience:${part}`, { title, under, mark: '', t, esc });
 }
 
 /** A project's header in one line, inside its tabs: its state's mark, its name and its situation in words. */
