@@ -5,11 +5,11 @@
 // data/ carries it. The changes made through Chiefmate are recorded as they are saved (recordConfigChange); the rest is
 // found by a cheap watch (watchInstructions) that compares the texts with the last ones it saw (snapshot.json).
 import { createHash, randomBytes } from 'node:crypto';
-import { appendFileSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CONFIG_FILE, loadAgents, loadConfig, memberSpecs } from './config.mjs';
 import { t } from './i18n.mjs';
-import { builderSettings } from './prompts.mjs';
+import { builderSettings, libraryFile } from './prompts.mjs';
 import { clip, DATA, ensureDir, now, readJson, ROOT, writeJson } from './util.mjs';
 
 const DIR = path.join(DATA, 'instructions');
@@ -73,10 +73,10 @@ export function lineOps(a, b, max = 4_000_000) {
   return { ops, exact };
 }
 
-const lf = s => String(s ?? '').replace(/\r\n?/g, '\n');
+export const lf = s => String(s ?? '').replace(/\r\n?/g, '\n');
 // A text's lines; an empty text has none.
 const linesOf = s => (s === '' ? [] : s.split('\n'));
-const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 16);
+export const hashOf = text => createHash('sha256').update(text).digest('hex').slice(0, 16);
 
 /**
  * The changed regions of a text, each with CONTEXT lines around it: [{ before, after, lines }], "before" and "after"
@@ -196,6 +196,20 @@ export function fileTexts({ agentsDir = AGENTS_DIR, builderFile = null } = {}) {
   return out;
 }
 
+/** What a source (as instructionTexts names it) is: { kind, scope }, or null for a setting that is no instruction text. */
+export function sourceInfo(source) {
+  let m;
+  if ((m = /^projects.([^.]+).notes$/.exec(source))) return { kind: 'notes', scope: { project: m[1] } };
+  if ((m = /^projects.([^.]+).agent_notes.([^.]+)$/.exec(source))) return { kind: 'agent-notes', scope: { project: m[1], agent: m[2] } };
+  if ((m = /^projects.([^.]+).crew.([^.]+).extra_instructions$/.exec(source))) return { kind: 'extra', scope: { project: m[1], agent: m[2] } };
+  if ((m = /^projects.([^.]+).lead.extra_instructions$/.exec(source))) return { kind: 'lead', scope: { project: m[1], agent: 'lead' } };
+  if ((m = /^projects.([^.]+).playbook$/.exec(source))) return { kind: 'playbook', scope: { project: m[1] } };
+  if ((m = /^projects.([^.]+).(?:prompt_block|prompt_modules|prompt_exclude)$/.exec(source))) return { kind: 'blocks', scope: { project: m[1] } };
+  if ((m = /^crew.([^.]+).extra_instructions$/.exec(source))) return { kind: 'extra', scope: { agent: m[1] } };
+  if ((m = /^agents.([^.]+).instructions$/.exec(source))) return { kind: 'agent', scope: { agent: m[1] } };
+  return null;
+}
+
 // ---------- Labels and one-line summaries ----------
 
 function agentName(config, key, project) {
@@ -268,7 +282,36 @@ export function cleanRef(ref = {}) {
   return Object.keys(out).length ? out : null;
 }
 
-function readEntries(file = HISTORY_FILE) {
+/**
+ * The link to an audit's proposal, "<library>/<path of the document>#<proposal>": { library, path, proposal }, the document
+ * as libraryFile reads it (a library of the settings, no "..") and the proposal a number or short label. null when none.
+ */
+export function cleanAudit(value, config) {
+  if (value == null || value === '') return null;
+  const hint = t('Use <library>/<path of the audit document>#<proposal>, such as notes/audits/week-1.md#3.');
+  const raw = typeof value === 'string' ? value.trim() : '';
+  const cut = raw.lastIndexOf('#');
+  if (cut < 1 || raw.length > 400 || /[\u0000-\u001f]/.test(raw)) throw fail(`${t('Not a link to an audit proposal.')} ${hint}`);
+  const proposal = raw.slice(cut + 1).trim();
+  if (!/^[\w.-]{1,40}$/.test(proposal)) throw fail(`${t('Not a proposal of the audit: {value}', { value: clip(proposal, 40) })}. ${hint}`);
+  const place = libraryFile(config, raw.slice(0, cut));
+  if (!place) throw fail(`${t('Not a document of a library.')} ${hint}`);
+  if (!place.known) throw fail(t('Unknown library: {id}', { id: clip(place.id, 40) }));
+  return { library: place.id, path: place.path, proposal };
+}
+
+/** An audit link for the screen: with the viewer's address ({ path }) when the document is on this computer. */
+function auditView(audit, config, workspaces) {
+  if (!audit) return audit;
+  try {
+    const place = libraryFile(config, `${audit.library}/${audit.path}`, workspaces);
+    return place && existsSync(place.file) ? { ...audit, open: { path: place.file } } : audit;
+  } catch {
+    return audit;
+  }
+}
+
+export function readEntries(file = HISTORY_FILE) {
   let text;
   try {
     text = readFileSync(file, 'utf8');
@@ -288,7 +331,7 @@ function readEntries(file = HISTORY_FILE) {
   return list;
 }
 
-function rewrite(file, entries) {
+export function rewrite(file, entries) {
   ensureDir(path.dirname(file));
   const temporary = `${file}.${process.pid}.tmp`;
   writeFileSync(temporary, entries.map(e => `${JSON.stringify(e)}\n`).join(''));
@@ -312,7 +355,7 @@ function append(entries, file) {
 }
 
 /** One entry from a source's text before and after (either may be ""): null when nothing changed. */
-function makeEntry(source, info, before, after, { by, via, reason = null, ref = null, inferred = false, config, at = now() }) {
+export function makeEntry(source, info, before, after, { by, via, reason = null, ref = null, inferred = false, config, at = now() }) {
   const was = lf(before);
   const is = lf(after);
   if (was === is) return null;
@@ -327,7 +370,7 @@ function makeEntry(source, info, before, after, { by, via, reason = null, ref = 
 }
 
 /** The snapshot of what the watch saw last, or null when there is none or it is damaged. */
-function readSnapshot(file = SNAPSHOT_FILE) {
+export function readSnapshot(file = SNAPSHOT_FILE) {
   const s = readJson(file, null);
   return s && typeof s === 'object' && s.version === SNAPSHOT_VERSION && s.texts && typeof s.texts === 'object' ? s : null;
 }
@@ -447,7 +490,7 @@ export function watchInstructions({ configFile = CONFIG_FILE, config = null, age
     entries.push(e);
   }
   append(entries, file);
-  writeJson(snapshotFile, { version: SNAPSHOT_VERSION, at: snapshot.at ?? at, checked: at, stamps, texts });
+  writeJson(snapshotFile, { version: SNAPSHOT_VERSION, at: snapshot.at ?? at, checked: at, ...(snapshot.backfill ? { backfill: snapshot.backfill } : {}), stamps, texts });
   return { baseline: false, entries };
 }
 
@@ -482,13 +525,13 @@ const isNew = (e, seen) => e.by !== 'owner' && (!seen || e.at > seen);
  * installation, such as the general crew's and the base texts); agent: one agent's; limit: at most (1 to 200, 50 by
  * default); id: that entry only. Each entry says whether it is new for the owner ("new").
  */
-export function instructionsView({ project = null, agent = null, global = false, limit = 50, id = null, file = HISTORY_FILE, seen: seenFile = SEEN_FILE } = {}) {
+export function instructionsView({ project = null, agent = null, global = false, limit = 50, id = null, file = HISTORY_FILE, seen: seenFile = SEEN_FILE, config = null, workspaces = undefined } = {}) {
   const seen = seenAt(seenFile);
   const all = readEntries(file).reverse();
   const list = id ? all.filter(e => e.id === id) : all.filter(e => matches(e, { project, agent, global }));
   const n = Math.min(200, Math.max(1, Number(limit) || 50));
   return {
-    entries: list.slice(0, n).map(e => ({ ...e, new: isNew(e, seen) })),
+    entries: list.slice(0, n).map(e => ({ ...e, ...(e.audit ? { audit: auditView(e.audit, config ?? (config = loadConfig()), workspaces) } : {}), new: isNew(e, seen) })),
     total: list.length, new: list.filter(e => isNew(e, seen)).length, seenAt: seen,
   };
 }
@@ -516,18 +559,20 @@ export function markInstructionsRead({ until = null, file = HISTORY_FILE, seen: 
 
 /**
  * Says why a change was made, or where it came from, after it was recorded (a hand edit the manager explains):
- * reason and { run, pr, plan }, at least one. by: owner | manager. Returns the entry.
+ * reason, { run, pr, plan } and audit ("<library>/<document>#<proposal>"), at least one. by: owner | manager. Returns the entry.
  */
-export function noteInstruction(id, { reason, run, pr, plan, by = 'owner' } = {}, { file = HISTORY_FILE } = {}) {
+export function noteInstruction(id, { reason, run, pr, plan, audit, by = 'owner' } = {}, { file = HISTORY_FILE, config = null } = {}) {
   if (typeof id !== 'string' || !/^[a-f0-9]{8}$/.test(id)) throw fail(t('Not an entry of the instructions\' history: {id}', { id: clip(String(id ?? ''), 40) }));
   const why = cleanReason(reason);
   const ref = cleanRef({ run, pr, plan });
-  if (!why && !ref) throw fail(t('Say why (--reason) or where it came from (--run, --pr, --plan).'));
+  const linked = cleanAudit(audit, audit == null || audit === '' ? {} : config ?? loadConfig());
+  if (!why && !ref && !linked) throw fail(t('Say why (--reason) or where it came from (--run, --pr, --plan, --audit).'));
   const entries = readEntries(file);
   const entry = entries.find(e => e.id === id);
   if (!entry) throw fail(t('Not an entry of the instructions\' history: {id}', { id }), 404);
   if (why) entry.reason = why;
   if (ref) entry.ref = { ...(entry.ref ?? {}), ...ref };
+  if (linked) entry.audit = linked;
   entry.noted = { at: now(), by: by === 'manager' ? 'manager' : 'owner' };
   rewrite(file, entries);
   return entry;
@@ -539,11 +584,16 @@ const BY = { owner: 'the owner', manager: 'the manager', outside: 'outside the a
 const whoText = e => `${BY[e.by] ?? (String(e.by).startsWith('agent:') ? String(e.by).slice(6) : e.by)}${e.inferred ? ' (inferred)' : ''}, ${e.via}`;
 const refText = ref => [ref?.run ? `run ${ref.run}` : '', ref?.pr ? `PR #${ref.pr}` : '', ref?.plan ? `board item #${ref.plan}` : ''].filter(Boolean).join(', ');
 
+// What git says of a change to a base text or the builder's document: "abc1234 by Ana, PR #7 (merged by the owner): subject".
+const gitText = g => `${g.commit ?? ''}${g.author ? ` by ${g.author}` : ''}${g.pr ? `, PR #${g.pr}` : ''}${g.mergedBy ? ` (merged by ${BY[g.mergedBy] ?? g.mergedBy})` : ''}${g.subject ? `: ${g.subject}` : ''}`;
+
 /** One entry as text: its line, and with "full" its changed lines ("@@ -before +after @@" before each region). */
 export function entryText(e, { full = false, date = x => x } = {}) {
   const out = [`${e.new ? 'NEW ' : ''}${e.id}  ${date(e.at)}  ${e.summary}`, `    by ${whoText(e)} · ${e.source}`];
   if (e.reason) out.push(`    why: ${e.reason}`);
   if (e.ref) out.push(`    from: ${refText(e.ref)}`);
+  if (e.audit) out.push(`    audit: ${e.audit.library}/${e.audit.path}#${e.audit.proposal}`);
+  if (e.git) out.push(`    git: ${gitText(e.git)}`);
   if (!full) return out.join('\n');
   for (const h of e.hunks ?? []) {
     out.push(`@@ -${h.before} +${h.after} @@`);

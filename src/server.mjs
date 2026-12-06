@@ -24,7 +24,8 @@ import { EFFORTS, faceSeed, loadAgents, loadConfig, projectCrew, projectEfforts,
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
-import { cleanReason, instructionCounts, instructionsView, markInstructionsRead, noteInstruction, watchTick } from './instructions.mjs';
+import { cleanReason, instructionCounts, instructionsView, markInstructionsRead, noteInstruction } from './instructions.mjs';
+import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
@@ -1029,7 +1030,7 @@ export function startServer() {
   // The instructions' history (src/instructions.mjs): a look at the start and every minute for the changes made outside
   // the app (a hand edit of the settings, the agents' base texts, the prompt builder's document). Cheap when nothing
   // changed (the files' times and sizes); never throws. An edit while one of the manager's turns ran is marked as its.
-  const instructionsWatch = () => watchTick({ managerNow: chat.responding });
+  const instructionsWatch = () => watchInstructionsTick({ watch: { managerNow: chat.responding } }).catch(() => {});
   setTimeout(instructionsWatch, 5_000).unref();
   setInterval(instructionsWatch, 60_000).unref();
   const devNotices = setInterval(() => {
@@ -1375,7 +1376,7 @@ export function startServer() {
           // or the manager's from the command line (KEYLESS).
           const by = remote || isOwner(req.headers) ? 'owner' : 'manager';
           try {
-            return reply(res, 200, noteInstruction(String(body.id ?? ''), { reason: body.reason, run: body.run, pr: body.pr, plan: body.plan, by }));
+            return reply(res, 200, noteInstruction(String(body.id ?? ''), { reason: body.reason, run: body.run, pr: body.pr, plan: body.plan, audit: body.audit, by }));
           } catch (error) {
             return reply(res, typeof error.code === 'number' ? error.code : 400, { error: error.message });
           }

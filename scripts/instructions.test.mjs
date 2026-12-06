@@ -239,3 +239,151 @@ test('reading the history: filters, what is new for the owner, the read mark and
   assert.match(shown, /from: run 2026-01-02-0304-writer, PR #7, board item #41/);
   assert.match(shown, /@@ -1 \+1 @@\n- Short sentences\.\n\+ Other\./);
 });
+
+// ---------- Who and why from git, the old history, the links to audits ----------
+
+const { execFileSync } = await import('node:child_process');
+const igit = await import('../src/instructionsgit.mjs');
+const { saveRun } = await import('../src/store.mjs');
+
+const gitIn = (dir, args, env = {}) => execFileSync('git', args, {
+  cwd: dir, encoding: 'utf8', windowsHide: true,
+  env: { ...process.env, GIT_AUTHOR_NAME: 'Ana Test', GIT_AUTHOR_EMAIL: 'ana@example.test', GIT_COMMITTER_NAME: 'Ana Test', GIT_COMMITTER_EMAIL: 'ana@example.test', ...env },
+});
+const daysAgo = n => new Date(Date.now() - n * 86_400_000).toISOString();
+const commit = (dir, subject, daysBack = 1) => {
+  gitIn(dir, ['add', '-A']);
+  gitIn(dir, ['commit', '-q', '-m', subject], { GIT_AUTHOR_DATE: daysAgo(daysBack), GIT_COMMITTER_DATE: daysAgo(daysBack) });
+};
+// A repository of made-up base texts: writer.md changed once on the main branch and once by a pull request of a run.
+function repo() {
+  const f = files();
+  const dir = path.join(f.dir, 'repo');
+  mkdirSync(path.join(dir, 'agents'), { recursive: true });
+  gitIn(dir, ['init', '-q', '-b', 'main']);
+  gitIn(dir, ['config', 'core.autocrlf', 'false']);
+  writeFileSync(path.join(dir, 'agents', 'writer.md'), 'Write well.\nBe brief.\n');
+  writeFileSync(path.join(dir, 'agents', 'critic.md'), 'Find faults.\n');
+  commit(dir, 'First texts', 100);
+  writeFileSync(path.join(dir, 'agents', 'critic.md'), 'Find faults.\nSay what is good too.\n');
+  commit(dir, 'Critic is kinder', 30);
+  gitIn(dir, ['checkout', '-q', '-b', 'chiefmate/2026-01-02-0304-writer']);
+  writeFileSync(path.join(dir, 'agents', 'writer.md'), 'Write well.\nBe brief.\nCite every source.\n');
+  commit(dir, 'Writer cites sources', 10);
+  gitIn(dir, ['checkout', '-q', 'main']);
+  gitIn(dir, ['merge', '-q', '--no-ff', '-m', 'Merge pull request #7 from acme/chiefmate/2026-01-02-0304-writer', 'chiefmate/2026-01-02-0304-writer'], { GIT_AUTHOR_DATE: daysAgo(9), GIT_COMMITTER_DATE: daysAgo(9) });
+  saveRun({
+    id: '2026-01-02-0304-writer', project: 'shop', title: 'Item #41: sources in every text', branch: 'chiefmate/2026-01-02-0304-writer',
+    pullRequest: 'https://github.example/acme/shop/pull/7', steps: [{ agent: 'lead' }, { agent: 'writer' }], plan: 41, merged: { at: daysAgo(9), by: 'manager', how: 'pr' }, status: 'done',
+  });
+  return { ...f, repo: dir, agents: path.join(dir, 'agents') };
+}
+
+test('a base text changed by a pull request: the entry says the author, the commit, the pull request, the run and who merged', () => {
+  const f = repo();
+  gitIn(f.repo, ['checkout', '-q', '-b', 'later', 'HEAD~1']);
+  const watch = () => ins.watchInstructions({ configFile: f.config, agentsDir: f.agents, builderFile: null, file: f.history, snapshot: f.snapshot });
+  write(f.config, JSON.stringify(settings('Notes.')));
+  assert.ok(watch().baseline);
+  // The pull request lands (an update of the installation): the texts change on disk.
+  gitIn(f.repo, ['checkout', '-q', 'main']);
+  const found = watch().entries.filter(e => e.source === 'agents/writer.md');
+  assert.equal(found.length, 1);
+  const [e] = found;
+  assert.deepEqual([e.by, e.via, e.inferred], ['agent:writer', 'git', undefined]);
+  assert.deepEqual(e.ref, { run: '2026-01-02-0304-writer', pr: 7, plan: 41 });
+  assert.equal(e.reason, 'Item #41: sources in every text');
+  assert.deepEqual([e.git.author, e.git.subject, e.git.pr, e.git.mergedBy], ['Ana Test', 'Writer cites sources', 7, 'manager']);
+  assert.match(e.git.commit, /^[0-9a-f]{7}$/);
+  assert.deepEqual(e.hunks[0].lines.filter(([op]) => op === '+'), [['+', 'Cite every source.']]);
+  const text = ins.entryText(e, { full: true });
+  assert.match(text, /git: [0-9a-f]{7} by Ana Test, PR #7 \(merged by the manager\): Writer cites sources/);
+  // The work is on the run: a hand edit that is not committed gets no explanation from git.
+  writeFileSync(path.join(f.agents, 'writer.md'), 'Write well, by hand.\n');
+  utimesSync(path.join(f.agents, 'writer.md'), (tick += 5), tick);
+  const [edited] = watch().entries;
+  assert.equal(edited.git, undefined);
+  assert.equal(edited.by, 'outside');
+});
+
+test('the old history comes in once: the logs and the last 60 days of commits, newest 80 at most, never twice', async () => {
+  const f = repo();
+  // The Context tab's log and the agents' log, from before the history existed (made-up).
+  const projects = path.join(f.dir, 'projects');
+  mkdirSync(path.join(projects, 'shop'), { recursive: true });
+  writeFileSync(path.join(projects, 'shop', 'context-history.jsonl'), [
+    { at: daysAgo(40), by: 'app', reason: 'Friendlier', changes: [{ field: 'projects.shop.notes', before: 'Sell.', after: 'Sell kindly.' }, { field: 'projects.shop.main_push', before: '', after: 'card' }, { field: 'projects.shop.prompt_modules', before: 'Board', after: 'Board, Site' }] },
+    { at: new Date(Date.now() + 86_400_000).toISOString(), by: 'app', changes: [{ field: 'projects.shop.notes', before: 'a', after: 'b' }] },
+  ].map(x => JSON.stringify(x)).join('\n'));
+  const agentsLog = path.join(f.dir, 'agents-log.jsonl');
+  writeFileSync(agentsLog, [
+    { at: daysAgo(20), by: 'manager', agent: 'writer', action: 'set', reason: 'Audit proposal 3', changes: { instructions: { from: null, to: 'Cite sources.' }, specialty: { from: 'a', to: 'b' } } },
+    { at: daysAgo(19), by: 'owner', agent: 'writer', action: 'set', changes: { specialty: { from: 'a', to: 'b' } } },
+    'not json',
+  ].map(x => (typeof x === 'string' ? x : JSON.stringify(x))).join('\n'));
+  write(f.config, JSON.stringify(settings('Sell kindly.')));
+  const options = { configFile: f.config, agentsDir: f.agents, builderFile: null, file: f.history, snapshot: f.snapshot };
+  // No snapshot yet: nothing to do. After the baseline: the import.
+  assert.deepEqual(await igit.backfillInstructions({ ...options, projectsDir: projects, agentsLog }), { done: false, imported: 0 });
+  assert.ok(ins.watchInstructions(options).baseline);
+  const first = await igit.backfillInstructions({ ...options, projectsDir: projects, agentsLog });
+  assert.deepEqual(first, { done: true, imported: 5 });
+  const list = read(f.history);
+  // In time order, the commits older than 60 days left out, the one dated in the future (after the first look) too.
+  assert.deepEqual(list.map(e => e.source), ['projects.shop.notes', 'projects.shop.prompt_modules', 'agents/critic.md', 'crew.writer.extra_instructions', 'agents/writer.md']);
+  assert.deepEqual(list.map(e => e.at), [...list.map(e => e.at)].sort());
+  assert.ok(list.every(e => e.imported && e.summary && Array.isArray(e.hunks)));
+  const [notes, modules, critic, agent, writer] = list;
+  assert.deepEqual([notes.by, notes.via, notes.reason], ['owner', 'app', 'Friendlier']);
+  assert.deepEqual(modules.hunks[0].lines, [[' ', 'Board'], ['+', 'Site']]);
+  assert.deepEqual([critic.by, critic.via, critic.inferred, critic.git.subject, critic.git.author], ['outside', 'git', true, 'Critic is kinder', 'Ana Test']);
+  assert.deepEqual([agent.by, agent.via, agent.reason, agent.scope.agent], ['manager', 'cli', 'Audit proposal 3', 'writer']);
+  assert.deepEqual([writer.by, writer.ref, writer.git.pr, writer.git.mergedBy, writer.git.author], ['agent:writer', { run: '2026-01-02-0304-writer', pr: 7, plan: 41 }, 7, 'manager', 'Ana Test']);
+  assert.equal(writer.hunks[0].lines.find(([op]) => op === '+')[1], 'Cite every source.');
+  // Again: nothing is added, with the mark kept and, the mark lost (a damaged snapshot), still nothing.
+  assert.deepEqual(await igit.backfillInstructions({ ...options, projectsDir: projects, agentsLog }), { done: true, imported: 0 });
+  assert.equal(JSON.parse(readFileSync(f.snapshot, 'utf8')).backfill.imported, 5);
+  assert.equal((await igit.backfillInstructions({ ...options, projectsDir: projects, agentsLog, force: true })).imported, 0);
+  assert.equal(read(f.history).length, 5);
+  // The watch goes on after it, with the mark kept in its snapshot.
+  write(f.config, JSON.stringify(settings('Sell kindly, again.')));
+  assert.equal(ins.watchInstructions(options).entries.length, 1);
+  assert.equal(JSON.parse(readFileSync(f.snapshot, 'utf8')).backfill.imported, 5);
+});
+
+test('the old history is capped at the newest entries', async () => {
+  const f = repo();
+  const projects = path.join(f.dir, 'projects');
+  mkdirSync(path.join(projects, 'shop'), { recursive: true });
+  writeFileSync(path.join(projects, 'shop', 'context-history.jsonl'), Array.from({ length: 5 }, (_, i) => JSON.stringify({ at: daysAgo(50 - i), by: 'app', changes: [{ field: 'projects.shop.notes', before: `v${i}`, after: `v${i + 1}` }] })).join('\n'));
+  write(f.config, JSON.stringify(settings('v5')));
+  const options = { configFile: f.config, agentsDir: f.agents, builderFile: null, file: f.history, snapshot: f.snapshot };
+  ins.watchInstructions(options);
+  const r = await igit.backfillInstructions({ ...options, projectsDir: projects, agentsLog: path.join(f.dir, 'none.jsonl'), limit: 3 });
+  assert.equal(r.imported, 3);
+  // The newest three, in time order: the log's newest, the critic's commit, the writer's pull request.
+  assert.deepEqual(read(f.history).map(e => e.source), ['projects.shop.notes', 'agents/critic.md', 'agents/writer.md']);
+});
+
+test('a change linked to an audit proposal: checked like a library document, shown by "instructions show"', () => {
+  const f = files();
+  const config = { library: { notes: { name: 'Notes', repository: 'https://example.test/notes.git' }, bare: { name: 'Bare' } }, projects: { shop: { name: 'Shop' } } };
+  const [e] = ins.recordConfigChange(settings('A'), settings('B'), { by: 'manager', via: 'file', file: f.history, snapshot: null });
+  const noted = ins.noteInstruction(e.id, { audit: 'notes/audits/week-1.md#3', by: 'manager' }, { file: f.history, config });
+  assert.deepEqual(noted.audit, { library: 'notes', path: 'audits/week-1.md', proposal: '3' });
+  assert.match(ins.entryText(noted, { full: true }), /audit: notes\/audits\/week-1\.md#3/);
+  // A reason beside it is kept; the audit alone is enough to note.
+  assert.equal(ins.noteInstruction(e.id, { reason: 'From the audit', by: 'manager' }, { file: f.history, config }).audit.proposal, '3');
+  // Refused: no "..", no proposal, an unknown or unpublished library, a proposal that is not a short label, odd text.
+  for (const bad of ['notes/../x.md#1', 'notes/audits/week-1.md', 'notes/#1', 'nowhere/a.md#1', 'bare/a.md#1', 'notes/a.md#one two', 'notes/a.md#', '#2', 'notes/a\u0000.md#1', 5]) {
+    assert.throws(() => ins.noteInstruction(e.id, { audit: bad }, { file: f.history, config }), /./, String(bad));
+  }
+  assert.equal(read(f.history)[0].audit.proposal, '3');
+  // The screen gets the viewer's address when the document is on this computer.
+  const workspaces = path.join(f.dir, 'workspaces');
+  const view = () => ins.instructionsView({ file: f.history, seen: f.seen, config, workspaces }).entries[0].audit;
+  assert.equal(view().open, undefined);
+  mkdirSync(path.join(workspaces, '.library', 'notes', 'audits'), { recursive: true });
+  writeFileSync(path.join(workspaces, '.library', 'notes', 'audits', 'week-1.md'), '# Audit\n');
+  assert.deepEqual(view().open, { path: path.join(workspaces, '.library', 'notes', 'audits', 'week-1.md') });
+});

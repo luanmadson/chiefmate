@@ -47,11 +47,11 @@ export function builderSettings(config) {
 }
 
 /** "<library>/<path>" in the library's copy (workspaces/.library/<id>), or null. */
-function libraryFile(config, raw) {
+export function libraryFile(config, raw, workspaces = WORKSPACES) {
   const [id, ...rest] = String(raw ?? '').split(/[\\/]/).filter(Boolean);
   if (!id || !rest.length || rest.includes('..')) return null;
   const source = config.library?.[id];
-  const dir = path.join(WORKSPACES, '.library', id);
+  const dir = path.join(workspaces, '.library', id);
   return { id, name: source?.name ?? id, known: !!source?.repository, path: rest.join('/'), dir, file: path.join(dir, ...rest) };
 }
 

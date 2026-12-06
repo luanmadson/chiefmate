@@ -19,7 +19,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head'];
+const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -403,6 +403,7 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 project's); hand edits are looked for first
   node src/cli.mjs instructions show <id>       one change with only the lines that changed
   node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>]
+                                                [--audit "<library>/<document>#<proposal>"] (links it to a proposal of an audit document)
                                                 says why a change was made, or where it came from, after it
   node src/cli.mjs needs-you "<what to do>" [--url <address>] [--wait] [--check "<command>"] [--id <request>]
                                                 for a step of a run: asks the owner to act and, with --wait, waits
@@ -1237,12 +1238,13 @@ async function agentsCommand() {
  */
 async function instructionsCommand() {
   const ins = await import('./instructions.mjs');
+  const { tick } = await import('./instructionsgit.mjs');
   const [action, id] = words();
   const step = process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER;
   if (action === 'note') {
     if (step || (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER)) throw new Error('Only the owner or the manager says why an instruction changed: tell the manager.');
-    if (!id) throw new Error('Use: node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>]');
-    const body = { id, reason: option('--reason'), run: option('--run'), pr: option('--pr'), plan: option('--plan'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
+    if (!id) throw new Error('Use: node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>] [--audit "<library>/<document>#<proposal>"]');
+    const body = { id, reason: option('--reason'), run: option('--run'), pr: option('--pr'), plan: option('--plan'), audit: option('--audit'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
     const e = await apiOr('/api/instructions/note', body, () => ins.noteInstruction(id, body));
     console.log(ins.entryText(e, { date: formatDateTime }));
     return;
@@ -1251,7 +1253,7 @@ async function instructionsCommand() {
   if (action === 'show' && !id) throw new Error('Use: node src/cli.mjs instructions show <id>');
   let project = option('--project') ?? null;
   if (step) project = readRun(process.env.CHIEFMATE_RUN)?.project ?? '-';
-  else ins.watchTick({ managerNow: !!process.env.CHIEFMATE_MANAGER });
+  else await tick({ watch: { managerNow: !!process.env.CHIEFMATE_MANAGER } });
   if (project && !step && !Object.hasOwn(loadConfig().projects ?? {}, project)) throw new Error('Project not found.');
   const view = ins.instructionsView(action === 'show' ? { id } : { project, agent: option('--agent') ?? null, global: !step && has('--global'), limit: option('--limit') ?? 20 });
   const shown = action === 'show' && step ? view.entries.filter(e => e.scope?.project === project) : view.entries;
