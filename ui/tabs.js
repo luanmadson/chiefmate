@@ -112,3 +112,43 @@ export function sectionBlocks(projects, options) {
   }
   return blocks;
 }
+
+const SEP = '<span class="pstrip-sep" aria-hidden="true"></span>';
+
+/**
+ * The strip's tabs (the groups of tabGroups/heldGroups but More's), "tab" drawing one. No tab of a section: as always,
+ * the focus (or "Nothing active now"), then the queued ones and the one on screen after a gap. Else in blocks, one per
+ * section, its name before its tabs, each block's focus, queued and current apart as above; the projects with none
+ * first, then the sections in the setting's order, but a block with something urgent comes first and one with what
+ * needs the owner next, so a project that needs the owner is never further than without the sections. "held": the
+ * blocks' order drawn last, kept while the owner reaches for a tab (a new block comes last). Returns { html, order }.
+ */
+export function stripTabs({ focus, queued, current }, tab, { t, esc, held = null }) {
+  const tabs = list => list.map(tab).join('');
+  const shown = [...focus, ...queued, ...current];
+  if (!shown.some(p => p.section)) {
+    const then = [queued, current].filter(list => list.length).map(list => `${SEP}${tabs(list)}`).join('');
+    return { html: (focus.length ? tabs(focus) : noneHtml(t, esc)) + then, order: [] };
+  }
+  const key = p => p.section?.id ?? '';
+  const keys = [...new Set(bySection(shown).map(key))];
+  const rank = k => {
+    const ps = shown.filter(p => key(p) === k);
+    return ps.some(p => p.needs.urgent) ? 0 : ps.some(p => p.needs.count) ? 1 : 2;
+  };
+  const natural = keys.map((k, i) => [k, rank(k), i]).sort((a, b) => a[1] - b[1] || a[2] - b[2]).map(([k]) => k);
+  const order = held ? [...held.filter(k => keys.includes(k)), ...natural.filter(k => !held.includes(k))] : natural;
+  const html = order.map((k, i) => {
+    const parts = [focus, queued, current].map(list => list.filter(p => key(p) === k)).filter(list => list.length).map(tabs).join(SEP);
+    if (!k) return (i ? '<span class="pstrip-section" aria-hidden="true"></span>' : focus.length ? '' : SEP) + parts;
+    const { name } = shown.find(p => key(p) === k).section;
+    return `<span class="pstrip-section" title="${esc(name)}">${esc(name)}</span>${parts}`;
+  }).join('');
+  return { html: (focus.length ? '' : noneHtml(t, esc)) + html, order };
+}
+
+/** More's rows ("row" drawing one): as always with no section; else the projects with none first, then each section under its name. */
+export function moreRows(more, row, { esc }) {
+  if (!more.some(p => p.section)) return more.map(row).join('');
+  return sectionBlocks(more).map(({ section, projects }) => (section ? `<li class="pmore-section">${esc(section.name)}</li>` : '') + projects.map(row).join('')).join('');
+}

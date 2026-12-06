@@ -1982,8 +1982,9 @@ export const FLOWS = {
   // The projects scene's section (project_sections, seed.mjs: "Casa e lazer"), wherever the app lists projects side by
   // side: the tabs (on a phone, the strip scrolled to its end too), More's list, the tabs when a project of the section
   // needs the owner (a question of the manager's), the Focus panel (on a phone, its line, then open) and its "Focus on…"
-  // choice, the Projects section, the Crew's org charts and Planning's project filter (unfolded as a list: a select's own
-  // menu is not drawn in a capture). On an older app (--app-from), the same places as they were.
+  // choice, the Projects section, the Crew's org charts (whole, then where the section starts) and Planning's project
+  // filter (unfolded as a list: a select's own menu is not drawn in a capture). On an older app (--app-from), the same
+  // places as they were.
   sections: {
     scene: 'projects',
     desktop: true,
@@ -2009,6 +2010,7 @@ export const FLOWS = {
         if (need > height - 120) {
           page.phone = { ...page.phone, height: Math.min(need + 160, 2400) };
           await tall(page.phone.height);
+          await page.eval("window.visualViewport?.dispatchEvent(new Event('resize'))"); // the app fits the new height now
           await sleep(500);
         }
         await shot(name, at);
@@ -2048,7 +2050,7 @@ export const FLOWS = {
       await whole('focus', '#steer');
       await page.eval("document.querySelector('[data-steer-mode=\"focus\"]')?.click()");
       await sleep(400);
-      await shot('focus-pick', '#steer');
+      await whole('focus-pick', '#steer');
       await page.eval("document.querySelector('[data-steer-cancel]')?.click()");
       await open('#projects');
       await afterReading();
@@ -2056,6 +2058,9 @@ export const FLOWS = {
       await open('#crew');
       await afterReading();
       await whole('crew', '#teams');
+      // the org charts are tall: where the section starts (on an older app, the first chart of its projects), mid-screen
+      await page.eval(`(document.querySelector('#teams .area-head') ?? document.querySelector('#teams [data-fold="crew:horta"], #teams .team:has(a[href="#project/horta"])'))?.scrollIntoView({ block: 'center' })`);
+      await shot('crew-area');
       await open('#planning');
       await afterReading();
       seen.filter = await page.eval(`(() => {
