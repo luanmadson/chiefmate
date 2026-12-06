@@ -6,6 +6,7 @@ import { format } from 'node:util';
 import { afterText } from './after.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { fullReport, outcomeMarkdown } from './digest.mjs';
+import { frontLines, overlapText } from './fronts.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notify } from './notify.mjs';
 import { forAgent, ownerHeaders } from './owner.mjs';
@@ -25,7 +26,7 @@ const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.include
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
 /** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
 const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
-const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on` : '');
+const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
 const frontText = run => (frontWords(run) ? ` ${frontWords(run)}.` : '');
 /** A run just queued, with the runs whose work it waits for. */
 const queuedLine = run => `Queued: ${run.title} [${run.id}]${run.waitsAfter?.length ? `. It ${afterText(run.waitsAfter)}` : ''}${frontWords(run) ? `. ${frontWords(run)}` : ''}`;
@@ -1809,6 +1810,7 @@ async function main() {
       for (const r of going) console.log(`Running: ${r.title} [${r.id}] (${r.project}), step ${r.step ?? '-'}: ${r.agent ?? 'preparing'}`);
       for (const x of s.sessions?.open ?? []) console.log(`Session: ${x.name} [${x.id}] (${x.tool}${x.project ? `, ${x.project}` : ''}), ${x.alive ? 'open' : x.status} since ${formatDateTime(x.started)}`);
       console.log(`Queue: ${s.queue.map(r => `${r.title} [${r.id}]`).join('; ') || 'empty'}`);
+      for (const line of frontLines(s.fronts)) console.log(line);
       console.log(`Account: 5-hour window ${percent(account.five_hour?.used)}, plan week ${percent(account.seven_day?.used)}`);
       console.log(`Claude Code: ${s.ai.claude.found ? s.ai.claude.version : 'not found'}`);
       console.log(`Chiefmate ${s.version}${s.update.waiting ? `, update waiting (${s.update.waiting} change(s))` : ''}`);

@@ -20,8 +20,8 @@ const queue = await import('../src/queue.mjs');
 const { denyRules, stepAccess } = await import('../src/access.mjs');
 const { frontDir, projectDir, runCopy } = await import('../src/workspace.mjs');
 const { readRun, saveRun } = await import('../src/store.mjs');
-const { closeFront, frontUnits, maxFronts, mayJoin, noteClosed, openFront, reopenFront, sweepFronts } = fronts;
-const { copyHolders, editQueued, frontsFor, markFront, pickNext, queueControl, withinAccounts } = queue;
+const { citedPaths, closeFront, frontLines, frontsView, frontUnits, maxFronts, mayJoin, noteClosed, openFront, overlapNow, overlapOf, overlapText, reopenFront, sweepFronts, touchedFiles, touchedNow } = fronts;
+const { copyHolders, editQueued, frontNow, frontsFor, frontWait, markFront, pickNext, queueControl, queueManagerLines, withinAccounts } = queue;
 
 after(() => {
   if (own) rmSync(temp, { recursive: true, force: true });
@@ -310,4 +310,96 @@ test("parallel fronts: a step in its own copy sees only that copy, and other ste
   assert.ok(!has(step, 'proj'));
   const before = stepAccess({ config, projectId: 'proj', project: {}, libraries: [], workspaces: ws, data }).denied;
   assert.ok(has(before, '.fronts') && !has(before, 'proj'), 'without a copy given, as before, with the fronts denied');
+});
+
+// ---------- What the owner and the manager see: the owner's "Do now in parallel", the waits, the lines, the files in common ----------
+
+test('parallel fronts: "Do now in parallel" is the owner\'s, marks the run and puts it first without holding the others', () => {
+  const at = Date.now();
+  saveRun({ id: 'front-now-a', project: 'shop', title: 'First', status: 'queued', steps: [], created: new Date(at - 60_000).toISOString() });
+  saveRun({ id: 'front-now-b', project: 'shop', title: 'Urgent', status: 'queued', steps: [], created: new Date(at).toISOString(), onHold: { by: 'manager', at: 'x' }, after: ['front-now-a'] });
+  assert.throws(() => frontNow('front-now-b', 'manager'), /only for/);
+  const run = frontNow('front-now-b', 'owner', 'blocks the release');
+  assert.deepEqual([run.front.by, run.front.reason, run.movedBy, !!run.onHold, run.after], ['owner', 'blocks the release', 'owner', false, null]);
+  // first in the queue, and nothing else of its project is held for it (no "Do now")
+  assert.equal(queue.queueInTurn().find(r => r.project === 'shop').id, 'front-now-b');
+  assert.equal(queueControl().doNow, null);
+  assert.deepEqual(queueControl().changes.slice(0, 2).map(c => c.action).sort(), ['front', 'move']);
+  assert.throws(() => markFront('front-now-b', false, 'manager'), /only they change it/);
+  assert.equal(markFront('front-now-b', false, 'owner').front, undefined);
+});
+
+test('parallel fronts: a marked run says why it still waits for its project', () => {
+  const run = marked('w1', 'shop');
+  assert.equal(frontWait(run, new Map(), {}), null);
+  assert.equal(frontWait(run, new Map([['shop', 1]]), {}), null);
+  assert.deepEqual(frontWait(run, new Map([['shop', 2]]), {}), { why: 'full', going: 2, max: 2 });
+  assert.deepEqual(frontWait(run, new Map([['shop', 1]]), { projects: { shop: { max_fronts: 1 } } }), { why: 'off', going: 1, max: 1 });
+  assert.equal(frontWait(plain('w2', 'shop'), new Map([['shop', 5]]), {}), null);
+});
+
+test('parallel fronts: the paths a run\'s text names', () => {
+  const paths = citedPaths({ title: 'Fix the queue', instruction: 'Change `src/queue.mjs:344` and ui/app.js, then README.md (~150) and the docs/ folder. Not --parallel/--no-parallel, https://example.com/a.js, C:/Users/x/a.js, /etc/hosts or ../up.js. E.g. done.' });
+  assert.deepEqual(paths.sort(), ['README.md', 'docs/', 'src/queue.mjs', 'ui/app.js']);
+});
+
+test('parallel fronts: with no run marked, the manager\'s lines are as before', () => {
+  const runs = [plain('m1', 'shop', { title: 'One', created: '2026-12-06T10:00:00Z' }), plain('m2', 'shop', { title: 'Two', created: '2026-12-06T10:01:00Z' })];
+  const lines = queueManagerLines({}, runs, Date.now(), new Map());
+  assert.match(lines[0], /^Queue, in the order the turns go \(one run per project at a time\): 1\. One/);
+  // (the queue's latest changes may name earlier marks: those are history, not a front now)
+  assert.ok(!lines.filter(l => !l.startsWith('Changes to the queue')).join('\n').includes('arallel front'));
+  assert.deepEqual(frontLines(frontsView(runs, {}, { ended: r => r.status === 'done', touched: () => [] })), []);
+});
+
+test('parallel fronts: the manager sees who marked each front, why, its max_fronts and the copies kept', () => {
+  const runs = [
+    plain('l1', 'shop', { title: 'Going', status: 'running', started: 'x' }),
+    marked('l2', 'shop', { title: 'Urgent fix', front: { by: 'owner', at: 'x', reason: 'blocks the release' }, created: '2026-12-06T10:00:00Z' }),
+  ];
+  const lines = queueManagerLines({ projects: { shop: { max_fronts: 3 } } }, runs, Date.now(), new Map()).join('\n');
+  assert.match(lines, /PARALLEL FRONT marked by .+ \(why: blocks the release\)/);
+  assert.match(lines, /a run marked as a parallel front may start beside another run of its project/);
+  assert.match(lines, /Parallel fronts \(each marked by hand, never by default\): "Urgent fix" \[l2\] \(project shop, queued, marked by .+, why: blocks the release; up to 3 runs of its project at once \(max_fronts\)/);
+  // its files in common with the run going on, and an own copy kept for work not committed
+  const view = frontsView(runs, { projects: { shop: { max_fronts: 1 } } }, { ended: () => false, touched: r => (r.id === 'l1' ? ['src/a.js', 'src/b.js'] : ['src/a.js']) });
+  assert.deepEqual(view.runs[0].overlap, [{ id: 'l1', title: 'Going', status: 'running', files: ['src/a.js'], count: 1 }]);
+  const text = frontLines(view, { owner: 'Sam' }).join('\n');
+  assert.match(text, /marked by Sam/);
+  assert.match(text, /up to 1 run of its project at once \(max_fronts\), so it waits for its project like any run/);
+  assert.match(text, /FILES IN COMMON \(a warning, nothing is held\): with "Going" \[l1\] \(running\): src\/a\.js/);
+  assert.deepEqual(frontLines({ runs: [], kept: [{ id: 'k', title: 'Kept', dir: 'D', why: 'changes not committed' }] }), [
+    'Parallel fronts\' own copies kept after their run ended, with work not committed: "Kept" [k] in D (changes not committed). Chiefmate removes each one at its next start once nothing is left uncommitted.',
+  ]);
+});
+
+test('parallel fronts: the files a front has in common with the runs of its project at work, read from their branches', async () => {
+  const { root, main } = project();
+  const branch = (name, files) => {
+    git(main, 'checkout', '-q', '-b', name, 'origin/main');
+    for (const [file, text] of files) {
+      mkdirSync(path.dirname(path.join(main, file)), { recursive: true });
+      commitIn(main, file, text);
+    }
+    git(main, 'checkout', '-q', 'main');
+  };
+  branch('chiefmate/going', [['src/a.js', 'a\n'], ['docs/guide.md', 'g\n'], ['README.md', 'changed\n']]);
+  branch('chiefmate/front', [['src/a.js', 'other a\n'], ['src/c.js', 'c\n']]);
+  const config = { projects: { proj: { main_branch: 'main' } } };
+  const going = { id: 'o-going', project: 'proj', title: 'Going', status: 'running', started: 'x', branch: 'chiefmate/going', base: 'main' };
+  const front = { id: 'o-front', project: 'proj', title: 'Front', status: 'queued', branch: 'chiefmate/front', instruction: 'Also fix docs/guide.md.', front: { by: 'manager', at: 'x' } };
+  const fresh = { id: 'o-new', project: 'proj', title: 'New', status: 'queued', branch: 'chiefmate/none-yet', instruction: 'Touch the docs/ only.', front: { by: 'owner', at: 'x' } };
+  assert.deepEqual((await touchedFiles(going, config, root)).sort(), ['README.md', 'docs/guide.md', 'src/a.js']);
+  // its branch's commits and the paths its text names, against the branch of the run going on
+  const overlap = await overlapNow(front, [going, front], config, root);
+  assert.deepEqual(overlap.map(o => [o.id, o.files.sort()]), [['o-going', ['docs/guide.md', 'src/a.js']]]);
+  assert.match(overlapText(overlap), /FILES IN COMMON/);
+  // a run not started yet: only its text (a folder named); and nothing with no other run at work
+  assert.deepEqual((await overlapNow(fresh, [going, fresh], config, root))[0].files, ['docs/guide.md']);
+  assert.deepEqual(await overlapNow(front, [{ ...going, status: 'done' }, front], config, root), []);
+  // what the app's state reads: kept from the last reading, never waiting for git
+  assert.deepEqual(touchedNow(going, config, root).sort(), ['README.md', 'docs/guide.md', 'src/a.js']);
+  const unknown = { ...front, id: 'o-unread', branch: 'chiefmate/unread' };
+  assert.equal(touchedNow(unknown, config, root), null);
+  assert.deepEqual(overlapOf(unknown, [going, unknown], r => touchedNow(r, config, root)).map(o => o.id), ['o-going']);
 });

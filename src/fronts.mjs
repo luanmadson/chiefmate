@@ -202,3 +202,143 @@ export async function sweepFronts({ runOf, save = () => {}, ended, root = WORKSP
   }
   return result;
 }
+
+// ---------- The warning of files in common: a parallel front and the other runs of its project ----------
+// Only a warning: nothing is held or refused for it. A merge that conflicts later goes through the conflict fix that
+// already exists (src/merge.mjs).
+
+/** The runs of a project whose branch may already touch files: going on, paused, or waiting halfway through their work. */
+const atWork = run => ['running', 'paused'].includes(run.status) || (run.status === 'waiting' && !!run.started);
+
+/** A run's base branch: the one it started from, else its project's main branch. */
+const baseOf = (run, config) => run.base || config?.projects?.[run.project]?.main_branch || 'main';
+
+// The files each branch touches (git diff --name-only origin/<base>...<branch>), by project, base and branch, kept a
+// minute: read in the background for the app's state and the manager's situation, at once for a mark.
+const TOUCHED_TTL = 60_000;
+const MAX_TOUCHED = 2000;
+const touchedCache = new Map();
+
+async function readTouched(dir, base, branch) {
+  if (!branch || !existsSync(path.join(dir, '.git'))) return [];
+  const r = await exec('git', ['diff', '--name-only', `origin/${base}...${branch}`], dir, { maxMinutes: 1 });
+  // no such branch yet (a run that has not started), or no base: nothing touched
+  if (r.code !== 0) return [];
+  return r.output.split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, MAX_TOUCHED);
+}
+
+const touchedKey = (run, config, root) => [path.join(root, run.project), baseOf(run, config), run.branch ?? ''].join('\n');
+
+/**
+ * The files a run's branch touches, as last read (null when not read yet); a reading older than a minute is renewed
+ * in the background. Never waits, never throws.
+ */
+export function touchedNow(run, config, root = WORKSPACES) {
+  const key = touchedKey(run, config, root);
+  const kept = touchedCache.get(key);
+  if (!kept || (!kept.pending && Date.now() - kept.at > TOUCHED_TTL)) {
+    const entry = { at: kept?.at ?? 0, files: kept?.files ?? null, pending: true };
+    touchedCache.set(key, entry);
+    readTouched(path.join(root, run.project), baseOf(run, config), run.branch)
+      .then(files => touchedCache.set(key, { at: Date.now(), files, pending: false }))
+      .catch(() => touchedCache.set(key, { at: Date.now(), files: entry.files ?? [], pending: false }));
+  }
+  return kept?.files ?? null;
+}
+
+/** The files a run's branch touches, read now (and kept for touchedNow). */
+export async function touchedFiles(run, config, root = WORKSPACES) {
+  const files = await readTouched(path.join(root, run.project), baseOf(run, config), run.branch).catch(() => []);
+  touchedCache.set(touchedKey(run, config, root), { at: Date.now(), files, pending: false });
+  return files;
+}
+
+// A word that names a file or a folder of the project: "src/queue.mjs", "src/queue.mjs:344", "ui/", "README.md".
+const FILE_EXT = /\.(?:m?[jt]sx?|cjs|json|md|css|s[ac]ss|html?|py|rb|go|rs|java|kt|php|sh|ps1|ya?ml|toml|txt|svg|vue|svelte|sql)$/i;
+
+/**
+ * The paths a run's text names (its title, summary and instruction): words with a "/" or a file's extension, without
+ * addresses, options or absolute paths. At most 100.
+ */
+export function citedPaths(run) {
+  const text = [run?.title, run?.summary, run?.instruction].filter(v => typeof v === 'string').join('\n').slice(0, 40_000);
+  const found = new Set();
+  for (const raw of text.split(/[\s`'"“”‘’()[\]{}<>|,;*]+/)) {
+    const word = raw.replace(/\\/g, '/').replace(/^\.\//, '').replace(/(?::\d+(?:-\d+)?|~\d+)$/, '').replace(/[.:!?]+$/, '');
+    if (!word || word.length > 200 || /^[-#@$~]/.test(word) || /:\/\/|^[a-z]:\//i.test(word) || word.startsWith('/')) continue;
+    if (word.includes('..')) continue;
+    if (!(word.includes('/') ? /^[\w.@-]+(?:\/[\w.@-]+)*\/?$/.test(word) : FILE_EXT.test(word) && /^[\w.@-]+$/.test(word))) continue;
+    found.add(word);
+    if (found.size >= 100) break;
+  }
+  return [...found];
+}
+
+/** Whether a path the text names is a file touched: the same, the same file by a shorter path, or a folder it is in. */
+const names = (cited, file) => file === cited || file.endsWith(`/${cited}`) || (cited.endsWith('/') && (file.startsWith(cited) || file.includes(`/${cited}`)));
+
+/**
+ * The files a parallel front (run) may have in common with the other runs of its project at work (going on, paused
+ * or halfway): what its branch already touches, and the paths its text names, against what their branches touch.
+ * touched: run → its files (touchedNow or a read already made), null for unknown. Returns [{ id, title, status,
+ * files }], each with at most 20 files and their count; [] with nothing in common.
+ */
+export function overlapOf(run, runs, touched) {
+  const mine = new Set(touched(run) ?? []);
+  const cited = citedPaths(run);
+  const found = [];
+  for (const other of runs) {
+    if (other.id === run.id || other.project !== run.project || !atWork(other)) continue;
+    const common = (touched(other) ?? []).filter(f => mine.has(f) || cited.some(c => names(c, f)));
+    if (common.length) found.push({ id: other.id, title: other.title, status: other.status, files: common.slice(0, 20), count: common.length });
+  }
+  return found;
+}
+
+/** The overlap of a run just marked, read now (overlapOf with the branches read at once). */
+export async function overlapNow(run, runs, config, root = WORKSPACES) {
+  const others = runs.filter(r => r.id !== run.id && r.project === run.project && atWork(r));
+  if (!others.length) return [];
+  const read = new Map();
+  for (const r of [run, ...others]) read.set(r.id, await touchedFiles(r, config, root));
+  return overlapOf(run, runs, r => read.get(r.id) ?? null);
+}
+
+/** The overlap in one line for the manager and the command line ("" with none). */
+export function overlapText(overlap) {
+  if (!overlap?.length) return '';
+  return `FILES IN COMMON (a warning, nothing is held): ${overlap.map(o => `with "${o.title}" [${o.id}] (${o.status}): ${o.files.join(', ')}${o.count > o.files.length ? ` and ${o.count - o.files.length} more` : ''}`).join('; ')}. If both are merged, the second may conflict: Chiefmate's conflict fix takes it then`;
+}
+
+/**
+ * The parallel fronts for the app, the manager and the command line: every run marked or in a copy of its own that has
+ * not ended (who marked it and why, its project's max_fronts, its own copy, the files it may have in common with the
+ * others), and the own copies kept after their run ended for something left uncommitted. ended: runEnded.
+ */
+export function frontsView(runs, config, { ended, touched = r => touchedNow(r, config), root = WORKSPACES } = {}) {
+  const live = runs.filter(r => !ended(r) && (frontMark(r) || inFront(r)));
+  const kept = runs.filter(r => ended(r) && r.front?.kept && !r.front.removed && existsSync(frontDir(r.project, r.id, root)));
+  return {
+    runs: live.map(r => ({
+      id: r.id, title: r.title, project: r.project, status: r.status, by: r.front.by ?? null, reason: r.front.reason ?? null, at: r.front.at ?? null,
+      own: inFront(r), max: maxFronts(config, r.project), overlap: overlapOf(r, runs, touched),
+    })),
+    kept: kept.map(r => ({ id: r.id, title: r.title, project: r.project, dir: frontDir(r.project, r.id, root), why: r.front.kept.why ?? null, files: r.front.kept.files ?? 0, at: r.front.kept.at })),
+  };
+}
+
+/**
+ * The parallel fronts in lines, for the manager's situation and the command line's status (view: frontsView). who: the
+ * words for who marked it ({ owner, manager }). Nothing with no front: the lines are as before.
+ */
+export function frontLines(view, { owner = 'the owner', manager = 'the manager' } = {}) {
+  const lines = [];
+  if (view?.runs?.length) {
+    const one = f => `"${f.title}" [${f.id}] (project ${f.project}, ${f.status}${f.by ? `, marked by ${f.by === 'owner' ? owner : manager}` : ''}${f.reason ? `, why: ${f.reason}` : ''}; up to ${f.max} ${f.max === 1 ? 'run' : 'runs'} of its project at once (max_fronts)${f.max === 1 ? ', so it waits for its project like any run' : ''}${f.own ? '; in a copy of its own' : ''}${f.overlap.length ? `; ${overlapText(f.overlap)}` : ''})`;
+    lines.push(`Parallel fronts (each marked by hand, never by default): ${view.runs.map(one).join('; ')}.`);
+  }
+  if (view?.kept?.length) {
+    lines.push(`Parallel fronts' own copies kept after their run ended, with work not committed: ${view.kept.map(k => `"${k.title}" [${k.id}] in ${k.dir} (${k.why ?? 'changes not committed'})`).join('; ')}. Chiefmate removes each one at its next start once nothing is left uncommitted.`);
+  }
+  return lines;
+}

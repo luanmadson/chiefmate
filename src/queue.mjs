@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { afterText, afterWaits } from './after.mjs';
 import { loadConfig } from './config.mjs';
-import { closeFront, frontMark, inFront, maxFronts, mayJoin, noteClosed, sweepFronts } from './fronts.mjs';
+import { closeFront, frontLines, frontMark, frontsView, inFront, maxFronts, mayJoin, noteClosed, sweepFronts } from './fronts.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
 import { held } from './power.mjs';
@@ -24,7 +24,7 @@ import { holdReason, readSteer } from './steer.mjs';
 import { terminalHold } from './terminal.mjs';
 import { updating } from './update.mjs';
 import { clip, now } from './util.mjs';
-import { dropShelf, frontDir, projectDir, runCopy } from './workspace.mjs';
+import { dropShelf, projectDir, runCopy } from './workspace.mjs';
 
 /**
  * How many runs (of different projects) may go on at once now: the session's (src/spending.mjs), a boost included;
@@ -209,7 +209,39 @@ export const queueMarks = (run, d, holds = null, config = undefined, holders = n
   hold: holdOf(run, d), movedBy: run.movedBy ?? null, doNow: !!d && d.run === run.id, first: !!run.resumeFirst, keepsCopy: holdsCopy(run),
   pastLimits: passMark(run), accountHold: holds ? accountHoldOf(run, holds, config) : null,
   shelved: !!run.shelf, ...copyWait(run, holders, runs),
+  // its project's room for parallel fronts (src/fronts.mjs): max_fronts, and why a marked run waits for its project
+  maxFronts: maxFronts(config ?? loadConfig(), run.project), ...(frontMark(run) ? { frontWait: frontWait(run, goingByProject(), config ?? loadConfig()) } : {}),
 });
+
+/** How many runs of each project go on now (or start), by project. */
+function goingByProject() {
+  const n = new Map();
+  for (const l of liveRuns()) n.set(l.project, (n.get(l.project) ?? 0) + 1);
+  for (const id of starting) {
+    const project = readRun(id)?.project;
+    if (project) n.set(project, (n.get(project) ?? 0) + 1);
+  }
+  return n;
+}
+
+/**
+ * Why a parallel front of the queue waits for its project (going: goingByProject): its project allows one run at a
+ * time ("off", max_fronts 1) or already has max_fronts runs going on ("full"); null when it may join them, or for a run
+ * not marked.
+ */
+export function frontWait(run, going, config = loadConfig()) {
+  if (!frontMark(run) && !inFront(run)) return null;
+  const n = going.get(run.project) ?? 0;
+  const max = maxFronts(config, run.project);
+  if (!n) return null;
+  if (max <= 1) return { why: 'off', going: n, max };
+  return n >= max ? { why: 'full', going: n, max } : null;
+}
+
+/** frontWait for the manager, after a comma ('' for none). */
+const frontWaitText = w => (!w ? '' : w.why === 'off'
+  ? `, but its project allows one run at a time (max_fronts 1): it WAITS for the run of its project like any other`
+  : `, WAITS: its project already has ${w.going} runs going on, its max_fronts`);
 
 /** The paused run whose working copy a run waits for: { waitsForCopy (its id), copyOf (its title) }, null in both for none. */
 export function copyWait(run, holders, runs = []) {
@@ -372,6 +404,25 @@ export function markFront(id, on = true, by = 'manager', reason = null) {
 }
 
 /**
+ * The owner's "Do now in parallel": the run is marked as a parallel front (markFront) and goes to the top of the queue,
+ * released if held and no longer waiting for other runs' work, like "Do now"; but no other run waits for it: it starts
+ * beside the run of its project going on, as soon as max_parallel, its account and max_fronts allow. Returns the run.
+ */
+export function frontNow(id, by = 'owner', reason = null) {
+  if (by !== 'owner') throw new Error(t('"Do now in parallel" is only for {owner}.', { owner: ownerName() }));
+  const run = inQueue(id);
+  if (maxFronts(loadConfig(), run.project) <= 1) throw new Error(t('Its project allows one run at a time (max_fronts 1): use "Do now" instead.'));
+  markFront(run.id, true, by, reason);
+  moveInQueue(run.id, { top: true }, by);
+  const fresh = readRun(run.id);
+  delete fresh.onHold;
+  if (fresh.after) Object.assign(fresh, { after: null, afterBy: by });
+  saveRun(Object.assign(fresh, { movedBy: by, movedAt: now() }));
+  nudgeQueue();
+  return fresh;
+}
+
+/**
  * The owner's "Do now": the run goes to the top of the queue and, until it ends, the other runs wait: those of its
  * project (scope "project") or every other one ("all"). It takes the place of an earlier "Do now", and the queue lets
  * the others go by itself once the run ends (settleDoNow). Returns the queue's controls.
@@ -469,6 +520,7 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
   const owner = ownerName(config);
   const d = doNowNow(runs, undefined, { holds, config });
   const holders = copyHolders(runs);
+  const going = goingByProject();
   const entry = (r, i) => {
     const h = holdOf(r, d);
     const hold = !h ? '' : h.doNow ? `, waits for ${owner}'s "Do now"` : `, ON HOLD by ${h.by === 'owner' ? owner : 'you'}${h.reason ? ` (why: ${h.reason})` : ''} until released`;
@@ -477,15 +529,16 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
     const signIn = accountHoldOf(r, holds, config) ? `, ${accountHoldText(accountHoldOf(r, holds, config), config)}` : '';
     const copy = copyWaitText(copyWait(r, holders, runs));
     const after = afterText(afterWaits(r));
-    const front = frontMark(r) ? `, PARALLEL FRONT marked by ${frontMark(r).by === 'owner' ? owner : 'you'}${frontMark(r).reason ? ` (why: ${frontMark(r).reason})` : ''}` : '';
+    const front = frontMark(r) ? `, PARALLEL FRONT marked by ${frontMark(r).by === 'owner' ? owner : 'you'}${frontMark(r).reason ? ` (why: ${frontMark(r).reason})` : ''}${frontWaitText(frontWait(r, going, config))}` : '';
     return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${front}${hold}${copy ? `, ${copy}` : ''}${after ? `, ${after}` : ''}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
   };
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
-  const lines = [queue.length ? `Queue, in the order the turns go (one run per project at a time; a run marked as a parallel front may start beside another run of its project, up to the project's max_fronts): ${queue.map(entry).join('; ')}.` : 'Queue: empty.'];
-  // a parallel front's own copy kept after its run ended, for something left uncommitted there (src/fronts.mjs)
-  const kept = runs.filter(r => runEnded(r) && r.front?.kept && !r.front.removed && existsSync(frontDir(r.project, r.id)));
-  if (kept.length) lines.push(`Parallel fronts' own copies kept after their run ended, with work not committed: ${kept.map(r => `"${r.title}" [${r.id}] in ${frontDir(r.project, r.id)} (${r.front.kept.why ?? 'changes not committed'})`).join('; ')}. Chiefmate removes each one at its next start once nothing is left uncommitted.`);
+  // with a parallel front in the queue, the line says it may start beside another run of its project
+  const rule = queue.some(frontMark) ? "one run per project at a time; a run marked as a parallel front may start beside another run of its project, up to the project's max_fronts" : 'one run per project at a time';
+  const lines = [queue.length ? `Queue, in the order the turns go (${rule}): ${queue.map(entry).join('; ')}.` : 'Queue: empty.'];
+  // the parallel fronts (who marked them and why, max_fronts, files in common) and the own copies kept (src/fronts.mjs)
+  lines.push(...frontLines(frontsView(runs, config, { ended: runEnded }), { owner, manager: 'you' }));
   if (d) lines.push(`${owner}'s "Do now": "${d.title}" [${d.run}] goes first, and until it ends ${d.scope === 'all' ? 'no other run starts' : `no other run of ${d.project} starts`}; then the others go on by themselves.${d.blocked ? ` Now ${doNowBlockText(d.blocked, config)}, so the other projects' runs go on meanwhile.` : ''}`);
   const recent = queueState().changes.filter(c => at - Date.parse(c.at) < 24 * 3600_000).slice(-8);
   if (recent.some(c => c.by === 'owner')) {
