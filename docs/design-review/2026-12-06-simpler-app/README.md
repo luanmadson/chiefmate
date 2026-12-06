@@ -9,7 +9,7 @@ The owner asked for a simpler Chiefmate: fewer buttons that repeat each other an
 Two things weighed most:
 
 - **A row of buttons that look the same.** A project with two live session profiles of the same tool showed two buttons both called "New session: Claude Code", plus one for Codex: nothing told them apart.
-- **Long explanations at the top of sections and panels.** One or two long lines (up to about 330 characters) before the content itself, read once and skipped ever after.
+- **Long explanations at the top of sections and panels.** One or two long lines (some over 400 characters) before the content itself, read once and skipped ever after.
 
 ## What changed
 
