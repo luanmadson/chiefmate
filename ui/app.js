@@ -8129,12 +8129,20 @@ function planAccount(a, data, many) {
     ...a.rows.map(r => `<span style="width:${r.points}%;background:${projectColor(r.key)}"></span>`),
     a.unattributed ? `<span class="outside" style="width:${a.unattributed}%"></span>` : '',
   ].join('')}</div>` : '';
+  // a project's ceiling (usage_budget), in points of a plan week: marked on the bars of the periods of about a week
+  const ceilings = ['week', '7d'].includes(data.period) && data.unit === 'seven_day' ? data.ceilings ?? {} : {};
   const bars = a.rows.map(r => {
     const open = planOpen.has(`${a.id}|${r.key}`);
-    return `<li>
+    const ceiling = Object.hasOwn(ceilings, r.key) ? ceilings[r.key] : 0;
+    const past = ceiling && r.points > ceiling ? r.points - ceiling : 0;
+    const mark = ceiling ? `<i class="plan-ceiling" style="left:${Math.min(100, (ceiling / scale) * 100)}%" aria-hidden="true"></i>` : '';
+    const note = ceiling ? `<span class="plan-over-note${past ? ' over' : ''}">${esc(past
+      ? t('Ceiling {ceiling}: {past} over', { ceiling: planPercent(ceiling), past: planPercent(past) })
+      : t('Ceiling {ceiling}', { ceiling: planPercent(ceiling) }))}</span>` : '';
+    return `<li class="${past ? 'plan-past' : ''}">
       <button type="button" class="plan-bar" data-plan-key="${esc(`${a.id}|${r.key}`)}" aria-expanded="${open}">
-        <span class="plan-name"><i style="background:${projectColor(r.key)}"></i>${esc(planName(r.key))}</span>
-        <span class="plan-track"><span style="width:${Math.max(r.points ? 0.6 : 0, (r.points / scale) * 100)}%;background:${projectColor(r.key)}"></span></span>
+        <span class="plan-name"><i style="background:${projectColor(r.key)}"></i>${esc(planName(r.key))}${note}</span>
+        <span class="plan-track"><span style="width:${Math.max(r.points ? 0.6 : 0, (r.points / scale) * 100)}%;background:${projectColor(r.key)}"></span>${mark}</span>
         <span class="plan-value num">${esc(planPercent(r.points))}</span>
       </button>
       ${open ? planDetail(a, r) : ''}
