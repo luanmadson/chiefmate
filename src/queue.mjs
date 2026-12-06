@@ -5,9 +5,12 @@
 // The owner orders it from the app (move, hold and release, "Do now", cancel), and so may the manager (cli.mjs queue,
 // through the same functions), which never undoes the owner's changes; each change is kept with who made it
 // (data/state.json, "queue"). A move keeps the order shown with the change: the fair turn arranges only the runs no one
-// placed.
+// placed. A run marked as a parallel front (markFront, src/fronts.mjs) may start while another run of its project goes on.
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { afterText, afterWaits } from './after.mjs';
 import { loadConfig } from './config.mjs';
+import { closeFront, frontMark, inFront, maxFronts, mayJoin, noteClosed, sweepFronts } from './fronts.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { activeRun, cancelLive, doingNow, editRun, execute, holdsCopy, limitPass, limitWaitCleared, live, liveRuns } from './runs.mjs';
 import { held } from './power.mjs';
@@ -21,7 +24,7 @@ import { holdReason, readSteer } from './steer.mjs';
 import { terminalHold } from './terminal.mjs';
 import { updating } from './update.mjs';
 import { clip, now } from './util.mjs';
-import { dropShelf, projectDir } from './workspace.mjs';
+import { dropShelf, frontDir, projectDir, runCopy } from './workspace.mjs';
 
 /**
  * How many runs (of different projects) may go on at once now: the session's (src/spending.mjs), a boost included;
@@ -53,6 +56,8 @@ export function withinAccounts(picked, going, config = loadConfig(), at = Date.n
 
 // Runs being started (between the queue's choice and execute() registering them), so a tick never picks one twice.
 const starting = new Set();
+// Of those, whether each one works in a copy of its own (frontsFor), until it registers.
+const startingIn = new Map();
 
 /**
  * If Chiefmate was shut down in the middle of a step, that step goes back to the queue and goes on where it stopped (in
@@ -137,7 +142,7 @@ export function heldByDoNow(run, d) {
  */
 export function doNowBlock(run, { runs = listRuns(), holds = new Map(), config = loadConfig(), at = Date.now(), terminal = terminalHold } = {}) {
   if (!run || runEnded(run) || ['running', 'paused'].includes(run.status)) return null;
-  const holder = holdsCopy(run) ? null : runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r));
+  const holder = holdsCopy(run) || joins(run, config) ? null : runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r) && !inFront(r));
   if (holder) return { why: 'copy', run: holder.id, title: holder.title };
   if (run.status === 'waiting' && run.limitWait && run.notBefore && Date.parse(run.notBefore) > at) return { why: 'limit', until: run.notBefore };
   const hold = accountHoldOf(run, holds, config);
@@ -324,7 +329,7 @@ export function moveInQueue(id, where = {}, by = 'manager', { record = true } = 
 export function holdRun(id, hold = true, by = 'manager', reason = null) {
   const run = inQueue(id);
   if (by !== 'owner' && run.onHold?.by === 'owner') throw new Error(t('{owner} held this run: only they release it.', { owner: ownerName() }));
-  if (hold && holdsCopy(run)) throw new Error(t("This run resumes first: it keeps its project's working copy, so holding it would stop the whole project. Cancel it instead, or pause the project in Focus."));
+  if (hold && holdsCopy(run) && !inFront(run)) throw new Error(t("This run resumes first: it keeps its project's working copy, so holding it would stop the whole project. Cancel it instead, or pause the project in Focus."));
   if (hold && activeDoNow()?.run === run.id) throw new Error(t('This is the run to do now: end its "Do now" first (Release the others), then hold it.'));
   if (!hold && !run.onHold) return run;
   const why = clip(reason, REASON_MAX) || null;
@@ -333,6 +338,36 @@ export function holdRun(id, hold = true, by = 'manager', reason = null) {
   saveRun(run);
   keep({ by, action: hold ? 'hold' : 'release', ...runRef(run), ...(hold && why ? { reason: why } : {}) });
   if (!hold) nudgeQueue();
+  return run;
+}
+
+/**
+ * Marks a run as a parallel front (on: it may start while another run of its project goes on, src/fronts.mjs), or
+ * takes the mark off (false), with who did it ("owner" or "manager") and the reason given. Only a run that waits (in the
+ * queue, or paused), never one going on or ended. The manager never changes the owner's mark. A run already working in
+ * a copy of its own keeps it, and its mark, until it ends. Returns the run.
+ */
+export function markFront(id, on = true, by = 'manager', reason = null) {
+  const run = readRun(String(id ?? ''));
+  if (!run) throw new Error(t('Run not found.'));
+  if (!['queued', 'waiting', 'paused'].includes(run.status) || live.has(run.id) || starting.has(run.id)) {
+    throw new Error(t('Only a run that waits (in the queue or paused) is marked as a parallel front, or has that mark taken off (this one is {status}).', { status: live.has(run.id) || starting.has(run.id) ? 'running' : run.status }));
+  }
+  const mark = frontMark(run);
+  if (by !== 'owner' && mark?.by === 'owner') throw new Error(t('{owner} marked this run as a parallel front: only they change it.', { owner: ownerName() }));
+  const why = clip(reason, REASON_MAX) || null;
+  if (on) {
+    run.front = { ...(run.front ?? {}), by, at: now() };
+    if (why) run.front.reason = why;
+    else delete run.front.reason;
+  } else {
+    if (!mark) return run;
+    if (inFront(run)) throw new Error(t('This run already works in a copy of its own: it stays a parallel front until it ends.'));
+    delete run.front;
+  }
+  saveRun(run);
+  keep({ by, action: on ? 'front' : 'no-front', ...runRef(run), ...(on && why ? { reason: why } : {}) });
+  nudgeQueue();
   return run;
 }
 
@@ -420,6 +455,8 @@ function changeText(c, owner) {
     'do-now-ended': `ended the "Do now" of "${c.title}", as its run ended${c.status ? ` (${c.status})` : ''}`,
     cancel: `canceled "${c.title}" in the queue`,
     'no-wait': `let "${c.title}" start without waiting for other runs' work`,
+    front: `marked "${c.title}" as a parallel front${c.reason ? ` (why: ${c.reason})` : ''}`,
+    'no-front': `took the parallel front mark off "${c.title}"`,
   }[c.action] ?? `${c.action} "${c.title}"`;
   return `${formatDateTime(c.at)}, ${who} ${what}`;
 }
@@ -440,11 +477,15 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
     const signIn = accountHoldOf(r, holds, config) ? `, ${accountHoldText(accountHoldOf(r, holds, config), config)}` : '';
     const copy = copyWaitText(copyWait(r, holders, runs));
     const after = afterText(afterWaits(r));
-    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${hold}${copy ? `, ${copy}` : ''}${after ? `, ${after}` : ''}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
+    const front = frontMark(r) ? `, PARALLEL FRONT marked by ${frontMark(r).by === 'owner' ? owner : 'you'}${frontMark(r).reason ? ` (why: ${frontMark(r).reason})` : ''}` : '';
+    return `${i + 1}. ${r.title} [${r.id}] (project ${r.project}${front}${hold}${copy ? `, ${copy}` : ''}${after ? `, ${after}` : ''}${signIn}${placed}${pass}${r.notBefore ? `, not before ${formatDateTime(r.notBefore)}` : ''})`;
   };
   // in the order the turns go (turnOrder): the runs placed by a move as given, the others in turn among projects
   const queue = queueInTurn(runs);
-  const lines = [queue.length ? `Queue, in the order the turns go (one run per project at a time): ${queue.map(entry).join('; ')}.` : 'Queue: empty.'];
+  const lines = [queue.length ? `Queue, in the order the turns go (one run per project at a time; a run marked as a parallel front may start beside another run of its project, up to the project's max_fronts): ${queue.map(entry).join('; ')}.` : 'Queue: empty.'];
+  // a parallel front's own copy kept after its run ended, for something left uncommitted there (src/fronts.mjs)
+  const kept = runs.filter(r => runEnded(r) && r.front?.kept && !r.front.removed && existsSync(frontDir(r.project, r.id)));
+  if (kept.length) lines.push(`Parallel fronts' own copies kept after their run ended, with work not committed: ${kept.map(r => `"${r.title}" [${r.id}] in ${frontDir(r.project, r.id)} (${r.front.kept.why ?? 'changes not committed'})`).join('; ')}. Chiefmate removes each one at its next start once nothing is left uncommitted.`);
   if (d) lines.push(`${owner}'s "Do now": "${d.title}" [${d.run}] goes first, and until it ends ${d.scope === 'all' ? 'no other run starts' : `no other run of ${d.project} starts`}; then the others go on by themselves.${d.blocked ? ` Now ${doNowBlockText(d.blocked, config)}, so the other projects' runs go on meanwhile.` : ''}`);
   const recent = queueState().changes.filter(c => at - Date.parse(c.at) < 24 * 3600_000).slice(-8);
   if (recent.some(c => c.by === 'owner')) {
@@ -455,6 +496,13 @@ export function queueManagerLines(config = loadConfig(), runs = listRuns(), at =
 
 /** Changes a run still in the queue (src/runs.mjs, editRun), never one starting now. */
 export function editQueued(id, changes, options) {
+  // --parallel / --no-parallel: the parallel front's mark, also on a paused run (markFront)
+  if (changes?.parallel != null) {
+    const marked = markFront(id, changes.parallel === true || changes.parallel === 'true', options?.by ?? 'manager', changes.reason ?? null);
+    const { parallel, reason, ...rest } = changes;
+    if (!Object.values(rest).some(v => v != null)) return marked;
+    changes = rest;
+  }
   const run = inQueue(id);
   if (changes?.after != null) {
     checkWaitBy(run, options?.by ?? 'manager');
@@ -493,17 +541,19 @@ const byTurn = ran => (a, b) => (goesFirst(b.run) ? 1 : 0) - (goesFirst(a.run) ?
  * the room left; holders: by project, the runs paused in the middle of their work, which keep its working copy
  * (copyHolders); ran: lastRan.
  */
-export function pickNext(queue, busy, free, at = Date.now(), holders = new Map(), ran = new Map()) {
-  const taken = new Set(busy);
+export function pickNext(queue, busy, free, at = Date.now(), holders = new Map(), ran = new Map(), config = null) {
+  const going = new Map();
+  for (const project of busy) going.set(project, (going.get(project) ?? 0) + 1);
   const firsts = [];
   for (const run of queue) {
     // One run per project at a time: the others wait in order. A run not ready yet (waiting for a limit or a start
-    // time) doesn't hold up the ones behind it, as before.
-    if (!ready(run, at) || taken.has(run.project)) continue;
+    // time) doesn't hold up the ones behind it, as before. Only a parallel front may join a project with runs going on.
+    const n = going.get(run.project) ?? 0;
+    if (!ready(run, at) || (n && !joinsNow(run, n, config))) continue;
     // A run paused in the middle of its work keeps the project's working copy: only such a run may start there, so no
-    // other one prepares the copy (checkout, reset, clean) under it.
-    if (waitsForCopy(run, holders)) continue;
-    taken.add(run.project);
+    // other one prepares the copy (checkout, reset, clean) under it. A parallel front works in a copy of its own.
+    if (waitsForCopy(run, holders, config)) continue;
+    going.set(run.project, n + 1);
     firsts.push({ run, order: firsts.length });
   }
   return firsts.sort(byTurn(ran)).slice(0, Math.max(0, free)).map(x => x.run);
@@ -526,15 +576,51 @@ export function turnOrder(queue, ran = new Map()) {
 /** The queue now, in the order its turns go (turnOrder). runs: the records already read, if any. */
 export const queueInTurn = (runs = listRuns()) => turnOrder(queued(runs), lastRan(runs));
 
-/** By project, the ids of the runs that keep its working copy while they are not going on (holdsCopy in src/runs.mjs). */
+/**
+ * By project, the ids of the runs that keep its working copy while they are not going on (holdsCopy in src/runs.mjs).
+ * A parallel front's run keeps its own copy, never the project's.
+ */
 export function copyHolders(runs = listRuns()) {
   const holders = new Map();
-  for (const run of runs.filter(holdsCopy)) holders.set(run.project, (holders.get(run.project) ?? new Set()).add(run.id));
+  for (const run of runs.filter(r => holdsCopy(r) && !inFront(r))) holders.set(run.project, (holders.get(run.project) ?? new Set()).add(run.id));
   return holders;
 }
 
+/** Whether a run may work beside the project's other runs: a parallel front where max_fronts allows it (mayJoin). */
+const joins = (run, config) => (frontMark(run) || inFront(run) ? mayJoin(run, config ?? loadConfig()) : false);
+
+/**
+ * Whether a run of the queue may start while n runs of its project go on (or start): a parallel front, or the run that
+ * keeps the project's working copy (the others going on are then parallel fronts, in their own copies), while they
+ * are fewer than the project's max_fronts. Any other run waits for its project to be free.
+ */
+function joinsNow(run, n, config) {
+  const resumesCopy = holdsCopy(run) && !inFront(run);
+  if (!frontMark(run) && !inFront(run) && !resumesCopy) return false;
+  const limit = maxFronts(config ?? loadConfig(), run.project);
+  return n < limit && (resumesCopy ? limit > 1 : joins(run, config));
+}
+
 /** Whether a run waits for another run of its project that keeps the working copy (holders: copyHolders). */
-const waitsForCopy = (run, holders) => !!holders.get(run.project)?.size && !holders.get(run.project).has(run.id);
+const waitsForCopy = (run, holders, config = null) => !!holders.get(run.project)?.size && !holders.get(run.project).has(run.id) && !joins(run, config);
+
+/**
+ * Of the runs about to start (batch), those that work in a copy of their own: the parallel fronts whose project's
+ * working copy is taken (a run going on there, a paused run keeping it, or a run of the batch that needs it), and those
+ * that already have one. Every other run takes the project's working copy, as always. Returns their ids.
+ */
+export function frontsFor(batch, runs = listRuns(), going = liveRuns(), holders = copyHolders(runs)) {
+  const taken = new Set([...going.filter(l => !l.front).map(l => l.project), ...holders.keys()]);
+  for (const [id, own] of startingIn) if (!own) taken.add(readRun(id)?.project);
+  const needsCopy = r => (!frontMark(r) && !inFront(r)) || (holdsCopy(r) && !inFront(r));
+  for (const r of batch.filter(needsCopy)) taken.add(r.project);
+  const own = new Set();
+  for (const r of batch.filter(r => !needsCopy(r))) {
+    if (inFront(r) || taken.has(r.project)) own.add(r.id);
+    else taken.add(r.project);
+  }
+  return own;
+}
 
 /** The projects with a run going on (or starting). */
 function busyProjects() {
@@ -568,8 +654,8 @@ export function focus(config = loadConfig()) {
   const holders = copyHolders(runs);
   const holds = accountHolds(config);
   const d = doNowNow(runs, undefined, { holds, config });
-  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders) && !afterWaits(r).length && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config));
-  const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs))[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
+  const queue = queued(runs).filter(r => !r.onHold && !heldByDoNow(r, d) && !holdReason(r.project, steer) && !waitsForCopy(r, holders, config) && !afterWaits(r).length && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config));
+  const next = pickNext(queue, [], 1, Date.now(), holders, lastRan(runs), config)[0] ?? [...queue].sort((a, b) => a.notBefore.localeCompare(b.notBefore))[0];
   if (!next) return null;
   const agent = stepsOf(next).find(s => s.status === 'pending')?.agent ?? null;
   return { state: 'next', ...about(next), agent, status: next.status, notBefore: next.notBefore ?? null, others: [] };
@@ -606,17 +692,24 @@ function tick() {
       saveRun(run);
     }
   }
-  for (const next of startable(runs, queue, settled, config)) {
+  const batch = startable(runs, queue, settled, config);
+  // the parallel fronts that work in a copy of their own: it is made from the project's clone, so that must be there
+  const own = frontsFor(batch, runs);
+  for (const next of batch) {
+    if (own.has(next.id) && !inFront(next) && !existsSync(path.join(projectDir(next.project), '.git'))) continue;
     starting.add(next.id);
+    startingIn.set(next.id, own.has(next.id));
     // Each run goes on by itself; the queue looks again as soon as one ends.
     Promise.resolve()
       .then(() => {
         starting.delete(next.id);
-        return execute(next);
+        startingIn.delete(next.id);
+        return execute(next, { front: own.has(next.id) });
       })
       .catch(error => console.error('Queue:', error))
       .finally(() => {
         starting.delete(next.id);
+        startingIn.delete(next.id);
         setImmediate(nudgeQueue);
       });
   }
@@ -638,7 +731,7 @@ function startable(runs, queue, settled, config) {
   // a "Do now" run that can't start now holds no other project's run (doNowBlock)
   const doing = settled ? doNowNow(runs, settled, { holds, config }) : null;
   // every candidate in turn, then each account's room (withinAccounts) and the total
-  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs));
+  const picked = pickNext(queue.filter(r => !holdReason(r.project, steer) && !quarantineHold(r.project) && !heldByDoNow(r, doing) && !terminalHold(r.project) && !accountHoldOf(r, holds, config) && !afterWaits(r).length), going, Infinity, Date.now(), copyHolders(runs), lastRan(runs), config);
   return withinAccounts(picked, going, config).slice(0, free);
 }
 
@@ -656,7 +749,7 @@ export function queueAhead(config = loadConfig(), runs = listRuns()) {
   return {
     starting: starting.size,
     startable: startable(runs, queue, d ? queueState().doNow : null, config).length,
-    later: queue.filter(r => !r.onHold && !heldByDoNow(r, d) && !waitsForCopy(r, holders) && !afterWaits(r).length && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config)),
+    later: queue.filter(r => !r.onHold && !heldByDoNow(r, d) && !waitsForCopy(r, holders, config) && !afterWaits(r).length && !quarantineHold(r.project) && !terminalHold(r.project) && !accountHoldOf(r, holds, config)),
   };
 }
 
@@ -692,6 +785,8 @@ export function startQueue({ timer = true } = {}) {
   queueStarted = true;
   if (!timer) return;
   recoverInterrupted();
+  // parallel fronts left behind by runs that ended (Chiefmate stopped before removing them): removed when all committed
+  sweepFronts({ runOf: readRun, save: saveRun, ended: runEnded, log: line => console.log(`Parallel fronts: ${line}`) }).catch(error => console.error('Parallel fronts:', error.message));
   setInterval(nudgeQueue, 5000);
   nudgeQueue();
 }
@@ -714,16 +809,31 @@ export function cancel(id) {
       if (step) step.shelfDropped = true;
     }
     saveRun(run);
-    if (shelf) dropCanceledShelf(id, run.project, shelf);
+    if (shelf) dropCanceledShelf(id, runCopy(run), shelf);
+    if (inFront(run)) closeCanceledFront(id);
     return 'canceled';
   }
   return run.status;
 }
 
-/** Deletes the work put aside of a run just canceled (dropShelf); when git refuses, the run still canceled keeps it. */
-async function dropCanceledShelf(id, project, shelf) {
+/** Removes the own copy of a parallel front just canceled, when nothing in it is left uncommitted (closeFront). */
+async function closeCanceledFront(id) {
   try {
-    await dropShelf(projectDir(project), id, shelf.commit);
+    const closed = await closeFront(readRun(id));
+    const fresh = readRun(id);
+    if (fresh?.status !== 'canceled' || !fresh.front) return;
+    const line = noteClosed(fresh, closed);
+    saveRun(fresh);
+    if (line) console.log(`Parallel fronts: ${line}`);
+  } catch (error) {
+    console.error('Parallel fronts:', error.message);
+  }
+}
+
+/** Deletes the work put aside of a run just canceled (dropShelf); when git refuses, the run still canceled keeps it. */
+async function dropCanceledShelf(id, dir, shelf) {
+  try {
+    await dropShelf(dir, id, shelf.commit);
   } catch (error) {
     console.error('Queue: the work put aside of a canceled run was not deleted:', error.message);
     const run = readRun(id);

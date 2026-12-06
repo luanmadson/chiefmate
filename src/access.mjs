@@ -52,10 +52,11 @@ export function docsDir(project, libraries) {
 
 /**
  * The folders a step gets (--add-dir) and the permission rules that deny the rest.
- * config, projectId, project, libraries ({ id, dir } of every library prepared for the run), manager (the review step);
+ * config, projectId, project, libraries ({ id, dir } of every library prepared for the run), manager (the review step),
+ * copy (the step's working copy: a parallel front's own, in workspaces/.fronts, src/fronts.mjs);
  * workspaces and data default to Chiefmate's own folders (the smoke test points them elsewhere).
  */
-export function stepAccess({ config, projectId, project, libraries, manager = false, workspaces = WORKSPACES, data = DATA }) {
+export function stepAccess({ config, projectId, project, libraries, manager = false, copy = null, workspaces = WORKSPACES, data = DATA }) {
   const own = docsDir(project, libraries);
   const listed = new Set(project.library ?? []);
   const denied = [...denyRules(path.join(data, 'browser-profile'))];
@@ -70,7 +71,20 @@ export function stepAccess({ config, projectId, project, libraries, manager = fa
 
   // Other projects' working copies, cloned or not yet.
   const others = new Set([...Object.keys(config.projects ?? {}), ...list(workspaces).filter(e => e.folder).map(e => e.name)]);
-  for (const name of others) if (name !== projectId && name !== '.library') denied.push(...denyRules(path.join(workspaces, name)));
+  // A step in a parallel front's own copy: that copy only, never another run's (its project's working copy included).
+  const fronts = path.join(workspaces, '.fronts');
+  const front = copy && path.resolve(copy).toLowerCase().startsWith(path.resolve(fronts).toLowerCase() + path.sep) ? path.resolve(copy) : null;
+  for (const name of others) if (name !== projectId && name !== '.library' && !(front && name === '.fronts')) denied.push(...denyRules(path.join(workspaces, name)));
+  // every other step: no parallel front at all, even one opened after it started
+  if (!front) denied.push(...denyRules(fronts));
+  else {
+    denied.push(...denyRules(path.join(workspaces, projectId)));
+    for (const entry of list(fronts).filter(e => e.folder)) {
+      const holds = front.toLowerCase().startsWith(path.resolve(entry.full).toLowerCase() + path.sep);
+      if (!holds) denied.push(...denyRules(entry.full));
+      else for (const run of list(entry.full).filter(e => e.folder && path.resolve(e.full).toLowerCase() !== front.toLowerCase())) denied.push(...denyRules(run.full));
+    }
+  }
 
   // Libraries: the ones not listed are denied whole, except the folder of the project's own documentation.
   const libraryRoot = path.join(workspaces, '.library');
