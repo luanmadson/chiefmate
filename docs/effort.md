@@ -56,7 +56,27 @@ Besides each member's own level, a run can carry a model and an effort for its c
 
 - **On the command line**: `--model <alias or id>` (such as `sonnet`, `opus` or `claude-sonnet-5-5`) and `--effort <level>` on `task`, `ask` (the tasks the team lead plans), `mission`, `plan triage` and `plan approve` (the item keeps them, and its task runs with them), `edit` (a run still in the queue; `""` goes back to each member's own) and `retry` (that step only).
 - **In the team lead's plan**: each task may name its own `"model"` and `"effort"`; a value Chiefmate doesn't know is left out, the member's own applies and the plan's record says so.
-- **What it doesn't change**: the final review, the manager's and the team lead's steps keep their own rule, and a project marked `"sensitive": true` keeps each member's own. A step's own choice (the plan, `retry --step`) comes before the run's; the step's log says when a task's choice was used.
+- **In a mission's step**: each step of `missions.<id>.steps` may name its own `"model"` and `"effort"`, so a routine's mechanical steps run on a cheaper model every time, whoever queues it. As with the step's `"tool"`, `--model` and `--effort` on `mission` cover the steps without one. A value Chiefmate doesn't know is refused: the mission is not queued, and a scheduled one says so in a notification.
+- **On the fixes of conflicts**: `"conflict_fix"` in the settings sets them for the tasks Chiefmate queues by itself to solve a pull request's or a branch's conflict. A fix queued before the change keeps what it had. A value Chiefmate doesn't know is left out, so the fix is queued anyway, and the manager's news about it says so.
+
+```json
+{
+  "missions": {
+    "weekly-routine": {
+      "project": "my-site",
+      "steps": [
+        { "agent": "curator", "part": "Add verified entries to the project's data.", "model": "sonnet", "effort": "medium" },
+        { "agent": "writer", "part": "Write one article." }
+      ]
+    }
+  },
+  "conflict_fix": { "model": "sonnet", "effort": "medium" }
+}
+```
+
+Either field may be left out: that one stays each member's own. Without them, nothing changes.
+
+- **What it doesn't change**: the final review, the manager's and the team lead's steps keep their own rule, and a project marked `"sensitive": true` keeps each member's own. A step's own choice (the plan, a mission's step, `retry --step`) comes before the run's; the step's log says when a task's choice was used. A fix the team lead sends back is a step of its own: it runs with what the lead's review gives it, else the run's choice or the member's own, not with what the mission's step named.
 
 The scale the team leads follow, a trial to compare after a week:
 

@@ -115,8 +115,34 @@ export function taskEffort(value) {
 }
 
 /**
- * The model and effort chosen for a crew step's task: the step's own (a team lead's plan, retry --step), else the
- * run's (--model and --effort on task, ask, mission, plan, edit). { model, effort }, each null when none was chosen.
+ * A mission step's own "model" and "effort" from the settings, as the run's step keeps them (modelAsked, effortAsked);
+ * a value Chiefmate doesn't know is refused.
+ */
+export function askedLevels({ model, effort } = {}) {
+  const chosen = { model: taskModel(model), effort: taskEffort(effort) };
+  return { ...(chosen.model ? { modelAsked: chosen.model } : {}), ...(chosen.effort ? { effortAsked: chosen.effort } : {}) };
+}
+
+/**
+ * The model and effort of the conflict fixes Chiefmate queues (the settings' "conflict_fix"). A value it doesn't know is
+ * left out and said in "dropped", so a typo never holds a fix back: { model, effort, dropped }.
+ */
+export function conflictLevels(config) {
+  const chosen = { model: null, effort: null, dropped: [] };
+  for (const [field, parse] of [['model', taskModel], ['effort', taskEffort]]) {
+    try {
+      chosen[field] = parse(config?.conflict_fix?.[field]);
+    } catch (error) {
+      chosen.dropped.push(error.message);
+    }
+  }
+  return chosen;
+}
+
+/**
+ * The model and effort chosen for a crew step's task: the step's own (a team lead's plan, a mission's step, retry
+ * --step), else the run's (--model and --effort on task, ask, mission, plan, edit; "conflict_fix" on a conflict's fix). { model, effort },
+ * each null when none was chosen.
  * Never for the final review, the manager's or the team lead's steps, nor in a project marked "sensitive": those keep
  * their own rule.
  */
