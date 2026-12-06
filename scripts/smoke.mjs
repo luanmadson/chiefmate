@@ -133,7 +133,7 @@ try {
     expect(state.crew?.some(a => a.id === 'manager'), 'the crew has no manager');
     const context = state.manager?.context;
     expect(typeof context?.renewAt === 'number' && typeof context.renewing === 'boolean', "/api/state has no context for the manager's conversation");
-    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/notices.js', '/looks.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
+    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/notices.js', '/help.js', '/choose.js', '/looks.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
@@ -152,6 +152,7 @@ try {
     const tiny = [...phone.matchAll(/font-size: ([\d.]+)px/g)].filter(m => Number(m[1]) < 11 && Number(m[1]) > 0).map(m => m[0]);
     expect(/(^|\n)\s*body \{ font-size: 15px; \}/.test(phone) && !tiny.length, `the phone layout's type is off (15 px text, nothing under 11 px): ${tiny.join(', ')}`);
     expect(/\.view-header p[^{]*\{ display: none; \}/.test(phone), "the phone layout shows the sections' descriptions");
+    expect(/(^|\n)\s*\.view-header \.help \{ display: none; \}/.test(phone) && /\.live-list > \.choose \{ flex: 1 1 100%; \}/.test(phone), "the phone layout shows the sections' helps, or its New session control is not the full width");
     const appJs = await (await fetch(`${base}/app.js`)).text();
     expect(/phone && i\.level === 'info'/.test(appJs.slice(appJs.indexOf('function drawAlerts'), appJs.indexOf('function drawNavAttention'))), "a phone's band also shows the info notices");
     // Each decision card shows its approval level; those of level 1 fold apart and don't count in the menu's mark.
