@@ -38,7 +38,7 @@ import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
-import { agentSays, backTurn, endTalk, ownerTurn, pendingTalk, talkOn, talkSection } from './talk.mjs';
+import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
@@ -696,15 +696,18 @@ export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save
     l.talkEnded = null;
     logAction(l, { type: 'action', text: t('The live conversation ended: the agent goes back to its part, in the same session') });
     addSpeech(run, { step, agent: l.agent, by: 'auto', state: 'working', text: t('Back to my part, taking our conversation into account.') });
+    const interrupted = takeInterrupt(run, step);
     save(run);
-    return backTurn(why, config);
+    return backTurn(why, config, interrupted);
   }
   for (const m of messages) Object.assign(m, { status: 'delivered', delivered: now(), via: 'live' });
   l.reply = messages.at(-1).id;
   l.talkTurn = talkOn(run, step);
+  l.halting = false;
+  const interrupted = takeInterrupt(run, step);
   logAction(l, { type: 'action', text: l.talkTurn ? t('Your message was delivered: the agent answers, then waits for your next message') : t('Your message was delivered: the agent goes on with its browser and its background commands still running') });
   save(run);
-  return ownerTurn(messages, config, { kept: true, live: l.talkTurn });
+  return ownerTurn(messages, config, { kept: true, live: l.talkTurn, interrupted });
 }
 
 /**
@@ -715,9 +718,12 @@ export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save
 function waitForOwner(run, step, l, options) {
   if (!l.waiting) {
     l.waitingSince = now();
-    logAction(l, { type: 'action', text: t('The agent answered and waits for your next message') });
-    addSpeech(run, { step, agent: l.agent, by: 'auto', state: 'waiting', text: t('I answered; waiting for your next message.') });
+    // stopped by the owner's Interrupt (src/talk.mjs, interruptTalk), not by its own answer
+    const halted = !!l.halting;
+    logAction(l, { type: 'action', text: halted ? t('You interrupted the agent: it waits for your next message, in the same session') : t('The agent answered and waits for your next message') });
+    addSpeech(run, { step, agent: l.agent, by: 'auto', state: 'waiting', text: halted ? t('You interrupted me; waiting for your next message.') : t('I answered; waiting for your next message.') });
   }
+  l.halting = false;
   l.waiting = true;
   return new Promise(resolve => {
     l.wake = () => {
@@ -1387,7 +1393,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
-    step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null, talkTurn: false, talkEnded: null, waiting: false, waitingSince: null, wake: null,
+    step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null, talkTurn: false, talkEnded: null, halting: false, waiting: false, waitingSince: null, wake: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
   });
   if (brought?.status === 'carried') {
@@ -1519,7 +1525,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const conversation = conversationLines(run, index + 1, { owner, cli: cliCommand(), skip: told.map(m => m.id) });
     markTold((run.requests ?? []).filter(r => r.step === index + 1 && r.status === 'done'));
     const section = resumeSection({ started: step.attempt.at, stopped: prior?.stopped, lost: lostWhy, work, seen, conversation, owner, auto: step.attempt.autos });
-    return [prompt, section.join('\n').trim(), told.length ? ownerTurn(told, config, { live: talking }) : talking ? stillTalking(config) : ''].filter(Boolean).join('\n\n');
+    const interrupted = takeInterrupt(run, index + 1);
+    return [prompt, section.join('\n').trim(), interrupted ? interruptLine(interrupted, owner) : '', told.length ? ownerTurn(told, config, { live: talking }) : talking ? stillTalking(config) : ''].filter(Boolean).join('\n\n');
   };
   if (resumable) {
     // The owner's answers to its calls it never heard (given after its wait ended, or while it was stopped) go along,
@@ -1527,7 +1534,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const skip = [paused.request, ...told.map(m => m.request)].filter(Boolean);
     const unheard = unheardAnswers(run, index + 1, skip).filter(r => !settlingNow(r));
     markTold([...unheard, ...(run.requests ?? []).filter(r => skip.includes(r.id) && r.status === 'done')]);
-    const notes = [...(programsNote ? [programsNote] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
+    const interrupted = takeInterrupt(run, index + 1);
+    const notes = [...(programsNote ? [programsNote] : []), ...(interrupted ? [interruptLine(interrupted, owner)] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
     turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, droppedNote, halfNote, freshNote, clashNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes, { halfway: !!paused.halfway, live: talking });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
@@ -1558,7 +1566,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
     }
-    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver };
+    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver, halt: proc.halt };
     l.pid = proc.pid; // the agent's process: its memory counts for the project, and it is never stopped from the Projects section
     // Canceled while the step was being prepared (or between two turns): stop the agent that just started.
     if (l.cancelRequest) proc.cancel(l.cancelRequest);
@@ -1628,8 +1636,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     for (const m of messages) Object.assign(m, { status: 'delivered', delivered: now(), via: 'resume' });
     l.reply = messages.at(-1).id;
     l.talkTurn = talkOn(run, index + 1);
+    l.halting = false;
     session = { id: r.session ?? l.session ?? session.id, resume: true };
-    turn = ownerTurn(messages, config, { live: l.talkTurn });
+    turn = ownerTurn(messages, config, { live: l.talkTurn, interrupted: takeInterrupt(run, index + 1) });
     logAction(l, { type: 'action', text: t('Your message was delivered: the agent goes on in the same session') });
     saveRun(run);
   }

@@ -326,7 +326,7 @@ export function conversationLines(run, step, { owner = 'the owner', cli = 'node 
   const answered = requests.filter(r => r.status === 'done');
   const open = requests.filter(r => r.status === 'open');
   // The answers are among the decisions, and the agent's calls among the requests.
-  const talk = (run.talk ?? []).filter(m => m.step === step && !skip.includes(m.id) && !m.request && (m.who !== 'agent' || m.kind !== 'request'));
+  const talk = (run.talk ?? []).filter(m => m.step === step && !skip.includes(m.id) && !m.request && m.who !== 'system' && (m.who !== 'agent' || m.kind !== 'request'));
   const lines = [...decisionLines(answered, owner)];
   if (open.length) {
     lines.push(`Calls still open, not answered yet: don't make them again; to wait for an answer, run \`${cli} needs-you --id <id>\`, else go on with what you can.`);

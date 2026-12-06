@@ -886,6 +886,44 @@ export const FLOWS = {
       return { opened, typed, enterMadeNewLine: value.includes('\n'), closed: await closeKeyboard(ctx, { field: '#agent-form textarea', before, shot: 'agent-panel-closed' }) };
     },
   },
+  // The agent's panel opened from the call bar on a long question with options (seed.mjs, long-question), its live feed
+  // with a long command: the question whole in sight, not cut in a small box, and its link to the app's file relative to
+  // the address the app was opened from (not this computer's 127.0.0.1).
+  'agent-question': {
+    scene: 'long-question',
+    desktop: true,
+    async run(ctx) {
+      const { open, capture, sleep, page, afterReading } = ctx;
+      await open('#operations');
+      await openBar(page);
+      await sleep(300);
+      await page.eval("document.querySelector('.call-bar [data-call-open]')?.click()");
+      await sleep(1200);
+      await afterReading();
+      await page.eval("document.activeElement?.blur()");
+      await sleep(300);
+      const out = await page.eval(`(() => {
+        const q = [...document.querySelectorAll('#agent-talk .talk.request')].at(-1);
+        if (!q) return { request: null };
+        // the room it has: the talk's own box, or (the talk with no box of its own) between the head and the field
+        const talk = document.querySelector('#agent-talk');
+        const own = getComputedStyle(talk).overflowY !== 'visible';
+        const box = talk.getBoundingClientRect();
+        const top = Math.max(0, own ? box.top : document.querySelector('.agent-panel-head').getBoundingClientRect().bottom);
+        const bottom = Math.min(innerHeight, own ? box.bottom : document.querySelector('#agent-form').getBoundingClientRect().top);
+        const r = q.getBoundingClientRect();
+        return {
+          whole: r.top >= top - 1 && r.bottom <= bottom + 1,
+          request: Math.round(r.height), room: Math.round(bottom - top),
+          link: q.querySelector('.talk-text a')?.getAttribute('href') ?? null,
+          feed: document.querySelector('#agent-feed')?.offsetHeight ?? 0,
+          explained: !!document.querySelector('#agent-convo .agent-convo-text')?.offsetHeight,
+        };
+      })()`);
+      await capture('agent-question');
+      return out;
+    },
+  },
   // The manager's conversation: a tap on the field and a line typed.
   manager: {
     scene: 'none',
