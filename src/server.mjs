@@ -9,6 +9,7 @@ import { gzipSync } from 'node:zlib';
 import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
+import { audienceView, refreshNow, startAudience } from './audience.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
@@ -414,6 +415,19 @@ function instructionsRoute(req, res, url) {
   const view = instructionsView({ project, agent, global: q.get('global') === '1', limit: q.get('limit'), id });
   if (id && !view.entries.length) return reply(res, 404, { error: notEntry(id) });
   return reply(res, 200, view);
+}
+
+/**
+ * Each project's audience (src/audience.mjs), read only: GET /api/audience[?project=<id>], the summary, the daily series,
+ * the latest breakdowns and the last fetch, never the address nor the key. Refused when another site asks.
+ */
+function audienceRoute(req, res, url) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const config = loadConfig();
+  const project = url.searchParams.get('project') || null;
+  if (project && !Object.hasOwn(config.projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  return reply(res, 200, audienceView({ config, project }));
 }
 
 /**
@@ -955,6 +969,9 @@ const KEYLESS = {
   '/api/stop-project': true,
   '/api/project/dev': true,
   '/api/prompts-sync': true,
+  // A project's audience read again now (src/audience.mjs): one GET to its own endpoint, at most once a minute, which
+  // changes nothing but the local history; the crew's command line asks it too.
+  '/api/audience/refresh': true,
   '/api/update-check': true,
   '/api/update-now': b => !b.interruptManager,
   '/api/usage-reader': b => b.read === true && b.enabled === undefined && !b.login,
@@ -1024,6 +1041,9 @@ export function startServer() {
   const deliveriesBuild = () => deliveriesIndex({ maxAge: 60_000 }).catch(error => console.error(`Deliveries: ${error.message}`));
   setTimeout(deliveriesBuild, 20_000).unref();
   setInterval(deliveriesBuild, 10 * 60_000).unref();
+  // Each project's audience (src/audience.mjs): soon after the start, then every 3 hours, never while Chiefmate stops
+  // or is on standby.
+  startAudience({ config: loadConfig, paused: held });
   // Better briefs for the deliveries with no result line, from the quick model: a few a minute, a cap a day, never while
   // Chiefmate stops, naps or is on standby (src/deliveries.mjs briefTick).
   if (!process.env.CHIEFMATE_SMOKE) setInterval(() => (held() ? null : briefTick()), 60_000).unref();
@@ -1089,6 +1109,7 @@ export function startServer() {
         if (url.pathname.startsWith('/api/files/')) return await filesRoute(req, res, url);
         if (url.pathname === '/api/deliveries') return await deliveriesRoute(req, res, url);
         if (url.pathname === '/api/instructions') return instructionsRoute(req, res, url);
+        if (url.pathname === '/api/audience') return audienceRoute(req, res, url);
         // An image attached in a conversation (src/attachments.mjs): /api/attachments/manager/<id>, or session/<id>/<id>.
         const image = url.pathname.match(/^\/api\/attachments\/(manager|session\/[\w.-]+)\/([^/]+)$/);
         if (image) return serveImage(req, res, image[1], decodeURIComponent(image[2]));
@@ -1407,6 +1428,11 @@ export function startServer() {
             return reply(res, 200, { dryRun: true, profile, tool, cwd: folder.dir, prompt: withManager(prompt.text, config, '<session id>') });
           }
           return reply(res, 200, await openSession(profile, { origin: 'app', prompt: String(body.prompt), window: !!body.window }));
+        }
+        case '/api/audience/refresh': {
+          const done = await refreshNow(typeof body.project === 'string' ? body.project : null, { config: loadConfig() });
+          if (done.code) return reply(res, done.code === 'unknown' ? 404 : done.code === 'wait' ? 429 : 400, { error: done.error, code: done.code, ...(done.retryAfter ? { retryAfter: done.retryAfter } : {}) });
+          return reply(res, 200, audienceView({ config: loadConfig(), project: body.project }).projects[0]);
         }
         case '/api/prompts-sync':
           return reply(res, 200, await syncPrompts());

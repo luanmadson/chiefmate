@@ -3641,5 +3641,21 @@
   "Cancel the reply": "Cancelar resposta",
   "Cancel the reply (Esc)": "Cancelar resposta (Esc)",
   "The message answered is no longer among those shown in this conversation.": "A mensagem respondida não está mais entre as mostradas nesta conversa.",
-  "The message you are replying to is not valid: send it again without the reply.": "A mensagem que você está respondendo não é válida: envie de novo sem a resposta."
+  "The message you are replying to is not valid: send it again without the reply.": "A mensagem que você está respondendo não é válida: envie de novo sem a resposta.",
+  "Key refused or wrong address (404).": "Chave recusada ou endereço errado (404).",
+  "Timeout: the address took too long to answer.": "Tempo esgotado: o endereço demorou demais para responder.",
+  "Could not reach the address.": "Não foi possível acessar o endereço.",
+  "The answer was too large.": "A resposta veio grande demais.",
+  "Not the expected format.": "Não está no formato esperado.",
+  "A version of the audience format Chiefmate does not read.": "Uma versão do formato de audiência que o Chiefmate não lê.",
+  "The audience address must start with http:// or https://, with no query.": "O endereço da audiência deve começar com http:// ou https://, sem parâmetros.",
+  "The audience setting has no key (\"token\").": "A configuração da audiência está sem a chave (\"token\").",
+  "The key goes in \"token\", not in the address.": "A chave vai em \"token\", não no endereço.",
+  "This project id cannot name a file.": "O identificador deste projeto não serve como nome de arquivo.",
+  "The history could not be saved.": "Não foi possível guardar o histórico.",
+  "The address answered with an error ({status}).": "O endereço respondeu com erro ({status}).",
+  "The fetch failed.": "A busca falhou.",
+  "This project has no audience setting.": "Este projeto não tem configuração de audiência.",
+  "The smoke test's Chiefmate fetches no real site.": "O Chiefmate do teste de fumaça não busca nenhum site real.",
+  "Refreshed less than a minute ago: try again soon.": "Atualizado há menos de um minuto: tente de novo daqui a pouco."
 }
