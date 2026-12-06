@@ -1357,6 +1357,10 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .deliveries-filter { margin-bottom: 12px; }
 .deliveries-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin: 0 0 10px; }
 .deliveries-line { margin: 0; color: var(--strong); font-weight: 600; }
+/* "Show all" beside "Mark all as read"; under them, what the list leaves out by default */
+.deliveries-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.deliveries-aside-line { max-width: 80ch; margin: -2px 0 12px; color: var(--muted); font-size: 12.5px; }
+.delivery-aside { padding: 0 6px; border: 1px dashed var(--line-strong); color: var(--muted); font-size: 11.5px; line-height: 1.7; }
 .deliveries { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .deliveries > li { border-bottom: 1px solid var(--line); }
 .delivery { padding: 12px 12px 14px 10px; border-left: 2px solid transparent; }

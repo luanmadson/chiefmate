@@ -1996,7 +1996,7 @@ async function main() {
       });
       if (!view.entries.length) console.log(has('--new') ? 'No new delivery.' : 'No delivery yet.');
       for (const e of view.entries) {
-        console.log(`${e.status === 'new' ? 'NEW ' : '    '}${e.project}  ${e.type ?? 'file'}  ${e.title}  ${e.date ? formatDateTime(e.date) : '-'}  ${e.by.length ? e.by.join(', ') : '-'}  [${e.path ?? e.run}]`);
+        console.log(`${e.status === 'new' ? 'NEW ' : '    '}${e.project}  ${e.type ?? 'file'}  ${e.title}  ${e.date ? formatDateTime(e.date) : '-'}  ${e.by.length ? e.by.join(', ') : '-'}  [${e.path ?? e.run}]${e.aside ? `  (set aside: ${e.aside})` : ''}`);
         // its brief first, then where it leads
         for (const line of e.brief?.lines ?? []) console.log(`      ${line}`);
         const links = [e.links?.pr, e.links?.branch ? `branch ${e.links.branch}${e.links.branchAt ? ` in ${e.links.branchAt}` : ''}` : '', e.links?.run ? `run ${e.links.run}${e.state ? ` (${e.state})` : ''}` : ''].filter(Boolean);

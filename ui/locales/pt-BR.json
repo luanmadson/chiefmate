@@ -3793,5 +3793,16 @@
   "Showing {shown} of {count} {count:idea|ideas}.": "Mostrando {shown} de {count} {count:ideia|ideias}.",
   "Best bet: high potential with low effort and risk.": "Melhor aposta: potencial alto com esforço e risco baixos.",
   "No idea matches these filters.": "Nenhuma ideia com esses filtros.",
-  "Updated most recently": "Atualizadas por último"
+  "Updated most recently": "Atualizadas por último",
+  "hibernating project": "projeto hibernado",
+  "older routine result": "resultado antigo de rotina",
+  "already merged": "merge já feito",
+  "task note": "anotação de tarefa",
+  "review of merged work": "revisão de trabalho com merge feito",
+  "Chiefmate's internal document": "documento interno do Chiefmate",
+  "Set aside: {reason}": "Fora da lista: {reason}",
+  "Showing everything, with the {count} {count:delivery|deliveries} set aside marked.": "Mostrando tudo; {count} {count:entrega fora da lista aparece marcada|entregas fora da lista aparecem marcadas}.",
+  "Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.": "Só o que é para você ler ou decidir. {count} fora da lista: trabalho com merge feito, anotações de tarefas, documentos internos, resultados antigos de rotinas e projetos hibernados.",
+  "Nothing here waits for you to read or decide.": "Nada aqui espera você ler ou decidir.",
+  "Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.": "Nada aqui espera você ler ou decidir. {count} fora da lista: trabalho com merge feito, anotações de tarefas, documentos internos, resultados antigos de rotinas e projetos hibernados."
 }

@@ -1595,6 +1595,23 @@ export const FLOWS = {
           await click('[data-deliveries-type=""]');
           await sleep(300);
         }
+        // "Show all": the deliveries set aside by default (merged, a task's note, an older routine result) come back, marked
+        result.shown = await page.eval("document.querySelectorAll('#deliveries-view .delivery').length");
+        if (await page.eval("!!document.querySelector('[data-deliveries-all]')")) {
+          await click('[data-deliveries-all]');
+          await sleep(400);
+          result.all = await page.eval("document.querySelectorAll('#deliveries-view .delivery').length");
+          result.aside = await page.eval("document.querySelectorAll('#deliveries-view .delivery[data-aside]').length");
+          await page.eval("document.querySelector('#deliveries-view').scrollIntoView({ block: 'start' })");
+          await sleep(500);
+          await capture('all');
+          await page.eval("document.querySelector('#deliveries-view .delivery[data-aside]')?.scrollIntoView({ block: 'start' })");
+          await sleep(300);
+          await capture('all-aside');
+          result.allSideways = await sideways();
+          await click('[data-deliveries-all]');
+          await sleep(300);
+        }
         await page.eval("document.querySelector('#view-deliveries').scrollIntoView({ block: 'start' })");
         await click('[data-delivery][title$="ganhos-e-economias.md"]');
       } else await fromFiles('ganhos-e-economias.md');
