@@ -44,6 +44,7 @@ import { talkSituation } from './talk.mjs';
 import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
 import { ownerKeyFile, secretsFolder } from './owner.mjs';
 import { denyRules } from './access.mjs';
+import { GH_WRITES } from './ghrules.mjs';
 import { offMainText, updateInfo, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { sessionLine } from './spending.mjs';
@@ -85,12 +86,7 @@ const conversationLog = () => path.join(ensureDir(MANAGER_DIR), 'conversation.js
 
 // In the conversation the manager works in Chiefmate's own folder: it never commits there. It may read pull requests
 // and repositories (gh pr view, gh repo list...), so "gh pr" and "gh repo" are refused here by action, the ones that
-// write or change a folder: merges and closes go through Chiefmate's merge and close-pr, new repositories through
-// repo-create.
-const GH_WRITES = [
-  ...['create', 'merge', 'close', 'reopen', 'edit', 'comment', 'review', 'ready', 'lock', 'unlock', 'update-branch', 'revert', 'checkout'].map(a => `Bash(gh pr ${a}:*)`),
-  ...['create', 'delete', 'edit', 'rename', 'archive', 'unarchive', 'fork', 'sync', 'deploy-key', 'set-default', 'autolink', 'clone'].map(a => `Bash(gh repo ${a}:*)`),
-];
+// write or change a folder (GH_WRITES, src/ghrules.mjs, shared with the live sessions).
 // The owner's local key and Chiefmate's secrets folder (src/owner.mjs) are out of its file tools' reach.
 export const CHAT_DISALLOWED = [
   'Agent', 'WebSearch', 'WebFetch', 'Bash(git commit:*)', ...GH_WRITES,

@@ -5,6 +5,9 @@
 // reach the manager in the instructions added to the tool's own, and refuse ListAgents and SendMessage. Stand-ins for
 // Claude Code and Codex write down what each turn got. Everything is made up, in its own data folder: CHIEFMATE_DATA
 // when given (run twice on the same one, they pass again), else a temporary one.
+// The same instructions carry the rule to check where a pull request or a branch stands before stating it, and every
+// kind of live session reads pull requests on GitHub without asking the owner, while GitHub's writes still ask (the
+// last tests here).
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -35,7 +38,10 @@ writeFileSync(fakeClaude, [
   "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
   "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
   "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Read it.' }] } });",
-  "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'done', session_id: id, num_turns: 1 }), 100);",
+  // A message with "DENY<command>" gets that command refused, as Claude Code reports a refusal.
+  "  const denied = /DENY<([^>]*)>/.exec(raw)?.[1];",
+  "  const permission_denials = denied ? [{ tool_name: 'Bash', tool_use_id: 'u-' + Date.now(), tool_input: { command: denied } }] : [];",
+  "  setTimeout(() => say({ type: 'result', subtype: 'success', result: 'done', session_id: id, num_turns: 1, permission_denials }), 100);",
   '};',
   "process.stdin.on('data', d => { raw += d; if (args.includes('--input-format') && raw.includes('\\n')) go(); });",
   "process.stdin.on('end', go);",
@@ -164,4 +170,90 @@ test("Codex: its developer instructions carry the manager's address on every tur
   // A Codex window gets the same text.
   const args = sessions.sessionArgs({ tool: 'codex', cwd: work }, { owner: 'Lia' }, 'Hello', {}, { system: 'the address' });
   assert.deepEqual(args, ['-c', 'developer_instructions="the address"', '-C', work, 'Hello']);
+});
+
+// ---------- GitHub: reads without asking, writes as before ----------
+
+const { bashDecision, ruleCovers } = await import('../src/ghrules.mjs');
+/** What Claude Code is given in a turn's arguments: the rules and the permission mode ("default" when none). */
+function rulesOf(args) {
+  const settings = args.includes('--settings') ? JSON.parse(args[args.indexOf('--settings') + 1]) : {};
+  const mode = args.includes('--permission-mode') ? args[args.indexOf('--permission-mode') + 1] : 'default';
+  return { allow: [...listOf(args, '--allowedTools'), ...(settings.permissions?.allow ?? [])], ask: settings.permissions?.ask ?? [], deny: listOf(args, '--disallowedTools'), mode };
+}
+const READS = ['gh pr view 263', 'gh pr list', 'gh api repos/o/r/pulls/1', 'gh pr checks 263', 'gh pr diff 263', 'gh pr status', 'gh pr view 263 --json state,mergedAt,closedAt',
+  "gh api 'repos/o/r/pulls?state=open' --jq '.[].number'"];
+const WRITES = ['gh pr merge 263', 'gh pr comment 263 --body "Looks good"', 'git push', 'git push origin main', 'gh repo create acme-site --public', 'gh pr close 261', 'gh pr review 262 --approve',
+  'gh pr create --fill', 'gh pr -R o/r merge 1', 'cd x && gh pr merge 1', 'git remote set-url origin x', 'gh repo delete o/r --yes'];
+const API_WRITES = ['gh api -X POST repos/o/r/issues/1/comments -f body=x', 'gh api repos/o/r/pulls/1/merge -X PUT', 'gh api --method=PATCH repos/o/r/pulls/1 -F state=closed',
+  'gh api graphql -f query=x', 'gh api repos/o/r/issues --input body.json', 'gh api repos/o/r/pulls/1 "-XPOST"'];
+// The rules of the sessions in the app before reading became free: gh api was never among them.
+const BEFORE = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
+const RULE = '## Where work stands: check before you state it';
+
+test('every kind of live session reads pull requests on GitHub without asking; writes on GitHub still ask, or stay refused', async () => {
+  const config = { owner: 'Lia', language: 'en', projects: { acme: { name: 'Acme', about: 'A made-up shop.' } } };
+  // In the app, a session and a "Work now" one: Claude Code refuses what isn't allowed (dontAsk), and a refusal becomes the owner's permission request.
+  const kinds = {};
+  for (const [kind, fields] of [['app', {}], ['work now', { work: { pauseAfter: [] }, member: 'dev', memberName: 'Dev' }]]) {
+    const s = session(fields);
+    sessions.sayToSession(s.id, 'Is PR 263 still waiting for review?');
+    await idle(s.id);
+    const [turn] = turnsOf(s.id);
+    assert.ok(turn, `the ${kind} turn did not run`);
+    kinds[kind] = { rules: rulesOf(turn.args), system: turn.system, asks: 'refused' };
+  }
+  assert.equal(kinds.app.rules.mode, 'dontAsk');
+  // A window and the free terminal: the owner approves the rest in Claude Code's own prompts.
+  for (const [kind, record] of [['window', { tool: 'claude', cwd: work }], ['terminal', { tool: 'claude', cwd: work, terminal: {} }]]) {
+    kinds[kind] = { rules: rulesOf(sessions.sessionArgs(record, config, 'Hello', {}, { system: 'window.system.md' })), system: sessions.managerSystem(config, { id: 's-window', project: 'acme' }), asks: 'asks' };
+  }
+  assert.equal(kinds.terminal.rules.mode, 'default');
+  for (const [kind, { rules, system, asks }] of Object.entries(kinds)) {
+    for (const c of READS) assert.equal(bashDecision(c, rules), 'runs', `${kind}: "${c}" does not run by itself`);
+    for (const c of WRITES) assert.equal(bashDecision(c, rules), asks, `${kind}: "${c}" no longer asks the owner`);
+    assert.ok(system.includes(RULE) && system.includes('gh pr view <n>') && system.includes('git log origin/main') && system.includes('Summaries of earlier sessions'), `${kind}: the rule to check before stating is missing: ${system}`);
+  }
+  // gh api with an option that writes: asked in the windows (allowed only for reading there); in the app, as before
+  // this change (Bash is open there and no rule ever covered gh api: see the report of run 1722).
+  for (const c of API_WRITES) {
+    for (const kind of ['window', 'terminal']) assert.equal(bashDecision(c, kinds[kind].rules), 'asks', `${kind}: "${c}" runs without asking`);
+    for (const kind of ['app', 'work now']) assert.equal(bashDecision(c, kinds[kind].rules), bashDecision(c, { ...kinds[kind].rules, deny: [...BEFORE, 'ListAgents'] }), `${kind}: "${c}" changed`);
+  }
+  // The agent in charge has no shell at all, as before: it checks with WebFetch, and its instructions say so.
+  const record = { id: 's-acme-charge-gh', tool: 'claude', project: 'acme', cwd: work, charge: true, turns: 0 };
+  const charge = chargeTurn(config, record);
+  const rules = rulesOf(claudeArgs({ model: 'm', tools: charge.tools, disallowed: sessions.sessionAccess(record, charge).disallowed, systemFile: 'c.md', session: { id: randomUUID() } }));
+  for (const c of [...READS, ...WRITES, ...API_WRITES]) assert.equal(bashDecision(c, rules), 'refused', `the agent in charge may run "${c}"`);
+  assert.ok(rules.deny.includes('Bash') && charge.tools.includes('WebFetch'));
+  assert.ok(charge.system.includes(RULE) && charge.system.includes('https://api.github.com/repos/<owner>/<repo>/pulls/<n>') && !charge.system.includes('gh pr view <n>'), `the agent in charge's rule to check is wrong: ${charge.system}`);
+});
+
+test('a refused write on GitHub becomes a request for its own action, and allowing it frees only that action', async () => {
+  const s = session();
+  sessions.sayToSession(s.id, 'Merge it DENY<cd x && gh pr merge 12>');
+  await idle(s.id);
+  const ask = sessions.readSession(s.id).requests.find(r => r.kind === 'permission' && r.status === 'open');
+  assert.equal(ask?.rule, 'Bash(gh pr merge:*)');
+  assert.ok(ask.explain.summary.startsWith('Merge pull request #12 into the code of') && ask.explain.risk === 'high', JSON.stringify(ask.explain));
+  sessions.answerPermission(s.id, ask.id, true);
+  await idle(s.id);
+  const { deny } = rulesOf(turnsOf(s.id).at(-1).args);
+  assert.ok(!deny.includes('Bash(gh pr merge:*)') && deny.includes('Bash(gh pr comment:*)') && deny.includes('Bash(git push:*)'), `allowing the merge freed too much or too little: ${deny}`);
+  // An option before the action is asked too, and explained with its repository.
+  const other = session();
+  sessions.sayToSession(other.id, 'DENY<gh pr -R o/r merge 7>');
+  await idle(other.id);
+  const flagged = sessions.readSession(other.id).requests.find(r => r.kind === 'permission');
+  assert.equal(flagged?.rule, 'Bash(gh pr -*)');
+  assert.equal(flagged.explain.summary, 'Merge pull request #7 into the code of o/r');
+  // A permission given before the rules went by action ("Bash(gh pr:*)") still covers every action of gh pr.
+  const { disallowed } = sessions.sessionAccess({ id: 's-old', tool: 'claude', allowed: ['Bash(gh pr:*)'] });
+  assert.ok(!disallowed.some(r => r.startsWith('Bash(gh pr ')) && disallowed.includes('Bash(gh repo create:*)') && disallowed.includes('Bash(git push:*)'), `${disallowed}`);
+});
+
+test("Claude Code's rules as Chiefmate reads them: words, quotes and patterns", () => {
+  assert.ok(ruleCovers('Bash(gh pr merge:*)', 'gh pr merge') && ruleCovers('Bash(gh pr merge:*)', 'gh pr merge 1') && !ruleCovers('Bash(gh pr merge:*)', 'gh pr mergeall'));
+  assert.ok(ruleCovers('Bash(gh api* -X*)', 'gh api x "-X" POST') && ruleCovers('Bash(gh api* -X*)', 'gh api -XPOST x') && !ruleCovers('Bash(gh api* -X*)', 'gh api repos/o/my-Xy'));
+  assert.ok(ruleCovers('Bash', 'anything') && !ruleCovers('Read', 'gh pr view 1'));
 });

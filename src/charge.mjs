@@ -12,6 +12,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { denyRules, stepAccess } from './access.mjs';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
+import { checkBeforeStating } from './ghrules.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory, taskTakers } from './leads.mjs';
 import { reportEvent } from './news.mjs';
@@ -402,7 +403,9 @@ ${sections.map(([title, lines]) => `${title}\n${lines.length ? lines.join('\n') 
 
 // ---------- The conversation's turns ----------
 
-// The agent in charge reads; it never changes anything, runs commands or starts other agents.
+// The agent in charge reads; it never changes anything, runs commands or starts other agents. No shell, not even for
+// gh's reads: with Bash open to a few rules, Claude Code also runs its own read-only commands (grep -r, ls) by itself,
+// past the read rules that keep other folders away. It checks a public repository's pull requests with WebFetch.
 export const CHARGE_TOOLS = ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'TodoWrite'];
 // ListAgents and SendMessage never reach the manager: refused as in every live session (LIVE_REFUSED in src/sessions.mjs).
 const CHARGE_REFUSED = ['Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'Agent', 'Task', 'ListAgents', 'SendMessage'];
@@ -474,7 +477,7 @@ ${owner} talks to you directly from the project's page in the Chiefmate app. You
     ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${memory}`
     : "## The project's memory\n\nNone yet.";
   const matters = mattersText(openMatters(config, projectId, { sessions }), owner, { when: 'as this conversation started' });
-  return [parts.map(p => p.text).join('').trim(), role, facts, memoryText, matters].filter(Boolean).join('\n\n');
+  return [parts.map(p => p.text).join('').trim(), role, checkBeforeStating(owner, { shell: false }), facts, memoryText, matters].filter(Boolean).join('\n\n');
 }
 
 /** One request with its latest state: the answer, the notes, and the linked run or project. */
