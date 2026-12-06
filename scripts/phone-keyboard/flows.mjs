@@ -1979,4 +1979,101 @@ export const FLOWS = {
       return { switcher, more: more && { rows: more.rows, problems: [...more.problems, ...(still ?? [])] }, tabs, small: [...new Set(small)] };
     },
   },
+  // The projects scene's section (project_sections, seed.mjs: "Casa e lazer"), wherever the app lists projects side by
+  // side: the tabs (on a phone, the strip scrolled to its end too), More's list, the tabs when a project of the section
+  // needs the owner (a question of the manager's), the Focus panel (on a phone, its line, then open) and its "Focus on…"
+  // choice, the Projects section, the Crew's org charts and Planning's project filter (unfolded as a list: a select's own
+  // menu is not drawn in a capture). On an older app (--app-from), the same places as they were.
+  sections: {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, tap, measure, capture, sleep, page, afterReading, variant }) {
+      const small = [];
+      const seen = {};
+      const phone = !page.phone.desktop;
+      const { width, height } = page.phone;
+      const tall = h => page.send('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: phone, screenWidth: width, screenHeight: h });
+      // what the strip and More show, in order: a section's name, a tab or a row
+      const strip = () => page.eval(`[...document.querySelectorAll('#pstrip-tabs > *, #pstrip-list > li')].map(x => x.matches('.ptab, li:has(.pmore-row)') ? (x.dataset.tabProject ?? x.querySelector('[data-tab-project]')?.dataset.tabProject ?? 'all') : x.textContent.trim() ? '[' + x.textContent.trim() + ']' : '|')`);
+      const sideways = () => page.eval('document.documentElement.scrollWidth - innerWidth');
+      const shot = async (name, at = null) => {
+        if (at) await page.eval(`document.querySelector(${JSON.stringify(at)})?.scrollIntoView({ block: 'start' })`);
+        await sleep(400);
+        small.push(...(await measure({})).small);
+        seen[name] = { sideways: await sideways() };
+        await capture(name);
+      };
+      // a block whole: the screen made as tall as it needs (at most 2400 px), then back
+      const whole = async (name, at) => {
+        const need = await page.eval(`(() => { const e = document.querySelector(${JSON.stringify(at)}); if (!e) return 0; e.scrollIntoView({ block: 'start' }); return Math.ceil(e.getBoundingClientRect().height); })()`);
+        if (need > height - 120) {
+          page.phone = { ...page.phone, height: Math.min(need + 160, 2400) };
+          await tall(page.phone.height);
+          await sleep(500);
+        }
+        await shot(name, at);
+        if (page.phone.height !== height) {
+          page.phone = { ...page.phone, height };
+          await tall(height);
+          await sleep(300);
+        }
+      };
+      await open('#operations');
+      await afterReading();
+      await shot('tabs');
+      seen.tabs.order = await strip();
+      const wide = await page.eval(`(() => { const s = document.querySelector('.pstrip-tabs'); return s ? s.scrollWidth - s.clientWidth : 0; })()`);
+      if (wide > 40) {
+        await page.eval(`document.querySelector('.pstrip-tabs').scrollLeft = ${wide}`);
+        await shot('tabs-end');
+        await page.eval(`document.querySelector('.pstrip-tabs').scrollLeft = 0`);
+      }
+      if (await page.eval("!!document.querySelector('#pstrip-more-button') && !document.querySelector('#pstrip-more').hidden")) {
+        await tap('#pstrip-more-button');
+        await sleep(300);
+        seen.more = { order: await strip() };
+        await shot('more');
+        const end = await page.eval("(() => { const l = document.querySelector('#pstrip-list'); const more = l.scrollHeight - l.clientHeight; l.scrollTop = more; return more; })()");
+        if (end > 20) await shot('more-end');
+        await page.eval("document.querySelector('#pstrip-more-button').click()");
+      }
+      // the Focus panel: on a phone its line first, then open
+      await open('#operations');
+      await afterReading();
+      if (phone && (await page.eval("!!document.querySelector('[data-fold=\"steer\"]')"))) {
+        await shot('focus-line', '#steer');
+        await tap('[data-fold="steer"]');
+        await sleep(300);
+      }
+      await whole('focus', '#steer');
+      await page.eval("document.querySelector('[data-steer-mode=\"focus\"]')?.click()");
+      await sleep(400);
+      await shot('focus-pick', '#steer');
+      await page.eval("document.querySelector('[data-steer-cancel]')?.click()");
+      await open('#projects');
+      await afterReading();
+      await whole('projects', '#computer');
+      await open('#crew');
+      await afterReading();
+      await whole('crew', '#teams');
+      await open('#planning');
+      await afterReading();
+      seen.filter = await page.eval(`(() => {
+        const s = document.querySelector('[data-plan-filter="project"]');
+        if (!s) return null;
+        s.size = Math.min(s.options.length + s.querySelectorAll('optgroup').length, 16);
+        Object.assign(s.style, { height: 'auto' });
+        return [...s.children].map(x => x.tagName === 'OPTGROUP' ? { group: x.label, options: [...x.children].map(o => o.textContent.trim()) } : x.textContent.trim());
+      })()`);
+      await shot('planning', '#planning-filters');
+      // a project of the section needs the owner: where its tab is
+      await variant('section-needs');
+      await open('#operations');
+      await afterReading();
+      await shot('needs');
+      seen.needs.order = await strip();
+      await variant(null);
+      return { seen, small: [...new Set(small)] };
+    },
+  },
 };

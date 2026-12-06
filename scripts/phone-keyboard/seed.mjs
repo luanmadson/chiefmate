@@ -42,6 +42,8 @@ export const config = (port, scene = null, homes = '') => ({
   },
   missions: [],
   limits: {},
+  // the projects scene: four of its projects listed together in a section (src/sections.mjs)
+  ...(scene === 'projects' ? { project_sections: SECTIONS } : {}),
   // two agents of the shop's crew, consulted in its live session "loja-consultas" (seedBase)
   ...(consultScene(scene) ? { agents: CONSULTED } : {}),
   ...(needsParts(scene) ? needsConfig(needsParts(scene)) : {}),
@@ -340,7 +342,11 @@ const PROJECTS = {
   portal: project('Portal do cliente', 'Área de pedidos.'), // only a board item waiting for the owner's action
   agenda: project('Agenda da equipe', 'Escala e folgas.'), // a live session idle for two days
   convite: project('Convite da festa', 'Página de um evento.'), // finished: its work merged days ago
+  horta: project('Horta do quintal', 'Canteiros e regas.'), // a live session, the owner's turn (in the section)
+  piano: project('Aulas de piano', 'Partituras e treinos.'), // idle (in the section)
 };
+// The owner's section of the projects scene: one at work, the others with no tab (More); the shop's work stays apart.
+const SECTIONS = [{ id: 'casa', name: 'Casa e lazer', projects: ['horta', 'piano', 'blog', 'convite'] }];
 
 /** The projects scene before the server starts: three live sessions (one idle for two days), the board's items, finished work and the pause. */
 export function seedProjects(data) {
@@ -359,6 +365,10 @@ export function seedProjects(data) {
   session('agenda-folgas', { name: 'Folgas de dezembro', project: 'agenda', cwd: 'D:/agenda', created: ago(2 * DAY + 20), started: ago(2 * DAY + 20) }, [
     { at: ago(2 * DAY + 12), kind: 'owner', text: 'Monte a escala de folgas de dezembro.', first: true },
     { at: ago(2 * DAY), kind: 'say', text: 'A escala está pronta. Quer trocar algum dia?' },
+  ]);
+  session('horta-canteiros', { name: 'Plano dos canteiros', project: 'horta', cwd: 'D:/horta' }, [
+    { at: ago(40), kind: 'owner', text: 'Monte o calendário de regas da horta.', first: true },
+    { at: ago(25), kind: 'say', text: 'O calendário está pronto. Rego os canteiros novos todo dia ou dia sim, dia não?' },
   ]);
   write(path.join(data, 'runs', '2026-11-26-1000-generalist.json'), {
     id: '2026-11-26-1000-generalist', kind: 'task', project: 'convite', title: 'Página do convite', summary: 'Página do convite', created: ago(6 * DAY), started: ago(6 * DAY - 2), ended: ago(6 * DAY - 40), status: 'done', origin: 'app',

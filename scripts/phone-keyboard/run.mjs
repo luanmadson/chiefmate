@@ -371,12 +371,16 @@ try {
       const page = await phonePage(browser.cdp, model, base);
       await browser.cdp.send('Storage.clearDataForOrigin', { origin: base, storageTypes: 'local_storage' }, page.sessionId); // no choice of the phone before
       const ctx = { page, model, server, cdp: browser.cdp, visible: s => page.eval(`(() => { const e = document.querySelector(${JSON.stringify(s)}); return !!e && e.getClientRects().length > 0 && !e.hidden; })()`), open: (hash, o) => open(page, hash, o), tap: s => tap(page, s), type: (lines, o) => type(page, lines, o), afterReading: () => afterReading(page), zoom: scale => zoom(page, scale), measure: o => measure(page, o), sleep };
-      // the projects scene at another moment: "calm" and "swap" (patchState), "urgent" (the shop's agent asks something)
+      // the projects scene at another moment: "calm" and "swap" (patchState), "urgent" (the shop's agent asks something),
+      // "section-needs" (a question of the manager's about the garden, a project of the scene's section)
       ctx.variant = async name => {
         server.variant = name;
         const file = path.join(DATA, 'runs', `${server.runs.going}.json`);
         const request = { id: 'foto01', step: 1, agent: 'designer', what: 'Escolha a foto da capa: a da praia ou a do estúdio?', url: null, wait: true, check: null, status: 'open', at: new Date(Date.now() - 120_000).toISOString() };
         writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf8')), requests: name === 'urgent' ? [request] : [] }, null, 2));
+        const question = { id: 51, project: 'horta', question: 'Rego os canteiros novos todo dia ou dia sim, dia não?', context: '', options: ['Todo dia', 'Dia sim, dia não'], recommend: 'Todo dia', level: 2, at: new Date(Date.now() - 300_000).toISOString(), status: 'open', answer: null, answered_at: null, rev: 1 };
+        if (name === 'section-needs') mkdirSync(path.join(DATA, 'manager'), { recursive: true });
+        if (name === 'section-needs' || existsSync(path.join(DATA, 'manager', 'questions.json'))) writeFileSync(path.join(DATA, 'manager', 'questions.json'), JSON.stringify(name === 'section-needs' ? [question] : []));
         await afterReading(page);
         await afterReading(page);
       };
