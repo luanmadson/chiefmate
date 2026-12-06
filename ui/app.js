@@ -13,7 +13,8 @@ import {
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
-import { discreet, heldGroups, moreRow, noneHtml, REACH_MS, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
+import { discreet, heldGroups, moreRow, moreRows, REACH_MS, stripTabs, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
+import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
@@ -575,6 +576,8 @@ function originLabel(origin) {
 }
 
 const projectName = id => state?.projects.find(p => p.id === id)?.name ?? id;
+/** A project's section in the owner's setting project_sections (ui/sections.js), or nothing. */
+const projectSection = id => state?.projects.find(p => p.id === id)?.section;
 
 /**
  * Draws a place again when its content changed. An answer being written ([data-reply], its text kept in replyDrafts)
@@ -1200,7 +1203,7 @@ function tabLook(p) {
 }
 
 /** What the strip drew last (the places of each project, the project on screen) and when the owner last reached for it. */
-const tabStrip = { places: null, here: null, touched: 0 };
+const tabStrip = { places: null, order: null, here: null, touched: 0 };
 
 /** Draws a list of projects again, the keyboard's focus kept on the same project (else on "after"). */
 function drawTabs(selector, html, after) {
@@ -1224,9 +1227,8 @@ function drawProjectStrip() {
   const here = pageProject();
   const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
   const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
-  const tabs = list => list.map(p => tabHtml(p, tabLook(p), { current: p.id === here, esc })).join('');
-  const first = focus.length ? tabs(focus) : noneHtml(t, esc);
-  const then = [queued, current].filter(list => list.length).map(list => `<span class="pstrip-sep" aria-hidden="true"></span>${tabs(list)}`).join('');
+  const tab = p => tabHtml(p, tabLook(p), { current: p.id === here, esc });
+  const { html: tabs, order } = stripTabs({ focus, queued, current }, tab, { t, esc, held: reaching ? tabStrip.order : null });
   const button = $('#pstrip-more-button');
   // the button first: its width is the tabs' room
   const label = t('More ({count})', { count: more.length });
@@ -1241,12 +1243,12 @@ function drawProjectStrip() {
   else $('#pstrip-all').removeAttribute('aria-current');
   const moved = tabStrip.here !== here;
   const seen = moved || currentTabSeen();
-  if (drawTabs('#pstrip-tabs', first + then, $('#pstrip-all')) && seen) showCurrentTab();
+  if (drawTabs('#pstrip-tabs', tabs, $('#pstrip-all')) && seen) showCurrentTab();
   const all = `<li class="pmore-all"><a class="pmore-row" href="#projects">${esc(t('All projects'))}</a></li>`;
-  drawTabs('#pstrip-list', more.map(p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc })).join('') + all, more.length ? button : $('#pstrip-all'));
+  drawTabs('#pstrip-list', moreRows(more, p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc }), { esc }) + all, more.length ? button : $('#pstrip-all'));
   if (!more.length) setTabList(false);
   const ids = list => list.map(p => p.id);
-  Object.assign(tabStrip, { here, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
+  Object.assign(tabStrip, { here, order, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
 }
 
 /** More's list, opened and closed; "back": the focus returns to its button. */
@@ -1634,9 +1636,12 @@ function drawSteer() {
   ].map(([action, text, on]) => `<button type="button" class="steer-mode" data-steer-mode="${action}" aria-pressed="${on}"${action === 'focus' ? ` aria-expanded="${steerPick.open}"` : ''}>${esc(text)}</button>`).join('');
   const until = [['', t('No end')], ['1', t('For 1 hour')], ['2', t('For 2 hours')], ['4', t('For 4 hours')], ['at8', beforeEight() ? t('Until today at 8:00') : t('Until tomorrow at 8:00')]]
     .map(([value, text]) => `<option value="${value}"${value === steerUntil ? ' selected' : ''}>${esc(text)}</option>`).join('');
+  // the owner's sections (ui/sections.js): their projects together, under the section's name
+  const areas = groupBySection(s.projects, p => projectSection(p.id));
+  const pickItem = p => `<label class="steer-pick-item"><input type="checkbox" data-steer-pick="${esc(p.id)}"${steerPick.chosen.has(p.id) ? ' checked' : ''}> ${esc(projectName(p.id))}</label>`;
   const pick = steerPick.open
     ? `<div class="steer-pick"><span class="hint">${esc(t('Only these start new work; the others wait, their missions kept for after the focus.'))}</span>
-      <div class="steer-pick-list">${s.projects.map(p => `<label class="steer-pick-item"><input type="checkbox" data-steer-pick="${esc(p.id)}"${steerPick.chosen.has(p.id) ? ' checked' : ''}> ${esc(projectName(p.id))}</label>`).join('')}</div>
+      <div class="steer-pick-list">${areas.map(({ section, items }) => (section ? `<span class="steer-pick-area">${esc(section.name)}</span>` : '') + items.map(pickItem).join('')).join('')}</div>
       <div class="steer-pick-actions"><button type="button" class="button" data-steer-apply${steerPick.chosen.size ? '' : ' disabled'}>${esc(t('Focus on these'))}</button><button type="button" class="button secondary" data-steer-cancel>${esc(t('Cancel'))}</button></div></div>`
     : '';
   const mode = steerMode(s);
@@ -1651,13 +1656,15 @@ function drawSteer() {
   if (draw('#steer', 'on', '<div id="steer-top"></div><div id="steer-line"></div><div id="steer-cards" class="steer-cards"></div><div id="steer-foot"></div>')) {
     for (const key of ['#steer-top', '#steer-line', '#steer-cards', '#steer-foot']) delete signatures[key];
   }
-  draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight()]), top);
+  const grouping = areas.map(({ section, items }) => [section?.name, items.map(p => p.id)]);
+  draw('#steer-top', JSON.stringify([s.line, s.back, s.mode, s.only, s.paused, s.projects, steerPick.open, steerUntil, beforeEight(), grouping]), top);
   // Phones: the projects in one line until opened, so what is running is not far down the page (ui/folds.js).
   const busy = new Set(going().map(a => a.project));
-  const folded = projectsLine({ projects: s.projects.length, working: s.projects.filter(p => busy.has(p.id)).length, paused: s.projects.filter(p => p.control === 'paused').length }, { t, esc });
+  const named = areas.filter(({ section }) => section).map(({ section, items }) => [section.name, items.length]);
+  const folded = projectsLine({ projects: s.projects.length, working: s.projects.filter(p => busy.has(p.id)).length, paused: s.projects.filter(p => p.control === 'paused').length, areas: named }, { t, esc });
   if (draw('#steer-line', folded, folded)) applyFolds();
-  const cards = s.projects.map(steerCard).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count, p.needs.quiet, p.board]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  const cards = areas.map(({ section, items }) => (section ? areaHead(section, items.length, { t, esc }) : '') + items.map(steerCard).join('')).join('');
+  draw('#steer-cards', JSON.stringify([s.mode, s.projects, grouping, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count, p.needs.quiet, p.board]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -4366,7 +4373,7 @@ function drawCrew() {
   drawCallsSettings();
   drawPromptBuilder();
   if (!$('#task-project').options.length) {
-    $('#task-project').innerHTML = state.projects.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join('');
+    $('#task-project').innerHTML = optionGroups(state.projects.map(p => [p.id, `<option value="${esc(p.id)}">${esc(p.name)}</option>`]), projectSection, { esc });
     fillTaskAgents();
   }
 }
@@ -4761,12 +4768,13 @@ document.addEventListener('click', async event => {
 
 function drawTeams() {
   const teams = state.teams ?? [];
-  const html = `<div class="teams">${teams.map(team => `
+  // the owner's sections (ui/sections.js): their crews together, under the section's name
+  const html = `<div class="teams">${groupBySection(teams, team => projectSection(team.project)).map(({ section, items }) => (section ? areaHead(section, items.length, { t, esc }) : '') + items.map(team => `
     <div class="team">
       ${crewLine({ project: team.project, name: team.name, agents: team.members.length + (team.lead ? 1 : 0), pulse: online ? state.pulse?.projects.find(p => p.id === team.project) : null, proposals: (state.agents?.list ?? []).filter(a => a.proposal && a.projects.includes(team.project)).length, nameOf: a => agentName(a, team.project) }, { t, esc })}
       <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><a class="team-open" href="${esc(projectHash(team.project))}">${esc(t("Open the project's page"))}</a><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}
-    </div>`).join('')}</div>`;
+    </div>`).join('')).join('')}</div>`;
   if (!pickingEffort('#teams') && draw('#teams', html, html)) applyFolds();
 }
 
@@ -5536,7 +5544,7 @@ function drawComputer() {
     c.supported ? '' : t("The projects' processes are read on Windows only."),
     c.error ? t("Couldn't read the processes: {error}", { error: c.error }) : '',
   ].filter(Boolean);
-  const rows = c.projects.map(p => {
+  const row = p => {
     const has = p.processes.length > 0;
     const open = has && expanded.has(p.id);
     const canStop = p.processes.some(x => !x.crew && !x.guarded);
@@ -5546,7 +5554,10 @@ function drawComputer() {
       <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
     </tr>${open ? processRows(p) : ''}`;
-  });
+  };
+  // the owner's sections (ui/sections.js): their projects together under a heading row, each part still the largest first
+  const rows = groupBySection(c.projects, p => projectSection(p.id), { within: 'list' })
+    .map(({ section, items }) => (section ? `<tr class="area-row"><th colspan="4" scope="colgroup">${areaHead(section, items.length, { t, esc, tag: 'span' })}</th></tr>` : '') + items.map(row).join(''));
   const html = `<div class="usage-grid">
       <div class="panel">
         <div class="label">${esc(t('This computer'))}</div>
@@ -7174,6 +7185,9 @@ function planProjects() {
   return list;
 }
 
+/** A select's projects (planProjects), the owner's sections each in a group of its name (ui/sections.js). */
+const projectOptions = (list, selected) => optionGroups(list.map(pair => [pair[0], planOptions([pair], selected)]), projectSection, { esc });
+
 function prLink(pr) {
   if (!pr) return '';
   const number = /\/pull\/(\d+)/.exec(pr)?.[1];
@@ -7193,7 +7207,7 @@ function planRow(i) {
     return `<tr class="plan-row editing" data-item="${i.id}"><td class="num">#${i.id}</td><td colspan="6">
       <div class="fields">
         <label><span>${esc(t('Title'))}</span><input data-edit="title" type="text" maxlength="200" value="${esc(i.title)}"></label>
-        <label><span>${esc(t('Project'))}</span><select data-edit="project">${planOptions(planProjects(), i.project)}</select></label>
+        <label><span>${esc(t('Project'))}</span><select data-edit="project">${projectOptions(planProjects(), i.project)}</select></label>
       </div>
       <label><span>${esc(t('Description (optional)'))}</span><textarea data-edit="description" rows="3" maxlength="4000">${esc(i.description ?? '')}</textarea></label>
       <div class="fields">
@@ -7294,17 +7308,17 @@ function drawPlanning(force = false) {
   draw('#planning-quick', quick, quick);
 
   const projects = planProjects();
-  const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')], ...projects], planFilter.project)}</select></label>
+  const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')]], planFilter.project)}${projectOptions(projects, planFilter.project)}</select></label>
     <label><span>${esc(t('Priority'))}</span><select data-plan-filter="priority">${planOptions([['', t('All priorities')], ...state.planning.priorities.map(p => [p, priorityLabel(p)])], planFilter.priority)}</select></label>
     <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
     <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Recently updated')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 
   // The form's lists: filled again only when the projects change, so what you chose stays.
-  const formProjects = projects.map(([id]) => id).join('|');
+  const formProjects = projects.map(([id]) => `${id}:${projectSection(id)?.name ?? ''}`).join('|');
   if ($('#plan-project').dataset.list !== formProjects) {
     const chosen = $('#plan-project').value;
-    $('#plan-project').innerHTML = planOptions(projects, chosen || projects[0]?.[0]);
+    $('#plan-project').innerHTML = projectOptions(projects, chosen || projects[0]?.[0]);
     $('#plan-project').dataset.list = formProjects;
   }
   if (!$('#plan-priority').options.length) $('#plan-priority').innerHTML = planOptions(state.planning.priorities.map(p => [p, priorityLabel(p)]), 'medium');

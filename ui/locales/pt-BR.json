@@ -2002,6 +2002,8 @@
   "Only {list}": "Só {list}",
   "Nothing starts": "Nada começa",
   "{count} paused": "{count} {count:pausado|pausados}",
+  "{count} in {area}": "{count} em {area}",
+  "{count} {count:project|projects}": "{count} {count:projeto|projetos}",
   "Working now": "Trabalhando agora",
   "Paused by you": "Pausado por você",
   "Paused: everything is paused": "Pausado: tudo está pausado",

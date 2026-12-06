@@ -92,7 +92,8 @@ import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, par
 import { docImage, mdTable } from '../ui/docs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
 import { clamped, markMore, moreOf } from '../ui/strips.js';
-import { heldGroups, moreRow, noneHtml, tabGroups, tabHtml } from '../ui/tabs.js';
+import { bySection, heldGroups, moreRow, moreRows, noneHtml, sectionBlocks, stripTabs, tabGroups, tabHtml } from '../ui/tabs.js';
+import { areaHead, groupBySection, optionGroups } from '../ui/sections.js';
 import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
 import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, forOwner, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
@@ -8862,4 +8863,93 @@ test("the radar's filters and orders work together, and a broken or old choice f
   assert.deepEqual(readRadarFilters(JSON.stringify({ sort: 'best', track: 'Escola', open: false })), { ...RADAR_DEFAULTS, statuses: [], sort: 'best', track: 'Escola', open: false });
   // clearing keeps the order and the panel
   assert.deepEqual(clearedFilters(f({ q: 'x', sort: 'newest', risk: 2, open: true, statuses: ['new'] })), { ...RADAR_DEFAULTS, statuses: [], sort: 'newest', open: true });
+});
+
+test('project sections: the setting is read and checked, the list is ordered by section, none set changes nothing', async () => {
+  const { readSections, sectionsState } = await import('../src/sections.mjs');
+  const config = { projects: { shop: {}, hobby: {}, garden: {}, piano: {} } };
+  assert.deepEqual(readSections(config).list, []);
+  assert.equal(sectionsState(config).state, null, 'no setting: nothing added to the state');
+  const set = { ...config, project_sections: [
+    { id: 'leisure', name: 'Leisure', projects: ['piano', 'ghost', 'hobby'] },
+    { id: 'leisure', name: 'Again', projects: ['garden'] },
+    { id: 'home', projects: ['hobby', 'garden'] },
+    { id: 'Bad Id', projects: ['shop'] },
+  ] };
+  const read = readSections(set);
+  assert.deepEqual(read.list, [{ id: 'leisure', name: 'Leisure', projects: ['piano', 'hobby'] }, { id: 'home', name: 'home', projects: ['garden'] }]);
+  assert.deepEqual(read.of.get('hobby'), { id: 'leisure', name: 'Leisure', index: 0, at: 1 }, 'a project in two sections stays in the first');
+  assert.equal(read.of.get('garden').id, 'home');
+  assert.equal(read.of.has('shop'), false);
+  assert.deepEqual(read.problems.map(p => p.code), ['unknown_project', 'repeated_section', 'in_two_sections', 'bad_id']);
+  assert.equal(readSections({ ...config, project_sections: 'x' }).problems[0].code, 'not_a_list');
+  assert.deepEqual(sectionsState(set).state.problems.map(p => typeof p.text), ['string', 'string', 'string', 'string']);
+
+  const sec = (id, index, at) => ({ id, name: id, index, at });
+  const list = [{ id: 'a', section: sec('x', 1, 0) }, { id: 'b' }, { id: 'c', section: sec('y', 0, 1) }, { id: 'd', section: sec('y', 0, 0) }, { id: 'e' }];
+  const ids = l => l.map(p => p.id).join(' ');
+  assert.equal(ids(bySection(list)), 'b e c d a');
+  assert.equal(ids(bySection(list, { within: 'setting' })), 'b e d c a');
+  const plain = list.filter(p => !p.section);
+  assert.equal(bySection(plain), plain, 'no section: the same list');
+  assert.deepEqual(sectionBlocks(list).map(b => [b.section?.id ?? null, ids(b.projects)]), [[null, 'b e'], ['y', 'c d'], ['x', 'a']]);
+});
+
+test('project sections in the app: the strip in blocks, More, the headings and the selects; none set draws as before', () => {
+  const ui = {
+    t: (text, values = {}) => text.replace(/\{(\w+):([^|}]*)\|([^}]*)\}/g, (_, k, one, other) => (values[k] === 1 ? one : other)).replace(/\{(\w+)\}/g, (_, k) => values[k]),
+    esc: s => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  };
+  const home = { id: 'home', name: 'Home <and> leisure', index: 0, at: 0 };
+  const p = (id, { section = null, count = 0, urgent = 0, at = 0 } = {}) => ({ id, needs: { count, urgent }, ...(section ? { section: { ...section, at } } : {}) });
+  const tab = x => '<a data-tab-project="' + x.id + '"></a>';
+  const sep = '<span class="pstrip-sep" aria-hidden="true"></span>';
+  const label = '<span class="pstrip-section" title="Home &lt;and&gt; leisure">Home &lt;and&gt; leisure</span>';
+  const bare = '<span class="pstrip-section" aria-hidden="true"></span>';
+
+  // no section: what the strip always drew
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(id => p(id));
+  assert.deepEqual(stripTabs({ focus: [a, b], queued: [c], current: [d] }, tab, ui), { html: tab(a) + tab(b) + sep + tab(c) + sep + tab(d), order: [] });
+  assert.equal(stripTabs({ focus: [], queued: [c], current: [] }, tab, ui).html, noneHtml(ui.t, ui.esc) + sep + tab(c));
+
+  // the projects with none first, then the section under its name, its focus and queued ones apart
+  const g1 = p('g1', { section: home }), g2 = p('g2', { section: home, at: 1 });
+  const plain = stripTabs({ focus: [g1, a], queued: [g2], current: [d] }, tab, ui);
+  assert.deepEqual(plain, { html: tab(a) + sep + tab(d) + label + tab(g1) + sep + tab(g2), order: ['', 'home'] });
+  // what needs the owner is never further than without the sections: its block comes first
+  const asks = p('g1', { section: home, count: 1 });
+  assert.deepEqual(stripTabs({ focus: [asks, a], queued: [g2], current: [] }, tab, ui), { html: label + tab(asks) + sep + tab(g2) + bare + tab(a), order: ['home', ''] });
+  const hurry = p('a', { urgent: 1, count: 1 });
+  assert.deepEqual(stripTabs({ focus: [hurry, asks], queued: [], current: [] }, tab, ui).order, ['', 'home'], 'the urgent block before the one that only asks');
+  // while the owner reaches for a tab the blocks keep their places; a new one comes last
+  assert.deepEqual(stripTabs({ focus: [asks, a], queued: [], current: [] }, tab, { ...ui, held: ['', 'home'] }).order, ['', 'home']);
+  assert.deepEqual(stripTabs({ focus: [asks, a], queued: [], current: [] }, tab, { ...ui, held: ['home', 'gone'] }).order, ['home', '']);
+  // nothing in focus: the calm line first, as before
+  assert.equal(stripTabs({ focus: [], queued: [c, g2], current: [] }, tab, ui).html, noneHtml(ui.t, ui.esc) + sep + tab(c) + label + tab(g2));
+
+  // More: as always with no section; else the section's name over its rows
+  const row = x => '<li>' + x.id + '</li>';
+  assert.equal(moreRows([c, d], row, ui), '<li>c</li><li>d</li>');
+  assert.equal(moreRows([g2, c, g1], row, ui), '<li>c</li><li class="pmore-section">Home &lt;and&gt; leisure</li><li>g2</li><li>g1</li>');
+
+  // the Focus panel, the Projects page and Crew: blocks by section; none set, one block with the list itself
+  const items = [{ id: 'x' }, { id: 'y' }];
+  const none = groupBySection(items, () => null);
+  assert.deepEqual(none, [{ section: null, items }]);
+  assert.equal(none[0].items, items);
+  const of = { g1: home, g2: { ...home, at: 1 }, w: { id: 'work', name: 'Work', index: 1, at: 0 } };
+  const list = [{ id: 'g2' }, { id: 'w' }, { id: 'x' }, { id: 'g1' }];
+  const blocks = (l, o) => groupBySection(l, i => of[i.id], o).map(({ section, items }) => [section?.id ?? null, items.map(i => i.id).join(' ')]);
+  assert.deepEqual(blocks(list), [[null, 'x'], ['home', 'g1 g2'], ['work', 'w']], "the setting's order");
+  assert.deepEqual(blocks(list, { within: 'list' }), [[null, 'x'], ['home', 'g2 g1'], ['work', 'w']], "the list's order inside a section (the largest first)");
+  assert.equal(areaHead(home, 2, ui), '<h3 class="area-head" data-section="home"><span class="area-name">Home &lt;and&gt; leisure</span><span class="area-count">2 projects</span></h3>');
+  assert.match(areaHead(home, 1, { ...ui, tag: 'span' }), /^<span [^]*>1 project<\/span><\/span>$/);
+
+  // the selects: the projects with none as they are, each section in a group of its name
+  const opts = [['g2', '<option>g2</option>'], ['x', '<option>x</option>'], ['g1', '<option>g1</option>']];
+  assert.equal(optionGroups(opts, () => null, ui), '<option>g2</option><option>x</option><option>g1</option>');
+  assert.equal(optionGroups(opts, id => of[id], ui), '<option>x</option><optgroup label="Home &lt;and&gt; leisure"><option>g1</option><option>g2</option></optgroup>');
+
+  // phones: the Focus panel's line says the sections too
+  assert.match(projectsLine({ projects: 6, working: 1, areas: [['Home', 4]] }, ui), /1 at work<\/span> · 4 in Home</);
 });

@@ -61,6 +61,8 @@ export function wideConfig(clones, data) {
     missions: {
       conferencia: { name: `Conferência diária ${WORD}`, project: 'loja', description: SAID, steps: [{ agent: 'generalist', part: SAID }, { agent: 'writer', part: COMMAND }], review: { agent: 'manager', part: SAID }, schedule: { days: [], time: '09:00' }, level: 2 },
     },
+    // a section whose name is one long word (the setting keeps 60 characters), one project with a tab and one in More
+    project_sections: [{ id: 'campo', name: WORD, projects: ['campo', 'parado'] }],
     default_account: 'principal',
     accounts: [{ id: 'principal', name: 'Conta principal da equipe de desenvolvimento' }, { id: 'reserva', name: WORD, config_dir: path.join(data, 'homes', '.claude-reserva') }],
     prompt_builder: { file: path.join(data, 'montador.md') },

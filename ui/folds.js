@@ -44,9 +44,16 @@ export function crewLine({ project, name, agents, pulse = null, proposals = 0, n
   return line(`crew:${project}`, { level: waits ? (urgent ? 'urgent' : 'important') : '', mark: waits ? needsMark(needs || proposals, urgent) : '', title: name, under: parts.join(' · '), t, esc });
 }
 
-/** The Focus block's projects (In progress) in one line: how many, how many at work and how many on pause. */
-export function projectsLine({ projects, working = 0, paused = 0 }, { t, esc }) {
-  const parts = [working ? `<span class="working">${esc(t('{count} at work', { count: working }))}</span>` : esc(t('No one at work')), paused ? esc(t('{count} paused', { count: paused })) : ''].filter(Boolean);
+/**
+ * The Focus block's projects (In progress) in one line: how many, how many at work and how many on pause; "areas":
+ * the owner's sections among them ([name, how many]), each said after, so the line tells the cards are grouped.
+ */
+export function projectsLine({ projects, working = 0, paused = 0, areas = [] }, { t, esc }) {
+  const parts = [
+    working ? `<span class="working">${esc(t('{count} at work', { count: working }))}</span>` : esc(t('No one at work')),
+    paused ? esc(t('{count} paused', { count: paused })) : '',
+    ...areas.map(([area, count]) => esc(t('{count} in {area}', { count, area }))),
+  ].filter(Boolean);
   return line('steer', { title: `${t('Projects')} (${projects})`, under: parts.join(' · '), mark: '', t, esc });
 }
 
