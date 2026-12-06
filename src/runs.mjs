@@ -12,7 +12,7 @@ import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep }
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
-import { currentEffort, effortChangeLine, runEffortChanges, taskEffort, taskLevels, taskModel } from './effort.mjs';
+import { askedLevels, currentEffort, effortChangeLine, runEffortChanges, taskEffort, taskLevels, taskModel } from './effort.mjs';
 import { askOwner, finishRequest, markRead, needsSettings, settlingNow } from './needs.mjs';
 import {
   fullReport, generateBrief, generateOutcome, mergeOutcomes, outcomeLine, outcomeMarkdown, outcomeTemplate, parseOutcome, shortSummary, shortTitle, verdictIn,
@@ -172,8 +172,9 @@ export function createRun({
       const id = memberId(s.agent, project);
       if (!agents[id] || id === LEAD) throw new Error(t('{agent} is not in the crew of {project}.', { agent: s.agent, project }));
     }
-    // A mission's step may name its own tool ("tool" in the step); --tool covers the steps without one.
-    steps = mission.steps.map(s => ({ agent: memberId(s.agent, project), part: s.part, status: 'pending', ...(parseTool(s.tool) ? { toolAsked: parseTool(s.tool) } : {}) }));
+    // A mission's step may name its own tool, model and effort ("tool", "model", "effort" in the step); --tool, --model
+    // and --effort cover the steps without one.
+    steps = mission.steps.map(s => ({ agent: memberId(s.agent, project), part: s.part, status: 'pending', ...(parseTool(s.tool) ? { toolAsked: parseTool(s.tool) } : {}), ...askedLevels(s) }));
     finalReview = mission.review ? { agent: mission.review.agent, part: mission.review.part, status: 'pending' } : null;
   } else if (kind === 'ask') {
     // A request for a project's team lead: it plans the tasks, the crew does them, the lead and then the manager review.

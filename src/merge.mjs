@@ -24,6 +24,7 @@ import { LEAD } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
 import { repoOf } from './pushes.mjs';
+import { conflictLevels } from './effort.mjs';
 import { createRun, setRunFields } from './runs.mjs';
 import { listRuns, readRun, runDir, saveRun, settleRunOutside } from './store.mjs';
 import { projectClone } from './sessions.mjs';
@@ -155,7 +156,8 @@ function fixNews(fixed, conflict) {
   const f = fixed?.fix;
   if (f) {
     const approved = f.ownerApproved ? ", marked as approved by the owner (merge it yourself after your review)" : '';
-    return fixed.queued ? ` Chiefmate queued its fix at once: run ${f.id} "${f.title}" (level ${f.level ?? '?'})${approved}; don't queue another.`
+    const dropped = fixed.dropped ? ` A value of the "conflict_fix" setting was left out (${fixed.dropped.join(' ')}): correct it.` : '';
+    return fixed.queued ? ` Chiefmate queued its fix at once: run ${f.id} "${f.title}" (level ${f.level ?? '?'})${approved}; don't queue another.${dropped}`
       : ` Its fix is already there (${f.status}): run ${f.id} "${f.title}"${approved}; don't queue another.`;
   }
   return conflict ? ` Chiefmate could not queue its fix${fixed?.error ? ` (${fixed.error})` : ''}: queue it yourself.` : '';
@@ -577,10 +579,10 @@ function fixInstruction(old, { base, clone }) {
 
 /**
  * Queues the fix of a run's conflict with its base branch, unless it has one (fixFor): a task with the manager's review,
- * at the run's level and for its board item. "approved" ({ at }: the owner's Approve that failed on the conflict) goes
- * with it ("ownerApproved"), so the manager merges it after its review; Chiefmate's own fix already there and not ended
- * gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
- * Returns { fix, queued }.
+ * at the run's level and for its board item, with the model and effort of the settings' "conflict_fix" (conflictLevels).
+ * "approved" ({ at }: the owner's Approve that failed on the conflict) goes with it ("ownerApproved"), so the manager
+ * merges it after its review; Chiefmate's own fix already there and not ended gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
+ * Returns { fix, queued }, with "dropped" when a value of "conflict_fix" was left out.
  */
 export function queueFix(old, { base, approved = null, config = loadConfig(), runs = listRuns() } = {}) {
   const mark = approved ? { run: old.id, at: approved.at } : null;
@@ -593,14 +595,16 @@ export function queueFix(old, { base, approved = null, config = loadConfig(), ru
   const agent = crew.generalist ? 'generalist' : Object.keys(crew).find(a => a !== 'manager' && a !== LEAD);
   const number = prNumber(old.pullRequest);
   const what = number ? `PR #${number}` : t('branch {branch}', { branch: old.branch ?? '-' });
+  const { model, effort, dropped } = conflictLevels(config);
+  if (dropped.length) console.error(`Merge: conflict_fix: ${dropped.join(' ')}`);
   const fix = createRun({
     kind: 'task', projectId: old.project, agent, review: true, origin: 'conflict', plan: old.plan ?? null, level: old.level ?? null,
     instruction: fixInstruction(old, { base: base ?? baseOf(old, config), clone: fixClone(old, config) }),
     title: t('{project}: {what} ({title}) without conflict', { project: config.projects?.[old.project]?.name ?? old.project, what, title: clip(old.title, 28) }),
     summary: t('Brings {what} up to date with {base} and solves its conflict, so it can be merged; this work replaces it.', { what, base: base ?? baseOf(old, config) }),
-    fixOf: old.id, ownerApproved: mark,
+    fixOf: old.id, ownerApproved: mark, model, effort,
   }, config);
-  return { fix, queued: true };
+  return { fix, queued: true, ...(dropped.length ? { dropped } : {}) };
 }
 
 // The checks: a bare copy of each project's repository of their own (commits and trees; the files a merge needs come

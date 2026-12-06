@@ -1333,6 +1333,28 @@ try {
     expect(levelRecord?.model === 'haiku' && levelRecord.effort === 'low' && levelRecord.levels === 'task', `the step's record does not say its model and effort: ${JSON.stringify(levelRecord)}`);
     const shown = execFileSync(process.execPath, [path.join(fixture, 'src', 'cli.mjs'), 'agents', 'show', 'ana'], { env: process.env, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
     expect(/on haiku · low: 1 task\(s\), 100% approved with no correction/.test(shown), `"agents show" does not split the record by model and effort: ${shown}`);
+    // A mission's step with a model and an effort of its own ("model", "effort"): its run keeps them, the step runs with
+    // them and its log says they were chosen for the task.
+    saveConfig({
+      quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
+      projects: { demo: { name: 'Demo', repository: repo, main_branch: 'main' } },
+      missions: { tidy: { name: 'Tidy', project: 'demo', description: 'A routine.', steps: [{ agent: 'generalist', part: 'Smoke test.', model: 'sonnet', effort: 'medium' }], schedule: { days: [], time: '09:00' } } },
+    });
+    const { liveOf } = await load('runs');
+    const tidy = createRun({ kind: 'mission', missionId: 'tidy', origin: 'schedule' });
+    const said = new Set();
+    const watching = setInterval(() => {
+      for (const action of liveOf(tidy.id)?.actions ?? []) said.add(action.text);
+    }, 5);
+    try {
+      await execute(tidy);
+    } finally {
+      clearInterval(watching);
+    }
+    const tidyStep = tidy.steps[0];
+    expect(tidyStep.status === 'done' && tidyStep.model === 'sonnet' && tidyStep.effort === 'medium' && tidyStep.levels === 'task',
+      `a mission's step did not run with its own model and effort: ${tidyStep.status} ${tidyStep.model} ${tidyStep.effort} ${tidyStep.levels}`);
+    expect(said.has('Model and effort chosen for this task: sonnet, medium'), `the step's log does not say the model and effort chosen: ${[...said].join(' | ')}`);
     // The manager's situation with a project that has a team lead: its line, with the project's next queued run.
     saveConfig({
       quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
