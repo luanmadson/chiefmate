@@ -117,7 +117,7 @@ import {
 } from '../src/owner.mjs';
 import { FRESH_HOURS, holdsCrew, staleWork, workLine } from '../src/worknow.mjs';
 
-// these tests run on the installation's own records: what they report never reaches the manager nor the owner
+// these tests run in a temporary data folder (unit-data.mjs) and, as a second safety, what they report never reaches the manager nor the owner
 process.env.CHIEFMATE_TEST = '1';
 const windows = process.platform === 'win32';
 const temp = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-unit-'));
