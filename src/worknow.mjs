@@ -25,6 +25,10 @@ import { consultable, memberKey, ownParts } from './consult.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory } from './leads.mjs';
 import { reportEvent } from './news.mjs';
+import { planItems } from './planning.mjs';
+import { githubFacts, onGithub } from './prcheck.mjs';
+import { citeContext, citeMarks, citeSuffix } from './prcites.mjs';
+import { repoOf } from './pushes.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, ROOT, WORKSPACES } from './util.mjs';
 import { noTrace } from './workspace.mjs';
@@ -268,7 +272,7 @@ ${clip(own, INSTRUCTIONS_MAX)}`);
   if (key) {
     const memory = readAgentMemory(key, projectId);
     parts.push(`## Your memory in this project (${profile.memberName}'s own; ${memory.length} of ${MEMORY_MAX} characters)
-${memory || '(empty: start it in this session)'}
+${memory || '(empty: start it in this session)'}${nowLine(memory, openingCites(config, projectId))}
 
 It is the same memory your steps in the crew's runs read and update. When something lasting comes up here (a preference of ${owner}'s, a pitfall of the project, what worked) and when the work comes to an end, end that message with your whole memory updated, in a block fenced exactly like this:
 ~~~agent-memory
@@ -306,7 +310,8 @@ export function keepWorkMemory(config, session, text) {
  * terminal of src/terminal.mjs alike): the personal documentation (its index first), the notes (with the member's own,
  * member), the memory, the open matters (openMatters in src/charge.mjs: the board, the deliveries waiting, the week's
  * runs, the live sessions) and the subjects left open (the requests to the manager, the crew's questions, the earlier
- * sessions' summaries). Returns the sections.
+ * sessions' summaries). What those old texts name (pull requests, board items, runs' branches) is marked with where it
+ * stands now (src/prcites.mjs), with the GitHub reading the opening made (src/prcheck.mjs). Returns the sections.
  */
 export function projectSections(config, projectId, { member = null, base = null, cloneOf = () => null, sessions = [], live = true, at = now() } = {}) {
   const project = config.projects[projectId];
@@ -318,13 +323,16 @@ export function projectSections(config, projectId, { member = null, base = null,
     parts.push(`## The personal documentation of the project
 Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: anything changed there is lost)" : ''}.${index ? `\nStart with its index: ${index}. It takes precedence over the repository's own instructions where they differ.` : ''}${files.length ? `\nIts other files: ${files.join(', ')}.` : ''}`);
   }
+  // What the old texts below name (pull requests, board items, runs' branches) is marked with where it stands now: the
+  // pull requests as GitHub answered as the session opened (src/prcheck.mjs), the board and the runs as they are.
+  const all = listRuns();
+  const cites = openingCites(config, projectId, { runs: all });
   const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes ? clip(project.notes, 4000) : '', memberNotes(project, member, base)].filter(Boolean);
-  if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}`);
+  if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}${nowLine(notes.join('\n'), cites)}`);
   const memory = readMemory(projectId);
-  if (memory) parts.push(`## The project's memory (kept by its team lead)\n${clip(memory, 6000)}`);
+  if (memory) parts.push(`## The project's memory (kept by its team lead)\n${clip(memory, 6000)}${nowLine(clip(memory, 6000), cites)}`);
   // The board, the runs going on, the pull requests on GitHub (read as the session opens, src/prcheck.mjs), the
   // deliveries waiting, the week's runs and the live sessions: the same summary as the agent in charge's.
-  const all = listRuns();
   const later = live
     ? `This is the state at ${formatDateTime(at)}. What changes later (a merge, a run that starts, ends, is canceled or edited, the manager's answers) reaches you as Chiefmate's notices at the start of a turn: they replace what you read here.`
     : `This is the state at ${formatDateTime(at)}, and this window gets no updates: before treating something here as pending, check it (the main branch's git log, gh pr view <address>).`;
@@ -339,9 +347,49 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   }
   const earlier = readWorkNotes(projectId, 3);
   if (open.length || earlier.length) {
-    parts.push(`## Subjects left open\n${[...open, ...earlier.map(n => `- ${noteLabel(n, at)}: ${clip(n.done, 400)}${n.decided ? ` Decided: ${clip(n.decided, 300)}` : ''}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)].join('\n')}`);
+    const lines = [...open, ...earlier.map(n => `- ${noteLabel(n, at)}: ${clip(n.done, 400)}${n.decided ? ` Decided: ${clip(n.decided, 300)}` : ''}${n.open ? ` Left open: ${clip(n.open, 400)}` : ''}`)];
+    const unchecked = [...new Set(lines.flatMap(l => citeMarks(l, cites).unchecked))];
+    const intro = earlier.length
+      ? `What the earlier sessions' summaries say of pull requests, branches, board items and the main branch is what was known when each ended: it may have changed since. The marks in brackets ("[Now: ...]") say where each stands now${cites.onGithub ? ' (pull requests as GitHub answered as this session opened)' : ''}, and the sections above (the board, the pull requests checked on GitHub) prevail over the summaries. Before telling ${owner} that something is pending, waiting for review or not merged, check it (gh pr view <number>, git fetch and git log origin/main).${unchecked.length ? ` Not checked now: ${unchecked.map(n => `PR #${n}`).join(', ')} (GitHub didn't answer in time, or past the reading's ceiling): don't state where ${unchecked.length > 1 ? 'they stand' : 'it stands'} before checking.` : ''}\n`
+      : '';
+    parts.push(`## Subjects left open\n${intro}${lines.map(l => `${l}${citeSuffix(l, cites)}`).join('\n')}`);
   }
   return parts;
+}
+
+/**
+ * The opening's old texts, where pull requests may be named (src/prcheck.mjs reads them on GitHub as the session opens):
+ * the earlier sessions' summaries, the requests to the manager, the project's notes, its memory and, with "member", that
+ * member's own memory.
+ */
+export function openingTexts(config, projectId, { member = null } = {}) {
+  const project = config.projects?.[projectId] ?? {};
+  const notes = readWorkNotes(projectId, 3).flatMap(n => [n.done, n.decided, n.open]);
+  const requests = readRequests().filter(x => x.project === projectId && ['pending', 'waiting', 'owner'].includes(x.status)).slice(-6).map(r => r.plan);
+  const key = member ? workMemoryKey(config, { project: projectId, member }) : null;
+  return [...notes, ...requests, project.notes, ...Object.values(project.agent_notes ?? {}), readMemory(projectId), key ? readAgentMemory(key, projectId) : '']
+    .filter(x => typeof x === 'string' && x.trim());
+}
+
+/** What the marks of the opening's old texts are read against (citeContext in src/prcites.mjs). */
+function openingCites(config, projectId, { runs = listRuns() } = {}) {
+  const project = config.projects?.[projectId];
+  const name = project?.name;
+  const ours = p => p === projectId || (!!name && p === name);
+  let items = [];
+  try {
+    items = planItems().filter(i => ours(i.project));
+  } catch {
+    // no board: no item marked
+  }
+  const on = onGithub(project);
+  return citeContext(on ? repoOf(project.repository) : '', { github: githubFacts(projectId), items, runs: runs.filter(r => ours(r.project)), onGithub: on });
+}
+
+/** A line after an old text (a memory, the notes) with where what it names stands now, or ''. */
+function nowLine(text, cites) {
+  const { marks } = citeMarks(text, cites);
+  return marks.length ? `\n\n(Where what this names stands now: ${marks.join('; ')}. This replaces what the text above says of it.)` : '';
 }
 
 // The project's notes for a member, as its steps get them (src/runs.mjs): its own id's, else its base agent's.

@@ -3356,6 +3356,8 @@
   "Board item #{id} \"{title}\"": "Item #{id} do quadro \"{title}\"",
   "Pull request {url}{title}": "PR {url}{title}",
   "closed without merging": "fechado sem merge",
+  "PR #{number} merged on GitHub on {date}": "PR #{number} com merge feito no GitHub em {date}",
+  "PR #{number} closed on GitHub without merging on {date}": "PR #{number} fechado no GitHub sem merge em {date}",
   "In the conversation with the agent in charge": "Na conversa com o responsável",
   "This session has not written to you in the last {hours} hours: write to it only when {owner} asks (session say <id> \"<message>\" --owner-asked).": "Esta sessão não escreveu a você nas últimas {hours} horas: escreva a ela só quando {owner} pedir (session say <id> \"<mensagem>\" --owner-asked).",
   "This session runs in a window of its own: Chiefmate cannot write to it. Tell {owner} in your conversation.": "Esta sessão roda numa janela própria: o Chiefmate não consegue escrever nela. Diga a {owner} na sua conversa.",

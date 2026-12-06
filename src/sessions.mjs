@@ -19,6 +19,7 @@ import { browserServers, isPlaywright, takeBrowser } from './browsers.mjs';
 import { addRequest, chargeFolder, chargeProfile, chargeProject, chargeTurn, takeRequest, turnChanges } from './charge.mjs';
 import { accountEnv, accountHome, accountLabel, findAccount, openingAccount, ownAccount, sessionAccount } from './accounts.mjs';
 import { describeAction, environment, runClaude } from './claude.mjs';
+import { checkBeforeStating, commandParts, commandWords, GH_API_WRITES, GH_READS, GH_WRITES, ruleCovers } from './ghrules.mjs';
 import { loadConfig } from './config.mjs';
 import { cancelConsults, consultable, consultAddress, consulting, consultNewsText } from './consult.mjs';
 import { recordSpend, spendEntry } from './consumption.mjs';
@@ -245,10 +246,11 @@ export function managerAddress(config, id, { project = null, member = null } = {
 
 /**
  * The manager's address as the session's instructions carry it on every turn (Claude Code's appended system prompt,
- * Codex's developer instructions): Claude Code records them on the first turn and renders them again after each
- * summary of the conversation, so they hold for the whole session. The agent in charge has its own (chargeSystem).
+ * Codex's developer instructions), with the rule to check where work stands before stating it (checkBeforeStating):
+ * Claude Code records them on the first turn and renders them again after each summary of the conversation, so they
+ * hold for the whole session. The agent in charge has its own (chargeSystem).
  */
-export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}`;
+export const managerSystem = (config, session) => `## Chiefmate's manager (this holds for the whole session)\n\n${managerAddress(config, session.id, { project: session.project ?? null, member: session.work ? session.member : null })}\n\n${checkBeforeStating(config.owner || 'the owner')}`;
 
 /** The first message's line on the manager: the command, and where the rest is (managerSystem), said once. */
 export function managerPointer(config, id) {
@@ -260,12 +262,20 @@ export const withManager = (text, config, id) => `${String(text ?? '').trimEnd()
 
 /**
  * The free terminal's own (src/terminal.mjs): Claude Code's default permission mode, whatever the folder's settings
- * say, so the owner approves each action in its prompts, and only the rules that keep the claude.ai reading's browser
- * profile, the owner's key and the secrets folder away from its file tools, with the tools every live session is
- * refused (LIVE_REFUSED).
+ * say, so the owner approves each action in its prompts (except GitHub's reads, windowPermissions), and only the rules
+ * that keep the claude.ai reading's browser profile, the owner's key and the secrets folder away from its file tools,
+ * with the tools every live session is refused (LIVE_REFUSED).
  */
 export const terminalLimits = (data = DATA) => ['--permission-mode', 'default', '--disallowedTools', ...LIVE_REFUSED,
   ...denyRules(path.join(data, 'browser-profile')), ...denyRules(ownerKeyFile(path.join(data, 'security')), false), ...denyRules(secretsFolder(data))];
+
+/**
+ * The permission rules of a Claude Code window (the free terminal and a session in a window of its own), where the
+ * owner approves each action: the state of pull requests and gh api's reads run without asking, so the agent checks
+ * where work stands by itself; gh api with an option that writes (GH_API_WRITES) still asks, and so does everything
+ * else the folder's settings don't allow.
+ */
+export const windowPermissions = () => ({ allow: [...GH_READS], ask: [...GH_API_WRITES] });
 
 /** Codex's option that adds instructions to its own (its developer instructions), as TOML text: given on every turn. */
 export const codexInstructions = text => (text ? ['-c', `developer_instructions=${JSON.stringify(text)}`] : []);
@@ -277,13 +287,13 @@ export const codexInstructions = text => (text ? ['-c', `developer_instructions=
  * Codex has no option to skip its own configuration (~/.codex): it gets the folder (-C) and the model.
  * A Claude Code window with its own conversation id (session.toolSession) starts it (--session-id), or, with resume,
  * carries it on (--resume) after the computer restarted. The owner's free terminal (session.terminal) adds its own
- * (terminalLimits); any other refuses only LIVE_REFUSED. system: the instructions added to the tool's own (Claude
+ * (terminalLimits); any other refuses only LIVE_REFUSED. Both run GitHub's reads without asking (windowPermissions). system: the instructions added to the tool's own (Claude
  * Code: the file's path; Codex: the text), the manager's address (managerSystem).
  */
 export function sessionArgs(session, config, prompt, servers = sessionMcp(config, session).servers, { resume = false, system = null } = {}) {
   const first = prompt ? [prompt] : [];
   if (session.tool === 'codex') return [...(session.model ? ['-m', session.model] : []), ...codexInstructions(system), '-C', session.cwd, ...first];
-  const settings = { claudeMdExcludes: userClaudeExcludes() };
+  const settings = { claudeMdExcludes: userClaudeExcludes(), permissions: windowPermissions() };
   if (config.attribution === false) Object.assign(settings, { includeCoAuthoredBy: false, attribution: { commit: '', pr: '' } });
   // --mcp-config and --disallowedTools take a list: the options after them end it, so the message is not read as one more.
   return [
@@ -449,7 +459,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // A project's session opens with its real state: its pull requests read on GitHub now, at most a few seconds
   // (src/prcheck.mjs); one already open in the app is given back at once.
   const already = !window && !terminal && listSessions().some(s => s.profile === found?.id && s.mode === 'app' && OPEN.includes(s.status));
-  if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project);
+  if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project, { member: found.work ? found.member : null });
   const { profile, folder, prompt } = terminal ? planTerminal(config, profileId, terminal) : work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
   if (profile.charge && (window || written)) throw new Error(t('The conversation with the agent in charge happens only here in the app.'));
   const mode = window || terminal ? 'window' : 'app';
@@ -624,9 +634,16 @@ export async function endSession(id, { fresh = false, switched = null } = {}) {
 
 // Claude Code's tools in a session in the app: reading, editing and the terminal, with no prompt to ask first.
 const APP_TOOLS = ['Read', 'Glob', 'Grep', 'Edit', 'MultiEdit', 'Write', 'NotebookEdit', 'Bash', 'TodoWrite', 'WebSearch', 'WebFetch', 'Agent', 'Task'];
-// What leaves this computer or changes where it goes: Claude Code refuses the commands that start with these words until
-// the owner allows them in the app (a permission request).
-export const ASK_FIRST = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
+// What leaves this computer or changes where it goes: Claude Code refuses the commands these rules cover until the
+// owner allows them in the app (a permission request). gh pr and gh repo by action (GH_WRITES): reading a pull request
+// or a repository (gh pr view, list, diff, checks, status; gh repo view, list) needs no permission.
+export const ASK_FIRST = ['Bash(git push:*)', ...GH_WRITES, 'Bash(git remote:*)'];
+
+/**
+ * Whether the owner's permissions in a session cover a rule: the rule itself, or a broader one given before the rules
+ * went by action ("Bash(gh pr:*)" covers "Bash(gh pr merge:*)").
+ */
+const allowedIn = (allowed, rule) => allowed.some(a => a === rule || (a.endsWith(':*)') && rule.startsWith(`${a.slice(0, -3)} `)));
 // The longest a turn may work before it is stopped.
 const TURN_MINUTES = 180;
 
@@ -923,7 +940,7 @@ export function midTurnText(owner, items, by = () => '') {
  * the owner's permission in the app never releases them.
  */
 export function sessionAccess(session, charge = null, data = DATA) {
-  const disallowed = [...new Set([...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !(session.allowed ?? []).includes(r))), ...LIVE_REFUSED]), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())];
+  const disallowed = [...new Set([...(charge ? [...charge.disallowed, ...ASK_FIRST] : ASK_FIRST.filter(r => !allowedIn(session.allowed ?? [], r))), ...LIVE_REFUSED]), ...denyRules(ownerKeyFile(), false), ...denyRules(secretsFolder())];
   const images = attachmentAccess(`session/${session.id}`, disallowed, data);
   return { addDirs: [...(charge?.addDirs ?? []), ...images.addDirs], disallowed: images.disallowed };
 }
@@ -940,7 +957,7 @@ const SESSION_MISSING = /no conversation found/i;
 const appSystem = owner => [
   `You are in a live session inside the Chiefmate app, with ${owner}. ${owner} reads your messages there and sees each action you take (commands, files read and edited) as it happens.`,
   `Your turn ends when you stop: end it whenever you need ${owner}, with a clear question or what they must do, and wait for the answer.`,
-  `There is no prompt to ask before acting: pushing, pull requests and changing remotes are refused until ${owner} allows them in the app. When one is refused, say what you wanted to run and why, and stop.`,
+  `There is no prompt to ask before acting: pushing, changing a pull request or a repository on GitHub (gh pr create, merge, close, comment, review, edit...; gh repo create, delete...) and changing remotes are refused until ${owner} allows them in the app. When one is refused, say what you wanted to run and why, and stop. Reading needs no permission: gh pr view, list, diff, checks and status, and gh api's reads.`,
 ].join('\n');
 
 /** What a session with Playwright is told: its browser outlives its turns (src/browserhost.mjs). */
@@ -1065,7 +1082,7 @@ function projectChanges(config, session, turn) {
   if (!session.charge) flushSessionNews(session.project);
   if (!(session.charge || session.work)) return projectNotices(config, session, turn);
   // GitHub read again in the background (at most every few minutes): what it settles reaches the next turn.
-  refreshGithub(config, session.project);
+  refreshGithub(config, session.project, { member: session.work ? session.member : null });
   try {
     const { items, next } = sessionHistory(session.id, session.seen?.history ?? Infinity);
     // Chiefmate's notes (noteSession, the project's changes); a notice of the queue went in its own turn's text already.
@@ -1211,10 +1228,9 @@ function permissionOf(denial, dir) {
   const input = denial?.tool_input ?? {};
   if (tool === 'Bash') {
     const command = String(input.command ?? '');
-    // The part of the command refused ("cd x && git push"): the first that starts with the words of a rule of ASK_FIRST.
-    const ruleOf = text => `Bash(${words(text).slice(0, 2).join(' ')}:*)`;
-    const part = command.split(/&&|\|\||[;|\n]/).map(p => p.trim()).find(p => ASK_FIRST.includes(ruleOf(p)));
-    const rule = part ? ruleOf(part) : `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
+    // The part of the command refused ("cd x && gh pr merge 1") and the rule of ASK_FIRST that covers it ("Bash(gh pr merge:*)").
+    const part = commandParts(command).find(p => ASK_FIRST.some(r => ruleCovers(r, p)));
+    const rule = part ? ASK_FIRST.find(r => ruleCovers(r, part)) : `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
     return { tool, rule, what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(part ?? command, dir), command: clip(command, 2000) } };
   }
   const what = describeAction(tool, input, dir);
@@ -1228,8 +1244,7 @@ function permissionOf(denial, dir) {
 const readOnly = () => ({ change: t('Nothing: it only reads.'), undo: t('There is nothing to undo.'), risk: 'low', why: t('It only reads.') });
 const unknownEffect = () => ({ change: t('It depends on the command: see it below.'), undo: t('It depends on the command.'), risk: 'unknown', why: t('Allow it only if you understand the command.') });
 
-/** A command line's words, quotes taken off. */
-const words = text => (String(text).match(/"[^"]*"|'[^']*'|\S+/g) ?? []).map(w => w.replace(/^(["'])(.*)\1$/, '$2'));
+const words = commandWords;
 
 /** A git answer in a folder, or '' (no folder, not a repository, no such thing). */
 function gitOut(dir, ...args) {
@@ -1250,7 +1265,8 @@ function explainCommand(command, dir) {
     const i = args.findIndex(a => a === '-R' || a === '--repo');
     return args.find(a => a.startsWith('--repo='))?.slice(7) || (i >= 0 ? args[i + 1] : '') || origin();
   };
-  const plain = args.filter(a => !a.startsWith('-'));
+  // The words that are not options, nor the repository given to -R ("gh pr -R o/r merge 1": merge, 1).
+  const plain = args.filter((a, i) => !a.startsWith('-') && !['-R', '--repo'].includes(args[i - 1]));
   if (program === 'git' && group === 'push') return explainPush(args, dir);
   if (program === 'gh' && group === 'pr') {
     const [action = 'status', ...rest] = plain;
