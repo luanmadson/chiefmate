@@ -141,7 +141,8 @@ export function conflictLevels(config) {
 
 /**
  * The model and effort chosen for a crew step's task: the step's own (a team lead's plan, a mission's step, retry
- * --step), else the run's (--model and --effort on task, ask, mission, plan, edit; "conflict_fix" on a conflict's fix). { model, effort }, each null when none was chosen.
+ * --step), else the run's (--model and --effort on task, ask, mission, plan, edit; "conflict_fix" on a conflict's fix). { model, effort },
+ * each null when none was chosen.
  * Never for the final review, the manager's or the team lead's steps, nor in a project marked "sensitive": those keep
  * their own rule.
  */

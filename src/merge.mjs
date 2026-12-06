@@ -579,9 +579,9 @@ function fixInstruction(old, { base, clone }) {
 
 /**
  * Queues the fix of a run's conflict with its base branch, unless it has one (fixFor): a task with the manager's review,
- * at the run's level and for its board item, with the model and effort of the settings' "conflict_fix" (conflictLevels). "approved" ({ at }: the owner's Approve that failed on the conflict) goes
- * with it ("ownerApproved"), so the manager merges it after its review; Chiefmate's own fix already there and not ended
- * gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
+ * at the run's level and for its board item, with the model and effort of the settings' "conflict_fix" (conflictLevels).
+ * "approved" ({ at }: the owner's Approve that failed on the conflict) goes with it ("ownerApproved"), so the manager
+ * merges it after its review; Chiefmate's own fix already there and not ended gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
  * Returns { fix, queued }, with "dropped" when a value of "conflict_fix" was left out.
  */
 export function queueFix(old, { base, approved = null, config = loadConfig(), runs = listRuns() } = {}) {
