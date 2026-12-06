@@ -3628,6 +3628,8 @@
   "Couldn't copy: select the text instead.": "Não deu para copiar: selecione o texto.",
   "Message copied.": "Mensagem copiada.",
   "To the end": "Ir ao fim",
+  "New messages": "Mensagens novas",
+  "New activity": "Atividade nova",
   "Back to the project": "Voltar ao projeto",
   "Reply": "Responder",
   "Reply to the message from {who}": "Responder à mensagem de {who}",

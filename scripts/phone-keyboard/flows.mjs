@@ -1193,6 +1193,90 @@ export const FLOWS = {
       return { typed, closed: await closeKeyboard(ctx, { field: '#live-text', before, shot: 'live-session-closed' }) };
     },
   },
+  // The reader's place in the conversations (ui/follow.js): the manager's and a step's talk in the agent's panel. Each
+  // grows long and is read at its end, then the owner scrolls up; messages arrive (and, in the manager's, the block below
+  // the conversation grows, as when the queue or a second line of the field shows): the message read must stay where it
+  // was on the screen, with "New messages" offered, which goes back to the end. Messages come through the API, as from elsewhere: a session's agent to the manager, the owner's to
+  // the step (kept by the stand-in, proxy.mjs).
+  follow: {
+    scene: 'action',
+    desktop: true,
+    async run(ctx) {
+      const { open, sleep, page, capture, server } = ctx;
+      const post = (route, body) => page.eval(`fetch(${JSON.stringify(route)}, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1' }, body: ${JSON.stringify(JSON.stringify(body))} }).then(r => r.status)`);
+      const toManager = async (from, n) => {
+        for (let i = from; i < from + n; i++) await post('/api/manager', { message: `Mensagem ${i} da sessão: ${'conferi o frete, os testes e o texto do checkout. '.repeat(1 + (i % 3))}`, from: { session: 'pesquisa-embalagens' } });
+      };
+      const toStep = async (from, n) => {
+        for (let i = from; i < from + n; i++) await post('/api/run/talk', { run: server.runs.loja, text: `Pergunta ${i}: ${'e o frete para o Norte? '.repeat(1 + (i % 4))}` });
+      };
+      // Where the reader is in a feed: how far from the end, the first message in view and how far below the top of
+      // the view it starts (and where on the screen), the last one in view and how far above the bottom it ends, and the
+      // button over the feed.
+      const look = feed => page.eval(`(() => {
+        const feed = document.querySelector(${JSON.stringify(feed)});
+        let box = feed;
+        if (getComputedStyle(feed).overflowY === 'visible') for (let e = feed.parentElement; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) { box = e; break; }
+        const r = box.getBoundingClientRect();
+        const items = [...feed.children].filter(x => x.getClientRects().length);
+        const key = x => x.dataset.msgId ?? x.textContent.trim().slice(0, 24);
+        const first = items.find(x => x.getBoundingClientRect().bottom > r.top + 1);
+        const last = [...items].reverse().find(x => x.getBoundingClientRect().top < r.bottom - 1);
+        const b = feed.nextElementSibling;
+        return { end: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight), first: first && key(first), top: first && Math.round(first.getBoundingClientRect().top - r.top), y: first && Math.round(first.getBoundingClientRect().top),
+          last: last && key(last), bottom: last && Math.round(r.bottom - last.getBoundingClientRect().bottom), button: b?.classList.contains('to-end') && !b.hidden ? b.textContent : null };
+      })()`);
+      const scrollUp = (feed, by) => page.eval(`(() => {
+        const feed = document.querySelector(${JSON.stringify(feed)});
+        let box = feed;
+        if (getComputedStyle(feed).overflowY === 'visible') for (let e = feed.parentElement; e; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) { box = e; break; }
+        box.scrollTop = Math.max(0, box.scrollHeight - box.clientHeight - ${by});
+      })()`);
+      const out = {};
+      await open('#manager');
+      await sleep(1000);
+      await toManager(1, 12);
+      await sleep(3500);
+      out.managerAtEnd = await look('#chat');
+      await scrollUp('#chat', 420);
+      await sleep(500);
+      out.managerUp = await look('#chat');
+      await toManager(13, 2);
+      await sleep(3500);
+      out.managerArrived = await look('#chat');
+      await page.eval("(() => { const m = document.querySelector('#message'); m.style.height = (m.offsetHeight + 48) + 'px'; })()");
+      await sleep(800);
+      out.managerBelow = await look('#chat');
+      // the stand-in's error names the folder it runs from, with the computer's user: cut from the picture, which is
+      // published with the design reviews
+      await page.eval(`(() => {
+        const walk = document.createTreeWalker(document.querySelector('#chat'), NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) n.nodeValue = n.nodeValue.replace(/[A-Za-z]:\\\\Users\\\\\\S*?(no-claude\\.exe)/g, '…\\\\$1');
+      })()`);
+      await capture('follow-manager');
+      await page.eval("document.querySelector('#chat + .to-end')?.click()");
+      await sleep(500);
+      out.managerBack = await look('#chat');
+      await page.eval("document.querySelector('#message').style.height = ''");
+      await open('#operations');
+      await sleep(1500);
+      if (!(await page.eval("!!document.querySelector('.call-bar [data-call-open]')"))) await page.eval("document.querySelector('[data-calls-fold]')?.click()"); // a phone's bar, in one line
+      await sleep(500);
+      await page.eval(`document.querySelector('.call-bar [data-call-open="${server.runs.loja}"]')?.click()`);
+      await sleep(2500);
+      await toStep(1, 8);
+      await sleep(3500);
+      out.talkAtEnd = await look('#agent-talk');
+      await scrollUp('#agent-talk', 360);
+      await sleep(500);
+      out.talkUp = await look('#agent-talk');
+      await toStep(9, 2);
+      await sleep(3500);
+      out.talkArrived = await look('#agent-talk');
+      await capture('follow-talk');
+      return out;
+    },
+  },
   // A live session where members of the crew were consulted (seed.mjs "loja-consultas"): the cards as they open, the long
   // answer unfolded, then "@" typed (the crew's list above the keyboard), a name picked by touch and a question.
   consult: {
