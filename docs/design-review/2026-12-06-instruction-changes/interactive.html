@@ -1,0 +1,91 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The changes to the instructions: click through the screens</title><style>
+body{margin:0;background:#0b0d10;color:#d7dbe1;font:15px/1.5 system-ui,sans-serif} main{max-width:1500px;margin:auto;padding:20px}
+h1{font-size:22px;margin:0 0 4px} p.lead{color:#8a93a0;margin:0 0 14px;max-width:900px}
+.bar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 10px;margin:0 0 10px}
+.bar span{min-width:4.5em;font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#8a93a0}
+button{min-height:36px;padding:6px 14px;border:1px solid #2e3541;border-radius:2px;background:transparent;color:#d7dbe1;font:inherit;font-size:14px;cursor:pointer}
+button:hover{background:#161a20} button[aria-pressed="true"]{border-color:#c9a45d;color:#c9a45d;background:rgba(201,164,93,.08)}
+button:focus-visible{outline:2px solid #c9a45d;outline-offset:2px}
+.what{margin:14px 0 10px;max-width:900px;min-height:3em;padding:10px 12px;border-left:2px solid #c9a45d;background:#12161b}
+.what b{color:#f1f3f6} .what .note{display:block;margin-top:4px;color:#8a93a0}
+figure{margin:0} .shot{display:inline-block;border:1px solid #2e3541;line-height:0;max-width:100%} .shot img{max-width:100%;height:auto}
+.phone .shot img{width:390px} .hint{color:#5d6571;font-size:12.5px;margin-top:10px}
+@media (max-width:600px){main{padding:12px} .bar span{flex:1 1 100%}}
+</style></head><body><main>
+<h1>The changes to the instructions: click through the screens</h1>
+<p class="lead">What the owner sees in Deliveries' new <b>Instructions</b> tab, in the project's Context tab and from an agent's card. Made-up data (<code>scripts/phone-keyboard/seed-instructions.mjs</code>): six changes to the agents' instructions in made-up projects, by the owner, the manager, a commit and a hand edit outside the app. The interface is in Brazilian Portuguese. Pick a screen and a view; the arrow keys step through the views.</p>
+<div class="bar" role="group" aria-label="Screen"><span>Screen</span>
+  <button type="button" data-screen="laptop">Computer 1366×768</button>
+  <button type="button" data-screen="small">Phone 360×780</button>
+  <button type="button" data-screen="iphone">iPhone 390×844</button>
+</div>
+<div class="bar" role="group" aria-label="View"><span>View</span>
+  <button type="button" data-view="list">List</button>
+  <button type="button" data-view="split">Side by side</button>
+  <button type="button" data-view="lines">Marked lines</button>
+  <button type="button" data-view="reason">Saying why</button>
+  <button type="button" data-view="context">Context tab</button>
+  <button type="button" data-view="agent">One agent's changes</button>
+</div>
+<p class="what" aria-live="polite"></p>
+<figure><div class="shot"><img alt=""></div></figure>
+<p class="hint">Captures: <code>node scripts/phone-keyboard/run.mjs --screens instructions --phones laptop,small,iphone --prefix after</code>.</p>
+</main>
+<script>
+const VIEWS = {
+  list: {
+    laptop: ['after-list-laptop.png', '<b>The list, the newest change open beside it.</b> Each line says what changed and where ("Notas do projeto Loja virtual: 3 linhas acrescentadas, 1 linha removida"), who made it with their portrait, when, why, and where it came from as links (the run, its pull request, the board item, the audit proposal). New ones carry NOVA and a brass edge, counted on the tab; filters by project and by agent, with counts.'],
+    phone: ['after-list-{p}.png', '<b>The list first.</b> The same lines, the filters one under the other; a tap opens the change on its own screen.'],
+  },
+  split: {
+    laptop: ['after-split-laptop.png', '<b>Side by side, as in a desktop git client.</b> Before on the left, after on the right, only the regions that changed with two lines of context, the line numbers of each text, and the unchanged lines between regions counted ("11 linhas sem mudança"). Long lines wrap: nothing scrolls sideways.'],
+    phone: ['after-detail-lines-{p}.png', '<b>Marked lines.</b>', 'A phone always shows marked lines: two columns would not fit.'],
+  },
+  lines: {
+    laptop: ['after-lines-laptop.png', '<b>Marked lines.</b> The same change in one column: removed in red with "−", added in green with "+", both line numbers. The choice is kept for the next visit.'],
+    phone: ['after-detail-lines-{p}.png', '<b>Marked lines on a phone.</b> One number per line (where it is after the change, or before it for a line removed), the text wrapped, a clear "Voltar à lista" at the top of the change.'],
+  },
+  reason: {
+    laptop: ['after-reason-laptop.png', '<b>Saying why afterwards.</b> A change made with no reason (here a hand edit outside the app) says "Ninguém disse o motivo ainda." with "Dizer o motivo": one line, saved with the change.'],
+    phone: ['after-reason-{p}.png', '<b>Saying why on a phone.</b> The facts one under the other, the field the whole width, its buttons 44 px tall.'],
+  },
+  context: {
+    laptop: ['after-context-laptop.png', "<b>The project's Context tab.</b> The old table of setting names and whole texts gives way to the same list, this project's changes only, with \"Ver em Entregas\" for the rest."],
+    phone: ['after-context-open-{p}.png', "<b>The Context tab on a phone,</b> a change open there with its lines marked."],
+  },
+  agent: {
+    laptop: ['after-agent-laptop.png', '<b>One agent\'s changes.</b> Each agent\'s card in the project\'s Crew has "Mudanças nas instruções", which opens the tab filtered by that agent.'],
+    phone: ['after-agent-{p}.png', '<b>One agent\'s changes on a phone,</b> from the agent\'s card: the filter already set, "Limpar o filtro" to see all.'],
+  },
+};
+const ORDER = Object.keys(VIEWS);
+let screen = 'laptop';
+let view = 'list';
+const what = document.querySelector('.what');
+const img = document.querySelector('.shot img');
+function show() {
+  const phone = screen !== 'laptop';
+  const [file, text, note] = VIEWS[view][phone ? 'phone' : 'laptop'];
+  img.src = file.replace('{p}', screen);
+  document.querySelector('figure').className = phone ? 'phone' : '';
+  what.innerHTML = `${text}${note ? `<span class="note">${note}</span>` : ''}`;
+  img.alt = what.textContent;
+  for (const b of document.querySelectorAll('[data-screen]')) b.setAttribute('aria-pressed', String(b.dataset.screen === screen));
+  for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', String(b.dataset.view === view));
+}
+document.addEventListener('click', event => {
+  const b = event.target.closest('button');
+  if (!b) return;
+  if (b.dataset.screen) screen = b.dataset.screen;
+  if (b.dataset.view) view = b.dataset.view;
+  show();
+});
+document.addEventListener('keydown', event => {
+  if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || event.target.matches('input, textarea')) return;
+  view = ORDER[(ORDER.indexOf(view) + (event.key === 'ArrowRight' ? 1 : ORDER.length - 1)) % ORDER.length];
+  show();
+});
+show();
+</script>
+</body></html>

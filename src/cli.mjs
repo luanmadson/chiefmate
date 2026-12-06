@@ -19,7 +19,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head'];
+const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -132,8 +132,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                   [--instructions ".."] [--model ..] [--effort ..] [--tool ..] [--rank ..]
                                                 hires an agent (the owner's)
   node src/cli.mjs agents set <key> [--name ..] [--specialty ..] [--instructions ..] [--projects ..] [--base ..]
-                                  [--model ..] [--effort ..] [--tool ..] [--max-minutes N] [--rank ..]
-                                                adjusts one ("" or default clears a field); --rank is the owner's
+                                  [--model ..] [--effort ..] [--tool ..] [--max-minutes N] [--rank ..] [--reason ".."]
+                                                adjusts one ("" or default clears a field); --rank is the owner's;
+                                                --reason goes with a change of its instructions to their history
   node src/cli.mjs agents deactivate|activate <key>
                                                 no new work for it, or back to work (the owner's)
   node src/cli.mjs agents propose <key> --rank junior|mid|senior|lead --why "<reason>"
@@ -396,6 +397,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 everything the project's crew (or one member) gets now, in order and by
                                                 source, with sizes in tokens; its live sessions' first messages; and what
                                                 changed since each member's last run. --short leaves the texts out
+  node src/cli.mjs instructions [--project <id>] [--agent <key>] [--global] [--limit n] [--json]
+                                                the changes to the agents' instructions, newest first: when, who, how,
+                                                why and a one-line summary (--global adds the whole installation's to a
+                                                project's); hand edits are looked for first
+  node src/cli.mjs instructions show <id>       one change with only the lines that changed
+  node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>]
+                                                [--audit "<library>/<document>#<proposal>"] (links it to a proposal of an audit document)
+                                                says why a change was made, or where it came from, after it
   node src/cli.mjs needs-you "<what to do>" [--url <address>] [--wait] [--check "<command>"] [--id <request>]
                                                 for a step of a run: asks the owner to act and, with --wait, waits
                                                 until they click "I did it" (or the check command succeeds), at most
@@ -1214,12 +1223,45 @@ async function agentsCommand() {
   ].map(([f, flag]) => [f, option(flag)]).filter(([, v]) => v !== undefined));
   // When hiring, --project lists its projects too; elsewhere it names the project of a member of a project's own crew.
   if (action === 'add' && project && fields.projects === undefined) fields.projects = project;
-  const body = { action, key, project: action === 'add' ? null : project, fields, by };
+  const body = { action, key, project: action === 'add' ? null : project, fields, by, reason: option('--reason'), origin: 'cli' };
   const r = await apiOr('/api/agents', body, () => agents.changeAgent(body, { config }));
   const changed = Object.entries(r.changes ?? {});
   console.log(changed.length
     ? `${action === 'add' ? 'Hired' : 'Changed'} ${r.agent}: ${changed.map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join('; ')}.${'effort' in r.changes ? ' The effort counts from the next step.' : ''}`
     : `No change: ${r.agent} already is so.`);
+}
+
+/**
+ * "instructions": the history of the changes to the agents' instructions (src/instructions.mjs), newest first; "show
+ * <id>" its changed lines; "note <id>" says why, or where it came from, after it was recorded. Listing looks for the
+ * changes made outside the app first. A step sees only its own project's entries and notes none.
+ */
+async function instructionsCommand() {
+  const ins = await import('./instructions.mjs');
+  const { tick } = await import('./instructionsgit.mjs');
+  const [action, id] = words();
+  const step = process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER;
+  if (action === 'note') {
+    if (step || (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER)) throw new Error('Only the owner or the manager says why an instruction changed: tell the manager.');
+    if (!id) throw new Error('Use: node src/cli.mjs instructions note <id> --reason "<why>" [--run <id>] [--pr <n>] [--plan <n>] [--audit "<library>/<document>#<proposal>"]');
+    const body = { id, reason: option('--reason'), run: option('--run'), pr: option('--pr'), plan: option('--plan'), audit: option('--audit'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
+    const e = await apiOr('/api/instructions/note', body, () => ins.noteInstruction(id, body));
+    console.log(ins.entryText(e, { date: formatDateTime }));
+    return;
+  }
+  if (action && action !== 'show') throw new Error('Use: node src/cli.mjs instructions [--project <id>] [--agent <key>] [--global] [--limit n] | show <id> | note <id> --reason "<why>"');
+  if (action === 'show' && !id) throw new Error('Use: node src/cli.mjs instructions show <id>');
+  let project = option('--project') ?? null;
+  if (step) project = readRun(process.env.CHIEFMATE_RUN)?.project ?? '-';
+  else await tick({ watch: { managerNow: !!process.env.CHIEFMATE_MANAGER } });
+  if (project && !step && !Object.hasOwn(loadConfig().projects ?? {}, project)) throw new Error('Project not found.');
+  const view = ins.instructionsView(action === 'show' ? { id } : { project, agent: option('--agent') ?? null, global: !step && has('--global'), limit: option('--limit') ?? 20 });
+  const shown = action === 'show' && step ? view.entries.filter(e => e.scope?.project === project) : view.entries;
+  if (has('--json')) return console.log(JSON.stringify({ ...view, entries: shown }, null, 2));
+  if (action === 'show' && !shown.length) throw new Error(`Not an entry of the instructions' history: ${id}`);
+  if (!shown.length) return console.log('No change to the instructions recorded yet.');
+  if (action !== 'show') console.log(`${view.total} ${view.total === 1 ? 'change' : 'changes'}${view.new ? `, ${view.new} new for the owner` : ''}${view.total > shown.length ? `; the latest ${shown.length}` : ''}.`);
+  console.log(shown.map(e => ins.entryText(e, { full: action === 'show', date: formatDateTime })).join('\n'));
 }
 
 /**
@@ -2177,6 +2219,9 @@ async function main() {
       return;
     case 'agents':
       await agentsCommand();
+      return;
+    case 'instructions':
+      await instructionsCommand();
       return;
     case 'update-check': {
       const u = await api('/api/update-check', {});

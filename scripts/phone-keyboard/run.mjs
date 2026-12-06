@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
+import { seedInstructions } from './seed-instructions.mjs';
 import { seedWide, seedWideRuns, stretch, wideState } from './seed-wide.mjs';
 import { clonesOf, config, consultScene, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRuns } from './seed.mjs';
 import { needsParts, needsState, seedNeeds, seedNeedsRuns } from './seed-needs.mjs';
@@ -77,6 +78,8 @@ async function startServer(scene) {
   const delivered = scene === 'deliveries' ? seedDeliveries(DATA, CLONES) : null;
   if (scene === 'images') seedImages(DATA); // made-up prints in the conversations
   if (scene === 'wide') seedWide(DATA, CLONES);
+  // the made-up changes to the agents' instructions, in the scenes that show them: { source: entry's id }
+  const instructions = ['deliveries', 'wide'].includes(scene) ? seedInstructions(DATA, { runs: delivered ?? {}, wide: scene === 'wide' }) : null;
   // the task-talk scene: the shop's clone, an empty repository, where Work now's separate session opens
   if (scene === 'task-talk') {
     mkdirSync(path.join(CLONES, 'loja'), { recursive: true });
@@ -113,7 +116,7 @@ async function startServer(scene) {
     if (!r.ok) throw new Error(`The long call was refused: ${await r.text()}`);
     runs.long = await r.json();
   }
-  server = { child, port, runs, scene };
+  server = { child, port, runs, scene, instructions };
   return server;
 }
 async function stopServer() {

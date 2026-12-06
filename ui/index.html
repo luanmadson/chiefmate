@@ -220,10 +220,17 @@
         <div class="view-header">
           <div>
             <h1 data-t="Deliveries">Deliveries</h1>
-            <p data-t="What the crew delivered, newest first: studies, documents, pull requests, branches and routines' results. Each one starts with a short summary; its buttons open the file, the pull request, the before and after or the full report.">What the crew delivered, newest first: studies, documents, pull requests, branches and routines' results. Each one starts with a short summary; its buttons open the file, the pull request, the before and after or the full report.</p>
+            <p class="for-deliveries" data-t="What the crew delivered, newest first: studies, documents, pull requests, branches and routines' results. Each one starts with a short summary; its buttons open the file, the pull request, the before and after or the full report.">What the crew delivered, newest first: studies, documents, pull requests, branches and routines' results. Each one starts with a short summary; its buttons open the file, the pull request, the before and after or the full report.</p>
+            <p class="for-instructions" data-t="Every change to what the agents are told, newest first: the projects' notes, each agent's instructions, the missions' steps and the base texts. Each one says in a line what changed, who changed it and why; open it to see only the lines that changed.">Every change to what the agents are told, newest first: the projects' notes, each agent's instructions, the missions' steps and the base texts. Each one says in a line what changed, who changed it and why; open it to see only the lines that changed.</p>
           </div>
         </div>
+        <!-- The section's two tabs: the delivered work (#deliveries) and the changes to the instructions (#instructions, ui/instructions.js) -->
+        <nav class="tabs section-tabs" aria-label="Deliveries" data-t-label="Deliveries">
+          <a class="tab active" href="#deliveries" data-deliveries-tab="deliveries" aria-current="page"><span data-t="Delivered work">Delivered work</span><span class="counter" id="counter-deliveries-tab"></span></a>
+          <a class="tab" href="#instructions" data-deliveries-tab="instructions"><span data-t="Instructions">Instructions</span><span class="counter" id="counter-instructions"></span></a>
+        </nav>
         <div id="deliveries-view"></div>
+        <div id="instructions-view"></div>
       </section>
 
       <section class="view" id="view-project">

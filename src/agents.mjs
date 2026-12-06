@@ -11,6 +11,7 @@ import { EFFORTS, explicitAgent, faceSeed, loadAgents, loadConfig, memberSpecs, 
 import { readDefects } from './defects.mjs';
 import { effortSource, setEffort } from './effort.mjs';
 import { t } from './i18n.mjs';
+import { cleanReason, HISTORY_FILE, recordConfigChange } from './instructions.mjs';
 import { LEAD, takeBlock } from './leads.mjs';
 import { listRuns, stepsOf } from './store.mjs';
 import { agentTool, cleanRecord, levelSummary, localDay, readQuality, rereadRecords, stepRecords, sumRecords, TOOLS, toolModel } from './tools.mjs';
@@ -348,10 +349,14 @@ function settingsOf(config, a) {
  * (add) or the agent's key. fields: { name, base, projects, specialty, instructions, model, effort, tool, rank, status,
  * max_minutes } ("" or "default" clears one, back to its base's). by: owner or manager; hiring, the status and the rank
  * are the owner's (the manager proposes a rank: rankProposal). The effort goes through src/effort.mjs, so its history
- * records it. Each change is recorded in data/agents/history.jsonl. save, file and effortFile: for the tests.
+ * records it. Each change is recorded in data/agents/history.jsonl, its instructions' in the instructions' history too
+ * (src/instructions.mjs). reason: why, optional; via: app | cli. save, file, effortFile and instructions: for the tests.
  * Returns { agent, action, changes: { field: { from, to } } }.
  */
-export function changeAgent({ action, key, project = null, fields = {}, by = 'owner', proposal = null }, { config = loadConfig(), save = saveConfig, file = historyFile(), effortFile } = {}) {
+export function changeAgent({ action, key, project = null, fields = {}, by = 'owner', proposal = null, reason = null, via = 'cli' }, { config = loadConfig(), save = saveConfig, file = historyFile(), effortFile, instructions = save === saveConfig ? HISTORY_FILE : null } = {}) {
+  const why = cleanReason(reason);
+  // An agent's instructions changed are recorded in the instructions' history too (src/instructions.mjs), with the reason.
+  const noteInstructions = next => recordConfigChange(config, next, { by, via: via === 'app' ? 'app' : 'cli', reason: why, file: instructions });
   const asked = Object.fromEntries(Object.entries(fields ?? {}).filter(([k, v]) => AGENT_FIELDS.includes(k) && v !== undefined));
   if (action === 'deactivate' || action === 'activate') {
     Object.assign(asked, { status: action === 'deactivate' ? 'inactive' : 'active' });
@@ -380,7 +385,8 @@ export function changeAgent({ action, key, project = null, fields = {}, by = 'ow
     next.agents = { ...(next.agents ?? {}), [id]: hired };
     for (const [f, v] of Object.entries(hired)) changes[f] = { from: null, to: v };
     save(next);
-    record({ by, agent: id, action, changes }, file);
+    record({ by, agent: id, action, changes, ...(why ? { reason: why } : {}) }, file);
+    noteInstructions(next);
     return { agent: id, action, changes };
   }
   const a = findAgent(config, key, project);
@@ -411,12 +417,15 @@ export function changeAgent({ action, key, project = null, fields = {}, by = 'ow
     changes[f] = { from, to };
   }
   if (a.kind === 'role' && !Object.keys(own).length) delete next.crew[a.id];
-  if (Object.keys(changes).length) save(next);
+  if (Object.keys(changes).length) {
+    save(next);
+    if ('instructions' in changes) noteInstructions(next);
+  }
   if (effort) {
     const e = setEffort({ member: a.id, level: effort, project: a.kind === 'member' ? a.projects[0] : null, by, config: Object.keys(changes).length ? next : config, save, ...(effortFile ? { file: effortFile } : {}) });
     if (e.changed) changes.effort = { from: e.from, to: e.to };
   }
-  if (Object.keys(changes).length) record({ by, agent: a.key, action, changes, ...(proposal ? { proposal } : {}) }, file);
+  if (Object.keys(changes).length) record({ by, agent: a.key, action, changes, ...(proposal ? { proposal } : {}), ...(why ? { reason: why } : {}) }, file);
   return { agent: a.key, action, changes };
 }
 

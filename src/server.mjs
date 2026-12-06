@@ -24,6 +24,8 @@ import { EFFORTS, faceSeed, loadAgents, loadConfig, projectCrew, projectEfforts,
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
+import { cleanReason, instructionCounts, instructionsView, markInstructionsRead, noteInstruction } from './instructions.mjs';
+import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
@@ -393,6 +395,28 @@ async function deliveriesRoute(req, res, url) {
 }
 
 /**
+ * The instructions' history (src/instructions.mjs), read only: GET /api/instructions[?project=<id>][&agent=<key>]
+ * [&global=1][&limit=n][&id=<entry>], newest first, with how many are new for the owner. Free text of this computer
+ * (the projects' notes): refused when another site asks, as the deliveries and the file viewer; the project, the agent
+ * and the entry are checked first.
+ */
+function instructionsRoute(req, res, url) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const q = url.searchParams;
+  const project = q.get('project') || null;
+  if (project && !Object.hasOwn(loadConfig().projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  const agent = q.get('agent') || null;
+  if (agent && !/^[a-z][\w.@-]{0,63}$/i.test(agent)) return reply(res, 400, { error: t('Unknown agent: {id}', { id: agent.slice(0, 64) }) });
+  const id = q.get('id') || null;
+  const notEntry = value => t("Not an entry of the instructions' history: {id}", { id: value.slice(0, 40) });
+  if (id && !/^[a-f0-9]{8}$/.test(id)) return reply(res, 400, { error: notEntry(id) });
+  const view = instructionsView({ project, agent, global: q.get('global') === '1', limit: q.get('limit'), id });
+  if (id && !view.entries.length) return reply(res, 404, { error: notEntry(id) });
+  return reply(res, 200, view);
+}
+
+/**
  * The owner's "read" on deliveries (POST /api/deliveries/read): { keys: [...] } (at most 500), or { project, all: true }
  * (every one of a project; with no project, every one). The keys and the project are checked first.
  */
@@ -715,6 +739,8 @@ function buildState() {
     notifications: readNotifications().slice(-8).reverse(),
     // The deliveries' counts (src/deliveries.mjs), from the index built apart (null until it first is): never built here.
     deliveries: deliveryCounts(),
+    // The instructions' history (src/instructions.mjs): { total, new }, new being what the owner hasn't opened yet.
+    instructions: instructionCounts(),
   };
   // Each project's pulse, read from the state above (src/pulse.mjs): the project tabs and Operations' cards.
   state.pulse = projectPulse(state);
@@ -920,6 +946,8 @@ const KEYLESS = {
   // the owner's words, changeByManager).
   '/api/energy': b => (b.action ?? 'preview') === 'preview' || (b.by === 'manager' && ['set', 'cancel'].includes(b.action)),
   // The agents (src/agents.mjs): the manager adjusts them and proposes a rank; hiring, the status and the rank are the owner's.
+  // Why a change to the instructions was made, said after it (src/instructions.mjs): the manager's, from its command line.
+  '/api/instructions/note': b => b.by === 'manager',
   '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
@@ -999,6 +1027,12 @@ export function startServer() {
   // Better briefs for the deliveries with no result line, from the quick model: a few a minute, a cap a day, never while
   // Chiefmate stops, naps or is on standby (src/deliveries.mjs briefTick).
   if (!process.env.CHIEFMATE_SMOKE) setInterval(() => (held() ? null : briefTick()), 60_000).unref();
+  // The instructions' history (src/instructions.mjs): a look at the start and every minute for the changes made outside
+  // the app (a hand edit of the settings, the agents' base texts, the prompt builder's document). Cheap when nothing
+  // changed (the files' times and sizes); never throws. An edit while one of the manager's turns ran is marked as its.
+  const instructionsWatch = () => watchInstructionsTick({ watch: { managerNow: chat.responding } }).catch(() => {});
+  setTimeout(instructionsWatch, 5_000).unref();
+  setInterval(instructionsWatch, 60_000).unref();
   const devNotices = setInterval(() => {
     try {
       deliverDevNotices();
@@ -1054,6 +1088,7 @@ export function startServer() {
         }
         if (url.pathname.startsWith('/api/files/')) return await filesRoute(req, res, url);
         if (url.pathname === '/api/deliveries') return await deliveriesRoute(req, res, url);
+        if (url.pathname === '/api/instructions') return instructionsRoute(req, res, url);
         // An image attached in a conversation (src/attachments.mjs): /api/attachments/manager/<id>, or session/<id>/<id>.
         const image = url.pathname.match(/^\/api\/attachments\/(manager|session\/[\w.-]+)\/([^/]+)$/);
         if (image) return serveImage(req, res, image[1], decodeURIComponent(image[2]));
@@ -1335,8 +1370,26 @@ export function startServer() {
           // What the changes to the project's context would do ("changes": modules, exclude, notes, agentNotes, extra); nothing is saved.
           return reply(res, 200, previewChanges(String(body.project ?? ''), body.changes ?? {}));
         case '/api/project/context/save':
-          // Saves them in the settings and records them in data/projects/<id>/context-history.jsonl.
-          return reply(res, 200, saveChanges(String(body.project ?? ''), body.changes ?? {}, { by: body.origin === 'cli' ? 'cli' : 'app' }));
+          // Saves them in the settings and records them in data/projects/<id>/context-history.jsonl and in the
+          // instructions' history (src/instructions.mjs), with the owner's reason when given.
+          return reply(res, 200, saveChanges(String(body.project ?? ''), body.changes ?? {}, { by: body.origin === 'cli' ? 'cli' : 'app', reason: cleanReason(body.reason) }));
+        case '/api/instructions/note': {
+          // Why a change to the instructions was made, or where it came from, said after it was recorded: the owner's,
+          // or the manager's from the command line (KEYLESS).
+          const by = remote || isOwner(req.headers) ? 'owner' : 'manager';
+          try {
+            return reply(res, 200, noteInstruction(String(body.id ?? ''), { reason: body.reason, run: body.run, pr: body.pr, plan: body.plan, audit: body.audit, by }));
+          } catch (error) {
+            return reply(res, typeof error.code === 'number' ? error.code : 400, { error: error.message });
+          }
+        }
+        case '/api/instructions/read':
+          // The owner read the instructions' history: the entries opened ("ids"), or every one recorded until "until".
+          try {
+            return reply(res, 200, markInstructionsRead({ until: body.until ?? null, ids: body.ids ?? null }));
+          } catch (error) {
+            return reply(res, typeof error.code === 'number' ? error.code : 400, { error: error.message });
+          }
         case '/api/session/end':
           return reply(res, 200, await endSession(String(body.id ?? '')));
         case '/api/prompt-builder/compose':
@@ -1406,7 +1459,7 @@ export function startServer() {
             const q = addQuestion(rankProposal(a, String(body.rank ?? '').trim(), body.why, { stats, by, open: openQuestions() }), config);
             return reply(res, 200, { question: q.id, agent: a.key, name: a.name, from: q.rank.from, to: q.rank.to });
           }
-          return reply(res, 200, changeAgent({ action: body.action, key: body.key, project: body.project || null, fields: body.fields ?? {}, by }));
+          return reply(res, 200, changeAgent({ action: body.action, key: body.key, project: body.project || null, fields: body.fields ?? {}, by, reason: cleanReason(body.reason), via: body.origin === 'cli' ? 'cli' : 'app' }));
         }
         case '/api/level': {
           // The manager's approval level for a run (cli.mjs level), shown on the owner's decision card.
