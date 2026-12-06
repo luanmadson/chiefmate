@@ -158,6 +158,15 @@ function tidyPaths() {
   return /[\\/]Users[\\/]/i.test(document.body.innerText);
 }
 const TIDY = `(${tidyPaths})()`;
+/** In the page: the test app's missing Claude Code (CHIEFMATE_CLAUDE) shown as "claude"; whether a path of this computer's users is still shown. */
+function hideClaude() {
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const path = /[A-Za-z]:[\\/]\S*?no-claude(\.exe)?/g;
+  while (w.nextNode()) w.currentNode.nodeValue = w.currentNode.nodeValue.replace(path, 'claude');
+  for (const x of document.querySelectorAll('a[title]')) x.title = x.title.replace(path, 'claude');
+  return /[\\/]Users[\\/]/i.test(document.body.innerText);
+}
+const HIDE_CLAUDE = `(${hideClaude})()`;
 
 // A made-up state in the page (no Claude Code runs here): what the app reads, changed as "phone-check" (localStorage)
 // says, from the next load. { work: the manager and the live sessions at work, with three messages in each queue;
@@ -223,7 +232,7 @@ async function openAs({ page, open }, hash, { folds = {}, focus = false, ...made
 
 // The field and Send as the owner sees them: each one's height whole in the visible area, most of its width, and nothing
 // over it at five points of what shows. list: a list opened over the field too (the "@" list of a live session).
-const inSight = (page, { field, send, list = null }) => page.eval(`(() => {
+const inSight = (page, { field, send, list = null, quote = null }) => page.eval(`(() => {
   const vv = visualViewport;
   const box = { top: vv.offsetTop, bottom: vv.offsetTop + vv.height, left: vv.offsetLeft, right: vv.offsetLeft + vv.width };
   const name = x => (x ? x.id || String(x.className).trim().split(/\\s+/)[0] || x.tagName : 'nothing');
@@ -239,25 +248,26 @@ const inSight = (page, { field, send, list = null }) => page.eval(`(() => {
     }
     return { whole, over: [...over], top: Math.round(r.top - box.top), bottom: Math.round(r.bottom - box.top) };
   };
-  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look(${JSON.stringify(field)}), send: look(${JSON.stringify(send)}), ...(${JSON.stringify(list)} ? { list: look(${JSON.stringify(list)}) } : {}) };
+  return { keyboard: !!window.__keyboard?.().open, visible: Math.round(vv.height), zoom: Math.round(vv.scale * 100) / 100, field: look(${JSON.stringify(field)}), send: look(${JSON.stringify(send)}), ...(${JSON.stringify(list)} ? { list: look(${JSON.stringify(list)}) } : {}), ...(${JSON.stringify(quote)} ? { quote: look(${JSON.stringify(quote)}) } : {}) };
 })()`);
 // What a pinch with no keyboard must leave as it was.
 const layoutOf = page => page.eval(`JSON.stringify(['.app', '.titlebar', '.view.active', '#message', '#send', '.nav'].map(s => { const r = document.querySelector(s).getBoundingClientRect(); return [s, Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]; }).concat([[document.documentElement.className]]))`);
 const OPEN = { top: false, queue: false, calls: false };
 const TALKING = { run: '2026-11-29-0905-designer', state: 'waiting' }; // the shop's run (seed.mjs), its agent waiting for the owner
 /** Where the keyboard is measured: a field and its Send, where they are and what is tapped first to have them. */
+// feed and quote: its messages, and the band above the field with the one being answered (ui/reply.js)
 const PLACES = {
-  manager: { field: '#message', send: '#send', hash: '#manager' },
-  live: { field: '#live-text', send: '#live-send', hash: '#session/pesquisa-embalagens' },
-  'project live': { field: '#live-text', send: '#live-send', hash: '#project/loja/live/pesquisa-embalagens' },
+  manager: { field: '#message', send: '#send', hash: '#manager', feed: '#chat', quote: '#manager-quote' },
+  live: { field: '#live-text', send: '#live-send', hash: '#session/pesquisa-embalagens', feed: '#live-feed', quote: '#live-quote' },
+  'project live': { field: '#live-text', send: '#live-send', hash: '#project/loja/live/pesquisa-embalagens', feed: '#live-feed', quote: '#live-quote' },
   // a live session of the shop where the crew was consulted (seed.mjs), "@" typed: the crew's list over the field
   consult: { field: '#live-text', send: '#live-send', list: '#mention-list', hash: '#project/loja/live/loja-consultas', text: '@' },
   'needs call': { field: '.decision[data-kind="call"] textarea', send: '.decision[data-kind="call"] [data-reply-send]', hash: '#decisions', inList: true },
   'needs to do': { field: '.decision[data-kind="action"] textarea', send: '.decision[data-kind="action"] [data-reply-send]', hash: '#decisions', inList: true },
   'needs question': { field: '.decision[data-kind="question"] textarea', send: '.decision[data-kind="question"] [data-reply-send]', hash: '#decisions', inList: true },
-  panel: { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#operations', bar: true, tap: '.call-bar [data-call-open]' },
+  panel: { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#operations', bar: true, tap: '.call-bar [data-call-open]', feed: '#agent-talk', quote: '#agent-quote' },
   // Work now on the shop with its task going on: the live conversation with the task's agent, waiting for the owner (taskTalk)
-  'task talk': { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#project/loja', tap: '[data-task-talk]' },
+  'task talk': { field: '#agent-form textarea', send: '#agent-form button[type=submit]', hash: '#project/loja', tap: '[data-task-talk]', feed: '#agent-talk', quote: '#agent-quote' },
 };
 /** The states of scripts/phone-keyboard.test.mjs: the manager's conversation with each block open and folded, then a live
     session and an agent's panel ("at"). */
@@ -295,6 +305,16 @@ const KEYBOARD_STATES = {
   "a task's live conversation": { at: 'task talk', calls: false, talk: TALKING },
   "a task's live conversation, keyboard not recognized": { at: 'task talk', coarse: false, talk: TALKING },
   "a task's live conversation, zoom 1.1": { at: 'task talk', calls: false, zoom: 1.1, talk: TALKING },
+  // A reply open (quote: the band above the field, with the last message of the conversation): the band seen too
+  'a reply open': { calls: false, quote: true },
+  'a reply open, zoom 1.1': { calls: false, zoom: 1.1, quote: true },
+  'a reply open, keyboard not recognized, everything open': { coarse: false, work: true, folds: OPEN, quote: true },
+  'a reply open, keyboard already there, everything open': { coarse: false, unseen: true, work: true, folds: OPEN, quote: true },
+  'a live session, a reply open, keyboard not recognized': { at: 'live', coarse: false, quote: true },
+  'a live session at work, a reply open, its queue and the call bar open, keyboard not recognized': { at: 'live', coarse: false, work: true, folds: OPEN, quote: true },
+  "an agent's panel, a reply open": { at: 'panel', quote: true },
+  "an agent's panel, a reply open, keyboard not recognized": { at: 'panel', coarse: false, quote: true },
+  "a task's live conversation, a reply open, zoom 1.1": { at: 'task talk', calls: false, zoom: 1.1, talk: TALKING, quote: true },
 };
 
 /** The same over Needs you's answer fields: a call's, a thing to do's and a question's, near the end of the list. */
@@ -307,10 +327,10 @@ async function keyboardStates(ctx, list) {
   const { tap, type, sleep, page, zoom } = ctx;
   const states = {};
   const only = new RegExp(process.env.PHONE_STATES ?? '.'); // some of the states alone, while working on one
-  for (const [name, { at = 'manager', hash = PLACES[at].hash, zoom: before, zoomTyping, shot, ...as }] of Object.entries(list)) {
+  for (const [name, { at = 'manager', hash = PLACES[at].hash, zoom: before, zoomTyping, shot, quote, ...as }] of Object.entries(list)) {
     if (!only.test(name)) continue;
     const out = (states[name] = {});
-    const place = PLACES[at];
+    const place = quote ? PLACES[at] : { ...PLACES[at], quote: null };
     const { field } = place;
     try {
       await openAs(ctx, hash, as);
@@ -323,6 +343,18 @@ async function keyboardStates(ctx, list) {
         await sleep(800);
         if (!as.unseen) await page.eval('document.activeElement?.blur()'); // the panel's field focused as it opens
         await sleep(500);
+      }
+      if (quote) { // Reply on the conversation's last message: its band above the field
+        out.quoted = await page.eval(`(() => {
+          const b = [...document.querySelectorAll(${JSON.stringify(`${place.feed} [data-msg-reply]`)})].at(-1);
+          if (!b) return null;
+          b.click();
+          document.activeElement?.blur();
+          const q = document.querySelector(${JSON.stringify(place.quote)});
+          return q && !q.hidden ? q.innerText.replace(/\\s+/g, ' ').trim() : null;
+        })()`);
+        if (!out.quoted) throw new Error('No reply opened');
+        await sleep(400);
       }
       const el = `document.querySelector(${JSON.stringify(field)})`;
       if (hash !== '#manager') await page.eval(`${el}.scrollIntoView({ block: ${at === 'manager' ? "'center'" : "'nearest'"} })`); // the owner scrolls to it
@@ -922,6 +954,162 @@ export const FLOWS = {
       })()`);
       await capture('agent-question');
       return out;
+    },
+  },
+  // Replying to one message (ui/reply.js) in the three conversations: the Reply button on the computer, a finger held
+  // still on the message on a phone; the band above the box (Esc takes it away on the computer), the reply sent with its
+  // quote, the band gone, and a tap on the quote lighting the message it answers. Captures for the design review: the
+  // message with its Reply (under the mouse on the computer), the press under way (a phone, the manager's), the band, the
+  // reply sent and the message lit; the test app's missing Claude Code shows as "claude", and leaks lists any capture
+  // still showing a path of this computer's users.
+  reply: {
+    scene: 'action',
+    desktop: true,
+    async run(ctx) {
+      const { open, tap, type, capture, sleep, page, afterReading } = ctx;
+      const desk = !!page.phone.desktop;
+      const leaks = new Set();
+      const shoot = async name => {
+        if (await page.eval(HIDE_CLAUDE)) leaks.add(name);
+        // the test app's failed turns (no Claude Code to start) and a notice over the box stay out of the captures
+        await page.eval(`for (const m of document.querySelectorAll('#chat .msg, #live-feed > *, #agent-talk > *')) if (/ENOENT/.test(m.innerText)) m.hidden = true; document.querySelector('#toast')?.classList.remove('visible')`);
+        await sleep(250); // the notice's fade
+        await capture(name);
+      };
+      // The message as the owner comes to it: under the mouse on the computer (its Reply shows), in view on a phone.
+      const before = async (selector, name) => {
+        const at = await page.eval(`(() => {
+          const m = document.querySelector(${JSON.stringify(selector)});
+          if (!m) return null;
+          m.scrollIntoView({ block: 'center' });
+          const r = m.getBoundingClientRect();
+          return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + Math.min(r.height / 2, 30)) };
+        })()`);
+        if (!at) return;
+        if (desk) await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y });
+        await sleep(300);
+        await shoot(name);
+      };
+      const answer = async (selector, pressShot = null) => {
+        if (desk) return tap(`${selector} [data-msg-reply]`);
+        const at = await page.eval(`(() => {
+          const m = document.querySelector(${JSON.stringify(selector)});
+          const b = m?.querySelector('.msg-body, .talk-text, .msg-text') ?? m;
+          if (!b) return null;
+          b.scrollIntoView({ block: 'center' });
+          const r = b.getBoundingClientRect();
+          return { x: Math.round(r.left + Math.min(r.width / 2, 60)), y: Math.round(r.top + Math.min(r.height / 2, 12)) };
+        })()`);
+        if (!at) throw new Error(`Nothing to press: ${selector}`);
+        await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
+        if (pressShot) { // the wash filling the message, the finger still down
+          await sleep(120); // with the capture's own wait, about 400 ms of the 500
+          await shoot(pressShot);
+          await sleep(150);
+        } else await sleep(750);
+        await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await sleep(500);
+      };
+      const bar = selector => page.eval(`(() => { const b = document.querySelector(${JSON.stringify(selector)}); return b && !b.hidden ? b.innerText.replace(/\\s+/g, ' ').trim() : null; })()`);
+      // the quote on the last reply sent in a feed, marked to be tapped next
+      const quoted = feed => page.eval(`(() => {
+        document.querySelector('[data-probe]')?.removeAttribute('data-probe');
+        const q = [...document.querySelectorAll(${JSON.stringify(`${feed} .msg-quote`)})].at(-1);
+        if (!q) return null;
+        q.setAttribute('data-probe', '');
+        return q.innerText.replace(/\\s+/g, ' ').trim();
+      })()`);
+      // A tap on the quote, the keyboard still open from the reply typed: the message it answers, lit (its id).
+      const jump = async () => {
+        await tap('[data-probe]');
+        await sleep(400);
+        return page.eval("document.querySelector('.quote-target')?.dataset.msgId ?? null");
+      };
+      const out = {};
+      try {
+        await walk();
+      } catch (error) {
+        out.error = error.message; // what was measured before it stays
+      }
+      out.leaks = [...leaks];
+      return out;
+
+      async function walk() {
+      // The manager's conversation: one of its older messages (kept before messages had ids: its time stands in).
+      await open('#manager');
+      await afterReading();
+      // An app from before replies (--app-from): the same three conversations as they were, for a before and after
+      if (!(await page.eval("!!document.querySelector('#chat [data-msg-reply]')"))) {
+        out.before = true;
+        await before('#chat .msg.manager', 'reply-manager-button');
+        await open('#session/pesquisa-embalagens');
+        await afterReading();
+        await before('#live-feed .msg.manager', 'reply-live-button');
+        await open('#operations');
+        await openBar(page);
+        await tap('.call-bar [data-call-open]');
+        await sleep(1200);
+        await before('#agent-talk .talk', 'reply-agent-button');
+        return;
+      }
+      await before('#chat .msg.manager', 'reply-manager-button');
+      await answer('#chat .msg.manager', 'reply-manager-press');
+      out.manager = { bar: await bar('#manager-quote'), focus: await page.eval('document.activeElement?.id ?? null') };
+      if (desk) {
+        await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+        await sleep(300);
+        out.manager.afterEsc = await bar('#manager-quote');
+        await answer('#chat .msg.manager');
+      }
+      await shoot('reply-manager-bar');
+      await type(['Pode, mas só depois das 14h.']);
+      await tap('#send');
+      await afterReading();
+      Object.assign(out.manager, { sent: await quoted('#chat'), barAfter: await bar('#manager-quote') });
+      await shoot('reply-manager-sent');
+      out.manager.jumped = await jump();
+      await shoot('reply-manager-jump');
+
+      // A live session: the agent's first answer.
+      await open('#session/pesquisa-embalagens');
+      await afterReading();
+      await before('#live-feed .msg.manager', 'reply-live-button');
+      await answer('#live-feed .msg.manager');
+      out.live = { bar: await bar('#live-quote') };
+      await shoot('reply-live-bar');
+      await type(['Sim, compare com frete para Curitiba.']);
+      await tap('#live-send');
+      await afterReading();
+      await afterReading();
+      Object.assign(out.live, { sent: await quoted('#live-feed'), barAfter: await bar('#live-quote') });
+      await shoot('reply-live-sent');
+      out.live.jumped = await jump();
+      await shoot('reply-live-jump');
+
+      // A step's direct talk, from the call bar: the agent's message (or, with none, the owner's own first one).
+      await open('#operations');
+      await openBar(page);
+      await tap('.call-bar [data-call-open]');
+      await sleep(1200);
+      if (!(await page.eval("!!document.querySelector('#agent-talk [data-msg-id]')"))) {
+        await tap('#agent-form textarea');
+        await type(['Pode seguir com Sul e Sudeste.']);
+        await tap('#agent-form button[type=submit]');
+        await afterReading();
+      }
+      await before('#agent-talk [data-msg-id]', 'reply-agent-button');
+      await answer('#agent-talk [data-msg-id]');
+      out.agent = { bar: await bar('#agent-quote') };
+      await shoot('reply-agent-bar');
+      await type(['O Norte fica para amanhã.']);
+      await tap('#agent-form button[type=submit]');
+      await afterReading();
+      Object.assign(out.agent, { sent: await quoted('#agent-talk'), barAfter: await bar('#agent-quote') });
+      await shoot('reply-agent-sent');
+      out.agent.jumped = await jump();
+      await shoot('reply-agent-jump');
+      }
     },
   },
   // The manager's conversation: a tap on the field and a line typed.

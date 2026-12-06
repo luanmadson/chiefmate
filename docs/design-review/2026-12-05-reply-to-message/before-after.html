@@ -1,0 +1,72 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replying to one message: before and after</title><style>
+:root{--bg:#0b0d10;--panel:#101318;--raised:#151920;--line:#222832;--line-strong:#2e3541;--text:#d7dbe1;--strong:#f1f3f6;--muted:#8a93a0;--accent:#c9a45d;--ok:#5fb878;--error:#e0706a;--mono:"Cascadia Mono","Cascadia Code",Consolas,monospace;color-scheme:dark}
+*{box-sizing:border-box} body{margin:0;background:var(--bg);color:var(--text);font:14.5px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+main{max-width:1520px;margin:auto;padding:20px} h1{font-size:22px;margin:0 0 6px;color:var(--strong)}
+h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:var(--accent);margin:40px 0 6px;border-top:1px solid var(--line-strong);padding-top:18px}
+p.lead{color:var(--muted);margin:0 0 8px;max-width:980px} code{font:.92em var(--mono);color:var(--strong);background:var(--raised);border:1px solid var(--line);padding:0 4px}
+.index{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:14px 0}.index a{display:block;border:1px solid var(--line-strong);padding:10px 12px;color:var(--text);text-decoration:none}.index a b{display:block;color:var(--accent)}.index a:hover{border-color:var(--accent)}
+.notes{list-style:none;padding:0;margin:6px 0 8px;max-width:980px}.notes li{display:flex;gap:8px;margin:4px 0}.notes i{flex:none;font:700 12px/20px system-ui;width:20px;height:20px;text-align:center;color:#0b0d10;font-style:normal}.good i{background:var(--ok)}.bad i{background:var(--error)}
+.pair-t{margin:22px 0 6px;font-weight:600;color:var(--strong)} .pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.phones{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;align-items:start;max-width:1200px}
+figure{margin:0;min-width:0} figcaption{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);margin-bottom:6px} figcaption.after{color:var(--ok)}
+.shot{position:relative;border:1px solid var(--line-strong);line-height:0} .shot img{width:100%;height:auto;display:block}
+/* numbered marks: green = a change, red dashed = the problem */
+.mk{position:absolute;transform:translate(-50%,-50%);width:22px;height:22px;font:700 12px/22px system-ui;text-align:center;color:#0b0d10;background:var(--ok);box-shadow:0 0 0 2px #0b0d10}
+.box{position:absolute;border:2px dashed var(--error)} .box b{position:absolute;left:-2px;top:-24px;width:22px;height:22px;font:700 12px/22px system-ui;text-align:center;color:#0b0d10;background:var(--error)}
+@media (max-width:760px){main{padding:14px}.index{grid-template-columns:1fr}.pair{grid-template-columns:1fr}.phones{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .pan{overflow-x:auto}.pan .shot{width:820px}}
+</style></head><body><main>
+<h1>Replying to one message: before and after</h1>
+<p class="lead">Each of the three conversations (the manager's, a live session, a step's talk in the agent's panel) as it was, beside the same one with replies. Made-up data; the screens of the app are in Brazilian Portuguese, as the owner uses it. Computer at 1440×900, phone at 360×780 with the keyboard drawn in, gray, at the foot.</p>
+<div class="index"><a href="#manager"><b>1 · The manager's conversation</b>Reply, the band, the quote, back to the original, the long press</a><a href="#live"><b>2 · A live session</b>The band, the reply sent, the original lit</a><a href="#agent"><b>3 · The agent's panel</b>A step's direct talk</a></div>
+<ul class="notes bad"><li><i>!</i><span>Before: with newer messages in between, nothing said which one an answer was about; the reader had to guess, or the owner had to copy the words back.</span></li></ul>
+<ul class="notes good">
+<li><i>1</i><span><b>Reply</b> on every message. With a mouse it shows, with Copy, on the message under it or holding the focus (Tab reaches both all the same); a click brings the band, the box and Send into view; on a phone it is always there, and a long press on the message replies too.</span></li>
+<li><i>2</i><span>The band above the box: <b>Replying to &lt;who&gt;</b> and the start of the message, with <b>×</b> (and Esc) to cancel. With a phone's keyboard open it takes one line, so the box and Send stay above the keyboard.</span></li>
+<li><i>3</i><span>The reply sent carries a quote above its text: a brass rule, who, two muted lines, quieter than the message itself. The reader (the manager, the agent) gets the same quote.</span></li>
+<li><i>4</i><span>A tap on the quote scrolls back to the message answered and lights it: a brass rule and a wash that fades.</span></li>
+<li><i>5</i><span>A long press fills the message in brass while the finger holds, then the band opens.</span></li>
+<li><i>6</i><span>Fixed: after a reply to a message far up, the conversation now goes to its end, so the reply sent is in sight (it stayed up before).</span></li>
+<li><i>7</i><span>Fixed: in the agent's panel on a phone, the message's text starts under Reply and Copy at full width, instead of a narrow column beside them.</span></li>
+</ul>
+
+<h2 id="manager">1 · The manager's conversation</h2>
+<p class="pair-t">Computer: as it was, and the reply sent</p>
+<div class="pair pan"><figure><figcaption>Before</figcaption><div class="shot"><img src="before-manager-desktop.png" alt="The manager's conversation before replies"><span class="box" style="left:15%;top:76%;width:83%;height:17%"><b>!</b></span></div></figure>
+<figure><figcaption class="after">After · the reply sent</figcaption><div class="shot"><img src="after-manager-sent-desktop.png" alt="The reply sent with its quote"><span class="mk" style="left:13.6%;top:66%">3</span></div></figure></div>
+<p class="pair-t">Computer: Reply under the mouse, the band, back to the original</p>
+<div class="pair pan"><figure><figcaption class="after">After · Reply, then the band</figcaption><div class="shot"><img src="after-manager-bar-desktop.png" alt="The band above the box"><span class="mk" style="left:13.6%;top:73%">2</span></div></figure>
+<figure><figcaption class="after">After · a tap on the quote</figcaption><div class="shot"><img src="after-manager-jump-desktop.png" alt="The original lit"><span class="mk" style="left:13.6%;top:48%">4</span></div></figure></div>
+<div class="pair pan" style="margin-top:16px"><figure><figcaption class="after">After · Reply on the message under the mouse</figcaption><div class="shot"><img src="after-manager-button-desktop.png" alt="Reply on the message under the mouse"><span class="mk" style="left:89%;top:48%">1</span></div></figure><div></div></div>
+<p class="pair-t">Phone (360 px)</p>
+<div class="phones"><figure><figcaption>Before</figcaption><div class="shot"><img src="before-manager-phone.png" alt="Before, on the phone"></div></figure>
+<figure><figcaption class="after">Long press</figcaption><div class="shot"><img src="after-manager-press-phone.png" alt="A long press filling the message"><span class="mk" style="left:0;top:34%">5</span></div></figure>
+<figure><figcaption class="after">The band, keyboard open</figcaption><div class="shot"><img src="after-manager-bar-phone.png" alt="The band above the box with the keyboard open"><span class="mk" style="left:0;top:45%">2</span></div></figure>
+<figure><figcaption class="after">Sent, then back</figcaption><div class="shot"><img src="after-manager-sent-phone.png" alt="The reply sent"><span class="mk" style="left:0;top:38%">3</span><span class="mk" style="left:94%;top:45%">6</span></div></figure></div>
+
+<h2 id="live">2 · A live session</h2>
+<p class="pair-t">Computer</p>
+<div class="pair pan"><figure><figcaption>Before</figcaption><div class="shot"><img src="before-live-desktop.png" alt="A live session before replies"></div></figure>
+<figure><figcaption class="after">After · the reply sent</figcaption><div class="shot"><img src="after-live-sent-desktop.png" alt="The reply sent in a live session"><span class="mk" style="left:13.6%;top:71%">3</span></div></figure></div>
+<div class="pair pan" style="margin-top:16px"><figure><figcaption class="after">After · the band</figcaption><div class="shot"><img src="after-live-bar-desktop.png" alt="The band in a live session"><span class="mk" style="left:13.6%;top:77%">2</span></div></figure>
+<figure><figcaption class="after">After · a tap on the quote</figcaption><div class="shot"><img src="after-live-jump-desktop.png" alt="The original lit in a live session"><span class="mk" style="left:13.6%;top:50%">4</span></div></figure></div>
+<p class="pair-t">Phone (360 px)</p>
+<div class="phones"><figure><figcaption>Before</figcaption><div class="shot"><img src="before-live-phone.png" alt="A live session before, on the phone"></div></figure>
+<figure><figcaption class="after">The band, keyboard open</figcaption><div class="shot"><img src="after-live-bar-phone.png" alt="The band, keyboard open"><span class="mk" style="left:0;top:45%">2</span></div></figure>
+<figure><figcaption class="after">Sent</figcaption><div class="shot"><img src="after-live-sent-phone.png" alt="The reply sent"><span class="mk" style="left:0;top:37%">3</span><span class="mk" style="left:94%;top:45%">6</span></div></figure>
+<figure><figcaption class="after">Back to the original</figcaption><div class="shot"><img src="after-live-jump-phone.png" alt="The original lit"><span class="mk" style="left:0;top:12%">4</span></div></figure></div>
+
+<h2 id="agent">3 · The agent's panel</h2>
+<p class="pair-t">Computer</p>
+<div class="pair pan"><figure><figcaption>Before</figcaption><div class="shot"><img src="before-agent-desktop.png" alt="The agent's panel before replies"></div></figure>
+<figure><figcaption class="after">After · Reply under the mouse, the band</figcaption><div class="shot"><img src="after-agent-bar-desktop.png" alt="The band in the agent's panel"><span class="mk" style="left:61%;top:35%">1</span><span class="mk" style="left:13.6%;top:78%">2</span></div></figure></div>
+<div class="pair pan" style="margin-top:16px"><figure><figcaption class="after">After · the reply sent</figcaption><div class="shot"><img src="after-agent-sent-desktop.png" alt="The reply sent in the agent's panel"><span class="mk" style="left:13.6%;top:57%">3</span></div></figure>
+<figure><figcaption class="after">After · a tap on the quote</figcaption><div class="shot"><img src="after-agent-jump-desktop.png" alt="The original lit in the agent's panel"><span class="mk" style="left:13.6%;top:37%">4</span></div></figure></div>
+<p class="pair-t">Phone (360 px)</p>
+<div class="phones"><figure><figcaption>Before</figcaption><div class="shot"><img src="before-agent-phone.png" alt="The agent's panel before, on the phone"></div></figure>
+<figure><figcaption class="after">The band, keyboard open</figcaption><div class="shot"><img src="after-agent-bar-phone.png" alt="The band, keyboard open"><span class="mk" style="left:0;top:45%">2</span></div></figure>
+<figure><figcaption class="after">Sent</figcaption><div class="shot"><img src="after-agent-sent-phone.png" alt="The reply sent"><span class="mk" style="left:0;top:36%">3</span><span class="mk" style="left:72%;top:44.5%">7</span></div></figure>
+<figure><figcaption class="after">Back to the original</figcaption><div class="shot"><img src="after-agent-jump-phone.png" alt="The original lit"><span class="mk" style="left:0;top:17%">4</span></div></figure></div>
+<p class="lead" style="margin-top:28px">The checks behind these screens: <code>scripts/phone-keyboard/flows.mjs</code> (<code>reply</code>, and nine keyboard states with a reply open) and <code>scripts/phone-keyboard/width.mjs</code> (three screens with a reply open). The test app runs with no Claude Code installed: the turns that would fail to start are left out of the captures.</p>
+</main></body></html>

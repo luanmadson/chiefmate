@@ -22,6 +22,7 @@ const FILE = 'relatorio-comparativo-de-fornecedores-de-embalagem-reciclavel-por-
 const COLUMNS = ['Fornecedor', 'Preço por mil unidades', 'Prazo de entrega', 'Frete para Curitiba', 'Pedido mínimo', 'Forma de pagamento', 'Contato comercial', 'Observações da negociação'];
 const TABLE = [`| ${COLUMNS.join(' | ')} |`, `|${COLUMNS.map(() => '---').join('|')}|`, `| Caixa Verde | R$ 420,00 | 5 dias úteis | R$ 35,00 | 2.000 unidades | 30 dias | vendas.caixa.verde@example.com | ${WORD} |`, '| EcoPack | R$ 465,00 | 8 dias úteis | Grátis acima de 5 mil | 1.000 unidades | À vista | comercial@example.com | Só a partir de janeiro |'].join('\n');
 const SAID = `Conferi o arquivo ${PATH} e o painel ${LINK}. O nome interno é ${WORD}.`;
+const QUOTED = `${WORD} ${LINK} ${PATH}`.slice(0, 300); // what a reply quotes, capped as src/reply.mjs does
 const REPORT = `## O que foi feito\n\n${SAID}\n\n${TABLE}\n\n\`\`\`js\n${CODE}\n\`\`\`\n\n- Ramo: \`${BRANCH}\`\n- Comando: \`${COMMAND}\`\n- Arquivo: ${FILE}\n  - ${WORD}\n    - ${LINK}\n\n1. **${WORD}**\n2. [${LINK}](${LINK})\n\n> ${SAID}\n\n### ${WORD}`;
 
 // ---------- Every other text of the server's answers, made long ----------
@@ -82,6 +83,8 @@ export function seedWide(data, clones) {
     { who: 'manager', text: REPORT, at: ago(49) },
     { who: 'system', text: SAID, at: ago(30) },
     { who: 'manager', text: `${SAID}\n\n${TABLE}`, at: ago(29) },
+    // a reply to the report, its quote a word with no break, a link and a path (ui/reply.js)
+    { who: 'you', text: WORD, at: ago(28), replyTo: { id: `at:${ago(49)}`, who: `Chiefmate ${WORD}`, excerpt: QUOTED, from: 'other' } },
   ]);
   const session = (id, record, history, log = []) => {
     write(path.join(data, 'sessions', `${id}.json`), { id, tool: 'claude', mode: 'app', status: 'open', created: ago(40), started: ago(40), turns: 2, toolSession: '00000000-0000-4000-8000-000000000003', lastTurn: { at: ago(3) }, ...record });
@@ -93,7 +96,7 @@ export function seedWide(data, clones) {
     { at: ago(37), kind: 'action', text: `Read: ${PATH}`, failed: true },
     { at: ago(36), kind: 'note', text: SAID },
     { at: ago(35), kind: 'say', text: REPORT },
-    { at: ago(34), kind: 'owner', text: WORD },
+    { at: ago(34), kind: 'owner', text: WORD, replyTo: { id: 'h1', who: `Claude Code ${WORD}`, excerpt: QUOTED, from: 'recipient' } },
     { at: ago(33), kind: 'permission', text: `Bash(${COMMAND})`, status: 'allowed' },
     // members of the crew consulted (src/consult.mjs): answered at length, failed, and still going on
     { at: ago(32), kind: 'consult', consult: 'c1', agent: 'writer', name: `Teresa ${WORD}`, specialty: SAID, question: `${SAID} ${COMMAND}`, by: 'agent', status: 'done', answer: REPORT },
@@ -102,7 +105,7 @@ export function seedWide(data, clones) {
   ];
   session('loja-frete', {
     name: `Pesquisa de frete ${WORD}`, project: 'loja', cwd: path.join(clones, 'loja'), branch: BRANCH,
-    queue: [{ id: 'q1', at: ago(2), text: SAID }, { id: 'q2', at: ago(1), text: COMMAND }],
+    queue: [{ id: 'q1', at: ago(2), text: SAID, replyTo: { id: 'h1', who: 'Claude Code', excerpt: QUOTED, from: 'recipient' } }, { id: 'q2', at: ago(1), text: COMMAND }],
     requests: [{ id: 'r1', kind: 'permission', tool: 'Bash', rule: `Bash(${COMMAND}:*)`, what: COMMAND, status: 'open', at: ago(2), explain: { summary: SAID, where: PATH, change: SAID, undo: SAID, risk: SAID, why: SAID, command: COMMAND } },
       { id: 'r2', kind: 'question', what: SAID, options: [WORD, `Usar ${LINK}`], recommend: WORD, why: SAID, status: 'open', at: ago(1) }],
   }, spoken);

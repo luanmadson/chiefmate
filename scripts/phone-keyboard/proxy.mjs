@@ -23,9 +23,9 @@ export function startProxy({ port, target, data, patchState = null, patchAll = (
       const url = new URL(req.url, 'http://phone.test');
       // A message to the agent of a made-up run: kept here, as if it waited for a safe point.
       if (req.method === 'POST' && url.pathname === '/api/run/talk') {
-        const { run, text } = JSON.parse(body.toString() || '{}');
+        const { run, text, replyTo } = JSON.parse(body.toString() || '{}');
         if (!sent.has(run)) sent.set(run, []);
-        sent.get(run).push({ id: `o${Date.now()}`, at: new Date().toISOString(), who: 'owner', step: 1, text, status: 'pending' });
+        sent.get(run).push({ id: `o${Date.now()}`, at: new Date().toISOString(), who: 'owner', step: 1, text, status: 'pending', ...(replyTo ? { replyTo } : {}) });
         res.writeHead(200, { 'content-type': 'application/json' });
         return res.end(JSON.stringify({ ok: true, via: 'talk' }));
       }

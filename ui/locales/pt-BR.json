@@ -3535,5 +3535,20 @@
   "Couldn't copy: select the text instead.": "Não deu para copiar: selecione o texto.",
   "Message copied.": "Mensagem copiada.",
   "To the end": "Ir ao fim",
-  "Back to the project": "Voltar ao projeto"
+  "Back to the project": "Voltar ao projeto",
+  "Reply": "Responder",
+  "Reply to the message from {who}": "Responder à mensagem de {who}",
+  "Reply to your message": "Responder à sua mensagem",
+  "Reply to this message": "Responder a esta mensagem",
+  "A message": "Uma mensagem",
+  "a message": "uma mensagem",
+  "(an image or a file)": "(uma imagem ou um arquivo)",
+  "Go to the message from {who}: {text}": "Ir à mensagem de {who}: {text}",
+  "Go to your message: {text}": "Ir à sua mensagem: {text}",
+  "Replying to your own message": "Respondendo à sua própria mensagem",
+  "Replying to {who}": "Respondendo a {who}",
+  "Cancel the reply": "Cancelar resposta",
+  "Cancel the reply (Esc)": "Cancelar resposta (Esc)",
+  "The message answered is no longer among those shown in this conversation.": "A mensagem respondida não está mais entre as mostradas nesta conversa.",
+  "The message you are replying to is not valid: send it again without the reply.": "A mensagem que você está respondendo não é válida: envie de novo sem a resposta."
 }

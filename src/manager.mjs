@@ -33,6 +33,7 @@ import { defectsLine, senderLabel } from './defects.mjs';
 import { planItems, planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
+import { cleanReply, replyField, withReply } from './reply.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
@@ -427,17 +428,19 @@ export function leadFirst(from = {}, config = loadConfig()) {
  * and the whole queue goes together, in order, as the next message. The owner's own message doesn't wait for the
  * answer to end: it reaches it at its next safe point (midAnswer, see answer). Returns the message, with "queued",
  * "position" and "midAnswer". sender: an agent's (see agentSender); then the message is marked as the agent's, never
- * as the owner's, and waits for the end of the answer as the news does.
+ * as the owner's, and waits for the end of the answer as the news does. replyTo: the earlier message of the
+ * conversation the owner's answers (src/reply.mjs); an agent's message carries none.
  */
-export function sendToManager(text, { sender = null, images = null } = {}) {
+export function sendToManager(text, { sender = null, images = null, replyTo = null } = {}) {
   const message = String(text ?? '').trim();
+  const reply = sender ? null : cleanReply(replyTo);
   // The owner's images (src/attachments.mjs): ids uploaded to this conversation; a message may be only images.
   const attached = sender ? [] : takeImages('manager', images);
   if (!message && !attached.length) throw new Error(t('Write a message.'));
   const list = readPending();
   if (list.length >= MAX_PENDING) throw new Error(t('The queue already has {count} messages. Wait for the manager, or remove some.', { count: list.length }));
   const queued = chat.responding || list.length > 0 || held() || !!limitWait();
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(attached.length ? { images: attached } : {}), ...(sender ? { from: 'agent', sender } : {}) };
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(attached.length ? { images: attached } : {}), ...(sender ? { from: 'agent', sender } : {}), ...replyField(reply) };
   list.push(item);
   // A live session that wrote may get the manager's answer back, for a while (chat reply, replyToSession in src/sessions.mjs).
   if (sender?.kind === 'session') patchSession(sender.id, s => { s.wroteManager = { at: item.at, id: item.id }; });
@@ -939,10 +942,14 @@ export function agentMessage(owner, items) {
 
 const isAgent = m => m.from === 'agent';
 
-/** An owner's message as the manager reads it: its text, then one line per image it carries (src/attachments.mjs). */
-const ownText = m => withImages(m.text, 'manager', m.images);
-// What the conversation keeps of a message's images: their ids, for the app's thumbnails.
-const imagesOf = m => (m.images?.length ? { images: m.images } : {});
+/**
+ * An owner's message as the manager reads it: the earlier message it replies to (src/reply.mjs), its text, then one
+ * line per image it carries (src/attachments.mjs).
+ */
+const ownText = (m, owner) => withImages(withReply(m.text, m.replyTo, owner), 'manager', m.images);
+// What the conversation keeps of a message's images (their ids, for the app's thumbnails), its id (the queue's, so a
+// reply to it finds it) and the message it replies to.
+const imagesOf = m => ({ ...(m.id ? { id: m.id } : {}), ...(m.images?.length ? { images: m.images } : {}), ...replyField(m.replyTo) });
 
 /** What woke the manager for an answer: the owner, an agent, only Chiefmate's news, or the end of an answer cut off. */
 export const answerTrigger = (items = [], resuming = null) => (items.some(m => !isNews(m) && !isAgent(m)) ? 'owner'
@@ -966,12 +973,12 @@ export function composeMessage(owner, items, interrupted = null, cut = null) {
   if (returned) {
     parts.push(`[System message from Chiefmate, not from ${owner}] Some of what follows waited in the queue since ${formatDateTime(returned)}: Chiefmate's own code broke before your answer to it could begin (Chiefmate's error, not yours). It reaches you now: check what changed since before you act on it.`);
   }
-  if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${ownText(mine[0])}`);
+  if (mine.length === 1 && !mine[0].queued) parts.push(`Message from ${owner}:\n${ownText(mine[0], owner)}`);
   else if (mine.length) {
     // Those sent while the situation was gathered join the message that started the answer (see answer).
     const busy = mine.every(m => m.queued) ? ', sent while you were busy' : '';
     const head = mine.length === 1 ? `A message from ${owner}${busy}` : `${mine.length} messages from ${owner}${busy}, oldest first`;
-    parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m)}`).join('\n\n')}`);
+    parts.push(`${head}:\n\n${mine.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m, owner)}`).join('\n\n')}`);
   }
   if (agents.length) parts.push(agentMessage(owner, agents));
   if (events.length) parts.push(newsMessage(owner, events, mine.length > 0));
@@ -990,7 +997,7 @@ export function midAnswerMessage(owner, messages) {
   const one = messages.length === 1;
   return [
     `${one ? `A message from ${owner}` : `${messages.length} messages from ${owner}, oldest first`}, sent while you were answering. Chiefmate paused your answer at a safe point, after the actions under way (one still running after 2 minutes was stopped: check it before you rely on it), so that ${one ? 'it reaches' : 'they reach'} you now, in this same answer: this session, what you did and what you found are as you left them.`,
-    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m)}`).join('\n\n'),
+    messages.map(m => `[sent ${formatDateTime(m.at)}${m.edited ? `, edited ${formatDateTime(m.edited)}` : ''}]\n${ownText(m, owner)}`).join('\n\n'),
     `Read ${one ? 'it' : 'them'} before anything else and decide whether to finish what you were doing or change course, as ${owner} asks. ${owner} already sees what you wrote before the pause, in its place in the conversation: don't repeat it. The <situation> you got at the start of this answer may be out of date: check again what you need. Then carry on: your last text answers ${owner}'s ${one ? 'message' : 'messages'} and closes what you were doing, or says why you left it.`,
   ].join('\n\n');
 }
