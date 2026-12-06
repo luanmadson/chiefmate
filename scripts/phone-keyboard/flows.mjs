@@ -1685,6 +1685,93 @@ export const FLOWS = {
       return result;
     },
   },
+  // The Audience section (ui/audience.js, the seed's made-up reads): the projects compared and the shop's summary, its
+  // daily chart, two parts of its detail opened, the blog's failed read, the manual without the setting, "Refresh now"
+  // refused (the test's Chiefmate reads no site), and the shop's card on its At a glance.
+  audience: {
+    scene: 'none',
+    desktop: true,
+    async run({ open, capture, sleep, page }) {
+      const wait = async (selector, ms = 20_000) => {
+        for (let i = 0; i < ms / 250; i++) {
+          if (await page.eval(`[...document.querySelectorAll(${JSON.stringify(selector)})].some(x => x.getClientRects().length)`)) return true;
+          await sleep(250);
+        }
+        return false;
+      };
+      const sideways = () => page.eval('Math.max(0, document.documentElement.scrollWidth - innerWidth)');
+      const atTop = selector => page.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
+      const result = {};
+      await open('#audience');
+      result.shown = await wait('#audience .aud-project .aud-tiles');
+      await sleep(600);
+      await capture('summary');
+      result.summary = await sideways();
+      // on a phone, where the section is: More's list
+      if (!page.phone?.desktop) {
+        await page.eval("document.querySelector('#nav-more')?.click()");
+        await sleep(400);
+        await capture('menu');
+        await page.eval("document.querySelector('#nav-more')?.click()");
+        await sleep(300);
+      }
+      await atTop('#audience .aud-chart-block');
+      await sleep(300);
+      await capture('chart');
+      // two parts of the detail opened (each a line that says its main point, folded until opened)
+      for (const part of ['sections', 'sources']) await page.eval(`document.querySelector('#audience [data-fold="audience:${part}"][aria-expanded="false"]')?.click()`);
+      await sleep(400);
+      await atTop('#audience .aud-detail');
+      await sleep(300);
+      await capture('detail');
+      result.detail = await sideways();
+      await atTop('#audience [data-fold="audience:sources"]');
+      await sleep(300);
+      await capture('detail-sources');
+      for (const part of ['sections', 'sources']) await page.eval(`document.querySelector('#audience [data-fold="audience:${part}"][aria-expanded="true"]')?.click()`);
+      // the blog: its last read failed, said in words with its reason
+      await open('#audience/blog');
+      await wait('#audience .aud-status[data-state="failed"]');
+      await sleep(400);
+      await atTop('#audience .aud-project');
+      await sleep(300);
+      await capture('failed');
+      result.failed = await sideways();
+      // "Refresh now": the test's Chiefmate reads no real site, so it says why, in place
+      await page.eval("document.querySelector('#audience [data-aud-refresh]')?.click()");
+      result.refreshNote = await wait('#audience .aud-note');
+      await sleep(300);
+      await capture('refresh');
+      // the manual: no setting, a calm state that says who fills it in
+      await open('#audience/manual');
+      await wait('#audience .aud-empty');
+      await sleep(400);
+      await atTop('#audience .aud-empty');
+      await sleep(300);
+      await capture('unset');
+      result.unset = await sideways();
+      // the shop's card on its At a glance
+      await open('#project/loja');
+      result.card = await wait('#project-summary .aud-card');
+      await atTop('#project-summary');
+      await sleep(400);
+      await capture('card');
+      return result;
+    },
+  },
+  // The Audience section with no project set up (the projects scene has no audience): the calm state saying who fills it in.
+  'audience-none': {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, capture, sleep, page }) {
+      await open('#audience');
+      let shown = false;
+      for (let i = 0; i < 80 && !shown; i++) if (!(shown = await page.eval("!!document.querySelector('#audience .aud-empty')"))) await sleep(250);
+      await sleep(400);
+      await capture('none');
+      return { shown, sideways: await page.eval('Math.max(0, document.documentElement.scrollWidth - innerWidth)') };
+    },
+  },
   // The keyboard over the reason of a change to the instructions (the deliveries scene): "Say why" tapped, then typed.
   'keyboard-instructions': { scene: 'deliveries', desktop: false, run: async ctx => ({ states: await keyboardStates(ctx, INSTRUCTION_STATES) }) },
   // Images in the conversations (the images scene: a made-up print sent, one deleted after 30 days): three pasted in

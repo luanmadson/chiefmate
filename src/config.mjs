@@ -131,11 +131,13 @@ const SECRET = String.raw`token|secret|passw(?:or)?d|api[_-]?key|access[_-]?key|
 const SECRET_KEY = new RegExp(SECRET, 'i');
 const SECRET_FLAG = new RegExp(String.raw`^--?[\w-]*(?:${SECRET})[\w-]*$`, 'i');
 const MARK = { text: '[removed from this copy]', secret: '[secret]', id: '[id]', login: '[login]' };
-// What is left in the other strings: secrets (a login inside an address, the value after a flag, parameter or header
-// named like one, known token formats), then e-mails (not "git@host" nor "package@1.2.3"), Brazilian documents,
+// What is left in the other strings: secrets (a login inside an address, a key in an address's path, the value after a
+// flag, parameter or header named like one, known token formats), then e-mails (not "git@host" nor "package@1.2.3"), Brazilian documents,
 // phone numbers and amounts of money.
 const PATTERNS = [
   [/(\/\/)[^\s/@:]+:[^\s/@]+@/g, '$1[secret]@'],
+  // a key in an address's path (an audience endpoint's, src/audience.mjs): a long segment of letters and digits
+  [/(https?:\/\/[^\s/?#@]+(?:\/[^\s/?#]*)*?\/)(?=[\w-]*\d)[\w-]{32,}(?=[/?#\s"']|$)/gi, '$1[secret]'],
   [new RegExp(String.raw`((?:(?:${SECRET})[\w-]*(?:=|:\s*)|--?[\w-]*(?:${SECRET})[\w-]*\s+(?!-))['"]?(?:(?:Bearer|Basic)\s+)?)[^\s&#"']+`, 'gi'), '$1[secret]'],
   [/\b(?:(?:gh[pousr]|github_pat|sk_live|sk_test|rk_live|sbp)_|(?:sk|xai|glpat|xox[abprs])-)[\w-]{16,}|\bAKIA[0-9A-Z]{16}\b|\bAIza[\w-]{35}\b/g, '[secret]'],
   [/(?<![\w.+-])(?!git@)[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/gi, '[email]'],
