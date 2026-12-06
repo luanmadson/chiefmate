@@ -12,7 +12,9 @@ import { afterWaits } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
 import { reportEvent } from './news.mjs';
-import { itemChanged } from './sessionnews.mjs';
+import { citesOf } from './prcites.mjs';
+import { repoOf } from './pushes.mjs';
+import { itemChanged, prSettled } from './sessionnews.mjs';
 import { onRunSaved, readRun, recordDecision, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { parseTool } from './tools.mjs';
 import { clip, DATA, now, parseLevel, readJson, writeJson } from './util.mjs';
@@ -249,6 +251,66 @@ export function settleWaitingItems(ids, outcome, pr = null) {
   }
   if (items.length) saveBoard(board);
   return items;
+}
+
+/**
+ * The pull requests an open board item names only in its title or description ("PR #263", its address: src/prcites.mjs),
+ * as keys "owner/name#n" of its project's repository: none when it has a "pr" of its own or its run has one (those follow
+ * their pull request already), or when its project is not on GitHub.
+ */
+export function citedPrKeys(item, config = loadConfig(), runOf = readRun) {
+  if (!item || item.archived || CLOSED.includes(item.status) || item.pr) return [];
+  const project = config.projects?.[item.project];
+  const repo = typeof project?.repository === 'string' && project.deliver !== 'local' ? repoOf(project.repository) : '';
+  if (!/^[\w-]+\/[\w.-]+$/.test(repo)) return [];
+  if (item.run && runOf(item.run)?.pullRequest) return [];
+  return citesOf(`${item.title ?? ''}\n${item.description ?? ''}`, repo).prs.map(n => `${repo}#${n}`);
+}
+
+const CARRIED = ['in_progress', 'queued', 'waiting_owner']; // an item whose work a pull request it names may carry
+
+/**
+ * The board items that name pull requests only in their text (citedPrKeys) follow them, as a run's item follows its run:
+ * an item under way (CARRIED) is done once every one it names is merged or closed and one was merged after the item was
+ * written (not a follow-up of work merged before); any other keeps its status (the pull request may be one it waits
+ * for), and so does one closed without merging. Each outcome is noted on the
+ * item ("pr_outcomes": { key: { url, state, at, seen } }, shown on the board) and told once: to the manager, and to the
+ * project's open sessions. answers: GitHub's states now, by key (Map of { url, state, at }). Returns the items changed.
+ */
+export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun } = {}) {
+  const board = readBoard();
+  const told = [];
+  for (const item of board.items) {
+    const keys = citedPrKeys(item, config, runOf);
+    const known = { ...item.pr_outcomes };
+    const fresh = keys.filter(k => ['merged', 'closed'].includes(answers.get(k)?.state) && known[k]?.state !== answers.get(k).state);
+    if (!fresh.length) continue;
+    for (const k of fresh) known[k] = { url: answers.get(k).url, state: answers.get(k).state, at: answers.get(k).at ?? null, seen: now() };
+    const before = { ...item };
+    const merged = keys.map(k => known[k]).filter(o => o?.state === 'merged' && !(o.at && item.created && o.at < item.created));
+    item.pr_outcomes = known;
+    if (keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status)) Object.assign(item, { status: 'done', pr: merged[0].url });
+    item.updated = now();
+    told.push({ before, item, fresh: fresh.map(k => known[k]), merged: merged.filter(o => fresh.some(f => f.url === o.url)) });
+  }
+  if (!told.length) return [];
+  saveBoard(board);
+  for (const { before, item, fresh, merged } of told) {
+    const on = o => (o.at ? ` on ${o.at.slice(0, 10)}` : '');
+    const closed = fresh.filter(o => o.state === 'closed');
+    for (const o of fresh) prSettled(item.project, { url: o.url }, o.state);
+    if (item.status === 'done') {
+      itemChanged(before, item, 'outside');
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: the pull request it names, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config });
+    } else if (merged.length) {
+      // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work.
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}. Its status stays as it was: see whether it is done.`, { routine: true, config });
+    }
+    if (closed.length) {
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${closed.map(o => `${o.url}, closed on GitHub without merging${on(o)}`).join('; ')}. Its status stays as it was: see whether it still applies (update it, discard it or link it to the pull request that carries the work).`, { routine: true, config });
+    }
+  }
+  return told.map(x => x.item);
 }
 
 /** An item whose work was turned down: the owner's to decide again (to do, without an agent to do it). */

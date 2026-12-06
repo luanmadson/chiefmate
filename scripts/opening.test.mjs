@@ -2,7 +2,9 @@
 // openMatters/mattersText/turnChanges, src/prcheck.mjs): an earlier session labeled by its start and end, never as the
 // one opening now (case 1); board items whose status disagrees with the runs or GitHub warned, the pull requests read on
 // GitHub at the opening (gh faked) with their runs settled, a plain line when GitHub can't answer in time, and the
-// project's runs in the queue or going on (case 2). Everything is made up, in its own data folder: CHIEFMATE_DATA when
+// project's runs in the queue or going on (case 2); the earlier summaries' pull requests read on GitHub and marked with
+// where they stand now, and the board items naming one only in their text following it (the real case of a summary
+// saying "await review" of pull requests merged or closed since). Everything is made up, in its own data folder: CHIEFMATE_DATA when
 // given (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -18,7 +20,9 @@ const { noteLabel, projectSections, readWorkNotes, saveWorkNote } = await import
 const { mattersText, openMatters, turnChanges } = await import('../src/charge.mjs');
 const { checkProjectPrs, forgetGithub, githubFacts } = await import('../src/prcheck.mjs');
 const { readRun, saveRun } = await import('../src/store.mjs');
-const { formatDateTime } = await import('../src/i18n.mjs');
+const { formatDate, formatDateTime } = await import('../src/i18n.mjs');
+const { addItem, followCitedPrs, planItems } = await import('../src/planning.mjs');
+const { followNamedPrs } = await import('../src/openprs.mjs');
 
 after(() => {
   if (own) rmSync(temp, { recursive: true, force: true });
@@ -154,6 +158,111 @@ test('GitHub not answering: the opening waits a few seconds at most and says the
   // No gh on the computer: the same plain line, with gh's words.
   const missing = await checkProjectPrs(config, key, { gh: async () => ({ code: -1, output: 'spawn gh ENOENT' }), runs: [r], items: [] });
   assert.match(mattersText(openMatters(config, key, { runs: [r], items: [], github: missing }), 'Ana'), /Could not check GitHub now \(spawn gh ENOENT\)/);
+});
+
+// The real case: three earlier summaries said "PRs #261, #262 and #263 await review"; since then GitHub merged #263 and
+// closed #261. The opening asks GitHub about the pull requests the summaries name and marks each line with where it
+// stands now; a bare "#374" (a board item's number) and another repository's pull requests are never asked.
+const MERGED_AT = '2026-12-04T15:20:00Z';
+const CLOSED_AT = '2026-12-04T11:05:00Z';
+const fakeGithub = (key, states, asked = []) => async (...args) => {
+  asked.push(args[2]);
+  const n = /\/pull\/(\d+)$/.exec(args[2])?.[1];
+  const state = states[n] ?? 'OPEN';
+  return { code: 0, output: `${state}${state === 'MERGED' ? ` ${MERGED_AT}` : state === 'CLOSED' ? ` ${CLOSED_AT}` : ''}\n` };
+};
+
+test('the real case: old summaries saying "await review" are marked with what GitHub says now, line by line', async () => {
+  forgetGithub();
+  const { key, config } = project();
+  const done = addItem({ project: key, title: 'Old checkout copy', status: 'done' });
+  saveWorkNote(key, { session: '2026-11-30-1010-project-shop-work', started: '2026-11-30T10:10:00Z', at: '2026-11-30T11:00:00Z', done: 'Opened PRs #261, #262 and #263; they await review.', open: `Board item #374 and item #${done.id} wait for them.` });
+  saveWorkNote(key, { session: '2026-12-02-0900-project-shop-work', started: '2026-12-02T09:00:00Z', at: '2026-12-02T10:00:00Z', done: 'Rebased the cart fix.', open: 'PR #261 has a conflict; #374 still waits (see https://github.com/other/repo/pull/9 and other/repo#12).' });
+  saveWorkNote(key, { session: '2026-12-03-1400-project-shop-work', started: '2026-12-03T14:00:00Z', at: '2026-12-03T15:00:00Z', done: 'Nothing new.', open: `PRs #261, #262 and #263 await review (https://github.com/acme/${key}/pull/263).` });
+  const asked = [];
+  const facts = await checkProjectPrs(config, key, { gh: fakeGithub(key, { 263: 'MERGED', 261: 'CLOSED' }, asked), runs: [], items: [] });
+  const url = n => `https://github.com/acme/${key}/pull/${n}`;
+  assert.deepEqual([...asked].sort(), [url(261), url(262), url(263)].sort(), 'only the project\'s pull requests the summaries name are asked: never #374 nor another repository\'s');
+  assert.equal(facts.failed, 0);
+  const text = projectSections(config, key, { at: new Date().toISOString() }).join('\n\n');
+  const marks = `[Now: PR #261 closed without merging on ${formatDate(CLOSED_AT)}; PR #262 still open; PR #263 merged on ${formatDate(MERGED_AT)}`;
+  const lines = text.split('\n').filter(l => l.includes('await review'));
+  assert.equal(lines.length, 2, text);
+  assert.ok(lines[0].endsWith(`${marks}.]`), lines[0]);
+  assert.ok(lines[1].endsWith(`${marks}; item #${done.id} done.]`), lines[1]);
+  const conflict = text.split('\n').find(l => l.includes('PR #261 has a conflict'));
+  assert.ok(conflict.endsWith(`[Now: PR #261 closed without merging on ${formatDate(CLOSED_AT)}.]`), conflict);
+  assert.ok(!text.includes('PR #374') && !text.includes('PR #9') && !text.includes('PR #12'), 'a bare #374 or another repository\'s pull request was marked');
+  assert.match(text, new RegExp(`item #${done.id} done`), 'a board item the summary names, done since, is not marked');
+  assert.match(text, /## Subjects left open\nWhat the earlier sessions' summaries say of pull requests, branches, board items and the main branch is what was known when each ended/);
+  assert.match(text, /the sections above \(the board, the pull requests checked on GitHub\) prevail over the summaries/);
+  assert.ok(!text.includes('Not checked now'), text);
+  // The block checked on GitHub names them too, as named in the summaries, and settles nothing Chiefmate doesn't keep.
+  assert.ok(text.includes(`- ${url(263)} (named in the summaries, notes or memory below): merged on GitHub on ${formatDate(MERGED_AT)}.`), text);
+  assert.ok(text.includes(`- ${url(261)} (named in the summaries, notes or memory below): closed without merging on GitHub on ${formatDate(CLOSED_AT)}.`), text);
+  // GitHub not answering: the lines say so, and a plain sentence says the GitHub block prevails and to check first.
+  forgetGithub();
+  await checkProjectPrs(config, key, { gh: () => new Promise(() => {}), wait: 200, runs: [], items: [] });
+  const late = projectSections(config, key, { at: new Date().toISOString() }).join('\n\n');
+  assert.match(late, /\[Now: PR #261 not checked now; PR #262 not checked now; PR #263 not checked now\.\]/);
+  assert.match(late, /Not checked now: PR #261, PR #262, PR #263 \(GitHub didn't answer in time, or past the reading's ceiling\): don't state where they stand before checking\./);
+});
+
+test('a board item naming a pull request only in its text follows it: merged, done; closed, noted and warned; a bare "#374" is no pull request', async () => {
+  forgetGithub();
+  const { key, config } = project();
+  const merged = addItem({ project: key, title: 'Cart fix review', description: 'PR #263 waits for review.', status: 'in_progress' });
+  const closed = addItem({ project: key, title: 'Coupon fix', description: 'PR #261 waits for review.', status: 'in_progress' });
+  const bare = addItem({ project: key, title: 'Search box', description: 'Waits for #374 on the board.', status: 'todo' });
+  const later = addItem({ project: key, title: 'Follow-up of PR #262', description: 'Tests for what it changed.', status: 'in_progress' });
+  const waits = addItem({ project: key, title: 'Docs after the cart fix', description: 'Starts once PR #263 is merged.', status: 'todo' });
+  const at = Date.parse(merged.created);
+  const asked = [];
+  const gh = async (...args) => {
+    asked.push(args[2]);
+    const n = /\/pull\/(\d+)$/.exec(args[2])?.[1];
+    // #263 merged after its item was written; #262 merged before the follow-up item was written.
+    const answer = { 263: `MERGED ${new Date(at + 60_000).toISOString()}`, 261: `CLOSED ${new Date(at + 120_000).toISOString()}`, 262: `MERGED ${new Date(at - 3600_000).toISOString()}` }[n];
+    return { code: 0, output: `${answer ?? 'OPEN'}\n` };
+  };
+  const facts = await checkProjectPrs(config, key, { gh, runs: [], items: planItems() });
+  const url = n => `https://github.com/acme/${key}/pull/${n}`;
+  assert.deepEqual([...asked].sort(), [url(261), url(262), url(263)].sort(), 'a bare #374 was asked as a pull request');
+  const now = id => planItems().find(i => i.id === id);
+  assert.equal(now(merged.id).status, 'done', 'the item whose pull request was merged is not done');
+  assert.equal(now(merged.id).pr, url(263));
+  assert.equal(now(merged.id).pr_outcomes[`acme/${key}#263`].state, 'merged');
+  assert.equal(now(closed.id).status, 'in_progress', 'a closed pull request changed its item\'s status');
+  assert.equal(now(closed.id).pr_outcomes[`acme/${key}#261`].state, 'closed');
+  assert.equal(now(later.id).status, 'in_progress', 'a follow-up written after the merge was marked done');
+  assert.equal(now(waits.id).status, 'todo', 'an item not under way, waiting for the pull request, was marked done');
+  assert.equal(now(waits.id).pr_outcomes[`acme/${key}#263`].state, 'merged');
+  assert.deepEqual(facts.prs.find(p => p.key.endsWith('#263')).follows, [merged.id, waits.id]);
+  assert.equal(now(bare.id).status, 'todo');
+  assert.ok(!now(bare.id).pr_outcomes);
+  const m = openMatters(config, key, { runs: [], items: planItems() });
+  const stale = Object.fromEntries(m.plan.map(i => [i.id, i.stale]));
+  assert.equal(stale[closed.id], `the pull request it names, ${url(261)}, was closed on GitHub without merging`);
+  assert.ok(!m.plan.some(i => i.id === merged.id), 'the done item is still listed as open');
+  assert.match(mattersText(m, 'Ana'), new RegExp(`#${closed.id} Coupon fix \\(in progress, medium priority\\): WARNING, the pull request it names, ${url(261).replaceAll('/', '\\/')}, was closed on GitHub without merging`));
+  // Told once: a second reading changes nothing.
+  assert.deepEqual(followCitedPrs(new Map([[`acme/${key}#261`, { url: url(261), state: 'closed', at: null }]]), config), []);
+});
+
+test('the periodic reading makes the board items follow the pull requests their text names, between sessions', async () => {
+  const { key, config } = project();
+  const item = addItem({ project: key, title: 'Newsletter', description: `Waits for https://github.com/acme/${key}/pull/40 and for #41.`, status: 'waiting_owner' });
+  const asked = [];
+  const gh = async (...args) => {
+    asked.push(args[2]);
+    return { code: 0, output: `MERGED ${new Date(Date.parse(item.created) + 1000).toISOString()}\n` };
+  };
+  await followNamedPrs(config, { gh, runs: [], items: planItems() });
+  assert.deepEqual(asked, [`https://github.com/acme/${key}/pull/40`]);
+  assert.equal(planItems().find(i => i.id === item.id).status, 'done');
+  // Settled on the item: never asked again.
+  await followNamedPrs(config, { gh, runs: [], items: planItems() });
+  assert.equal(asked.length, 1);
 });
 
 test('a project with no repository on GitHub opens as before: nothing asked, no GitHub section', async () => {

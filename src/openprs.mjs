@@ -3,17 +3,19 @@
 // the state's way. Only a project's on GitHub whose work the owner merges, and only the owner's own: opened by the
 // account gh is signed in to, from a branch of the same repository, not a draft, and no run's (ownPr in src/merge.mjs).
 // The last reading stays on disk (data/open-prs.json): a failure of gh or a restart keeps the cards as they were. Merged
-// or closed anywhere, a card leaves by itself and the board items waiting with that address settle. The manager hears
+// or closed anywhere, a card leaves by itself and the board items waiting with that address settle; the board items that
+// name a pull request only in their text ("PR #263", any one's) follow it too, at each reading (followNamedPrs). The manager hears
 // once of each new one and can write its card ("cli.mjs merge --pr <ref> --recommend ..."), without merging.
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { ghLogin, ghRun, onMergedOnGitHub, ownPr, prProject, prRef, viewPr } from './merge.mjs';
 import { reportEvent } from './news.mjs';
-import { planItems, settleWaitingItems } from './planning.mjs';
+import { citedPrKeys, followCitedPrs, planItems, settleWaitingItems } from './planning.mjs';
+import { prOutcome } from './prcheck.mjs';
 import { repoOf } from './pushes.mjs';
 import { prSettled } from './sessionnews.mjs';
 import { listSessions, onSessionRest, sessionHistory } from './sessions.mjs';
-import { listRuns } from './store.mjs';
+import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, now, parseLevel, readJson, writeJson } from './util.mjs';
 
 const MINUTE = 60_000;
@@ -225,6 +227,7 @@ export async function readOpenPrs(config = loadConfig(), { gh = ghRun, watch = [
       trouble(error);
     }
   }
+  await followNamedPrs(config, { gh, runs }).catch(trouble);
   for (const key of new Set(watch.map(prKey).filter(Boolean))) {
     const data = read();
     if (data.prs[key]?.status === 'open' || ['merged', 'closed'].includes(data.prs[key]?.status ?? data.watched[key]?.state)) continue;
@@ -239,6 +242,36 @@ export async function readOpenPrs(config = loadConfig(), { gh = ghRun, watch = [
     data.read = { at: now(), failing: problems.length ? data.read?.failing ?? now() : null, why: problems.length ? clip(problems[0], 200) : null };
   });
   return problems;
+}
+
+const NAMED_MAX = 10; // pull requests named only in board items' text, asked per reading
+const namedAsked = new Map(); // key -> when it was last asked: the ones asked longest ago go first
+
+/**
+ * The board items that name pull requests only in their text (citedPrKeys in src/planning.mjs) follow them: the states of
+ * the ones not settled yet on the item are asked (at most NAMED_MAX per reading; one this file already knows merged or
+ * closed is not asked), then followCitedPrs settles the items. Only reads GitHub.
+ */
+export async function followNamedPrs(config = loadConfig(), { gh = ghRun, runs = listRuns(), items = planItems() } = {}) {
+  const runOf = id => runs.find(r => r.id === id) ?? null;
+  const keys = [...new Set(items.flatMap(i => citedPrKeys(i, config, runOf).filter(k => !i.pr_outcomes?.[k])))];
+  if (!keys.length) return;
+  const known = read().prs;
+  const answers = new Map();
+  const problems = [];
+  const ask = keys.filter(k => !['merged', 'closed'].includes(known[k]?.status));
+  for (const k of keys.filter(x => !ask.includes(x))) answers.set(k, { url: known[k].url, state: known[k].status, at: known[k].settled ?? null });
+  for (const key of ask.sort((a, b) => (namedAsked.get(a) ?? 0) - (namedAsked.get(b) ?? 0)).slice(0, NAMED_MAX)) {
+    namedAsked.set(key, Date.now());
+    const { url } = prRef(key);
+    try {
+      answers.set(key, { url, ...await prOutcome(url, gh) });
+    } catch (error) {
+      problems.push(error);
+    }
+  }
+  if (answers.size) followCitedPrs(answers, config, { runOf: id => runOf(id) ?? readRun(id) });
+  if (problems.length) throw problems[0];
 }
 
 async function readRepository(repo, { config, gh, login, runs }) {

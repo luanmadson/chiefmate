@@ -459,7 +459,7 @@ export async function openSession(profileId, { origin = 'app', prompt: written =
   // A project's session opens with its real state: its pull requests read on GitHub now, at most a few seconds
   // (src/prcheck.mjs); one already open in the app is given back at once.
   const already = !window && !terminal && listSessions().some(s => s.profile === found?.id && s.mode === 'app' && OPEN.includes(s.status));
-  if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project);
+  if ((found?.work || found?.terminal || found?.charge) && found.project && !already) await openingFacts(config, found.project, { member: found.work ? found.member : null });
   const { profile, folder, prompt } = terminal ? planTerminal(config, profileId, terminal) : work ? planWork(config, profileId, work) : planSession(config, profileId, { prompt: written });
   if (profile.charge && (window || written)) throw new Error(t('The conversation with the agent in charge happens only here in the app.'));
   const mode = window || terminal ? 'window' : 'app';
@@ -1082,7 +1082,7 @@ function projectChanges(config, session, turn) {
   if (!session.charge) flushSessionNews(session.project);
   if (!(session.charge || session.work)) return projectNotices(config, session, turn);
   // GitHub read again in the background (at most every few minutes): what it settles reaches the next turn.
-  refreshGithub(config, session.project);
+  refreshGithub(config, session.project, { member: session.work ? session.member : null });
   try {
     const { items, next } = sessionHistory(session.id, session.seen?.history ?? Infinity);
     // Chiefmate's notes (noteSession, the project's changes); a notice of the queue went in its own turn's text already.

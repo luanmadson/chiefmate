@@ -13,12 +13,14 @@ import path from 'node:path';
 import { denyRules, stepAccess } from './access.mjs';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { checkBeforeStating } from './ghrules.mjs';
-import { formatDateTime, t } from './i18n.mjs';
+import { formatDate, formatDateTime, t } from './i18n.mjs';
 import { LEAD, readMemory, taskTakers } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { deliveryPlace, pendingDeliveries } from './attention.mjs';
 import { planItems } from './planning.mjs';
-import { githubFacts } from './prcheck.mjs';
+import { githubFacts, onGithub } from './prcheck.mjs';
+import { citeContext, citeMarks } from './prcites.mjs';
+import { repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, parseLevel, readJson, WORKSPACES, writeJson } from './util.mjs';
@@ -304,12 +306,14 @@ const openItems = (items, ours) => items.filter(i => ours(i.project) && !i.archi
 /**
  * Why a board item's status disagrees with what Chiefmate and GitHub know (in a few words), or null: "in progress" or
  * "queued" with no run of the crew linked to it, or with a run that already ended; a linked run or a pull request
- * already merged. byId: the runs by id; merged(item): whether GitHub showed its pull request merged.
+ * already merged; a pull request it names only in its text closed without merging. byId: the runs by id; merged(item):
+ * whether GitHub showed its pull request merged; closed(item): the address of one it names that GitHub showed closed.
  */
-function staleReason(i, byId, merged) {
+function staleReason(i, byId, merged, closed = () => null) {
   const run = i.run ? byId.get(i.run) : null;
   if (run?.merged) return `its run [${run.id}] was already merged`;
   if (merged(i)) return 'its pull request is already merged on GitHub';
+  if (closed(i)) return `the pull request it names, ${closed(i)}, was closed on GitHub without merging`;
   if (!['in_progress', 'queued'].includes(i.status)) return null;
   if (!run) return i.run ? `its run [${i.run}] is not in Chiefmate's records` : 'no run of the crew is linked to it';
   if (GOING.includes(run.status)) return null;
@@ -339,8 +343,11 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
   const byId = new Map(runs.filter(r => ours(r.project)).map(r => [r.id, r]));
   const mergedOn = github?.prs?.filter(p => p.state === 'merged') ?? [];
   const merged = i => mergedOn.some(p => p.items?.includes(i.id) || (i.run && p.run === i.run));
+  // A pull request named only in the item's text, closed without merging: on GitHub now, or noted on the item before.
+  const closed = i => github?.prs?.find(p => p.state === 'closed' && p.follows?.includes(i.id))?.url
+    ?? Object.values(i.pr_outcomes ?? {}).find(o => o.state === 'closed')?.url ?? null;
   const plan = openItems(items, ours).slice(0, MAX.plan)
-    .map(i => ({ id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged) }));
+    .map(i => ({ id: i.id, title: i.title, status: i.status, priority: i.priority, note: clip(i.recommend_note || i.description, 200), run: i.run ?? null, stale: staleReason(i, byId, merged, closed) }));
   const order = ['running', 'paused', 'waiting', 'queued'];
   const going = [...byId.values()].filter(r => GOING.includes(r.status)).sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || String(a.created).localeCompare(String(b.created)))
     .slice(0, MAX.going).map(r => ({ run: r.id, title: r.title, status: r.status, ...goingState(r) }));
@@ -368,9 +375,14 @@ const planLine = i => `- #${i.id} ${i.title} (${i.status.replace('_', ' ')}, ${i
 function githubSection(github, owner) {
   if (!github) return null;
   const at = formatDateTime(github.at);
-  const of = p => [p.title ? `"${clip(p.title, 100)}"` : '', p.run ? `[run ${p.run}]` : '', p.items?.length ? `(board ${p.items.map(n => `#${n}`).join(', ')})` : ''].filter(Boolean).join(' ');
+  const of = p => [
+    p.title ? `"${clip(p.title, 100)}"` : '', p.run ? `[run ${p.run}]` : '', p.items?.length ? `(board ${p.items.map(n => `#${n}`).join(', ')})` : '',
+    p.follows?.length ? `(named by board ${p.follows.map(n => `#${n}`).join(', ')})` : '', p.cited && !p.run && !p.items?.length && !p.follows?.length ? '(named in the summaries, notes or memory below)' : '',
+  ].filter(Boolean).join(' ');
+  // Only a pull request Chiefmate keeps something of (a run, a record, a board item) is settled by the reading.
+  const kept = p => !!(p.run || p.record || p.items?.length || p.follows?.length);
   const state = p => (p.state
-    ? `${p.state} on GitHub${['merged', 'closed'].includes(p.state) && p.record !== p.state ? ` (Chiefmate's record said ${p.record ?? 'nothing'}; now settled)` : ''}`
+    ? `${p.state === 'closed' ? 'closed without merging' : p.state} on GitHub${p.at ? ` on ${formatDate(p.at)}` : ''}${['merged', 'closed'].includes(p.state) && p.record !== p.state && kept(p) ? ` (Chiefmate's record said ${p.record ?? 'nothing'}; now settled)` : ''}`
     : `${p.record ?? 'unknown'} by Chiefmate's record${p.since ? ` of ${formatDateTime(p.since)}` : ''}, not checked now`);
   const lines = github.prs.slice(0, MAX.prs).map(p => `- ${p.url} ${of(p)}: ${state(p)}.`.replace(/ {2,}/g, ' '));
   if (github.failed) lines.unshift(`Could not check GitHub now${github.why ? ` (${clip(github.why, 160)})` : ''}: ${github.checked ? 'the ones marked "not checked now" come' : 'these come'} from Chiefmate's records, at the time each says. Before telling ${owner} one is pending, check it (gh pr view <address>).`);
@@ -473,8 +485,13 @@ ${owner} talks to you directly from the project's page in the Chiefmate app. You
     ...(project.notes ? ['### Notes for the crew', clip(project.notes, 6000)] : []),
   ].filter(Boolean).join('\n\n');
   const memory = readMemory(projectId);
+  // What the memory names (pull requests, board items, runs' branches), with where it stands now (src/prcites.mjs).
+  const on = onGithub(project);
+  const marks = memory ? citeMarks(memory, citeContext(on ? repoOf(project.repository) : '', {
+    github: githubFacts(projectId), onGithub: on, items: planItems().filter(i => i.project === projectId), runs: listRuns().filter(r => r.project === projectId),
+  })).marks : [];
   const memoryText = memory
-    ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${memory}`
+    ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${memory}${marks.length ? `\n\n(Where what this names stands now: ${marks.join('; ')}. This replaces what the memory says of it.)` : ''}`
     : "## The project's memory\n\nNone yet.";
   const matters = mattersText(openMatters(config, projectId, { sessions }), owner, { when: 'as this conversation started' });
   return [parts.map(p => p.text).join('').trim(), role, checkBeforeStating(owner, { shell: false }), facts, memoryText, matters].filter(Boolean).join('\n\n');

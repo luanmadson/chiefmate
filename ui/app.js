@@ -7237,6 +7237,11 @@ function planRow(i) {
     i.tool && i.tool !== 'claude' ? t('on {tool}', { tool: TOOL_LABELS[i.tool] ?? i.tool }) : '',
     i.recommend ? t('manager: {recommendation}', { recommendation: recommendLabel(i.recommend) }) + (i.recommend_note ? ` (${i.recommend_note})` : '') : '',
     i.status === 'discarded' ? t('discarded: {reason}', { reason: i.discard_reason || t('no reason given') }) : '',
+    // The pull requests it names only in its text, once merged or closed on GitHub (followCitedPrs, src/planning.mjs).
+    ...Object.values(i.pr_outcomes ?? {}).map(o => {
+      const fill = { number: /\/pull\/(\d+)/.exec(o.url ?? '')?.[1] ?? '?', date: shortDate(o.at ?? o.seen) };
+      return o.state === 'merged' ? t('PR #{number} merged on GitHub on {date}', fill) : t('PR #{number} closed on GitHub without merging on {date}', fill);
+    }),
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
     <td class="num">#${i.id}</td>
