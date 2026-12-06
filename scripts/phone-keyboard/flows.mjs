@@ -1707,6 +1707,14 @@ export const FLOWS = {
       await sleep(600);
       await capture('summary');
       result.summary = await sideways();
+      // on a phone, where the section is: More's list
+      if (!page.phone?.desktop) {
+        await page.eval("document.querySelector('#nav-more')?.click()");
+        await sleep(400);
+        await capture('menu');
+        await page.eval("document.querySelector('#nav-more')?.click()");
+        await sleep(300);
+      }
       await atTop('#audience .aud-chart-block');
       await sleep(300);
       await capture('chart');
@@ -1749,6 +1757,19 @@ export const FLOWS = {
       await sleep(400);
       await capture('card');
       return result;
+    },
+  },
+  // The Audience section with no project set up (the projects scene has no audience): the calm state saying who fills it in.
+  'audience-none': {
+    scene: 'projects',
+    desktop: true,
+    async run({ open, capture, sleep, page }) {
+      await open('#audience');
+      let shown = false;
+      for (let i = 0; i < 80 && !shown; i++) if (!(shown = await page.eval("!!document.querySelector('#audience .aud-empty')"))) await sleep(250);
+      await sleep(400);
+      await capture('none');
+      return { shown, sideways: await page.eval('Math.max(0, document.documentElement.scrollWidth - innerWidth)') };
     },
   },
   // The keyboard over the reason of a change to the instructions (the deliveries scene): "Say why" tapped, then typed.

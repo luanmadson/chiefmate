@@ -3122,6 +3122,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .aud-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .aud-actions .button { text-decoration: none; }
 .aud-actions .button[disabled] { opacity: 0.7; cursor: progress; }
+.aud-actions .short { display: none; }
 .aud-note { margin: 0 0 10px; color: var(--warn); }
 .aud-status { display: flex; gap: 10px; align-items: baseline; margin: 0 0 14px; padding: 8px 12px; border-left: 3px solid var(--line-strong); background: var(--raised); }
 .aud-status .hint { margin-top: 3px; }
@@ -3162,6 +3163,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .aud-table th { padding: 6px 8px; text-align: left; font-family: inherit; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--line-strong); }
 .aud-table td { padding: 6px 8px; vertical-align: top; border-bottom: 1px solid var(--line); }
 .aud-table .num { text-align: right; }
+.aud-table th.num { white-space: normal; } /* a long heading wraps over its numbers, which never do */
 .aud-table td:first-child { overflow-wrap: anywhere; }
 .aud-table .hint { font-size: 12px; }
 .aud-cell-name { display: block; color: var(--strong); }
@@ -3211,7 +3213,10 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .aud-head h2 { font-size: 16px; }
   .aud-actions { width: 100%; }
   .aud-actions .button { flex: 1 1 auto; padding-inline: 10px; }
+  .aud-actions .long { display: none; }
+  .aud-actions .short { display: inline; }
   .aud-tiles { grid-template-columns: 1fr 1fr; }
+  .aud-tile:last-child:nth-child(odd) { grid-column: 1 / -1; }
   .aud-tile { padding: 8px 10px 10px; }
   .aud-tile-value strong { font-size: 22px; }
   .aud-table th, .aud-table td { padding: 6px 5px; }

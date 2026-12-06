@@ -82,10 +82,21 @@ const dayKey = ms => new Date(ms).toISOString().slice(0, 10);
 export const addDays = (d, n) => dayKey(dayMs(d) + n * DAY);
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 
+/** Today's date (2026-12-06) in the site's time zone, or in this computer's when the zone is missing or unknown. */
+export function dateIn(timeZone, now = new Date()) {
+  const parts = zone => Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(now).map(x => [x.type, x.value]));
+  let p;
+  try { p = parts(timeZone || undefined); } catch { p = parts(undefined); }
+  return `${p.year}-${p.month}-${p.day}`;
+}
+
 const number = (n, locale) => (n == null || !Number.isFinite(n) ? '—' : new Intl.NumberFormat(locale).format(n));
 /** A count's values for a text: {n} written in the language's way (1.234), {count} picking the word. */
 const counted = (n, locale) => ({ n: number(n ?? 0, locale), count: n ?? 0 });
 const percent = (f, locale, sign = false) => new Intl.NumberFormat(locale, { style: 'percent', maximumFractionDigits: 0, ...(sign ? { signDisplay: 'exceptZero' } : {}) }).format(f);
+/** A part of a whole: never 0% for a few visits nor 100% for nearly all (<1%, >99%). */
+export const share = (f, locale) => (f > 0 && f < 0.005 ? `<${percent(0.01, locale)}` : f < 1 && f >= 0.995 ? `>${percent(0.99, locale)}` : percent(f, locale));
 const dayText = (d, locale, options = { day: '2-digit', month: '2-digit' }) => new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' }).format(new Date(`${d}T00:00:00Z`));
 const longDay = (d, locale) => dayText(d, locale, { weekday: 'short', day: 'numeric', month: 'short' });
 
@@ -148,6 +159,17 @@ export function shownProject(view, asked = null) {
 /** The day the project's numbers end on: its "today", or its history's last day. */
 const lastDay = p => (DATE.test(p?.today ?? '') ? p.today : p?.series?.at(-1)?.date ?? null);
 
+/**
+ * The project's last day as the chart and the tiles mark it: `today` when it is still today on the site's clock (so
+ * still counting), else the last day read (a failed read since, or the site stopped answering): counted only up to
+ * the last good read. Null when there is no number for it.
+ */
+export function openDay(p, now = new Date()) {
+  const day = p?.summary?.today ? lastDay(p) : null;
+  if (!day) return null;
+  return { date: day, current: day === dateIn(p.breakdowns?.timeZone, now) };
+}
+
 /** How many days the history spans, up to the project's last day. */
 export function historyDays(p) {
   const end = lastDay(p);
@@ -209,7 +231,7 @@ export function exitPages(b, n = 10) {
  * in brass, the days before in gray, today (still counting) outlined; above, a bracket over each 7-day window with its
  * total; one axis, a hairline grid, a tooltip on every day. Above LINE_FROM days, a line instead of columns.
  */
-export function dayChartSvg(days, { width = 640, today = null, weeks = null, t, esc, locale }) {
+export function dayChartSvg(days, { width = 640, today = null, todayNote = null, weeks = null, t, esc, locale }) {
   const W = Math.max(240, Math.round(width));
   const H = 176;
   const TOP = 30;
@@ -294,7 +316,7 @@ export function dayChartSvg(days, { width = 640, today = null, weeks = null, t, 
   days.forEach((d, i) => {
     const said = d.missing
       ? t('{day}: no number', { day: longDay(d.date, locale) })
-      : `${longDay(d.date, locale)}: ${t('{n} {count:visit|visits}', counted(d.visits, locale))}${d.pages != null ? ` · ${t('{n} {count:page|pages}', counted(d.pages, locale))}` : ''}${d.date === today ? ` (${t('still counting')})` : ''}`;
+      : `${longDay(d.date, locale)}: ${t('{n} {count:visit|visits}', counted(d.visits, locale))}${d.pages != null ? ` · ${t('{n} {count:page|pages}', counted(d.pages, locale))}` : ''}${d.date === today ? ` (${todayNote ?? t('still counting')})` : ''}`;
     out.push(`<rect class="chart-hit aud-hit" x="${x(i).toFixed(1)}" y="${TOP}" width="${step.toFixed(2)}" height="${plotH}"><title>${esc(said)}</title></rect>`);
   });
   out.push('</svg>');
@@ -435,7 +457,7 @@ export class Audience {
         <span class="aud-row-name">${esc(p.name)}</span>
         ${bar}
         <span class="aud-row-visits num">${c ? esc(number(c.visits7, locale)) : '—'}</span>
-        <span class="aud-row-share num">${c?.share != null ? esc(percent(c.share, locale)) : ''}</span>
+        <span class="aud-row-share num">${c?.share != null ? esc(share(c.share, locale)) : ''}</span>
         <span class="aud-row-trend">${c ? trendHtml({ change: c.change, direction: c.direction }, this.fmt) : ''}${flag ? ` ${flag}` : ''}</span>
       </a>`;
     }).join('');
@@ -480,8 +502,13 @@ export class Audience {
     const pages = n => (n != null ? esc(t('{n} {count:page|pages}', counted(n, locale))) : '');
     const tile = (label, value, lines, cls = '') => `<div class="aud-tile${cls}"><span class="label">${esc(label)}</span><span class="aud-tile-value"><strong class="num">${value}</strong></span>${lines.filter(Boolean).map(l => `<span class="aud-tile-line">${l}</span>`).join('')}</div>`;
     const today = s.today;
+    const open = openDay(p);
+    const counting = !open || open.current;
     const tiles = [
-      tile(t('Today'), today ? esc(number(today.visits, locale)) : '—', today ? [`${visits(today.visits)}${today.pages != null ? ` · ${pages(today.pages)}` : ''}`, esc(t('still counting'))] : [esc(t('No number for today yet'))]),
+      tile(counting ? t('Today') : t('Last day read'), today ? esc(number(today.visits, locale)) : '—', today ? [
+        `${visits(today.visits)}${today.pages != null ? ` · ${pages(today.pages)}` : ''}`,
+        counting ? esc(t('still counting')) : esc(t('{date}: partial, up to the last good read', { date: longDay(open.date, locale) })),
+      ] : [esc(t('No number for today yet'))]),
       tile(t('Last 7 days'), esc(number(s.last7?.visits, locale)), [
         trendHtml(s.trend, this.fmt),
         s.previous7?.visits != null ? esc(t('{n} in the 7 days before', { n: number(s.previous7.visits, locale) })) : '',
@@ -509,7 +536,9 @@ export class Audience {
     const chosen = choices.find(c => (c.all ? 'all' : String(c.days)) === this.range) ?? choices[0];
     const days = rangeDays(p, chosen.days);
     const weeks = weekWindows(p);
-    const today = p.summary?.today ? lastDay(p) : null;
+    const open = openDay(p);
+    const today = open?.date ?? null;
+    const note = open && !open.current ? t('partial') : t('still counting');
     const range = choices.length > 1 ? choices.map(c => {
       const key = c.all ? 'all' : String(c.days);
       const label = c.all ? t('All ({count} days)', { count: c.days }) : t('{count} days', { count: c.days });
@@ -519,14 +548,14 @@ export class Audience {
     const legend = `<div class="aud-legend">
       <span><i class="aud-key last" aria-hidden="true"></i>${esc(t('Last 7 days'))}</span>
       <span><i class="aud-key" aria-hidden="true"></i>${esc(t('Days before'))}</span>
-      ${today ? `<span><i class="aud-key today" aria-hidden="true"></i>${esc(t('Today, still counting'))}</span>` : ''}
+      ${open ? `<span><i class="aud-key today" aria-hidden="true"></i>${esc(open.current ? t('Today, still counting') : t('Last day read, partial'))}</span>` : ''}
       ${hasGap(days) && days.length <= LINE_FROM ? `<span class="hint">${esc(t('A gap: a day with no number'))}</span>` : ''}
     </div>`;
     const table = `<div class="aud-day-table"><table class="aud-table">
       <thead><tr><th scope="col">${esc(t('Day'))}</th><th scope="col" class="num">${esc(t('Visits'))}</th><th scope="col" class="num">${esc(t('Pages'))}</th></tr></thead>
-      <tbody>${[...days].reverse().map(d => `<tr><td>${esc(longDay(d.date, locale))}${d.date === today ? ` <span class="hint">(${esc(t('still counting'))})</span>` : ''}</td><td class="num">${d.missing ? '—' : esc(number(d.visits, locale))}</td><td class="num">${d.missing ? '—' : esc(number(d.pages, locale))}</td></tr>`).join('')}</tbody>
+      <tbody>${[...days].reverse().map(d => `<tr><td>${esc(longDay(d.date, locale))}${d.date === today ? ` <span class="hint">(${esc(note)})</span>` : ''}</td><td class="num">${d.missing ? '—' : esc(number(d.visits, locale))}</td><td class="num">${d.missing ? '—' : esc(number(d.pages, locale))}</td></tr>`).join('')}</tbody>
     </table></div>`;
-    const svg = dayChartSvg(days, { width: this.width, today, weeks, t, esc, locale });
+    const svg = dayChartSvg(days, { width: this.width, today, todayNote: note, weeks, t, esc, locale });
     return `<div class="aud-chart-block">
       <div class="aud-chart-head"><h3 class="label">${esc(t('Visits by day'))}</h3><div class="tabs aud-ranges" role="group" aria-label="${esc(t('Period'))}">${range}${mode}</div></div>
       ${this.mode === 'table' ? table : `<div class="aud-chart-box">${svg}</div>${legend}`}
@@ -540,7 +569,7 @@ export class Audience {
     if (!b) return '';
     const since = d => (DATE.test(d ?? '') ? esc(t('Counted since {date}', { date: dayText(d, locale, { day: '2-digit', month: '2-digit', year: 'numeric' }) })) : '');
     const n = v => esc(number(v, locale));
-    const share = (v, of) => (v != null && of ? esc(percent(v / of, locale)) : '');
+    const shareOf = (v, of) => (v != null && of ? share(v / of, locale) : ''); // escaped where written
     const page = path => {
       const href = pageLink(p.site, path);
       return href ? `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" class="aud-path">${esc(path)}</a>` : `<span class="aud-path">${esc(path)}</span>`;
@@ -549,7 +578,7 @@ export class Audience {
     const table = (head, rows) => `<table class="aud-table"><thead><tr>${head.map((h, i) => `<th scope="col"${i ? ' class="num"' : ''}>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>`;
     const meters = (rows, of) => {
       const top = Math.max(1, ...rows.map(r => r.visits ?? 0));
-      return `<div class="aud-meters">${rows.map(r => `<div class="aud-meter"><span class="aud-meter-name">${r.name}</span><span class="aud-meter-track" aria-hidden="true"><span style="width:${(((r.visits ?? 0) / top) * 100).toFixed(1)}%"></span></span><span class="num">${n(r.visits)}</span><span class="num aud-meter-share">${share(r.visits, of)}</span></div>`).join('')}</div>`;
+      return `<div class="aud-meters">${rows.map(r => `<div class="aud-meter"><span class="aud-meter-name">${r.name}</span><span class="aud-meter-track" aria-hidden="true"><span style="width:${(((r.visits ?? 0) / top) * 100).toFixed(1)}%"></span></span><span class="num">${n(r.visits)}</span><span class="num aud-meter-share">${esc(shareOf(r.visits, of))}</span></div>`).join('')}</div>`;
     };
     const parts = [];
 
@@ -591,7 +620,7 @@ export class Audience {
     if (src?.list?.length) {
       const of = src.withSource ?? src.list.reduce((s, r) => s + (r.visits ?? 0), 0);
       const top = src.list[0];
-      const under = esc(t('{name}: {pct} of the visits with a known source', { name: top.source, pct: share(top.visits, of) || '—' }));
+      const under = esc(t('{name}: {pct} of the visits with a known source', { name: top.source, pct: shareOf(top.visits, of) || '—' }));
       const body = `<p class="hint">${[esc(t('{known} of {n} {count:visit|visits} with a known source, in the last 7 days', { known: number(src.withSource, locale), ...counted(src.visits, locale) })), since(b.since?.sources)].filter(Boolean).join(' · ')}</p>${meters(src.list.map(r => ({ name: esc(r.source), visits: r.visits })), of)}`;
       parts.push(fold('sources', t('Traffic sources'), under, body));
     }
@@ -600,7 +629,7 @@ export class Audience {
     if (c?.list?.length) {
       const of = c.withCountry ?? c.list.reduce((s, r) => s + (r.visits ?? 0), 0);
       const week = (c.weeks ?? []).at(-1);
-      const under = [esc(`${countryName(c.list[0].country, locale)}: ${share(c.list[0].visits, of) || '—'}`), week?.share != null ? esc(t('outside Brazil: {pct} this week', { pct: percent(week.share, locale) })) : ''].filter(Boolean).join(' · ');
+      const under = [esc(`${countryName(c.list[0].country, locale)}: ${shareOf(c.list[0].visits, of) || '—'}`), week?.share != null ? esc(t('outside Brazil: {pct} this week', { pct: percent(week.share, locale) })) : ''].filter(Boolean).join(' · ');
       const weeks = (c.weeks ?? []).length ? `<h4 class="aud-sub">${esc(t('Visits from outside Brazil, by week'))}</h4>${table([t('Week'), t('Visits'), t('Share')], [...c.weeks].reverse().map(w => `<tr><td>${esc(t('{from} to {to}', { from: dayText(w.from, locale), to: dayText(w.to, locale) }))}${w.partial ? ` <span class="hint">(${esc(t('still counting'))})</span>` : ''}</td><td class="num">${n(w.abroad)}</td><td class="num">${w.share != null ? esc(percent(w.share, locale)) : '—'}</td></tr>`))}` : '';
       const body = `<p class="hint">${[esc(t('{known} of {n} {count:visit|visits} with a known country, in the last 7 days', { known: number(c.withCountry, locale), ...counted(c.visits, locale) })), since(b.since?.countries)].filter(Boolean).join(' · ')}</p>${meters(c.list.map(r => ({ name: esc(countryName(r.country, locale)), visits: r.visits })), of)}${weeks}`;
       parts.push(fold('countries', t('Countries'), under, body));
@@ -626,8 +655,8 @@ export class Audience {
     const busy = this.busy === p.id;
     const note = this.note?.id === p.id ? `<p class="aud-note" role="status">${esc(this.note.text)}</p>` : '';
     const actions = `<div class="aud-actions">
-      <button type="button" class="button small" data-aud-refresh="${esc(p.id)}"${busy ? ' disabled aria-busy="true"' : ''}>${esc(busy ? t('Reading…') : t('Refresh now'))}</button>
-      ${site ? `<a class="button small secondary" href="${esc(site)}" target="_blank" rel="noopener noreferrer">${esc(t('Open the site'))} <span aria-hidden="true">↗</span></a>` : ''}
+      <button type="button" class="button small" data-aud-refresh="${esc(p.id)}"${busy ? ' disabled aria-busy="true"' : ''}>${busy ? esc(t('Reading…')) : `<span class="long">${esc(t('Refresh now'))}</span><span class="short">${esc(t('Refresh'))}</span>`}</button>
+      ${site ? `<a class="button small secondary" href="${esc(site)}" target="_blank" rel="noopener noreferrer"><span class="long">${esc(t('Open the site'))}</span><span class="short">${esc(t('Site'))}</span> <span aria-hidden="true">↗</span></a>` : ''}
       ${console_ ? `<a class="button small secondary" href="${esc(console_)}" target="_blank" rel="noopener noreferrer" title="${esc(t('Google Search Console: searches, positions and clicks on Google'))}">Search Console <span aria-hidden="true">↗</span></a>` : ''}
     </div>`;
     const period = p.breakdowns?.period;

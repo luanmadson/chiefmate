@@ -3,6 +3,8 @@
 // runs, files or the owner appears. Nothing of the owner's.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { keepAnswer, normalizeAudience, writeStatus } from '../../src/audience.mjs';
+import { sampleAudienceAnswer } from '../fixtures.mjs';
 
 const write = (file, data) => {
   mkdirSync(path.dirname(file), { recursive: true });
@@ -47,11 +49,14 @@ const PROJECTS = {
   campo: ['Notas de campo', 'Caderno de visitas.'],
   parado: ['CadastroDeFornecedoresDeEmbalagensReciclaveisPorRegiao', 'Nada em andamento: só em "Mais".'],
 };
+const AUDIENCE = { loja: 'https://example.com/loja', atendimento: 'https://example.com/atendimento-ao-cliente-integrado-com-marketplaces/central-de-ajuda' };
 export function wideConfig(clones, data) {
   return {
     projects: Object.fromEntries(Object.entries(PROJECTS).map(([id, [name, about]]) => [id, {
       name, about, repository: `https://example.com/equipe-de-desenvolvimento/${id}-repositorio-principal-da-aplicacao.git`, main_branch: 'main',
       local_clone: path.join(clones, id), deliveries: { folders: ['estudos'] }, prompt_block: 'Loja virtual',
+      // the audience of two of them (made-up endpoints, never fetched): the shop's, and the service's with long names
+      ...(AUDIENCE[id] ? { audience: { url: `https://example.com/${id}/api/estatisticas`, token: 'a'.repeat(64), site: AUDIENCE[id] } } : {}),
     }])),
     missions: {
       conferencia: { name: `Conferência diária ${WORD}`, project: 'loja', description: SAID, steps: [{ agent: 'generalist', part: SAID }, { agent: 'writer', part: COMMAND }], review: { agent: 'manager', part: SAID }, schedule: { days: [], time: '09:00' }, level: 2 },
@@ -144,6 +149,27 @@ export function seedWide(data, clones) {
   ] } }, read: {} });
   write(path.join(data, 'defects.json'), [{ id: 1, text: SAID, status: 'open', first: ago(90), last: ago(80), count: 2, at: ago(90), reporters: [{ at: ago(90), agent: 'designer', project: 'loja' }] }]);
   write(path.join(data, 'effort-history.jsonl'), `${JSON.stringify({ at: ago(80), what: 'member', id: 'designer', from: 'high', to: 'medium', by: 'manager', reason: SAID })}\n`);
+  seedWideAudience(data);
+}
+
+/**
+ * The service's audience (the shop's comes from seed.mjs): large numbers, long section, page, source and newsletter
+ * names, links with no break, and its last read failed after a good one a day ago (the panel's widest state).
+ */
+function seedWideAudience(data, at = Date.now()) {
+  const dir = path.join(data, 'audience');
+  const iso = ms => new Date(ms).toISOString();
+  const long = p => `/atendimento-ao-cliente/perguntas-frequentes-sobre-trocas-e-devolucoes${p === '/' ? '' : p}`;
+  for (let n = 29; n >= 1; n--) {
+    const a = sampleAudienceAnswer({ today: iso(at - n * 86_400_000).slice(0, 10), base: 2600, seed: 3, trend: 0.04 });
+    a.secoes = a.secoes.map(s => ({ ...s, nome: `${s.nome} ${WORD}` }));
+    for (const list of [a.paginas, a.entradas]) for (const r of list) r.caminho = long(r.caminho);
+    a.saidas.lista = [LINK, ...a.saidas.lista];
+    a.origens.lista = a.origens.lista.map((o, i) => (i === 3 ? { ...o, origem: 'comunidade-de-lojistas-do-interior-que-vendem-em-marketplaces.example.com' } : o));
+    a.newsletter.porOrigem = a.newsletter.porOrigem.map(o => ({ ...o, nome: `${o.nome} ${WORD}` }));
+    keepAnswer('atendimento', normalizeAudience(a), { dir, at: iso(at - n * 86_400_000) });
+  }
+  writeStatus('atendimento', { at: iso(at - 15 * 60_000), ok: false, error: 'http_503', okAt: iso(at - 86_400_000), failures: 5, next: iso(at + 60 * 60_000) }, { dir });
 }
 
 /** The runs, written after the server started (one marked as running at the start would go back to the queue). */

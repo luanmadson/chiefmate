@@ -3756,5 +3756,8 @@
   "When a project has a site, the manager fills in its local settings: the address of the site's visits summary, its key and the site's address. The numbers then show here on their own.": "Quando um projeto tem site, o gerente preenche as configurações locais dele: o endereço do resumo de visitas do site, a chave e o endereço do site. Os números aparecem aqui sozinhos.",
   "When it has a site, the manager fills in its local settings: the address of the site's visits summary, its key and the site's address.": "Quando ele tiver site, o gerente preenche as configurações locais dele: o endereço do resumo de visitas do site, a chave e o endereço do site.",
   "Visits to the projects' sites, read by Chiefmate on its own: the summary first, the daily history below and the detail folded.": "Visitas aos sites dos projetos, lidas pelo Chiefmate sozinho: o resumo primeiro, o histórico por dia abaixo e o detalhe recolhido.",
-  "Traffic sources": "Origens"
+  "Traffic sources": "Origens",
+  "Last day read": "Último dia lido",
+  "{date}: partial, up to the last good read": "{date}: parcial, até a última leitura boa",
+  "Last day read, partial": "Último dia lido, parcial"
 }

@@ -96,7 +96,7 @@ import { KINDS, lookOf } from '../ui/looks.js';
 import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
 import { changeCounts, changesLine, changesOf, filterChoices, gapBetween, hunkRange, inFilter, instructionsAddress, instructionsHash, markedRows, NO_PROJECT, originLinks, splitRows, viaWord, whoOf } from '../ui/instructions.js';
 import {
-  addDays, Audience, audienceAddress, audienceHash, countryName, dayChartSvg, exitPages, hasGap, pageLink, rangeChoices, rangeDays, searchConsoleUrl, shownProject, trendBetween, trendShort, trendWords, weekWindows,
+  addDays, Audience, audienceAddress, audienceHash, countryName, dateIn, dayChartSvg, exitPages, hasGap, openDay, pageLink, share, rangeChoices, rangeDays, searchConsoleUrl, shownProject, trendBetween, trendShort, trendWords, weekWindows,
 } from '../ui/audience.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
@@ -3342,6 +3342,7 @@ test('the Audience section: its address, its links, the trend in words and the d
   assert.deepEqual(trendBetween(110, 100), { change: 0.1, direction: 'up' });
   assert.deepEqual(trendBetween(5, 0), { change: null, direction: 'up' });
   assert.equal(trendBetween(null, 3), null);
+  assert.deepEqual([share(10 / 24000, 'en-US'), share(0.9996, 'en-US'), share(0.42, 'en-US'), share(0, 'en-US'), share(1, 'en-US')], ['<1%', '>99%', '42%', '0%', '100%'], 'a few visits are not 0%, nearly all are not 100%');
   assert.equal(countryName('BR', 'en-US'), 'Brazil');
   assert.equal(countryName('Elsewhere <b>', 'en-US'), 'Elsewhere <b>', 'not a code: as it came (escaped where drawn)');
 
@@ -3389,6 +3390,15 @@ test('the Audience section: its address, its links, the trend in words and the d
   assert.match(long, /<path class="aud-line" d="M/);
   assert.match(long, /<path class="aud-line last" d="M/);
   assert.doesNotMatch(long, /aud-bar/);
+
+  // The last day is "today" only on the site's clock; a day later (a failed read since) it is the last day read, partial.
+  assert.equal(dateIn('America/Sao_Paulo', new Date('2026-12-06T02:00:00Z')), '2026-12-05', "the site's day, not the UTC one");
+  assert.equal(dateIn('Nowhere/Unknown', new Date('2026-12-06T12:00:00Z')), dateIn(undefined, new Date('2026-12-06T12:00:00Z')), "an unknown zone: this computer's day");
+  const shop = { today: '2026-12-05', summary: { today: { visits: 3 } }, series: series(5), breakdowns: { timeZone: 'UTC' } };
+  assert.deepEqual(openDay(shop, new Date('2026-12-05T20:00:00Z')), { date: '2026-12-05', current: true });
+  assert.deepEqual(openDay(shop, new Date('2026-12-06T09:00:00Z')), { date: '2026-12-05', current: false });
+  assert.equal(openDay({ ...shop, summary: { today: null } }), null, 'no number for the day: nothing to mark');
+  assert.match(dayChartSvg(days, { width: 600, today: '2026-12-05', todayNote: 'partial', weeks, ...fmt }), /pages \(partial\)<\/title>/);
 });
 
 test('the Audience panel says a failed read in words, escapes what the site sends and links only to http(s)', () => {
@@ -3416,11 +3426,12 @@ test('the Audience panel says a failed read in words, escapes what the site send
   assert.match(status, /The last read failed at 2026-12-05T10:00:00Z:<\/strong> Timeout: the address took too long to answer\./);
   assert.match(status, /The numbers below are from the last good read, at 2026-12-04T10:00:00Z\. · 2 failed reads in a row · Next read: at 2026-12-05T13:00:00Z/);
   assert.match(audience.tilesHtml(shop), /1,234<\/strong>[^]*Up 28%[^]*966 in the 7 days before/);
+  assert.match(audience.tilesHtml(shop), /Last day read[^]*Sat, Dec 5: partial, up to the last good read/, 'a day gone by is not "today"');
 
   const panel = audience.projectHtml(shop);
   assert.match(panel, /<h2 id="aud-title"><a href="#project\/shop">Shop &lt;b&gt;<\/a><\/h2>/);
-  assert.match(panel, /data-aud-refresh="shop">Refresh now</);
-  assert.match(panel, /href="https:\/\/example.com\/shop"[^>]*>Open the site/);
+  assert.match(panel, /data-aud-refresh="shop"><span class="long">Refresh now<\/span><span class="short">Refresh<\/span>/, 'a short word on a phone');
+  assert.match(panel, /href="https:\/\/example.com\/shop"[^>]*><span class="long">Open the site<\/span><span class="short">Site<\/span>/);
   assert.match(panel, /resource_id=https%3A%2F%2Fexample.com%2Fshop%2F/);
   assert.doesNotMatch(panel, /<img|<script|javascript:/, 'what the site sends is text, a script address never a link');
   assert.match(panel, /href="https:\/\/example.com\/shop\/%22%3E%3Cscript%3E"/);
