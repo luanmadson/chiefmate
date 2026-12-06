@@ -76,7 +76,10 @@ export function replyBarHtml(reply, { t, esc }) {
 export function longPress(box, onPress, { onRelease = null, selector = '[data-msg-id]', ms = PRESS_MS, slop = PRESS_SLOP } = {}) {
   let press = null;
   const cancel = () => {
-    if (press) clearTimeout(press.timer);
+    if (press) {
+      clearTimeout(press.timer);
+      press.message.classList?.remove('pressing');
+    }
     press = null;
   };
   box.addEventListener('pointerdown', event => {
@@ -85,6 +88,7 @@ export function longPress(box, onPress, { onRelease = null, selector = '[data-ms
     const message = event.target.closest(selector);
     if (!message || !box.contains(message) || event.target.closest('button, a, input, textarea, select, summary, label, [contenteditable]')) return;
     press = { x: event.clientX, y: event.clientY, fired: false, message };
+    message.classList?.add('pressing'); // its look (ui/style.css): a wash filling in while the finger holds, till it lifts
     press.timer = setTimeout(() => {
       if (!press) return;
       press.fired = true;
