@@ -21,7 +21,7 @@ Captures: `node scripts/phone-keyboard/run.mjs --screens manager-page --phones d
 | Needs you cards | 24 px | 36 px |
 | Crew lists, a run's steps, a project's runs, In progress roster | 30 px (team lead 34 px) | 44 px (team lead 48 px), the whole portrait |
 | Agent at work in In progress | 56 px (40 px on a phone) | 72 px (56 px on a phone) |
-| Agent's panel, agent in charge | 64 px (48 px on a phone), 72 px | 88 px (64 px on a phone), 88 px |
+| Agent's panel, agent in charge | 64 px (48 px on a phone), 72 px | 88 px (64 px on a phone; 40 px in the compact header from 1000 px wide), 88 px |
 | Title bar | 22 px | 28 px |
 
 What the page reuses, without new sections: the conversation, the record of decisions (`by` other than the owner), the Needs you cards and the Usage meters (moved into the page while its tab is open and given back when it closes, so their own code and listeners keep working), and the queue (drawn again from the same HTML). The Conversation section and the project pages behave as before.
