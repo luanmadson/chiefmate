@@ -10,7 +10,7 @@ Now **Audiência** is a section of its own, under **Mais**, and each project wit
 - **The daily chart.** Inline SVG, one axis: the last 7 days in brass, the days before in gray, the day still counting outlined, a bracket over each 7-day window with its total, a tooltip on each day; 28 days, 90 and all of the history, or **Tabela** for the numbers. Beyond 92 days it turns into a line.
 - **The projects compared** (two or more set up): each one's 7-day visits, its share of the total as a bar and a percentage, and its trend in words; the projects without the setting named below, with who fills it in.
 - **The detail, folded.** Sections, entry pages, where the visits end, traffic sources, countries and the newsletter by source, each a line that says its main point until opened ("Guias: 520 páginas · ↑ Subiu 22%"); the same folds as the rest of the app (`ui/folds.js`).
-- **Actions.** **Atualizar agora** reads the project at once (a refusal or a wait said in place: "Tente de novo em 40 segundos."); **Abrir o site** and **Search Console** when the setting has the site's address.
+- **Actions.** **Atualizar agora** reads the project at once; a refusal or a wait is said in place, under the buttons ("Tente de novo em 40 segundos."; in the captures, the test's Chiefmate saying it reads no real site); **Abrir o site** and **Search Console** when the setting has the site's address.
 - **No setting.** A calm state: what the section shows and that the manager fills it in the local settings.
 - **On a phone.** The same order, two tiles a row, the compare rows stacked, the buttons short ("Atualizar", "Site") and 44 px tall, the tables' headings wrapping over their numbers; nothing scrolls sideways at 360 and 390 px.
 
