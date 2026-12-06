@@ -6,6 +6,7 @@ import { format } from 'node:util';
 import { afterText } from './after.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { fullReport, outcomeMarkdown } from './digest.mjs';
+import { frontLines, overlapText } from './fronts.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notify } from './notify.mjs';
 import { forAgent, ownerHeaders } from './owner.mjs';
@@ -23,8 +24,12 @@ const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summ
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
+/** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
+const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
+const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
+const frontText = run => (frontWords(run) ? ` ${frontWords(run)}.` : '');
 /** A run just queued, with the runs whose work it waits for. */
-const queuedLine = run => `Queued: ${run.title} [${run.id}]${run.waitsAfter?.length ? `. It ${afterText(run.waitsAfter)}` : ''}`;
+const queuedLine = run => `Queued: ${run.title} [${run.id}]${run.waitsAfter?.length ? `. It ${afterText(run.waitsAfter)}` : ''}${frontWords(run) ? `. ${frontWords(run)}` : ''}`;
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -103,7 +108,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 only once their work is merged or discarded; --model <alias or id> and
                                                 --effort <level>: the model and effort of the run's crew steps,
                                                 and --area product|app|accounts|security|continuity|conflicts|routine:
-                                                what the run is for, for costs --by area;
+                                                what the run is for, for costs --by area; --parallel [--reason
+                                                "<why>"]: marked as a parallel front, it may start while another
+                                                run of its project goes on (see edit);
                                                 docs/effort.md; never the final review's, the leads' or a sensitive
                                                 project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
@@ -243,16 +250,19 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 why); queue release <run> lets it go again, in the same place
   node src/cli.mjs edit <run> [--instruction-append "<text>"] [--title "..."] [--summary "..."] [--agent <member>]
                             [--tool claude|codex|grok|""] [--model ..|""] [--effort ..|""] [--area ..|""] [--level 1|2|3|none]
-                            [--after <run>[,<run>]|none]
+                            [--after <run>[,<run>]|none] [--parallel [--reason "<why>"] | --no-parallel]
                                                 changes a run still in the queue: more instructions for its steps, its
                                                 title, summary, agent (of its crew steps), tool, model, effort, area, approval level
-                                                or the runs whose work it waits for (none: it waits no more)
+                                                or the runs whose work it waits for (none: it waits no more);
+                                                --parallel marks it (also a paused one) as a parallel front, which may
+                                                start while another run of its project goes on, in a copy of its own
+                                                when the project's is busy; --no-parallel takes the mark off
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
                                                 agent at a safe point, recorded as the manager's (the app shows it)
   node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
                                                 redoes one step of a run that failed, was canceled or paused (by
                                                 default the first one not done), with another agent, tool, model or effort if given;
-                                                the reviews after it run again
+                                                the reviews after it run again; --parallel / --no-parallel as in edit
   node src/cli.mjs gap "<what was missing>" [--example "<command>"]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
                                                 it becomes a proposal on the planning board. gap list; gap close <n>
@@ -1605,10 +1615,10 @@ async function queueCommand() {
 async function editCommand() {
   notInStep('edit');
   const [id] = words();
-  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ... | --after <run>|none');
-  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level'), after: option('--after') };
+  if (!id) throw new Error('Which run? node src/cli.mjs edit <run> --instruction-append "<text>" | --title ... | --summary ... | --agent ... | --tool ... | --model ... | --effort ... | --level ... | --after <run>|none | --parallel [--reason "<why>"] | --no-parallel');
+  const changes = { append: option('--instruction-append'), title: option('--title'), summary: option('--summary'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), level: option('--level'), after: option('--after'), ...parallel() };
   const r = await api('/api/run/edit', { id, changes, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
-  console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).${r.waitsAfter?.length ? ` It ${afterText(r.waitsAfter)}.` : ''}`);
+  console.log(`Changed: ${r.title} [${r.id}] (${r.steps.map(s => s.agent).join(', ')}${r.tools?.length ? `; on ${r.tools.join(', ')}` : ''}).${r.waitsAfter?.length ? ` It ${afterText(r.waitsAfter)}.` : ''}${frontText(r)}`);
 }
 
 async function guideCommand() {
@@ -1622,9 +1632,9 @@ async function guideCommand() {
 async function retryCommand() {
   notInStep('retry');
   const [id] = words();
-  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok] [--model <model>] [--effort <level>]');
-  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
-  console.log(`Queued again: ${r.title} [${r.id}]. ${r.note ?? ''}`.trim());
+  if (!id) throw new Error('Use: node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok] [--model <model>] [--effort <level>] [--parallel [--reason "<why>"] | --no-parallel]');
+  const r = await api('/api/retry', { id, step: option('--step'), agent: option('--agent'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), ...parallel(), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+  console.log(`Queued again: ${r.title} [${r.id}]. ${r.note ?? ''}`.trim() + frontText(r));
 }
 
 async function gapCommand() {
@@ -1800,6 +1810,7 @@ async function main() {
       for (const r of going) console.log(`Running: ${r.title} [${r.id}] (${r.project}), step ${r.step ?? '-'}: ${r.agent ?? 'preparing'}`);
       for (const x of s.sessions?.open ?? []) console.log(`Session: ${x.name} [${x.id}] (${x.tool}${x.project ? `, ${x.project}` : ''}), ${x.alive ? 'open' : x.status} since ${formatDateTime(x.started)}`);
       console.log(`Queue: ${s.queue.map(r => `${r.title} [${r.id}]`).join('; ') || 'empty'}`);
+      for (const line of frontLines(s.fronts)) console.log(line);
       console.log(`Account: 5-hour window ${percent(account.five_hour?.used)}, plan week ${percent(account.seven_day?.used)}`);
       console.log(`Claude Code: ${s.ai.claude.found ? s.ai.claude.version : 'not found'}`);
       console.log(`Chiefmate ${s.version}${s.update.waiting ? `, update waiting (${s.update.waiting} change(s))` : ''}`);
@@ -1838,20 +1849,20 @@ async function main() {
       return;
     }
     case 'mission': {
-      const run = await api('/api/mission', { mission: words()[0], origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief() });
+      const run = await api('/api/mission', { mission: words()[0], origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief(), ...parallel() });
       console.log(queuedLine(run));
       return;
     }
     case 'task': {
       const [project, agent, instruction] = words();
       const modules = (option('--modules') ?? '').split(',').map(m => m.trim()).filter(Boolean);
-      const run = await api('/api/task', { project, agent, instruction, review: has('--review'), modules, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief() });
+      const run = await api('/api/task', { project, agent, instruction, review: has('--review'), modules, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief(), ...parallel() });
       console.log(queuedLine(run));
       return;
     }
     case 'ask': {
       const [project, request] = words();
-      const run = await api('/api/ask', { project, request, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief() });
+      const run = await api('/api/ask', { project, request, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief(), ...parallel() });
       console.log(`${queuedLine(run)}. The team lead plans it into at most 3 tasks for the crew.`);
       return;
     }

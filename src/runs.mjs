@@ -44,10 +44,11 @@ import { consultRule, consultSection, memberKey } from './consult.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
-  advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch,
+  advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
-  gitHalfway, runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
+  gitHalfway, runChecks, runCopy, scratchAside, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
+import { closeFront, inFront, mayJoin, noteClosed, openFront, reopenFront } from './fronts.mjs';
 import { continuedLines, continuesWork } from './leads.mjs';
 import { continuedFrom, continuedSection, warmSession } from './resume.mjs';
 
@@ -625,8 +626,8 @@ export function stoppedProgramsNote(list) {
   return `During the pause Chiefmate stopped the programs this step had left running in the background (${names}${list.length > 5 ? `; and ${list.length - 5} more` : ''}), so they would not keep running on the owner's computer meanwhile. Start them again if you still need them.`;
 }
 
-/** The other run of the same project that keeps the working copy (see holdsCopy), or null. */
-export const copyHolder = (run, runs = listRuns()) => runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r)) ?? null;
+/** The other run of the same project that keeps the working copy (see holdsCopy), or null. A parallel front keeps only its own. */
+export const copyHolder = (run, runs = listRuns()) => runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r) && !inFront(r)) ?? null;
 
 /** What the step is told when its branch was brought up to date as the run resumed or as the step starts (step.freshBase), or ''. */
 export function branchNote(fresh, base) {
@@ -1366,7 +1367,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const unsigned = !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
   const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model);
-  const access = stepAccess({ config, projectId: run.project, project, libraries, manager: step.agent === 'manager' });
+  const access = stepAccess({ config, projectId: run.project, project, libraries, manager: step.agent === 'manager', copy: dir });
   const mcp = stepMcp(config, project, agent);
   // Playwright's browser on the project's own profile, its window named after the project and the run, and its files
   // in the run's folder outside the working copy: emptied when a step starts afresh, kept while a paused one waits and
@@ -1999,7 +2000,7 @@ const returnsLine = run => {
 };
 
 /** Runs (or resumes) a run until the end, a pause for a limit, or a cancellation. */
-export async function execute(run) {
+export async function execute(run, { front = false } = {}) {
   const config = loadConfig();
   // A member deactivated after the run was queued still does its steps: it only takes no new work.
   const agents = projectCrew(config, run.project, undefined, { inactive: true });
@@ -2011,8 +2012,12 @@ export async function execute(run) {
   const released = !!run.parked?.committed && !run.shelf;
   // Resuming a copy it kept (as holdsCopy): an unmarked .tmp/ there is its own (a copy from before the scratch marker).
   const adoptScratch = !!run.prepared && !released && !!(run.shelf || run.resumeFirst);
-  const holder = run.prepared && !released ? null : copyHolder(run);
-  if (holder) {
+  const holder = run.prepared && !released && !inFront(run) ? null : copyHolder(run);
+  // A parallel front (src/fronts.mjs) works in a copy of its own when the project's is taken (the queue's frontsFor,
+  // checked again here): never in the copy of a run going on or kept by a paused one.
+  const busy = [...live.values()].some(x => x.run !== run.id && x.project === run.project && !x.front);
+  const own = inFront(run) || front || ((busy || !!holder) && !(run.prepared && !released) && mayJoin(run, config));
+  if (holder && !own) {
     run.note = t('Waits for the paused run {id}, which keeps the working copy.', { id: holder.id });
     saveRun(run);
     return;
@@ -2020,7 +2025,7 @@ export async function execute(run) {
   Object.assign(run, described.get(run.id) ?? {});
   const l = {
     run: run.id, title: run.title, summary: run.summary ?? null, doing: t('preparing the working copy'), project: run.project, step: null, agent: null, started: now(), since: now(), pid: null, context: null, actions: [],
-    heldUntil: 0, memory: run, process: null, cancelRequest: null, preparing: null,
+    heldUntil: 0, memory: run, process: null, cancelRequest: null, preparing: null, front: own,
   };
   live.set(run.id, l);
   const log = text => logAction(l, { type: 'action', text });
@@ -2040,10 +2045,12 @@ export async function execute(run) {
   const pauseForUpdate = async () => {
     // In the middle of a Git operation (see keepHalfway): no commit, nothing put aside (a stash would drop the operation),
     // and the run keeps the copy as it is, parked or not.
-    const halfway = run.prepared && await keepHalfway(run, projectDir(run.project), stepsOf(run).find(s => s.paused), log);
+    const halfway = run.prepared && await keepHalfway(run, runCopy(run), stepsOf(run).find(s => s.paused), log);
+    // A parallel front's own copy is no other run's: what its step left uncommitted stays there as it is.
+    const ownCopy = inFront(run);
     // Parked for the owner's answer (src/needs.mjs): the project's next run takes the working copy, so what the step left
     // uncommitted goes on its branch now; only then does the run leave the copy (run.parked.committed, see holdsCopy).
-    if (l.pauseRequest === 'park' && run.parked && run.prepared && !halfway) {
+    if (l.pauseRequest === 'park' && run.parked && run.prepared && !halfway && !ownCopy) {
       try {
         if (await commitPending(projectDir(run.project), noTrace(project) ? run.title : `Chiefmate: work in progress (${run.title})`)) {
           await noteAuto(stepsOf(run).find(s => s.paused), projectDir(run.project));
@@ -2056,7 +2063,7 @@ export async function execute(run) {
     // What the agent had not committed yet is put aside (a stash named after the run), so nothing done in the copy
     // meanwhile can lose it; it goes back when the run resumes. Not for a file the antivirus probably took: the copy
     // stays as the step left it while the project waits, so the file restored finds the step's work around it.
-    if (run.prepared && !run.shelf && !halfway && l.pauseRequest !== 'quarantine') {
+    if (run.prepared && !run.shelf && !halfway && l.pauseRequest !== 'quarantine' && !ownCopy) {
       try {
         const commit = await shelveWork(projectDir(run.project), run.id);
         if (commit) {
@@ -2115,23 +2122,40 @@ export async function execute(run) {
       l.preparing = new AbortController();
       run.base = await baseBranch(project);
       l.preparing.signal.throwIfAborted();
-      dir = await prepareWorkspace(run.project, project, run.base, log, { signal: l.preparing.signal });
-      l.preparing = null;
       // A neutral name is not unique by itself: neither a branch of yours with that name nor another run's, whose work
-      // may still be only in the working copy, is ever overwritten.
-      if (noTrace(project)) {
-        const clone = project.deliver === 'local' && project.local_clone && existsSync(project.local_clone) ? [project.local_clone] : [];
-        run.branch = await freeBranch(run.branch, dir, ...clone);
+      // may still be only in the working copy, is ever overwritten. The clone's branches are every worktree's too.
+      const clone = noTrace(project) && project.deliver === 'local' && project.local_clone && existsSync(project.local_clone) ? [project.local_clone] : [];
+      if (own) {
+        // A parallel front: a copy of its own, made on its branch from the base as it is now (src/fronts.mjs).
+        if (noTrace(project)) run.branch = await freeBranch(run.branch, projectDir(run.project), ...clone);
+        dir = await openFront({ projectId: run.project, project, id: run.id, base: run.base, branch: run.branch, onStep: log, signal: l.preparing.signal });
+        run.front = { ...run.front, dir };
+        log(t('This run works in a copy of its own (parallel front): {path}', { path: dir }));
+      } else {
+        dir = await prepareWorkspace(run.project, project, run.base, log, { signal: l.preparing.signal });
+        if (noTrace(project)) run.branch = await freeBranch(run.branch, dir, ...clone);
       }
+      l.preparing = null;
       // Where the run starts: what it created or changed is read against it (the app's "Files", src/files.mjs).
       run.baseCommit = await headCommit(dir);
-      await createBranch(dir, run.branch);
+      if (!own) await createBranch(dir, run.branch);
       run.prepared = true;
       current = true;
       saveRun(run);
     } else {
-      // Resuming: every finished step already left its work in commits on the run's branch.
-      dir = projectDir(run.project);
+      // Resuming: every finished step already left its work in commits on the run's branch. A parallel front resumes in
+      // its own copy, made again from its branch when it is gone; one that had worked in the project's copy, now taken,
+      // goes on in a copy of its own (its work is in its commits: a run that keeps the copy never moves).
+      if (own) {
+        if (await reopenFront({ projectId: run.project, project, id: run.id, branch: run.branch, onStep: log })) {
+          log(t('Its own copy (parallel front) was made again from its branch.'));
+        }
+        if (!inFront(run)) {
+          run.front = { ...run.front, dir: frontDir(run.project, run.id) };
+          saveRun(run);
+        }
+      }
+      dir = runCopy(run);
       const steps = stepsOf(run);
       const index = steps.findIndex(step => step.status === 'pending' || step.status === 'running');
       const step = steps[index];
@@ -2329,11 +2353,13 @@ export async function execute(run) {
     if (project.deliver === 'local') {
       // Local delivery: the branch goes to your own clone (or stays in the working copy). Nothing goes to GitHub.
       writeFileSync(bodyFile, body);
+      // a parallel front's branch is in the project's clone too, where it stays once its own copy is removed
+      const home = inFront(run) ? projectDir(run.project) : dir;
       if (noTrace(project)) {
         const left = await traces(dir, base);
-        if (left.length) throw new Error(t('Not handed over: the work still names Chiefmate ({list}). It stays on the branch {branch} of the working copy ({path}) until the next run of the project.', { list: clip(left.join('; '), 300), branch: run.branch, path: dir }));
+        if (left.length) throw new Error(t('Not handed over: the work still names Chiefmate ({list}). It stays on the branch {branch} of the working copy ({path}) until the next run of the project.', { list: clip(left.join('; '), 300), branch: run.branch, path: home }));
       }
-      let where = t('the branch {branch} of the working copy ({path})', { branch: run.branch, path: dir });
+      let where = t('the branch {branch} of the working copy ({path})', { branch: run.branch, path: home });
       let onto = null; // "deliver_branch": "current" and the move forward went through
       if (project.local_clone) {
         log(t('Handing the branch to your clone of {name}', { name: project.name }));
@@ -2353,7 +2379,7 @@ export async function execute(run) {
         ? t('Ready on {where}, but {count} {count:check|checks} failed. Nothing was sent to GitHub.', { where, count: failed })
         : t('Ready on {where}. Nothing was sent to GitHub.', { where });
       Object.assign(run, {
-        status: 'done', ended: now(), result, delivered: project.local_clone ?? dir,
+        status: 'done', ended: now(), result, delivered: project.local_clone ?? home,
         // Already on your branch: nothing is left to merge.
         ...(onto ? { merged: { at: now(), by: 'owner', how: 'local' } } : {}),
       });
@@ -2381,7 +2407,7 @@ export async function execute(run) {
       return await pauseForUpdate();
     }
     // A git step that met a file the antivirus probably took: the run waits in the queue instead of failing.
-    const lost = !l.cancelRequest && project ? await quarantinedBy(error, projectDir(run.project), { cleared: file => log(clearedLine(file)) }).catch(() => null) : null;
+    const lost = !l.cancelRequest && project ? await quarantinedBy(error, runCopy(run), { cleared: file => log(clearedLine(file)) }).catch(() => null) : null;
     if (lost) {
       log(quarantineLine(lost));
       for (const step of stepsOf(run)) if (step.status === 'failed' && step.error === error.message) Object.assign(step, { status: 'pending', ended: null, error: null });
@@ -2425,5 +2451,30 @@ export async function execute(run) {
     }
     // A run that failed or was canceled gets its final summary too, in the background.
     if (['failed', 'canceled'].includes(run.status)) outcomeLater(run.id);
+    // A parallel front that ended: its own copy goes, when nothing in it is left uncommitted (its branch stays).
+    if (runEnded(run) && inFront(run)) await settleFront(run, log);
+  }
+}
+
+/**
+ * Removes the own copy of a parallel front that ended (closeFront in src/fronts.mjs), its scratch folder kept aside
+ * first; a copy with work not committed stays, and the run's log and record say so. Never throws.
+ */
+export async function settleFront(run, log = () => {}) {
+  try {
+    const closed = await closeFront(run, {
+      beforeRemove: dir => scratchAside({ dir, store: scratchStore(run.project), id: run.id, log }),
+    });
+    const line = noteClosed(run, closed);
+    if (closed.removed) log(t('Its own copy (parallel front) was removed: its branch {branch} stays.', { branch: run.branch }));
+    if (line) {
+      log(line);
+      const steps = stepsOf(run);
+      const last = steps.findLastIndex(s => s.status !== 'pending');
+      if (last >= 0) appendFileSync(path.join(runDir(run.id), `${stepFileName(last, steps[last])}.jsonl`), `\n${JSON.stringify({ type: 'chiefmate_action', text: line })}\n`);
+    }
+    if (!closed.gone) saveRun(run);
+  } catch (error) {
+    console.error('Parallel fronts:', error.message);
   }
 }

@@ -198,7 +198,7 @@ export function consultOptions(config, projectId, target, caller, { conversation
   const project = config.projects[projectId];
   const libraries = [...new Set([...(project.library ?? []), ...(project.docs ? [project.docs.split('/')[0]] : [])])]
     .map(id => ({ id, dir: path.join(WORKSPACES, '.library', id) })).filter(l => existsSync(l.dir));
-  const access = stepAccess({ config, projectId, project, libraries });
+  const access = stepAccess({ config, projectId, project, libraries, copy: caller.cwd ?? null });
   const own = path.resolve(caller.cwd ?? '');
   const others = Object.entries(config.projects ?? {}).filter(([id]) => id !== projectId).map(([, p]) => cloneOf(p)).filter(Boolean)
     .filter(dir => path.resolve(dir) !== own).flatMap(dir => denyRules(dir));
@@ -248,7 +248,7 @@ export async function callerOf(config, from = {}) {
     const team = projectCrew(config, run.project, undefined, { inactive: true });
     const { account, config: latest } = runs.stepAccount(run, config);
     return {
-      key: `run:${id}`, kind: 'step', id, step: n, project: run.project, cwd: (await import('./workspace.mjs')).projectDir(run.project),
+      key: `run:${id}`, kind: 'step', id, step: n, project: run.project, cwd: (await import('./workspace.mjs')).runCopy(run),
       self: agent && agent !== 'manager' ? memberKey(config, run.project, agent) : null,
       label: agent === 'manager' ? "Chiefmate's manager (reviewing a run)" : `${team[agent]?.name ?? agent}, at work on a step of the run "${run.title}"`,
       account, record: run, current: () => runs.activeRun(id), limitsConfig: latest, blocking: runs.blockingWindow,

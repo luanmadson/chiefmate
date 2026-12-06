@@ -1013,6 +1013,10 @@ textarea { resize: vertical; min-height: 64px; }
 .tag.held { color: var(--warn); border-color: var(--warn); }
 .tag.do-now { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .tag.first { color: var(--muted); border-color: var(--line-strong); }
+/* A parallel front (ui/fronts.js): its tag, who marked it and why */
+.tag.front { color: var(--info); border-color: var(--info); }
+.front-line { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.front-line .tag { margin-right: 6px; }
 .queue-why { display: block; margin-top: 2px; color: var(--warn); font-size: 12px; overflow-wrap: anywhere; }
 /* A run going past the limits this once (its pass): the tag and who allowed it, when, the one step it lets run */
 .tag.past-limits { color: var(--important); border-color: var(--important); background: var(--important-bg); }

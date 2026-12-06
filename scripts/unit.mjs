@@ -96,6 +96,7 @@ import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds
 import { clamped, markMore, moreOf } from '../ui/strips.js';
 import { bySection, heldGroups, moreRow, moreRows, noneHtml, sectionBlocks, stripTabs, tabGroups, tabHtml } from '../ui/tabs.js';
 import { areaHead, groupBySection, optionGroups } from '../ui/sections.js';
+import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, frontWaitWords, isFront, joinsProject, keptHtml, overlapWords, runCountText } from '../ui/fronts.js';
 import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
 import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, forOwner, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
@@ -9091,4 +9092,64 @@ test('project sections in the app: the strip in blocks, More, the headings and t
 
   // phones: the Focus panel's line says the sections too
   assert.match(projectsLine({ projects: 6, working: 1, areas: [['Home', 4]] }, ui), /1 at work<\/span> · 4 in Home</);
+});
+
+test('parallel fronts in the app: the tag with who marked it, the waits, the menu, the files in common; no mark draws as before', () => {
+  const ui = {
+    t: (text, values = {}) => fill(text, values),
+    esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
+  };
+  const plain = { id: 'r1', title: 'Plain', project: 'shop', maxFronts: 2 };
+  const owner = { id: 'r2', title: 'Urgent', project: 'shop', maxFronts: 2, front: { by: 'owner', at: 'x', reason: 'blocks <the> release' } };
+  const manager = { id: 'r3', title: 'Side', project: 'shop', maxFronts: 2, front: { by: 'manager', at: 'x' } };
+  const inCopy = { ...manager, id: 'r4', front: { by: 'manager', at: 'x', dir: 'D' } };
+
+  // no mark: nothing new is drawn, and the line over the runs going on reads as before
+  assert.equal(isFront(plain), false);
+  assert.equal(frontTag(plain, ui), '');
+  assert.equal(frontLine(plain, null, ui), '');
+  assert.equal(runCountText([plain], 3, ui), '1 of at most 3 runs at once, one per project.');
+  assert.equal(runCountText([plain, owner], 3, ui), '2 of at most 3 runs at once, one per project besides the parallel fronts.');
+
+  // the tag says who marked it and why on hover, escaped
+  assert.equal(frontTag(owner, ui), '<span class="tag front" title="marked by you · Why: blocks &lt;the&gt; release">Parallel front</span>');
+  assert.equal(frontTag(manager, ui), '<span class="tag front" title="marked by the manager">Parallel front</span>');
+  assert.match(frontLine(owner, null, ui), /^<span class="front-line"><span class="tag front"[^>]*>Parallel front<\/span><span class="front-who">marked by you · why: blocks &lt;the&gt; release<\/span><\/span>$/);
+  assert.match(frontLine(manager, null, { ...ui, tag: 'div', withTag: false }), /^<div class="front-line"><span class="front-who">marked by the manager<\/span><\/div>$/);
+
+  // why a marked run still waits for its project, and whether it may join it
+  assert.equal(frontWaitWords({ ...owner, frontWait: { why: 'full', going: 2, max: 2 } }, ui), 'Its project already has 2 runs going on, its limit (max_fronts): it waits for one to end.');
+  assert.match(frontWaitWords({ ...owner, frontWait: { why: 'off', going: 1, max: 1 } }, ui), /one run at a time \(max_fronts 1\)/);
+  assert.match(frontLine({ ...owner, frontWait: { why: 'full', going: 1, max: 1 } }, null, ui), /<span class="queue-why">Its project already has 1 run going on/);
+  assert.equal(joinsProject(owner, 1), true);
+  assert.equal(joinsProject(owner, 2), false);
+  assert.equal(joinsProject({ ...owner, frontWait: { why: 'off' } }, 0), false);
+  assert.equal(joinsProject(plain, 0), false);
+
+  // the files in common, from the state's fronts: a warning only
+  const fronts = { runs: [{ id: 'r2', overlap: [{ id: 'g', title: 'Going', status: 'running', files: ['a.js', 'b.js', 'c.js', 'd.js', 'e.js', 'f.js'], count: 9 }] }], kept: [] };
+  assert.equal(overlapWords(fronts.runs[0].overlap, ui), 'Files in common with “Going”: a.js, b.js, c.js, d.js, e.js and 4 more');
+  assert.equal(overlapWords([{ title: 'Going', files: ['a.js'], count: 1 }], ui), 'Files in common with “Going”: a.js');
+  assert.equal(overlapWords([], ui), '');
+  assert.match(frontLine(owner, fronts, ui), /<span class="queue-why front-overlap">Files in common with “Going”: a\.js.*Only a warning: both go on/);
+
+  // the menu: "Do now in parallel…" for a run not marked where its project allows it, the mark taken off before it starts
+  const item = (action, label) => `[${action}:${label}]`;
+  assert.equal(frontMenuItems(plain, item, ui), '[front-now:Do now in parallel…]');
+  assert.equal(frontMenuItems({ ...plain, maxFronts: 1 }, item, ui), '');
+  assert.equal(frontMenuItems(owner, item, ui), '[front-off:Take out of the parallel front]');
+  assert.equal(frontMenuItems(inCopy, item, ui), '');
+
+  // the confirmation says what it does and what it costs, with the files in common
+  const text = frontNowText(owner, { busy: 1, overlap: fronts.runs[0].overlap, project: 'Shop', t: ui.t });
+  assert.match(text, /^“Urgent” goes to the top of the queue and starts beside the run of Shop going on, in a copy of its own/);
+  assert.match(text, /It uses more of the account/);
+  assert.match(text, /Files in common with “Going”/);
+  assert.match(frontNowText(owner, { project: 'Shop', t: ui.t }), /when another run of Shop starts meanwhile, it does not wait for it/);
+
+  // the own copies kept, escaped, and what the queue's drawing looks at
+  assert.equal(keptHtml([], ui), '');
+  assert.match(keptHtml([{ id: 'k', title: 'A <b>', project: 'shop', dir: 'C:/w/.fronts/shop/k' }], { ...ui, projectName: () => 'Shop' }), /title="C:\/w\/\.fronts\/shop\/k">The parallel front “A &lt;b&gt;” \(Shop\) ended with work not committed/);
+  assert.notEqual(frontsKey([plain, owner], fronts), frontsKey([plain, { ...owner, front: { by: 'manager' } }], fronts));
+  assert.equal(frontsKey([plain], null), frontsKey([plain], null));
 });

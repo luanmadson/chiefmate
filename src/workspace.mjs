@@ -66,6 +66,17 @@ const git = (dir, ...args) => gitRun(dir, args);
 
 export const projectDir = id => path.join(WORKSPACES, id);
 
+// A parallel front's own copy (src/fronts.mjs): a git worktree of the project's clone, workspaces/.fronts/<project>/<run>.
+export const FRONTS = '.fronts';
+const safe = name => String(name).replace(/[^\w.-]/g, '_');
+export const frontDir = (project, id, root = WORKSPACES) => path.join(root, FRONTS, safe(project), safe(id));
+
+/**
+ * The copy a run works in: its parallel front's own (run.front.dir, src/fronts.mjs), else its project's working copy.
+ * projectDir stays for what is the project's (its clone, its pull requests); this is the run's.
+ */
+export const runCopy = run => (run?.front?.dir ? frontDir(run.project, run.id) : projectDir(run.project));
+
 /**
  * The branch a run starts from: the project's main_branch or, with "main_branch": "current", the branch
  * checked out right now in your own clone (local_clone), so the crew starts where you are working.
@@ -407,10 +418,21 @@ export const scratchStore = (project, root = WORKSPACES) => path.join(root, '.sc
 const keptDir = (store, id) => path.join(store, String(id).replace(/[^\w.-]/g, '_'));
 const REAL_FS = { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync };
 
+/** The copy's own git dir: .git, or where a worktree's .git file points ("gitdir: <path>"). */
+function ownGitDir(dir, fs) {
+  try {
+    const where = /^gitdir:\s*(.+)$/m.exec(fs.readFileSync(path.join(dir, '.git'), 'utf8'))?.[1]?.trim();
+    if (where) return path.resolve(dir, where);
+  } catch {
+    // a folder: the copy's own clone
+  }
+  return path.join(dir, '.git');
+}
+
 /** The run whose scratch is in the copy's .tmp/, or null (none recorded: a copy from before the marker). */
 export function scratchOwner(dir, fs = REAL_FS) {
   try {
-    return fs.readFileSync(path.join(dir, '.git', SCRATCH_MARKER), 'utf8').trim() || null;
+    return fs.readFileSync(path.join(ownGitDir(dir, fs), SCRATCH_MARKER), 'utf8').trim() || null;
   } catch {
     return null;
   }
@@ -500,7 +522,7 @@ export function takeScratch({ dir, store, id, adopt = false, runOf = () => null,
         // its age then counts from when it was first kept
       }
     }
-    fs.writeFileSync(path.join(dir, '.git', SCRATCH_MARKER), `${id}\n`);
+    fs.writeFileSync(path.join(ownGitDir(dir, fs), SCRATCH_MARKER), `${id}\n`);
     pruneScratch({ store, skip: path.basename(keptDir(store, id)), runOf, log, fs, at });
     result.restored = bringBack(dir, store, id, fs, log, t('bringing back the one of this run'));
   } catch (error) {
@@ -524,6 +546,16 @@ function bringBack(dir, store, id, fs, log, what) {
     // an empty folder left in the store: pruned with the run
   }
   return true;
+}
+
+/** The run's .tmp/ kept aside in the store, as when another run takes the copy (before its copy is removed, say). Whether it all moved. */
+export function scratchAside({ dir, store, id, log = () => {}, fs = REAL_FS }) {
+  try {
+    return moveScratch(path.join(dir, SCRATCH), path.join(keptDir(store, id), 'tmp'), fs, log, t('keeping aside the one of run {id}', { id }));
+  } catch (error) {
+    failed(log, t('keeping aside the one of run {id}', { id }), error);
+    return false;
+  }
 }
 
 /**

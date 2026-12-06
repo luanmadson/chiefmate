@@ -19,6 +19,7 @@ import path from 'node:path';
 import { afterWaits } from './after.mjs';
 import { accountData, accountLabel, defaultAccount, findAccount, listAccounts, manyAccounts, projectAccount } from './accounts.mjs';
 import { creditNow } from './credit.mjs';
+import { frontUnits } from './fronts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatPercent, locale, t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
@@ -215,20 +216,22 @@ export function forecast({ usage, samples = [], session, running = 0, capacity =
  * How many projects the crew could work on at once now: with a run going on, queued or waiting, and, with the
  * autopilot on, with an item it may start (approved, or triaged "now"); none held by the owner's focus, waiting for a
  * quarantined file or for the owner's free terminal (src/terminal.mjs), and no queued run on hold or waiting for the
- * owner's "Do now" (doing: the one in force, src/queue.mjs) or another run's work (src/after.mjs).
+ * owner's "Do now" (doing: the one in force, src/queue.mjs) or another run's work (src/after.mjs). A project with runs
+ * marked as parallel fronts counts once for each run that may go on beside another (src/fronts.mjs frontUnits).
  */
 export function projectsWithWork(config = loadConfig(), runs = listRuns(), items = null, steer = readSteer(), doing = activeDoNow(runs), account = null) {
   // with an account, only its projects count (its session spends its own window)
   const free = id => !holdReason(id, steer) && !quarantineHold(id) && !terminalHold(id) && (!account || projectAccount(config, id).id === account.id);
   const startable = r => r.status === 'running' || (['queued', 'waiting'].includes(r.status) && !r.onHold && !heldByDoNow(r, doing) && !afterWaits(r).length);
-  const projects = new Set(runs.filter(r => startable(r) && free(r.project)).map(r => r.project));
+  const byProject = Map.groupBy(runs.filter(r => startable(r) && free(r.project)), r => r.project);
+  const projects = new Set(byProject.keys());
   if (config.autopilot?.enabled === true) {
     for (const i of items ?? planItems()) {
       const startable = i.status === 'approved' || (i.status === 'triaged' && i.recommend === 'now');
       if (startable && i.agent && !i.archived && !CLOSED.includes(i.status) && config.projects?.[i.project] && free(i.project)) projects.add(i.project);
     }
   }
-  return projects.size;
+  return [...projects].reduce((sum, id) => sum + (byProject.has(id) ? frontUnits(byProject.get(id), config) : 1), 0);
 }
 
 /**

@@ -335,6 +335,34 @@ try {
       expect(q3.status === 'canceled' && !q3.onHold, `a held run canceled kept its hold: ${JSON.stringify(q3.onHold)}`);
       expect(html.includes('id="do-now-dialog"') && html.includes('id="hold-dialog"') && appJs.includes('data-queue="move"') && appJs.includes("'/api/queue'"), "the app has no queue controls");
       for (const r of runs) rmSync(path.join(data, 'runs', `${r.id}.json`), { force: true });
+      // The owner's "Do now in parallel" (POST /api/run/front, src/fronts.mjs): the owner's only, its fields checked;
+      // it marks the run with who and why and puts it first, holding no other run; the mark comes off the same way.
+      {
+        const pair = [made('smoke-f1', 'smoke-e', 9), made('smoke-f2', 'smoke-e', 7)];
+        for (const r of pair) writeFileSync(path.join(data, 'runs', `${r.id}.json`), JSON.stringify(r));
+        const refused = [await keyless('/api/run/front', { action: 'now', id: 'smoke-f2' }), await keyless('/api/run/front', { action: 'now', id: 'smoke-f2', by: 'manager' })];
+        const invalid = [await post('/api/run/front', { action: 'now', id: '../smoke-f2' }), await post('/api/run/front', { action: 'on', id: 'smoke-f2' }),
+          await post('/api/run/front', { action: 'now', id: 'smoke-f2', reason: 7 }), await post('/api/run/front', { action: 'preview', id: 'smoke-none' })];
+        s = await now();
+        expect(refused.every(r => r.status === 403) && invalid.map(r => r.status).join() === '400,400,400,404' && !mine(s).find(r => r.id === 'smoke-f2')?.front,
+          `a parallel front was marked without the owner's key, or with invalid fields: ${refused.map(r => r.status)} ${invalid.map(r => r.status)}`);
+        const preview = await (await post('/api/run/front', { action: 'preview', id: 'smoke-f2' })).json();
+        const marked = await (await post('/api/run/front', { action: 'now', id: 'smoke-f2', reason: 'Blocks the release' })).json();
+        s = await now();
+        const f2 = s.queue.find(r => r.id === 'smoke-f2');
+        expect(Array.isArray(preview.overlap) && marked.front?.by === 'owner' && f2?.front?.reason === 'Blocks the release' && f2.maxFronts === 2 && !s.queueControl?.doNow
+          && s.queue.filter(r => r.project === 'smoke-e')[0]?.id === 'smoke-f2' && s.fronts?.runs?.some(f => f.id === 'smoke-f2' && f.by === 'owner' && f.max === 2),
+          `"Do now in parallel" did not mark the run as the owner's and put it first: ${JSON.stringify({ preview, front: f2?.front, fronts: s.fronts })}`);
+        const { queueManagerLines: fronts } = await import('../src/queue.mjs');
+        expect(/Parallel fronts \(each marked by hand, never by default\): "Queue smoke-f2" \[smoke-f2\]/.test(fronts().join('\n')), "the manager's situation does not list the owner's parallel front");
+        const off = await (await post('/api/run/front', { action: 'off', id: 'smoke-f2' })).json();
+        s = await now();
+        expect(off.front === null && !s.queue.find(r => r.id === 'smoke-f2')?.front && !s.fronts.runs.some(f => f.id === 'smoke-f2')
+          && ['front', 'no-front'].every(a => s.queueControl.changes.some(c => c.action === a && c.by === 'owner')),
+          `the owner could not take the parallel front's mark off, or it was not recorded: ${JSON.stringify(off.front)}`);
+        expect(appJs.includes("'/api/run/front'") && (await (await fetch(`${base}/fronts.js`)).text()).includes('export function frontMenuItems'), "the app has no parallel front's controls");
+        for (const r of pair) rmSync(path.join(data, 'runs', `${r.id}.json`), { force: true });
+      }
       // "Do now" on the run shown first keeps it first, though only the fair turn put it there: once its project ran
       // last, the turn alone would give the other project's run the next place.
       const later = [made('smoke-q5', 'smoke-c', 8), made('smoke-q6', 'smoke-d', 6)];

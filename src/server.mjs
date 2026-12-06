@@ -56,7 +56,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, frontNow, holdRun, markFront, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
@@ -78,7 +78,8 @@ import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
 import { changeWindowReset, resetFacts, resetNotices, resetView, useWindowReset, whyText } from './windowreset.mjs';
-import { projectDir } from './workspace.mjs';
+import { runCopy } from './workspace.mjs';
+import { frontMark, frontsView, overlapNow } from './fronts.mjs';
 
 const UI = path.join(ROOT, 'ui');
 const TYPES = {
@@ -244,10 +245,18 @@ function serveImage(req, res, conversation, id) {
   res.end(content);
 }
 
+// "parallel" with a new run: marked as a parallel front (src/fronts.mjs), by the owner (their key, or from afar) or the manager.
+const markParallel = (run, body, req, remote) => body.parallel === true && Object.assign(run, markFront(run.id, true, remote || isOwner(req.headers) ? 'owner' : 'manager', body.reason));
+// A run just marked as a parallel front, with the files it may have in common with the other runs of its project at
+// work ("overlap": only a warning, nothing is held).
+const withOverlap = async run => ({ ...summary(run), ...(frontMark(run) ? { overlap: await overlapNow(readRun(run.id) ?? run, listRuns(), loadConfig()) } : {}) });
+
 const summary = run => ({
   id: run.id, title: run.title, summary: run.summary ?? null, outcome: run.outcome ?? null, kind: run.kind, mission: run.mission, project: run.project, origin: run.origin, status: run.status,
   created: run.created, started: run.started, ended: run.ended, notBefore: run.notBefore, due: run.due ?? null, note: run.note, result: run.result,
   pullRequest: run.pullRequest, needsYou: (run.requests ?? []).filter(r => r.status === 'open').length, onHold: !!run.onHold,
+  // Marked as a parallel front, and its own copy (src/fronts.mjs): { by, at, reason, dir, kept, removed }.
+  front: run.front ?? null,
   // The run's speech bubble lines (src/speech.mjs), while it has not ended: a paused or waiting run shows its last ones.
   speech: runEnded(run) ? null : speechView(run),
   steps: stepsOf(run).map(s => ({
@@ -334,7 +343,7 @@ function runFeed(id, params) {
   const step = steps[n - 1];
   const file = step ? path.join(runDir(id), `${String(n).padStart(2, '0')}-${step.agent}.jsonl`) : null;
   const from = params.has('from') ? Number(params.get('from')) : null;
-  const { items, next } = file ? readFeed(file, projectDir(run.project), from) : { items: [], next: 0 };
+  const { items, next } = file ? readFeed(file, runCopy(run), from) : { items: [], next: 0 };
   return {
     run: id, title: run.title, summary: run.summary ?? null, doing: l ? doingNow(l) : null, project: run.project, status: run.status, live: !!l, talking: !!l?.talking && l.step === n,
     step: n, current, total: steps.length, agent: step?.agent ?? null, stepStatus: step?.status ?? null, stepStarted: step?.started ?? null,
@@ -706,6 +715,8 @@ function buildState() {
     // owner's "Do now" in force with the latest changes to the queue (src/queue.mjs).
     queue: queue.map(r => ({ ...summary(r), ...queueMarks(r, doNowInForce, holds, config, holders, runs) })),
     queueControl: control,
+    // The parallel fronts: who marked each and why, max_fronts, files in common, own copies kept (src/fronts.mjs).
+    fronts: frontsView(runs, config, { ended: runEnded }),
     history: runs.filter(r => !['queued', 'waiting'].includes(r.status) && !goingIds.has(r.id)).slice(0, 30).map(summary),
     // Codex's and Grok's plans, and the steps each tool ran (src/tools.mjs).
     usage: { limits: config.limits ?? {}, account: shownUsage(usage), tools: toolsUsage(runs) },
@@ -1172,8 +1183,9 @@ export function startServer() {
         case '/api/mission': {
           if (body.plan) planItem(body.plan); // the board's item to link must exist
           const run = createRun({ kind: 'mission', missionId: body.mission, origin: body.origin ?? 'app', plan: body.plan ?? null, ...brief(body) });
+          markParallel(run, body, req, remote);
           nudgeQueue();
-          return reply(res, 200, summary(run));
+          return reply(res, 200, await withOverlap(run));
         }
         case '/api/task': {
           if (body.plan) planItem(body.plan);
@@ -1183,15 +1195,17 @@ export function startServer() {
             // From the app's prompt builder: the steps get this prompt instead of the one put together from the document.
             prompt: typeof body.prompt === 'string' ? body.prompt : null,
           });
+          markParallel(run, body, req, remote);
           nudgeQueue();
-          return reply(res, 200, summary(run));
+          return reply(res, 200, await withOverlap(run));
         }
         case '/api/ask': {
           // A request for a project's team lead, who plans it into tasks for the project's crew.
           if (body.plan) planItem(body.plan);
           const run = createRun({ kind: 'ask', projectId: body.project, instruction: body.request, origin: body.origin ?? 'app', plan: body.plan ?? null, ...brief(body) });
+          markParallel(run, body, req, remote);
           nudgeQueue();
-          return reply(res, 200, summary(run));
+          return reply(res, 200, await withOverlap(run));
         }
         case '/api/needs-you':
           return reply(res, 200, await askOwner(body));
@@ -1283,12 +1297,28 @@ export function startServer() {
           return reply(res, 200, stepSays(body.run, body.step, body.text));
         case '/api/run/edit':
           // A run still in the queue: more instructions, its title, summary, agent, tool, model, effort, level or the runs it waits for (src/runs.mjs, editRun).
-          return reply(res, 200, summary(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
+          return reply(res, 200, await withOverlap(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
+        case '/api/run/front': {
+          // The owner's parallel front from the app (src/fronts.mjs): "now" marks a run of the queue and puts it first
+          // ("Do now in parallel"), "off" takes the mark off, "preview" only reads the files it may have in common with
+          // the other runs of its project. The owner's only (not in KEYLESS): a mark opens more use of the account.
+          const id = String(body.id ?? '');
+          if (!/^[\w.-]{1,120}$/.test(id)) return reply(res, 400, { error: t('Which run?') });
+          if (!['preview', 'now', 'off'].includes(body.action)) return reply(res, 400, { error: t('Say "preview", "now" or "off".') });
+          if (body.reason != null && typeof body.reason !== 'string') return reply(res, 400, { error: t('The reason is a text.') });
+          if (body.action === 'preview') {
+            const run = readRun(id);
+            if (!run) return reply(res, 404, { error: t('Run not found.') });
+            return reply(res, 200, { overlap: await overlapNow(run, listRuns(), loadConfig()) });
+          }
+          return reply(res, 200, await withOverlap(body.action === 'now' ? frontNow(id, 'owner', clip(body.reason, 300) || null) : markFront(id, false, 'owner')));
+        }
         case '/api/retry': {
           // Redoes a step of a run that stopped, with another agent, tool, model or effort if given (src/runs.mjs, retryRun).
-          const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool, model: body.model, effort: body.effort }, { by: body.by === 'owner' ? 'owner' : 'manager' });
+          let run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool, model: body.model, effort: body.effort }, { by: body.by === 'owner' ? 'owner' : 'manager' });
+          if (body.parallel != null) run = markFront(run.id, body.parallel === true, body.by === 'owner' ? 'owner' : 'manager', body.reason);
           nudgeQueue();
-          return reply(res, 200, summary(run));
+          return reply(res, 200, await withOverlap(run));
         }
         case '/api/gap':
           // The manager's tool gaps (src/gaps.mjs): "record" one more case, or "close" one.
