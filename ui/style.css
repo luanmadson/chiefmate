@@ -3199,7 +3199,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .aud-links li { overflow-wrap: anywhere; }
 .aud-foot { margin: 8px 0 0; }
 @media (pointer: coarse) {
-  .aud-actions .button, .aud-ranges .tab { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
+  .aud-actions .button, .aud-ranges .tab { display: inline-flex; align-items: center; justify-content: center; gap: 0.3em; min-height: 44px; } /* gap: flex drops the space before "↗" */
 }
 @media (max-width: 600px) {
   .aud-compare-columns { display: none; }
