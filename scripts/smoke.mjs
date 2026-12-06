@@ -3931,7 +3931,7 @@ try {
   expect(alpha.builder.base === 'generalist' && alpha.builder.instructions.includes('Alpha only.'), "a member of a project's crew lost its base agent or its instructions");
   expect(Object.keys(projectCrew(config, 'beta', agents)).length === 3, 'a project without a crew does not get the general crew');
 
-  // The team leads: a member "lead" of the project's crew, based on the manager, that never edits; its plan (at most
+  // The team leads: a member "lead" of the project's crew, on the leads' own base (or the manager's), that never edits; its plan (at most
   // three tasks, members of the crew only), its memory and what the manager sees.
   const leads = await import(src('leads.mjs'));
   const leadConfig = {
@@ -3939,12 +3939,14 @@ try {
     projects: {
       gamma: { name: 'Gamma', lead: { name: 'Gamma lead', extra_instructions: 'Gamma only.' }, crew: { generalist: {}, front: { agent: 'designer', name: 'Front' } } },
       delta: { name: 'Delta', lead: { agent: 'generalist' } },
+      epsilon: { name: 'Epsilon', lead: { agent: 'manager' } },
     },
   };
   const gamma = projectCrew(leadConfig, 'gamma', { ...agents, manager: { ...agents.manager, tools: ['Bash', 'Read', 'Edit', 'Write'] } });
   const lead = gamma.lead;
-  expect(lead?.base === 'manager' && lead.name === 'Gamma lead' && lead.instructions.includes('Gamma only.') && lead.instructions.includes('team lead of Gamma'), "a project's team lead lost its base agent, its name or its instructions");
-  expect(!lead.tools.includes('Edit') && !lead.tools.includes('Write') && lead.disallowed.includes('Edit'), 'a team lead may edit the project');
+  expect(lead?.base === 'lead' && lead.name === 'Gamma lead' && lead.instructions.includes('Gamma only.') && lead.instructions.includes('team lead of Gamma'), "a project's team lead lost its base agent, its name or its instructions");
+  const onManager = projectCrew(leadConfig, 'epsilon', { ...agents, manager: { ...agents.manager, tools: ['Bash', 'Read', 'Edit', 'Write'] } }).lead;
+  expect(onManager?.base === 'manager' && [lead, onManager].every(l => !l.tools.includes('Edit') && !l.tools.includes('Write') && l.disallowed.includes('Edit')), 'a team lead may edit the project, or "agent": "manager" no longer gives the old base');
   expect(projectCrew(leadConfig, 'delta', agents).lead?.base === 'generalist' && !projectCrew(config, 'alpha', agents).lead, 'a lead was based on the wrong agent, or a project without "lead" got one');
   const ask = { id: 'smoke-ask', kind: 'ask', project: 'gamma', title: 'Gamma lead: x', instruction: 'Improve the home page', steps: [leads.leadPlanStep('Improve the home page')], review: { agent: 'manager', status: 'pending' } };
   const memoryBlock = '~~~project-memory\n# Gamma\n- 2026-01-02: home page asked\n~~~';

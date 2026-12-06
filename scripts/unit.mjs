@@ -66,7 +66,7 @@ import {
 } from '../src/workspace.mjs';
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
-  leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE,
+  leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE, taskTakers,
 } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
@@ -8320,4 +8320,29 @@ test('consulting the crew, end to end with a made-up Claude Code: recorded, resu
   assert.deepEqual(out.ledger[0], ['acme', 'analyst@acme', 'writer@acme']);
   // a step's, in its run and its report
   assert.deepEqual(out.run, { status: 'done', consults: [[1, 'done', true, true, 'Yes.']], kept: 't-unit', section: '\n\n---\n**Consultations of the crew during this step**\n- Sérgio was consulted: "Cheap?". Answer: "Yes."' });
+});
+
+test("a team lead runs on the leads' own base: short, without the manager's work, and never a crew member", () => {
+  const config = {
+    owner: 'Ana',
+    crew: { manager: { extra_instructions: 'Notes for the manager.' }, lead: { extra_instructions: 'Notes for every lead.' } },
+    projects: { shop: { name: 'Shop', lead: { name: 'Bia', extra_instructions: 'Notes for the lead of Shop.' } }, blog: { name: 'Blog' }, old: { name: 'Old', lead: { agent: 'manager' } } },
+  };
+  const agents = loadAgents(config);
+  const lead = projectCrew(config, 'shop', agents).lead;
+  assert.equal(lead.base, 'lead');
+  assert.deepEqual(lead.instructionParts.map(p => p.source), ['agents/lead.md', 'crew.lead.extra_instructions', 'Chiefmate (src/config.mjs, projectLead)', 'projects.shop.lead.extra_instructions']);
+  assert.ok(['Notes for every lead.', 'Notes for the lead of Shop.', 'team lead of the project Shop', 'Level 2', 'plan propose'].every(x => lead.instructions.includes(x)));
+  // none of the manager's own work: its conversation with the owner, its commands, its installation's notes
+  for (const x of ['## 1. Talking with Ana', 'ask-owner', 'merge <run id> --yes', 'Notes for the manager.', "not as Chiefmate's manager"]) assert.ok(!lead.instructions.includes(x), x);
+  assert.ok(lead.instructions.length * 5 < agents.manager.instructions.length, `${lead.instructions.length} of ${agents.manager.instructions.length}`);
+  // "agent": "manager" still gives the old base; either way the same model, effort, time and tools, never one that edits
+  const old = projectCrew(config, 'old', agents).lead;
+  assert.ok(old.base === 'manager' && old.instructions.includes('## 1. Talking with Ana') && !old.instructions.includes('Notes for every lead.'));
+  assert.deepEqual([lead.model, lead.effort, lead.max_minutes, lead.tools, lead.disallowed], [old.model, old.effort, old.max_minutes, old.tools, old.disallowed]);
+  // the leads' base is no agent: not in the crew, the roster, the takers of a plan, nor a base for an agent of the settings
+  assert.ok(!Object.hasOwn(agents, 'lead') && !Object.hasOwn(projectCrew(config, 'blog', agents), 'lead'));
+  assert.ok(!roster(config, agents).some(a => a.id === 'lead' || a.key === 'lead'));
+  assert.ok(!Object.hasOwn(taskTakers(projectCrew(config, 'shop', agents)), 'lead'));
+  assert.equal(explicitAgent({ ...config, agents: { rex: { base: 'lead', projects: ['blog'] } } }, 'rex', agents), null);
 });
