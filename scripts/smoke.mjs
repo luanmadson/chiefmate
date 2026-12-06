@@ -1788,6 +1788,113 @@ try {
   }
 }
 
+// A fix the team lead sends back, and its next review round, in a copy with a stand-in for Claude Code: while the
+// earlier session is warm, the fix goes on in the session of the member's task and the review in the lead's first
+// review, each told only what is new; past the cold rule (its threshold lowered here), both start new sessions.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-continue-'));
+  const identity = { GIT_AUTHOR_NAME: 'Smoke', GIT_AUTHOR_EMAIL: 'smoke@example.com', GIT_COMMITTER_NAME: 'Smoke', GIT_COMMITTER_EMAIL: 'smoke@example.com' };
+  const env = Object.fromEntries(['CHIEFMATE_DATA', 'CHIEFMATE_SMOKE', 'CHIEFMATE_CLAUDE', ...Object.keys(identity)].map(name => [name, process.env[name]]));
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', ['-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, windowsHide: true, stdio: 'pipe' });
+    git('init', '-q', '-b', 'main');
+    writeFileSync(path.join(repo, 'app.md'), 'App\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'Start');
+    const home = path.join(fixture, 'account');
+    const calls = path.join(fixture, 'calls.jsonl');
+    // The stand-in keeps each new session's conversation under its account's folder and resumes only one saved there.
+    // The lead's final review sends the work back in round 1 and approves it in round 2; a crew step commits a file.
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    writeFileSync(fake, [
+      "import { execFileSync } from 'node:child_process';",
+      "import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';",
+      "import path from 'node:path';",
+      `const calls = ${JSON.stringify(calls)};`,
+      "const args = process.argv.slice(2);",
+      "const resume = args.includes('--resume');",
+      "const id = args[args.indexOf(resume ? '--resume' : '--session-id') + 1];",
+      "const home = process.env.CLAUDE_CONFIG_DIR;",
+      "const kept = () => { try { return readdirSync(path.join(home, 'projects')).some(d => existsSync(path.join(home, 'projects', d, id + '.jsonl'))); } catch { return false; } };",
+      READ_PROMPT + "() => {",
+      "  const say = e => process.stdout.write(JSON.stringify(e) + '\\n');",
+      "  appendFileSync(calls, JSON.stringify({ id, resume, prompt }) + '\\n');",
+      "  if (resume && !kept()) { process.stderr.write('No conversation found with session ID: ' + id); process.exit(1); }",
+      "  if (!resume) { mkdirSync(path.join(home, 'projects', 'demo'), { recursive: true }); writeFileSync(path.join(home, 'projects', 'demo', id + '.jsonl'), '{}\\n'); }",
+      "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
+      "  say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working.' }], usage: { input_tokens: 5, cache_read_input_tokens: 20000, cache_creation_input_tokens: 1000 } } });",
+      "  let result = 'Done.';",
+      "  if (prompt.includes('chiefmate-review')) {",
+      "    const decision = prompt.includes('Review round 2') || prompt.includes('review round 2') ? { decision: 'approve', note: 'ok' } : { decision: 'return', fixes: [{ agent: 'generalist', task: 'Fix the page title.', kind: 'error' }] };",
+      "    result = 'Reviewed.\\n\\n~~~chiefmate-review\\n' + JSON.stringify(decision) + '\\n~~~';",
+      "  } else {",
+      "    const name = 'page-' + Date.now() + '.md'; writeFileSync(name, 'Page\\n'); execFileSync('git', ['add', name]);",
+      "    execFileSync('git', ['-c', 'commit.gpgsign=false', 'commit', '-q', '-m', prompt.includes('Fix the page title.') ? 'Fix the page title' : 'Add the page']);",
+      "  }",
+      "  say({ type: 'result', subtype: 'success', result, session_id: id, num_turns: 1 });",
+      "});",
+    ].join('\n'));
+    Object.assign(process.env, identity, { CHIEFMATE_DATA: path.join(fixture, 'records'), CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { execute } = await load('runs');
+    const { leadReviewStep } = await load('leads');
+    const settings = extra => saveConfig({
+      quick_model: false, limits: { pause_at_5h_window: 1, pause_at_plan_week: 1 }, accounts: [{ id: 'a', config_dir: home }],
+      projects: { demo: { repository: repo, main_branch: 'main', deliver: 'local', no_trace: false, account: 'a', lead: true } }, ...extra,
+    });
+    const madeCalls = () => readFileSync(calls, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    const leadRun = async id => {
+      const seen = existsSync(calls) ? madeCalls().length : 0;
+      const run = {
+        id, kind: 'task', project: 'demo', title: id, created: new Date().toISOString(), status: 'queued', level: 1, branch: `chiefmate/${id}`,
+        steps: [{ agent: 'generalist', status: 'pending', part: 'Write the order page.' }, leadReviewStep()], review: { agent: 'manager', status: 'pending' },
+      };
+      await execute(run);
+      return { run, made: madeCalls().slice(seen) };
+    };
+
+    settings({});
+    const warm = await leadRun('continue-warm');
+    const [task, review, fix, again] = warm.made;
+    expect(warm.run.status === 'done' && warm.made.length === 4 && warm.run.steps.map(s => s.status).join() === 'done,done,done,done',
+      `a run with a fix round did not finish in four calls: ${warm.run.status} ${warm.run.result ?? ''} ${warm.made.length}`);
+    expect(fix?.resume && fix.id === task.id && warm.run.steps[2].resumed?.step === 1,
+      `the fix did not go on in the session of the member's task: ${JSON.stringify({ resume: fix?.resume, resumed: warm.run.steps[2]?.resumed ?? null })}`);
+    for (const text of ['continues your session of step 1', 'Fix the page title.', '## Reports of the steps since then', '### lead, final review round 1', 'Rules you keep']) {
+      expect(fix?.prompt.includes(text), `the fix going on in its session was not told: ${text}`);
+    }
+    expect(!fix?.prompt.includes('## Your part') && fix?.prompt.length < task.prompt.length,
+      'the fix going on in its session got the whole opening prompt again');
+    expect(again?.resume && again.id === review.id && warm.run.steps[3].resumed?.step === 2,
+      `the second review did not go on in the session of the lead's first review: ${JSON.stringify({ resume: again?.resume, resumed: warm.run.steps[3]?.resumed ?? null })}`);
+    for (const text of ['Review round 2', 'Fix the page title', '### generalist, fix round 1', '~~~chiefmate-review', 'You may send it back 1 more time']) {
+      expect(again?.prompt.includes(text), `the second review going on in its session was not told: ${text}`);
+    }
+
+    // Past the cold rule: new sessions with the whole prompt.
+    settings({ cold_resume: { above_tokens: 1000 } });
+    const cold = await leadRun('continue-cold');
+    const [, coldReview, coldFix, coldAgain] = cold.made;
+    expect(cold.run.status === 'done' && coldFix && !coldFix.resume && !coldAgain?.resume && coldAgain?.id !== coldReview?.id && !cold.run.steps.some(s => s.resumed),
+      `a fix or a review past the cold rule went on in the earlier session: ${JSON.stringify(cold.made.map(c => c.resume))}`);
+    for (const text of ['## Your part', 'The team lead sent the work back (fix round 1']) {
+      expect(coldFix?.prompt.includes(text), `the fix in a new session did not get its whole prompt: ${text}`);
+    }
+  } catch (error) {
+    failures.push(`a fix going on in its member's session: ${error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // Who is signed in to each account's folder (src/identity.mjs), in a copy with a stand-in for Claude Code that answers
 // "auth status --json" with a made-up identity kept in each folder: the first identities are pinned (and only a
 // fingerprint, the plan, the organization and a masked e-mail are kept); a step that signs another account in to its
@@ -3119,6 +3226,87 @@ if (!streamed) say({ type: 'result', subtype: 'error', is_error: true, result: '
   failures.push(`direct talk checks: ${error.message}`);
 }
 
+// The warning before the forced compaction (src/compaction.mjs): past the band, the stand-in's turn is ended once its
+// action finishes (never in the middle of it), the warning goes in as the next turn of the same process, the agent's
+// summary becomes the focus of "/compact", and the agent goes on after the compaction to write its report.
+try {
+  const src = file => pathToFileURL(path.join(root, 'src', file)).href;
+  const { liveTurn } = await import(src('runs.mjs'));
+  const { runClaude } = await import(src('claude.mjs'));
+  const { closingState, closingWatch } = await import(src('compaction.mjs'));
+  const trail = path.join(data, 'closing-trail.txt');
+  const closingFake = path.join(data, 'fake-claude-closing.mjs');
+  writeFileSync(closingFake, `import { appendFileSync } from 'node:fs';
+const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+const note = text => appendFileSync(${JSON.stringify(trail)}, text + '\\n');
+let raw = '';
+let turn = 0;
+let work = null;
+let actionDone = false;
+const usage = n => ({ input_tokens: 10, cache_read_input_tokens: n, output_tokens: 5 });
+const onLine = line => {
+  const e = JSON.parse(line);
+  if (e.type === 'control_request' && e.request.subtype === 'interrupt') {
+    note(actionDone ? 'stopped after the action' : 'stopped IN the action');
+    clearTimeout(work);
+    say({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'smoke-closing', num_turns: 1, usage: usage(0) });
+    return;
+  }
+  const text = e.message.content.map(b => b.text).join('');
+  turn++;
+  if (turn === 1) {
+    say({ type: 'system', subtype: 'init', session_id: 'smoke-closing', model: 'm' });
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: 'npm test' } }], usage: usage(230000) } });
+    setTimeout(() => { actionDone = true; say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'c1', content: 'ok' }] } }); }, 600);
+    work = setTimeout(() => say({ type: 'result', subtype: 'success', result: 'too late', session_id: 'smoke-closing', num_turns: 1 }), 30000);
+  } else if (text.startsWith('/compact ')) {
+    note('compact: ' + text);
+    say({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual', pre_tokens: 232000 } });
+    say({ type: 'user', message: { content: '<local-command-stdout>Compacted </local-command-stdout>' } });
+    say({ type: 'result', subtype: 'success', result: '', session_id: 'smoke-closing', num_turns: 0, usage: usage(0) });
+  } else {
+    note('turn: ' + text.split('\\n')[0]);
+    const report = text.startsWith('Chiefmate compacted');
+    const answer = report ? 'Report: all done' : 'Done: the parser. Left: its tests.';
+    say({ type: 'assistant', message: { content: [{ type: 'text', text: answer }], usage: usage(report ? 20000 : 232000) } });
+    say({ type: 'result', subtype: 'success', result: answer, session_id: 'smoke-closing', num_turns: 1, usage: usage(0) });
+  }
+};
+process.stdin.on('data', d => {
+  raw += d;
+  for (let at = raw.indexOf('\\n'); at >= 0; at = raw.indexOf('\\n')) {
+    const line = raw.slice(0, at);
+    raw = raw.slice(at + 1);
+    if (line.trim()) onLine(line);
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`);
+  process.env.CHIEFMATE_CLAUDE = closingFake;
+  const closingRun = { id: 'smoke-closing', steps: [{ agent: 'generalist', status: 'running' }], talk: [] };
+  const l = { run: closingRun.id, agent: 'generalist', step: 1, actions: [], context: { used: 0, window: 1_000_000 }, closing: closingState({ config: {} }) };
+  const proc = runClaude({
+    dir: data, prompt: 'Work', model: 'm', session: { id: 'smoke-closing' }, log: path.join(data, 'fake-closing.jsonl'),
+    nextTurn: ended => liveTurn(closingRun, 1, l, ended, { config: { owner: 'Owner', language: 'en' }, save: () => {} }),
+    onEvent: e => {
+      if (e.type === 'context') l.context = { ...l.context, used: e.used };
+      closingWatch(l, e);
+    },
+  });
+  l.process = { deliver: proc.deliver };
+  const r = await Promise.race([proc.promise, delay(20_000).then(() => ({ text: 'timed out' }))]);
+  const lines = existsSync(trail) ? readFileSync(trail, 'utf8').trim().split('\n') : [];
+  expect(lines[0] === 'stopped after the action', `the closing warning cut the action under way, or never stopped the turn: ${lines.join(' | ')}`);
+  expect(lines[1]?.startsWith("turn: A note from Chiefmate (not from the owner): this session's context is at 230,010 tokens"), `the warning did not go in as the next turn: ${lines[1]}`);
+  expect(lines[2] === "compact: /compact Keep what this step needs to finish its part. The agent's own summary of what is done and what is left: Done: the parser. Left: its tests.", `"/compact" did not follow with the agent's summary: ${lines[2]}`);
+  expect(lines[3]?.startsWith("turn: Chiefmate compacted this session's context") && lines.length === 4, `the agent was not told to go on after the compaction: ${lines.slice(3).join(' | ')}`);
+  expect(r.ok && r.text === 'Report: all done' && r.context?.compactions === 1 && r.context?.manual === 1 && l.closing.phase === 'armed',
+    `the step did not end with its report after the compaction: ${JSON.stringify({ text: r.text, error: r.error, context: r.context, phase: l.closing.phase })}`);
+  process.env.CHIEFMATE_CLAUDE = path.join(data, 'no-claude.exe');
+} catch (error) {
+  failures.push(`closing warning checks: ${error.message}`);
+}
+
 // The live conversation with a task's agent (src/talk.mjs): the owner talks with the agent of the step at work, in its
 // own session; it answers, then waits (its process alive, its clock stopped) until the next message, or until the
 // conversation ends and it goes back to its part. Made-up runs in this process; a stand-in for Claude Code at the end.
@@ -3948,7 +4136,7 @@ try {
   expect(alpha.builder.base === 'generalist' && alpha.builder.instructions.includes('Alpha only.'), "a member of a project's crew lost its base agent or its instructions");
   expect(Object.keys(projectCrew(config, 'beta', agents)).length === 3, 'a project without a crew does not get the general crew');
 
-  // The team leads: a member "lead" of the project's crew, based on the manager, that never edits; its plan (at most
+  // The team leads: a member "lead" of the project's crew, on the leads' own base (or the manager's), that never edits; its plan (at most
   // three tasks, members of the crew only), its memory and what the manager sees.
   const leads = await import(src('leads.mjs'));
   const leadConfig = {
@@ -3956,12 +4144,14 @@ try {
     projects: {
       gamma: { name: 'Gamma', lead: { name: 'Gamma lead', extra_instructions: 'Gamma only.' }, crew: { generalist: {}, front: { agent: 'designer', name: 'Front' } } },
       delta: { name: 'Delta', lead: { agent: 'generalist' } },
+      epsilon: { name: 'Epsilon', lead: { agent: 'manager' } },
     },
   };
   const gamma = projectCrew(leadConfig, 'gamma', { ...agents, manager: { ...agents.manager, tools: ['Bash', 'Read', 'Edit', 'Write'] } });
   const lead = gamma.lead;
-  expect(lead?.base === 'manager' && lead.name === 'Gamma lead' && lead.instructions.includes('Gamma only.') && lead.instructions.includes('team lead of Gamma'), "a project's team lead lost its base agent, its name or its instructions");
-  expect(!lead.tools.includes('Edit') && !lead.tools.includes('Write') && lead.disallowed.includes('Edit'), 'a team lead may edit the project');
+  expect(lead?.base === 'lead' && lead.name === 'Gamma lead' && lead.instructions.includes('Gamma only.') && lead.instructions.includes('team lead of Gamma'), "a project's team lead lost its base agent, its name or its instructions");
+  const onManager = projectCrew(leadConfig, 'epsilon', { ...agents, manager: { ...agents.manager, tools: ['Bash', 'Read', 'Edit', 'Write'] } }).lead;
+  expect(onManager?.base === 'manager' && [lead, onManager].every(l => !l.tools.includes('Edit') && !l.tools.includes('Write') && l.disallowed.includes('Edit')), 'a team lead may edit the project, or "agent": "manager" no longer gives the old base');
   expect(projectCrew(leadConfig, 'delta', agents).lead?.base === 'generalist' && !projectCrew(config, 'alpha', agents).lead, 'a lead was based on the wrong agent, or a project without "lead" got one');
   const ask = { id: 'smoke-ask', kind: 'ask', project: 'gamma', title: 'Gamma lead: x', instruction: 'Improve the home page', steps: [leads.leadPlanStep('Improve the home page')], review: { agent: 'manager', status: 'pending' } };
   const memoryBlock = '~~~project-memory\n# Gamma\n- 2026-01-02: home page asked\n~~~';

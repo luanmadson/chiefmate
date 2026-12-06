@@ -544,7 +544,8 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
  * nextTurn(ended): with it, the process stays alive between turns (--input-format stream-json), so the programs the agent
  * started (the browser of its MCP server, commands in the background) live on. At the end of each turn it gives the
- * text of the next one, or null to let the process end ("ended": { error, limit } of the turn that ended). deliver()
+ * text of the next one, or null to let the process end ("ended": { error, limit, stopped } of the turn that ended;
+ * stopped: deliver ended it). deliver()
  * then ends the turn going on at a safe point (once the actions under way finish) with Claude Code's own interrupt,
  * keeping the process, so nextTurn hands over a message at once; false when there is no turn to end. The result sums
  * the tokens and turns of every turn and carries the last one's text; "turns" counts the agent's turns in all of them.
@@ -591,7 +592,7 @@ export function runClaude(options) {
     hold = creditHold(account, { retry: true });
     if (hold) throw new Error(hold.note);
   } catch (error) {
-    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [], ...(hold ? { noCredit: true } : {}) }), cancel() {}, interrupt: () => false, deliver: () => false, pid: null, args: [] };
+    return { promise: Promise.resolve({ ok: false, canceled: false, interrupted: false, spentMs, text: '', error: error.message, tokens: {}, denials: [], ...(hold ? { noCredit: true } : {}) }), cancel() {}, interrupt: () => false, deliver: () => false, halt: () => false, pid: null, args: [] };
   }
   let systemFile = null;
   if (system) {
@@ -679,6 +680,19 @@ export function runClaude(options) {
     if (begun && !inFlight.size) askStop();
     return true;
   }
+  // The owner's Interrupt in a live conversation (src/talk.mjs): the turn going on ends now, actions under way cut, the
+  // process kept (nextTurn then gives the wait for the owner). With no end of the turn 30 seconds later, the process
+  // stops as interrupt() does. False when there is no turn going on (between turns, or no input to send to).
+  function halt() {
+    if (!inputOpen || idle || cancelReason || interrupting || child.exitCode !== null) return false;
+    clearTimeout(delivering);
+    delivering = setTimeout(() => {
+      cut = true;
+      stop(child);
+    }, 30_000);
+    askStop();
+    return true;
+  }
   // The sums of the turns that ended in this process (one, without nextTurn).
   const sum = { turns: 0, durationMs: 0, subagents: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, denials: [] };
 
@@ -700,6 +714,8 @@ export function runClaude(options) {
       onEvent({ type: 'start', model: event.model, session: event.session_id, init: { tools: loaded, mcp_servers, skills, plugins, agents, memory_paths, additional_directories } });
     } else if (event.type === 'system' && event.subtype === 'compact_boundary') {
       context.compactions++;
+      // asked for ("/compact", src/compaction.mjs) rather than forced at the auto-compact window
+      if (event.compact_metadata?.trigger === 'manual') context.manual = (context.manual ?? 0) + 1;
       onEvent({ type: 'compact', trigger: event.compact_metadata?.trigger ?? 'auto', before: event.compact_metadata?.pre_tokens ?? null });
     } else if (event.type === 'assistant') {
       begun = true;
@@ -793,10 +809,12 @@ export function runClaude(options) {
   function nextOrEnd(event) {
     clearTimeout(delivering);
     delivering = null;
+    inFlight.clear(); // the turn is over: a call cut by an interrupt never gets its result
     let next = null;
     if (!cancelReason && !interrupting) {
       try {
-        next = options.nextTurn({ error: !!event.is_error && !event.ourStop, limit: !!limitText || rejected });
+        // stopped: ended by deliver at a safe point, not by the agent itself
+        next = options.nextTurn({ error: !!event.is_error && !event.ourStop, limit: !!limitText || rejected, stopped: !!event.ourStop });
       } catch (error) {
         console.error('Next turn:', error.message);
       }
@@ -877,7 +895,7 @@ export function runClaude(options) {
     });
   });
 
-  return { promise, cancel, interrupt, deliver, pid: child.pid, args };
+  return { promise, cancel, interrupt, deliver, halt, pid: child.pid, args };
 }
 
 /**

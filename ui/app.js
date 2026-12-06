@@ -1,5 +1,5 @@
 // The Chiefmate app: fetches the state every 2.5 seconds (once a minute with the tab hidden) and redraws only what changed.
-import { offered, onThisComputer } from './afar.js';
+import { appPath, offered, onThisComputer } from './afar.js';
 import { face, faceColor, faceStates, keepFaces } from './faces.js';
 import { language, locale, setLanguage, t, translatePage } from './i18n.js';
 import { resetLabel, spare } from './countdown.js';
@@ -22,6 +22,7 @@ import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './delive
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
+import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
 
 const $ = selector => document.querySelector(selector);
 let state = null;
@@ -295,6 +296,26 @@ function docImageHtml(alt, src, doc) {
   return `<img class="doc-image" loading="lazy" src="${esc(fileUrl('raw', where.ref))}" alt="${esc(alt)}">`;
 }
 
+/**
+ * A web address in a text (already escaped), as a link. One to a file or a preview of the app written with this
+ * computer's address (127.0.0.1, localhost) opens from wherever the app was opened (appPath in ui/afar.js), its path shown.
+ */
+function webLink(label, href) {
+  const local = appPath(href.replace(/&(amp|lt|gt|quot|#39);/g, (m, e) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" })[e]));
+  return local ? `<a href="${esc(local)}" target="_blank" rel="noopener">${label === href ? esc(local) : label}</a>`
+    : `<a href="${href}" target="_blank" rel="noopener">${label}</a>`;
+}
+
+/** Escaped text's bare web addresses as links (webLink), a sentence's closing punctuation left out of them. */
+const bareLinks = html => html.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+)/g, (m, before, url) => {
+  const tail = url.match(/[.,;:!?]+$/)?.[0] ?? '';
+  const href = url.slice(0, url.length - tail.length);
+  return `${before}${webLink(href, href)}${tail}`;
+});
+
+/** Plain text with its web addresses as links: an agent's request, a call. */
+const linked = s => bareLinks(esc(s));
+
 /** A line's formatting: code, paths, links, bold; doc (a document's place in the viewer): its images too. */
 function inline(s, doc = null) {
   // Code and paths first, kept aside so the rest of the formatting doesn't touch them.
@@ -310,11 +331,10 @@ function inline(s, doc = null) {
       return `${before}${keep(fileLink(file, esc(file)))}${tail}`;
     })
     .replace(REL_IN_TEXT, (m, before, p) => `${before}${keep(fileLink(p, esc(p)))}`);
-  return esc(text)
+  // A web address never takes in a kept piece: its HTML would land inside the href.
+  return bareLinks(esc(text)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    // A web address never takes in a kept piece: its HTML would land inside the href.
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\u0000]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
-    .replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)\u0000]+)\)/g, (m, label, href) => webLink(label, href)))
     .replace(/\u0000(\d+)\u0000/g, (m, i) => kept[Number(i)]);
 }
 
@@ -2022,7 +2042,7 @@ function callHtml(c, count) {
       <span class="call-face" aria-hidden="true">${face(member(c.agent ?? 'manager', c.project), 'waiting', 30)}</span>
       <div class="call-body">
         <div class="call-head"><span class="call-who">${esc(c.agent ? memberLabel(c.agent, c.project) : t('A step'))}</span>${where ? `<span class="call-where">${esc(where)}</span>` : ''}</div>
-        <div class="call-what${whole ? ' whole' : ''}">${esc(c.what)}</div>
+        <div class="call-what${whole ? ' whole' : ''}">${linked(c.what)}</div>
         <button type="button" class="call-more" data-call-more="${esc(key)}" aria-expanded="${whole}" hidden>${esc(whole ? t('See less') : t('See more'))}</button>
         <div class="call-meta">${meta}${address}</div>
         ${answer}
@@ -2409,7 +2429,7 @@ function callCardHtml(c) {
   const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
   return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
       ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 24), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
-      <div class="decision-title call-text">${longText(`call:${key}`, esc(c.what))}</div>
+      <div class="decision-title call-text">${longText(`call:${key}`, linked(c.what))}</div>
       ${question ? requestWhy(c) : ''}
       <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
       ${outcomes}
@@ -2519,7 +2539,7 @@ function decisionCardHtml(c) {
   // Work someone else reviews: an entry of its own follow-up fold, with the opinion for its reviewer.
   if (c.thirdParty) return followCardHtml(c, { outcomes, buttons, links });
   const detail = [
-    c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${esc(c.what)}</p>` : '',
+    c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${linked(c.what)}</p>` : '',
     c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
     facts.length ? `<dl class="decision-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '',
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
@@ -3007,6 +3027,9 @@ document.addEventListener('error', event => {
 }, true);
 
 let chatScrolled = false;
+// A message's id in the conversation, for a reply to it: its own, or (an older one, kept before ids) its time.
+const chatId = m => m.id ?? (m.at ? `at:${m.at}` : null);
+
 function drawChat() {
   const g = state.manager;
   const manager = member('manager');
@@ -3019,13 +3042,15 @@ function drawChat() {
     const badge = tone ? toneBadge(tone, { t, esc }) : '';
     if (m.who === 'system') {
       // An answer cut off by the usage limit stands out: when it comes back.
-      html += `<div class="msg system${m.cut ? ' cut' : ''}" data-tone="system">${badge}${esc(m.text)}</div>`;
+      const ref = { id: chatId(m), who: t('Chiefmate'), at: m.at, from: 'other' };
+      html += `<div class="msg system${m.cut ? ' cut' : ''}" data-tone="system"${msgAttrs(ref, { esc })}>${badge}<span class="msg-text">${esc(m.text)}</span>${replyButtonHtml(ref, { t, esc })}</div>`;
       continue;
     }
     // An agent's message (chat say from a session or a step): never shown as yours.
     if (m.who === 'agent') {
       const about = [clockTime(m.at), m.sender?.project ?? '', m.sender?.tool ?? ''].filter(Boolean).join(' · ');
-      html += `<div class="msg agent"><div class="msg-head"><span class="msg-author">${esc(senderName(m.sender))}</span><span class="msg-meta">${esc(about)}</span><span class="tag">${esc(t('agent, not you'))}</span></div><div class="msg-body">${md(m.text)}</div></div>`;
+      const ref = { id: chatId(m), who: senderName(m.sender), at: m.at, from: 'other' };
+      html += `<div class="msg agent"${msgAttrs(ref, { esc })}><div class="msg-head"><span class="msg-author">${esc(senderName(m.sender))}</span><span class="msg-meta">${esc(about)}</span><span class="tag">${esc(t('agent, not you'))}</span>${replyButtonHtml(ref, { t, esc })}</div><div class="msg-body">${md(m.text)}</div></div>`;
       continue;
     }
     const you = m.who === 'you';
@@ -3042,7 +3067,9 @@ function drawChat() {
     const news = !you && m.news ? `<span class="tag news">${esc(t('notice'))}</span><span class="msg-events">${esc(m.news.map(newsEvent).join(' · '))}</span>` : '';
     // The manager's mark is not shown: its kind is.
     const text = you ? m.text : takeMark(m.text).text;
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}</div><div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
+    // Any message can be answered (ui/reply.js); one sent as a reply shows the message it answers over its text.
+    const ref = { id: chatId(m), who: you ? t('You') : t(manager.name), at: m.at, from: you ? 'owner' : 'recipient' };
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}${msgAttrs(ref, { esc })}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 20)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}${replyButtonHtml(ref, { t, esc })}</div>${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
@@ -3066,6 +3093,7 @@ function drawChat() {
   $('#interrupt').title = `${t('The manager stops what it is doing now. The conversation goes on in the same session, and your next message tells it the answer was interrupted.')}${waiting ? ` ${t('{count:The message in the queue goes|The {count} messages in the queue go} right after.', { count: waiting })}` : ''}`;
   // The last action, the queue and Interrupt beside the field change the height: the end comes into view after them.
   const queued = drawChatQueue();
+  drawQuote('manager');
   if ((drawn || queued) && (atBottom || !chatScrolled)) {
     box.scrollTop = box.scrollHeight;
     chatScrolled = true;
@@ -3134,10 +3162,10 @@ function drawChatQueue() {
         <span class="queued-actions"><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
       <div class="msg-body">${md(m.text)}</div>
     </div>`
-    : `<div class="queued-msg" data-pending="${esc(m.id)}">
+    : `<div class="queued-msg" data-pending="${esc(m.id)}" data-msg-id="${esc(m.id)}">
       <div class="msg-head"><span class="tag">${esc(g.responding && g.midAnswer ? t('on its way') : t('queued'))}</span><span class="msg-meta">${esc([clockTime(m.at), m.edited ? t('edited') : ''].filter(Boolean).join(' · '))}</span>
         <span class="queued-actions"><button type="button" class="button secondary small" data-pending-edit="${esc(m.id)}">${esc(t('Edit'))}</button><button type="button" class="button danger small" data-pending-remove="${esc(m.id)}">${esc(t('Remove'))}</button></span></div>
-      <div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
+      ${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${md(m.text)}</div>${imagesHtml('manager', m.images)}
     </div>`));
   return draw('#chat-queue', JSON.stringify([list, g.responding, g.midAnswer, cutUntil, interruptSendsNow(), language(), phoneQuery.matches]), list.length ? head + items.join('') : '');
 }
@@ -3854,6 +3882,9 @@ function liveFeedHtml(x) {
   const ended = new Set(liveChat.items.filter(e => e.kind === 'consult' && e.status !== 'running').map(e => e.consult));
   // The owner's own consultations reach the agent with their next message: until then, the card says so.
   const lastOwner = liveChat.items.findLastIndex(e => e.kind === 'owner');
+  // Each message's marks for a reply to it (ui/reply.js): the owner's keep the queue's id, the rest their place in the history.
+  const mark = (e, who, from) => ({ id: (e.kind === 'owner' && e.id) || `h${e.n}`, who, at: e.sent ?? e.at, from });
+  const chiefmate = e => mark(e, t('Chiefmate'), 'other');
   for (const [i, e] of liveChat.items.entries()) {
     if (e.kind === 'consult' && e.status === 'running' && ended.has(e.consult)) continue;
     if (e.kind === 'action') {
@@ -3864,23 +3895,27 @@ function liveFeedHtml(x) {
     if (e.kind === 'owner' && e.first) {
       html += `<details class="msg you first" data-live-first${liveChat.firstOpen ? ' open' : ''}><summary class="msg-head"><span class="msg-author">${esc(t('You'))}</span><span class="msg-meta">${esc(`${clockTime(e.at)} · ${t('first message, {count} characters', { count: e.text.length })}`)}</span></summary><div class="msg-body">${md(e.text)}</div></details>`;
     } else if (e.kind === 'owner') {
-      html += `<div class="msg you"><div class="msg-head"><span class="msg-author">${esc(e.by === 'manager' ? t('Manager, at your request') : e.by === 'reply' ? t("Manager's answer to the agent") : t('You'))}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span></div><div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
+      const author = e.by === 'manager' ? t('Manager, at your request') : e.by === 'reply' ? t("Manager's answer to the agent") : t('You');
+      const m = mark(e, author, e.by ? 'other' : 'owner');
+      html += `<div class="msg you"${msgAttrs(m, { esc })}><div class="msg-head"><span class="msg-author">${esc(author)}</span><span class="msg-meta">${esc([clockTime(e.sent ?? e.at), e.midTurn ? t('reached it in the middle of its work') : ''].filter(Boolean).join(' · '))}</span>${replyButtonHtml(m, { t, esc })}${copyButtonHtml()}</div>${quoteHtml(e.replyTo, { t, esc })}<div class="msg-body">${md(e.text)}</div>${imagesHtml(`session/${x.id}`, e.images)}</div>`;
     } else if (e.kind === 'say') {
-      html += `<div class="msg manager"><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span></div><div class="msg-body">${md(e.text)}</div></div>`;
+      const m = mark(e, agent, 'recipient');
+      html += `<div class="msg manager"${msgAttrs(m, { esc })}><div class="msg-head">${sessionChip(x, 20)}<span class="msg-author">${esc(agent)}</span><span class="msg-meta">${esc(clockTime(e.at))}</span>${replyButtonHtml(m, { t, esc })}${copyButtonHtml()}</div><div class="msg-body">${md(e.text)}</div></div>`;
     } else if (e.kind === 'consult') {
       html += consultHtml(e, x, agent, e.by === 'owner' && i > lastOwner && x.status !== 'ended');
     } else if (e.kind === 'request') {
-      html += e.status && e.status !== 'pending' ? requestAnswerHtml(e, x.project) : `<div class="msg system ask">${esc(e.text)}</div>`;
+      const m = mark(e, agent, 'recipient');
+      html += e.status && e.status !== 'pending' ? requestAnswerHtml(e, x.project) : `<div class="msg system ask"${msgAttrs(m, { esc })}><span class="msg-text">${esc(e.text)}</span>${replyButtonHtml(m, { t, esc })}</div>`;
     } else if (e.kind === 'permission') {
       const said = { open: t('The agent asked your permission: {what}', { what: e.text }), done: t('You allowed: {what}', { what: e.text }), refused: t('You refused: {what}', { what: e.text }) }[e.status] ?? e.text;
       html += `<div class="msg system ask">${esc(said)}</div>`;
     } else if (e.by === 'system') {
-      html += `<div class="msg system${e.error ? ' error' : ''}">${esc(t('Chiefmate system notice'))} · ${esc(e.text)}</div>`;
+      html += `<div class="msg system${e.error ? ' error' : ''}"${msgAttrs(chiefmate(e), { esc })}>${esc(t('Chiefmate system notice'))} · <span class="msg-text">${esc(e.text)}</span>${replyButtonHtml(chiefmate(e), { t, esc })}</div>`;
     } else if (e.news) {
       // The project's changes while the session is open (src/sessionnews.mjs): the agent reads them with its next turn.
-      html += `<div class="msg system news">${esc(t('Project update'))} · ${esc(e.text)}</div>`;
+      html += `<div class="msg system news"${msgAttrs(chiefmate(e), { esc })}>${esc(t('Project update'))} · <span class="msg-text">${esc(e.text)}</span>${replyButtonHtml(chiefmate(e), { t, esc })}</div>`;
     } else {
-      html += `<div class="msg system${e.error ? ' error' : ''}">${esc(e.text)}</div>`;
+      html += `<div class="msg system${e.error ? ' error' : ''}"${msgAttrs(chiefmate(e), { esc })}><span class="msg-text">${esc(e.text)}</span>${replyButtonHtml(chiefmate(e), { t, esc })}</div>`;
     }
   }
   flush();
@@ -3989,6 +4024,123 @@ function pickMention(i) {
 }
 
 /** Send says where the message goes: to the member it calls by name, to the queue, or to the agent. */
+/** What Interrupt does, the same in both conversations (a live session's and a step's): its title and hint. */
+const INTERRUPT_HINT = () => t('Interrupt stops the agent now; the conversation goes on.');
+
+/** A message's Copy button, the same in both conversations: its text goes to the clipboard (data-copy-msg). */
+const copyButtonHtml = () => `<button type="button" class="button secondary small msg-copy" data-copy-msg title="${esc(t('Copy the message'))}" aria-label="${esc(t('Copy the message'))}">${esc(t('Copy'))}</button>`;
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-copy-msg]');
+  if (!button) return;
+  const text = button.closest('.msg, .talk')?.querySelector('.msg-body, .talk-text')?.innerText.trim();
+  const failed = () => toast(t("Couldn't copy: select the text instead."));
+  if (!text || !navigator.clipboard?.writeText) return failed();
+  navigator.clipboard.writeText(text).then(() => toast(t('Message copied.')), failed);
+});
+
+// ---------- Replying to a message (ui/reply.js) ----------
+
+// The message each conversation's next one answers, by conversation: the manager's, a live session's, a run's talk.
+// Kept while the owner writes and moves around, until it is sent or canceled.
+const quotes = new Map();
+const QUOTE_PLACES = {
+  manager: { bar: '#manager-quote', field: () => $('#message'), key: () => 'manager' },
+  live: { bar: '#live-quote', field: () => $('#live-text'), key: () => (liveChat.id ? `live:${liveChat.id}` : null) },
+  agent: { bar: '#agent-quote', field: () => $('#agent-form').text, key: () => (agentPanel.run ? `agent:${agentPanel.run}` : null) },
+};
+const quoteOf = which => quotes.get(QUOTE_PLACES[which].key()) ?? null;
+/** The conversation an element is in: "manager", "live", "agent", or null. */
+const conversationOf = el => (el.closest('#agent-talk, #agent-form') ? 'agent' : el.closest('#live-feed, #live-queue, #live-form') ? 'live' : el.closest('#chat, #chat-queue, #manager-form') ? 'manager' : null);
+
+/** The band above a conversation's message box: the message being answered, with X; hidden with none. */
+function drawQuote(which) {
+  const place = QUOTE_PLACES[which];
+  const reply = quoteOf(which);
+  $(place.bar).hidden = !reply;
+  draw(place.bar, JSON.stringify([reply, language()]), replyBarHtml(reply, { t, esc }));
+}
+
+/** Sets (or, with null, cancels) the message a conversation's next one answers; key: its conversation's, when not the one shown. */
+function setQuote(which, reply, key = QUOTE_PLACES[which].key()) {
+  if (!key) return;
+  if (reply) quotes.set(key, reply);
+  else quotes.delete(key);
+  drawQuote(which);
+}
+
+/** A message's text, as the quote takes it: its body, or (a line of Chiefmate's) its words without the buttons. */
+function messageText(el) {
+  const body = el.querySelector(':scope > .msg-body, :scope > .talk-text, :scope > .msg-text');
+  if (body) return body.innerText;
+  const copy = el.cloneNode(true);
+  for (const part of copy.querySelectorAll('button, .msg-head, time, .tag')) part.remove();
+  return copy.textContent;
+}
+
+/** Answers a message: the band shows it above the box, and the box takes the focus (a long press: as the finger lifts). */
+function replyToMessage(el, { focus = true } = {}) {
+  const which = conversationOf(el);
+  const reply = which ? replyOf(el.dataset, messageText(el)) : null;
+  if (!reply) return;
+  setQuote(which, reply);
+  if (!focus) return;
+  const field = QUOTE_PLACES[which].field();
+  field.focus({ preventScroll: true });
+  // With a mouse, the band, the box and Send come into view when the page had them below its edge (a live session's
+  // column under its head); a phone's keyboard brings them up by itself (fit()), with nothing moving under the finger.
+  if (!matchMedia('(pointer: coarse)').matches) field.closest('form')?.scrollIntoView({ block: 'nearest' });
+}
+
+/** The message a quote stands for, brought into view and lit for a moment; one no longer shown says so. */
+function jumpToQuoted(button) {
+  const id = button.dataset.quoteJump;
+  const zone = button.closest('.chat-column, #agent-panel') ?? document;
+  const target = [...zone.querySelectorAll('[data-msg-id]')].find(e => e.dataset.msgId === id && !e.contains(button));
+  if (!target) return toast(t('The message answered is no longer among those shown in this conversation.'));
+  target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  target.classList.remove('quote-target');
+  void target.offsetWidth; // the light starts again on a second tap
+  target.classList.add('quote-target');
+  setTimeout(() => target.classList.remove('quote-target'), 2400); // the light's length (ui/style.css quote-lit)
+}
+
+document.addEventListener('click', event => {
+  const reply = event.target.closest('[data-msg-reply]');
+  const jump = event.target.closest('[data-quote-jump]');
+  const cancel = event.target.closest('[data-quote-cancel]');
+  if (reply) {
+    const message = reply.closest('[data-msg-id]');
+    if (message) replyToMessage(message);
+  } else if (jump) jumpToQuoted(jump);
+  else if (cancel) {
+    const which = conversationOf(cancel);
+    if (!which) return;
+    setQuote(which, null);
+    QUOTE_PLACES[which].field().focus({ preventScroll: true });
+  }
+});
+// While the owner types, a tap on Reply, on a quote or on X keeps the box's focus (and a phone's keyboard): nothing
+// moves under the finger before the tap lands.
+document.addEventListener('mousedown', event => {
+  if (event.target.closest?.('[data-msg-reply], [data-quote-jump], [data-quote-cancel]')) event.preventDefault();
+});
+// On a phone, a long press on a message answers it too.
+for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk')]) {
+  longPress(feed, message => {
+    navigator.vibrate?.(12);
+    replyToMessage(message, { focus: false });
+  }, { onRelease: message => QUOTE_PLACES[conversationOf(message)]?.field().focus({ preventScroll: true }) });
+}
+// Esc in the box cancels the reply (before anything else Esc does there: the "@" list goes first).
+for (const [which, place] of Object.entries(QUOTE_PLACES)) {
+  place.field().addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || !quoteOf(which) || (which === 'live' && liveChat.mention)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setQuote(which, null);
+  });
+}
+
 function drawLiveSend() {
   const x = liveChat.data?.session;
   if (!x) return;
@@ -3997,7 +4149,7 @@ function drawLiveSend() {
   const queue = liveChat.data?.queue ?? [];
   send.textContent = called ? t('Ask {name}', { name: t(called.name).split(' (')[0] })
     : x.phase === 'working' || queue.length || x.status === 'login' ? t('Add to the queue') : x.status === 'ended' ? t('Resume and send') : t('Send');
-  if (!phoneQuery.matches) $('#live-hint').textContent = called ? t("It goes straight to {name}, with no turn of the agent; the agent gets the answer with your next message.", { name: t(called.name) }) : x.phase === 'working' ? t('Interrupt stops the agent now; the conversation goes on.') : '';
+  if (!phoneQuery.matches) $('#live-hint').textContent = called ? t("It goes straight to {name}, with no turn of the agent; the agent gets the answer with your next message.", { name: t(called.name) }) : x.phase === 'working' ? INTERRUPT_HINT() : '';
 }
 
 // The folds of the band of what the session asks (ui/asks.js), kept while its conversation is shown.
@@ -4021,8 +4173,10 @@ function drawLive() {
   const actions = [
     system,
     ended && x.resumable ? `<button type="button" class="button small" data-live-resume="${esc(x.id)}">${esc(t('Resume'))}</button>` : '',
-    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt" data-live-interrupt title="${esc(t('Interrupt stops the agent now; the conversation goes on.'))}">${esc(t('Interrupt'))}</button>` : '',
+    x.phase === 'working' && online ? `<button type="button" class="button danger small live-head-interrupt convo-interrupt" data-live-interrupt title="${esc(INTERRUPT_HINT())}">${esc(t('Interrupt'))}</button>` : '',
     !ended ? `<button type="button" class="button danger small" data-session-end="${esc(x.id)}">${esc(x.work ? t('End and summarize') : t('End'))}</button>` : '',
+    // Wide, the conversation is a room over the project's page (ui/style.css): this goes back to the page; so does Esc.
+    `<button type="button" class="button secondary small live-room-close" data-live-close title="Esc">${esc(t('Back to the project'))}</button>`,
   ].join('');
   const work = x.work ? ` <span class="tag">${esc(t('Work now'))}</span>${x.copy ? ` <span class="hint">${esc(t('In a separate copy: the crew goes on in the project.'))}</span>` : ''}` : '';
   // The crew's task paused for this session: what it is, that it resumes at the end, and "Let it go on" meanwhile.
@@ -4044,6 +4198,8 @@ function drawLive() {
     }
   }
 
+  drawQuote('live');
+
   // What the agent asks of you: a compact band (ui/asks.js), each permission with Allow and Refuse.
   const asks = (d?.requests ?? []).filter(r => r.kind === 'permission');
   if (askFolds.session !== x.id) askFolds = newFolds(x.id);
@@ -4053,10 +4209,10 @@ function drawLive() {
   const queue = d?.queue ?? [];
   $('#live-queue').hidden = !queue.length;
   const reachesNow = x.tool !== 'codex' && x.phase === 'working';
-  const queued = `${queueHead(queue.length, reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}${queue.map(m => `<div class="queued-msg">
+  const queued = `${queueHead(queue.length, reachesNow ? t('They reach the agent together, in order, at its next safe point, without waiting for the end of this turn.') : t('They go together, in order, when the agent finishes this turn.'))}${queue.map(m => `<div class="queued-msg" data-msg-id="${esc(m.id)}">
       <div class="msg-head"><span class="tag">${esc(m.first ? t('first message') : m.by === 'system' ? t('Chiefmate system notice') : t('queued'))}</span><span class="msg-meta">${esc(clockTime(m.at))}</span>
         ${m.first || m.by === 'system' ? '' : `<span class="queued-actions"><button type="button" class="button danger small" data-live-unqueue="${esc(m.id)}">${esc(t('Remove'))}</button></span>`}</div>
-      <div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
+      ${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${m.first ? esc(t('{count} characters', { count: m.text.length })) : m.by === 'system' ? esc(m.text) : md(m.text)}</div>${imagesHtml(`session/${x.id}`, m.images)}</div>`).join('')}`;
   draw('#live-queue', JSON.stringify([x.id, queue, reachesNow, language(), phoneQuery.matches]), queue.length ? queued : '');
 
   const working = x.phase === 'working';
@@ -4121,10 +4277,13 @@ async function sendLive() {
     const id = liveChat.id;
     const returned = await sendReturned('live');
     if (!returned || liveChat.id !== id) return;
-    const m = await api('/api/session/say', { id, text: returned.length ? [text.trim(), ...returned].filter(Boolean).join('\n\n') : text, ...(images.length ? { images } : {}) });
+    const m = await api('/api/session/say', { id, text: returned.length ? [text.trim(), ...returned].filter(Boolean).join('\n\n') : text, ...(images.length ? { images } : {}), ...replyPayload(quotes.get(`live:${id}`)) });
     $('#live-text').value = '';
     fitField($('#live-text'));
     clearImages('live');
+    // The reply went with it; a question to a member of the crew ("@Name") keeps it for the message to the agent.
+    if (!m.consult) setQuote('live', null, `live:${id}`);
+    liveChat.scrolled = false; // what you sent comes into view, also after replying to a message far up
     // A "Work now" conversation quiet for a day started again clean with this message: the new one is shown.
     if (m.session) {
       toast(t('This conversation had been quiet for over a day: it ended with its summary, and your message opens a new one, with the project as it is now.'));
@@ -4222,7 +4381,7 @@ function fillTaskAgents() {
 function teamLead(a, project, bubbles = false) {
   const facts = [
     t('Team lead'),
-    a.base ? t('Based on {agent}', { agent: agentName(a.base) }) : '',
+    a.base && a.base !== a.id ? t('Based on {agent}', { agent: agentName(a.base) }) : '',
     a.extra ? t('with instructions for this project') : '',
     a.memory ? t('memory: {count} {count:line|lines}, updated {when}', { count: a.memory.lines, when: relative(a.memory.updated) }) : t('no memory yet'),
     // Its review: the final one of level 1 runs (delegated review) or a first one; and what its crew wrote to it.
@@ -7421,7 +7580,7 @@ $('#plan-form').addEventListener('submit', async event => {
 // ---------- The agent's panel: live, and the direct talk ----------
 
 // The run whose agent the panel shows, the step it reads and where its log was read up to.
-const agentPanel = { run: null, step: null, next: null, timer: null, loading: false, liveOn: false };
+const agentPanel = { run: null, step: null, next: null, timer: null, loading: false, liveOn: false, last: null };
 
 function openAgentPanel(id) {
   // another agent's panel replaces this one: a live conversation open here ends, as on Close
@@ -7486,10 +7645,14 @@ function drawAgentHead(f) {
   // A task paused in the middle of its step can be written to as well: the message resumes it (src/talk.mjs).
   const lt = f.liveTalk;
   const resumable = !!lt && !lt.fallback && lt.paused;
-  $('#agent-form').querySelector('button').disabled = !f.talking && !resumable;
+  $('#agent-form button[type=submit]').disabled = !f.talking && !resumable;
+  // Interrupt: only while the agent works on a turn it can stop now (a Claude Code step, not waiting for you nor stopping)
+  const stoppable = online && f.talking && !!lt && !lt.fallback && !lt.paused && !['waiting', 'stopping', 'starting'].includes(lt.state);
+  $('#agent-interrupt').hidden = !stoppable;
+  $('#agent-interrupt').title = INTERRUPT_HINT();
   // a live conversation open: its strip above says what happens next
   $('#agent-form-hint').textContent = lt?.on ? ''
-    : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work.')
+    : f.talking ? t('Your message reaches the agent at a safe point: it answers here and goes on with its work. Interrupt stops it now.')
       : resumable ? t('The task is paused: your message resumes it in the same session, and the agent answers you.')
         : f.live ? t('The agent is between two steps: write again in a moment.') : t('This run is no longer going on.');
 }
@@ -7501,6 +7664,7 @@ function drawAgentHead(f) {
 const liveTalkLook = state => ({
   starting: [t('Resuming the task'), 'info', 'working'],
   pending: [t('Waiting for a safe point'), 'info', 'working'],
+  stopping: [t('Stopping now'), 'info', 'working'],
   answering: [t('Answering you'), 'info', 'thinking'],
   waiting: [t('Waiting for your message'), 'accent', 'waiting'],
   working: [t('Working on the task'), 'info', 'working'],
@@ -7536,14 +7700,19 @@ function drawAgentLive(f) {
     state = liveTalkLook(lt.state);
     text = {
       starting: f.note ? t('Your message goes as soon as the task resumes. {note}', { note: f.note }) : t('Your message goes as soon as the task resumes, in the same session.'),
-      pending: t('{agent} reads your message once the action under way finishes.', { agent: name }),
+      pending: t('{agent} reads your message once the action under way finishes. Interrupt stops it now.', { agent: name }),
+      stopping: t('{agent} stops now and waits for your message; the task keeps its work.', { agent: name }),
       answering: t('{agent} is answering, and may act on what you asked.', { agent: name }),
       waiting: t('Write again, or let the task go on. It also goes on if you close this panel, or after 30 minutes with no message.'),
       working: t('Write: {agent} stops at a safe point, answers you and waits.', { agent: name }),
     }[lt.state] ?? '';
     button = `<button type="button" class="button secondary small" data-live-end>${esc(t('Let the task go on'))}</button>`;
   }
-  const html = text ? `<div class="agent-convo-top">${state ? stateHtml(state) : ''}${button}</div><div class="hint agent-convo-text">${esc(text)}</div>` : '';
+  // Its line of what happens next folds under "See more" (the state and the button stay): the conversation keeps the room.
+  const whole = localStorage.getItem(CONVO_KEY) === 'whole';
+  const more = `<button type="button" class="button secondary small agent-convo-more" data-convo-more aria-expanded="${whole}">${esc(whole ? t('See less') : t('See more'))}</button>`;
+  const html = text ? `<div class="agent-convo-top">${state ? stateHtml(state) : ''}${more}${button}</div><div class="hint agent-convo-text">${esc(text)}</div>` : '';
+  box.classList.toggle('whole', whole);
   box.hidden = !html;
   box.dataset.level = state?.[1] ?? 'neutral';
   box.toggleAttribute('data-on', !!lt?.on);
@@ -7566,28 +7735,46 @@ async function liveAction(button, action) {
     button.disabled = false;
   }
 }
+const CONVO_KEY = 'chiefmate-agent-convo';
 $('#agent-convo').addEventListener('click', event => {
+  if (event.target.closest('[data-convo-more]')) {
+    localStorage.setItem(CONVO_KEY, $('#agent-convo').classList.contains('whole') ? 'short' : 'whole');
+    delete signatures['#agent-convo'];
+    if (agentPanel.last) drawAgentLive(agentPanel.last);
+    $('#agent-convo [data-convo-more]')?.focus({ preventScroll: true });
+    return;
+  }
   const button = event.target.closest('[data-live-open],[data-live-end]');
   if (button) liveAction(button, button.dataset.liveEnd !== undefined ? 'end' : 'open');
 });
 
 function drawAgentTalk(f) {
   const open = new Map(f.requests.map(r => [r.id, r]));
+  // Each message's marks for a reply to it (ui/reply.js): the agent's own are the reader's, at the step shown.
+  const marks = (m, who, from) => {
+    const mark = { id: m.id, who, at: m.at, from };
+    const button = replyButtonHtml(mark, { t, esc });
+    // first in the head, floated right: Reply and Copy stay on its first line, the name and times wrap beside them
+    return { attrs: msgAttrs(mark, { esc }), button, tools: `<span class="talk-tools">${button}${copyButtonHtml()}</span>` };
+  };
   const entries = f.talk.map(m => {
     const meta = [clockTime(m.at), t('step {n}', { n: m.step })];
     // Chiefmate's lines: the live conversation opened, and why it ended
     if (m.who === 'system') {
       const said = m.kind === 'talk-open' ? t('Live conversation opened: {agent} answers, then waits for you.', { agent: agentName(m.agent, f.project) })
+        : m.kind === 'talk-interrupt' ? t('You interrupted {agent}: it waits for your next message, and is told to check what was left half done.', { agent: agentName(m.agent, f.project) })
         : m.why === 'ended' ? t('Live conversation ended: the task stopped.')
           : t('Live conversation ended ({why}): the task goes on.', { why: liveEndWords(m.why) });
       // one line between the messages, its time first: Chiefmate's, not the agent's nor yours
-      return `<div class="talk system"><time>${esc(clockTime(m.at))}</time><span class="talk-text">${esc(said)}</span></div>`;
+      const r = marks(m, t('Chiefmate'), 'other');
+      return `<div class="talk system"${r.attrs}><time>${esc(clockTime(m.at))}</time><span class="talk-text">${esc(said)}</span>${r.button}</div>`;
     }
     if (m.who === 'owner' || m.who === 'manager') {
       const status = { pending: t('waiting for a safe point'), delivered: m.via === 'request' ? t('delivered as the answer to the request') : t('delivered'), undelivered: t('not delivered') }[m.status];
       // The manager's guidance (cli.mjs guide) shows on your side, with its name.
       const who = m.who === 'manager' ? t('Manager') : t('You');
-      return `<div class="talk owner"><div class="talk-head"><span class="talk-who">${esc(who)}</span> · ${esc([...meta, status].filter(Boolean).join(' · '))}</div><div class="talk-text">${esc(m.text)}</div></div>`;
+      const r = marks(m, who, m.who === 'manager' ? 'other' : 'owner');
+      return `<div class="talk owner"${r.attrs}><div class="talk-head">${r.tools}<span class="talk-who">${esc(who)}</span> · ${esc([...meta, status].filter(Boolean).join(' · '))}</div>${quoteHtml(m.replyTo, { t, esc })}<div class="talk-text">${esc(m.text)}</div></div>`;
     }
     const asking = m.kind === 'request';
     const request = asking ? open.get(m.request) : null;
@@ -7595,10 +7782,39 @@ function drawAgentTalk(f) {
     const button = request && !request.options?.length ? ` ${requestButtons(f.run, request, ' small')}` : '';
     const choices = request?.options?.length ? `<div class="talk-options">${requestWhy(request)}${requestButtons(f.run, request, ' small')}</div>` : '';
     const hint = !request ? '' : request.options?.length ? t('Choose an option, or write your answer below.') : t('Answer below: your message goes to the agent as the answer.');
-    return `<div class="talk${asking ? ' request' : ''}"><div class="talk-head">${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${esc(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
+    const r = marks(m, agentName(m.agent, f.project), m.step === f.step ? 'recipient' : 'other');
+    return `<div class="talk${asking ? ' request' : ''}"${r.attrs}><div class="talk-head">${r.tools}${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${linked(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
   });
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
-  if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) $('#agent-talk').scrollTop = $('#agent-talk').scrollHeight;
+  if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) {
+    placeTalk();
+    requestAnimationFrame(placeTalk); // once the panel is laid out
+  }
+  drawQuote('agent');
+}
+
+/** What scrolls a feed: itself, or (a step's talk with no box of its own, ui/style.css) the column or panel around it. */
+function scrollerOf(feed) {
+  if (getComputedStyle(feed).overflowY !== 'visible') return feed;
+  for (let e = feed.parentElement; e && e !== document.body; e = e.parentElement) if (/auto|scroll/.test(getComputedStyle(e).overflowY)) return e;
+  return feed;
+}
+
+/**
+ * The talk at its end; an open question last in it and taller than the room for it, from its first line instead. On a
+ * phone the panel scrolls as one page (ui/style.css), between its head and its field.
+ */
+function placeTalk() {
+  const box = $('#agent-talk');
+  if (!box.clientHeight) return;
+  const scroller = scrollerOf(box);
+  const page = scroller !== box;
+  const head = $('.agent-panel-head');
+  const top = page && scroller.contains(head) ? head.getBoundingClientRect().bottom : scroller.getBoundingClientRect().top;
+  const bottom = (page ? $('#agent-form') : box).getBoundingClientRect()[page ? 'top' : 'bottom'];
+  const asked = box.lastElementChild?.matches('.talk.request:has([data-needs-done])') ? box.lastElementChild : null;
+  if (asked && asked.offsetHeight > bottom - top) scroller.scrollTop += asked.getBoundingClientRect().top - top - 6;
+  else scroller.scrollTop = scroller.scrollHeight;
 }
 
 /** Why a live conversation ended, in words (as endWords in src/talk.mjs). */
@@ -7627,6 +7843,7 @@ async function pollAgent() {
     drawAgentHead(f);
     drawAgentTalk(f);
     drawAgentLive(f);
+    agentPanel.last = f;
     agentPanel.liveOn = !!f.liveTalk?.on;
   } catch (error) {
     $('#agent-form-hint').textContent = error.message;
@@ -7639,12 +7856,14 @@ async function pollAgent() {
 async function sendToAgent() {
   const area = $('#agent-form').text;
   const text = area.value.trim();
-  if (!text || !agentPanel.run) return;
+  const run = agentPanel.run;
+  if (!text || !run) return;
   stopDictation(area);
   try {
-    const sent = await api('/api/run/talk', { run: agentPanel.run, text });
+    const sent = await api('/api/run/talk', { run, text, ...replyPayload(quotes.get(`agent:${run}`)) });
     area.value = '';
     fitField(area);
+    setQuote('agent', null, `agent:${run}`);
     toast(sent.via === 'request' ? t("Sent as the answer to the agent's request.") : t('Sent. The agent reads it at the next safe point.'));
     pollAgent();
   } catch (error) {
@@ -7662,9 +7881,50 @@ $('#agent-form').text.addEventListener('keydown', event => {
     sendToAgent();
   }
 });
+/** Interrupt in the agent's panel (src/talk.mjs, interruptTalk): the agent's turn stops now and it waits for you; no confirmation. */
+async function interruptAgent(button) {
+  const run = agentPanel.run;
+  if (!run) return;
+  button.disabled = true;
+  try {
+    const r = await inTime(api('/api/run/talk-live', { run, action: 'interrupt' }));
+    toast(r.interrupted ? t('Interrupted: the agent stops now and waits for your message.') : t('The agent is already waiting for your message.'));
+    pollAgent();
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+$('#agent-interrupt').addEventListener('click', () => interruptAgent($('#agent-interrupt')));
 $('#agent-close').addEventListener('click', closeAgentPanel);
+// The step's live feed folds under its line, the conversation and the agent's question taking the room: folded at first
+// on a phone or a narrow window, open on a wide screen. Show or Hide stays for the next panel, for each.
+const wideQuery = matchMedia('(min-width: 1000px)');
+// The field's height, for "To the end" standing just above it when the panel scrolls as one page (a phone).
+new ResizeObserver(([e]) => $('#agent-panel').style.setProperty('--agent-form-h', `${Math.round(e.target.offsetHeight)}px`)).observe($('#agent-form'));
+const feedKey = () => (wideQuery.matches ? 'chiefmate-agent-feed-wide' : 'chiefmate-agent-feed');
+const feedOpen = () => (localStorage.getItem(feedKey()) ?? (wideQuery.matches ? 'open' : 'closed')) === 'open';
+function showAgentFeed(open) {
+  const toggle = $('#agent-feed-toggle');
+  $('#agent-panel').classList.toggle('feed-open', open);
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.dataset.t = open ? 'Hide' : 'Show';
+  toggle.textContent = t(toggle.dataset.t);
+}
+showAgentFeed(feedOpen());
+wideQuery.addEventListener('change', () => showAgentFeed(feedOpen()));
+$('#agent-feed-toggle').addEventListener('click', () => {
+  const open = !$('#agent-panel').classList.contains('feed-open');
+  localStorage.setItem(feedKey(), open ? 'open' : 'closed');
+  showAgentFeed(open);
+  if (open) $('#agent-feed').scrollTop = $('#agent-feed').scrollHeight;
+});
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && agentPanel.run && !document.querySelector('dialog[open]')) closeAgentPanel();
+  if (event.key === 'Escape' && agentPanel.run && !document.querySelector('dialog[open]')) {
+    event.preventDefault(); // the room under it stays open
+    closeAgentPanel();
+  }
 });
 // An effort picker (the crew, the crews by project, a project's page): the change counts from the next step.
 document.addEventListener('change', async event => {
@@ -8127,10 +8387,12 @@ ${typed}` : typed;
   const whole = [message, ...returned].filter(Boolean).join('\n\n');
   stopDictation($('#message'));
   try {
-    const sent = await api('/api/manager', { message: whole, ...(images.length ? { images } : {}) });
+    const sent = await api('/api/manager', { message: whole, ...(images.length ? { images } : {}), ...replyPayload(quoteOf('manager')) });
     $('#message').value = '';
     fitField($('#message'));
     clearImages('manager');
+    setQuote('manager', null);
+    chatScrolled = false; // what you sent comes into view, also after replying to a message far up
     // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
     // queue waits for the renewal (its head says when).
     if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
@@ -8292,9 +8554,23 @@ async function interruptLive(button) {
   }
 }
 $('#live-interrupt').addEventListener('click', () => interruptLive($('#live-interrupt')));
+/** Wide, a session's conversation in a project's page is a room over it (ui/style.css): is it on the screen? */
+const liveRoomOpen = () => !$('#live-body').hidden && !!$('#live-body').closest('#project-live, #project-charge') && getComputedStyle($('#live-body')).display === 'contents';
+function closeLiveRoom() {
+  const project = allSessions().find(s => s.id === liveChat.id)?.project ?? pageProject();
+  if (project) location.hash = projectHash(project);
+}
+document.addEventListener('keydown', event => {
+  // Esc leaves the room, unless something else took it (a list of names, a dialog, a step's conversation over it) or the
+  // field holds a message not sent yet.
+  if (event.key !== 'Escape' || event.defaultPrevented || document.querySelector('dialog[open]') || agentPanel.run || !liveRoomOpen()) return;
+  if ($('#live-text').value.trim()) return;
+  closeLiveRoom();
+});
 $('#live-body').addEventListener('click', async event => {
   const stop = event.target.closest('[data-live-interrupt]');
   if (stop && liveChat.id) return interruptLive(stop);
+  if (event.target.closest('[data-live-close]')) return closeLiveRoom();
   // A consultation's long answer, unfolded or folded again; the focus stays on its button, drawn again.
   const consult = event.target.closest('[data-consult-fold]')?.dataset.consultFold;
   if (consult) {
@@ -9201,11 +9477,38 @@ const keepBottom = new ResizeObserver(entries => {
     if (was?.height !== feed.clientHeight) feed.scrollTop = feed.scrollHeight - feed.clientHeight - (was?.below ?? 0);
   }
 });
-for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk')]) {
+for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk'), $('#agent-feed')]) {
   // How far the last line seen is from the end, and the box's height then
   const remember = () => feed.clientHeight && feedBottoms.set(feed, { below: feed.scrollHeight - feed.scrollTop - feed.clientHeight, height: feed.clientHeight });
   feed.addEventListener('scroll', remember, { passive: true });
   keepBottom.observe(feed);
+}
+
+// "To the end" in the conversations (a live session's, a step's talk and its live feed): shown once the view is a
+// screen away from the last line, it goes back there. One button after each feed, on the shared class "to-end". A feed
+// with no scroll of its own (a step's talk on a phone, ui/style.css) follows the panel that scrolls it.
+for (const feed of [$('#live-feed'), $('#agent-talk'), $('#agent-feed')]) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'button secondary small to-end';
+  button.dataset.t = 'To the end';
+  button.textContent = t('To the end');
+  button.hidden = true;
+  feed.after(button);
+  const scroller = () => (feed.clientHeight ? scrollerOf(feed) : feed);
+  const show = () => {
+    const box = scroller();
+    button.hidden = !feed.clientHeight || !box.clientHeight || box.scrollHeight - box.scrollTop - box.clientHeight < Math.max(160, box.clientHeight);
+  };
+  feed.addEventListener('scroll', show, { passive: true });
+  for (const around of [feed.closest('.agent-main'), feed.closest('.agent-panel')]) around?.addEventListener('scroll', show, { passive: true });
+  new MutationObserver(show).observe(feed, { childList: true });
+  new ResizeObserver(show).observe(feed);
+  button.addEventListener('click', () => {
+    const box = scroller();
+    box.scrollTop = box.scrollHeight;
+    button.hidden = true;
+  });
 }
 
 /**

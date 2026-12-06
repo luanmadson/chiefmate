@@ -121,6 +121,8 @@ export const SCREENS = [
   { name: 'conversation, its blocks folded', hash: '#manager', phone: { folds: { top: true, queue: true, calls: true } }, has: '.call-line' },
   { name: 'conversation, its blocks open', hash: '#manager', phone: { folds: { top: false, queue: false, calls: false } }, has: '.call-bar .call' },
   { name: 'conversation, focus mode', hash: '#manager', phone: { focus: true }, has: '[data-focus-leave]' },
+  // Replying to a message (ui/reply.js): the band above the box with the last message, and the replies sent with their quotes
+  { name: 'conversation, replying to a message', hash: '#manager', act: "[...document.querySelectorAll('#chat [data-msg-reply]')].at(-1).click()", has: '#manager-quote:not([hidden])' },
   { name: 'calls, answering', hash: '#operations', phone: { folds: { calls: false } }, act: "for (const b of [...document.querySelectorAll('.call-bar [data-call-answer]')].slice(-1)) b.click()", has: '.call-bar .call-answer' },
   { name: 'new conversation', hash: '#manager', phone: {}, act: "document.querySelector('#new-conversation').click()", has: '#confirm[open]' },
   { name: 'suggestions of a first message', hash: '#manager', phone: {}, act: "document.querySelector('#suggestions').classList.remove('started')", has: '#suggestions .suggestion' },
@@ -158,6 +160,7 @@ export const SCREENS = [
   { name: 'project, live', hash: '#project/loja/live/loja-frete', has: '#live-feed .live-action' },
   { name: 'project, live, its consultations unfolded', hash: '#project/loja/live/loja-frete', act: "for (const b of document.querySelectorAll('[data-consult-fold][aria-expanded=\"false\"]')) b.click()", has: '#live-feed .consult[data-state="done"] .consult-answer:not(.folded)' },
   { name: 'project, live, the @ list', hash: '#project/loja/live/loja-frete', act: "const f = document.querySelector('#live-text'); f.focus(); f.value = '@'; f.dispatchEvent(new Event('input', { bubbles: true }))", has: '#mention-list:not([hidden]) .mention-option' },
+  { name: 'project, live, replying to a message', hash: '#project/loja/live/loja-frete', act: "[...document.querySelectorAll('#live-feed [data-msg-reply]')].at(-1).click()", has: '#live-quote:not([hidden])' },
   { name: 'project, manager', hash: '#project/loja/manager', has: '#chat .msg' },
   { name: 'project, in charge', hash: '#project/loja/charge', has: '#project-charge-top .charge-request' },
   { name: 'project, crew', hash: '#project/loja/crew', has: '#project-team > *' },
@@ -171,6 +174,8 @@ export const SCREENS = [
   { name: 'live session', hash: '#session/pesquisa-solta', has: '#live-feed .msg' },
   { name: 'ended live session', hash: '#project/loja/live/encerrada', has: '#live-feed .msg' },
   { name: "agent's panel", hash: '#operations', act: "document.querySelector('#view-operations [data-agent-run]').click()", has: '#agent-panel:not([hidden]) #agent-talk .talk' },
+  // its talk read first: Reply on its last message once there
+  { name: "agent's panel, replying to a message", hash: '#operations', act: "document.querySelector('#view-operations [data-agent-run]').click(); let n = 0; const t = setInterval(() => { const b = [...document.querySelectorAll('#agent-talk [data-msg-reply]')].at(-1); if (b || ++n > 40) clearInterval(t); b?.click(); }, 200)", has: '#agent-quote:not([hidden])' },
   // Work now with the shop's task going on: the live conversation with its agent (flows.mjs taskTalk, made up in the page)
   { name: "agent's panel, a live conversation", hash: '#project/loja', phone: { talk: { run: '2026-12-03-0905-designer', state: 'waiting' } }, act: "document.querySelector('[data-task-talk]').click()", has: '#agent-convo:not([hidden]) .agent-convo-top' },
   { name: 'work now, several tasks', hash: '#project/loja', phone: { talk: { run: '2026-12-03-0905-designer', state: 'several', title: 'Revisão-do-checkout-com-frete-grátis-para-todas-as-regiões e os cupons que somam com ele' } }, act: "document.querySelector('[data-task-talk]').click()", has: '#task-dialog[open] [data-choose-task]' },

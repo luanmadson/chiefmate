@@ -21,6 +21,8 @@ import {
   browserOutput, browserState, dropBrowserOutput, findBrowsers, initials, isPlaywright, launchArgs, OUTPUTS, PALETTE, projectColor, shouldClose, themeManifest, windowName,
 } from '../src/browsers.mjs';
 import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
+import { closingState, closingTurn, closingWatch, compactCommand, compactWarn, NEARLY_DONE } from '../src/compaction.mjs';
+import { liveTurn } from '../src/runs.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
 import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
@@ -49,7 +51,7 @@ import { conflictNote, fixConflicts, fixFor, fixState, queueFix } from '../src/m
 import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, toolLines, updatedTurn } from '../src/runs.mjs';
 import {
   bringConversation, carryConversation, checkLines, coldResume, coldRule, conversationFile, conversationLines, followConversation, markTold, newestConversation, readAttempt, recapLines, resumeSection,
-  sessionEnd, unheardAnswers, untoldTalk, workLines,
+  sessionEnd, unheardAnswers, untoldTalk, workLines, continuedFrom, continuedSection, warmSession,
 } from '../src/resume.mjs';
 import { addSpeech, askedBy, SPEECH_KEEP, SPEECH_MAX, SPEECH_SHOWN, speechLine, speechNow, speechRule, speechView } from '../src/speech.mjs';
 import {
@@ -66,8 +68,9 @@ import {
 } from '../src/workspace.mjs';
 import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, finalReviewLines, finalStep, inboxLines, leadLines, leadReviews, leadReviewStep,
-  leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE,
+  leadPlanStep, leadSituation, markReview, MAX_ROUNDS, memberLines, openInbox, readInbox, reviewedBy, settleDelegation, takeAnswers, takeFromLead, takeReview, toLead, SCALE_RULE, taskTakers,
 } from '../src/leads.mjs';
+import { continuedLines, continuesWork } from '../src/leads.mjs';
 import { verdictIn } from '../src/digest.mjs';
 import { syntaxProblem } from './check.mjs';
 import { fakePage, removeFolders, SAMPLE_CSV, sampleUsagePage, sampleXlsx, sweepSmokeFolders, zip } from './fixtures.mjs';
@@ -75,7 +78,7 @@ import { countdown, resetLabel, spare, SPARE_MIN_FREE, SPARE_WITHIN_MS, timeLeft
 import { compose, Dictation, nextState, recognizer, transcript } from '../ui/voice.js';
 import './away-ui.test.mjs';
 import './energy-ui.test.mjs';
-import { AFAR_VERSION, offered, ONLY_ON_PC } from '../ui/afar.js';
+import { AFAR_VERSION, appPath, offered, ONLY_ON_PC } from '../ui/afar.js';
 import { IMAGE_SIDE, imageUrl, pastedImages, resizeTo } from '../ui/images.js';
 import { asksHtml, asksLayout, GROUP_FROM, keepFolds, newFolds, toggleFold } from '../ui/asks.js';
 import { consultCardHtml, crewMatches, isLong, mentionLabel, mentionListHtml, mentionQuery, mentionTarget } from '../ui/consults.js';
@@ -414,17 +417,18 @@ const between = (from, to) => appJs.slice(appJs.indexOf(from), appJs.indexOf(to)
 const linkOf = html => [...html.matchAll(/data-file="([^"]*)"/g)].map(m => m[1].replaceAll('&#39;', "'"));
 
 test('app: a path in a text becomes a link, from the user folder too, with / or \\', () => {
-  const inline = runInNewContext(`${between('// ---------- Text and formats', '/** Simple markdown')} inline;`, {});
+  const inline = runInNewContext(`${between('// ---------- Text and formats', '/** Simple markdown')} inline;`, { appPath });
   assert.deepEqual(linkOf(inline('Abra Documents\\atlas-anexos\\guia-visual\\comparacao.html.')), ['Documents\\atlas-anexos\\guia-visual\\comparacao.html']);
   assert.deepEqual(linkOf(inline('Veja ~/Documents/atlas-anexos/guia-visual/comparação.html, por favor')), ['~/Documents/atlas-anexos/guia-visual/comparação.html']);
   assert.deepEqual(linkOf(inline('Em C:/Users/luan/Documents/a.md e C:\\Users\\luan\\b.pdf.')), ['C:/Users/luan/Documents/a.md', 'C:\\Users\\luan\\b.pdf']);
   assert.deepEqual(linkOf(inline('`C:\\Users\\luan\\Área de Trabalho\\relatório.html`')), ['C:\\Users\\luan\\Área de Trabalho\\relatório.html']);
   assert.deepEqual(linkOf(inline('Sem caminho aqui: 1/2 e https://example.com/a.html')), []);
+  assert.match(inline('Veja http://127.0.0.1:4747/api/files/raw?project=blog&path=a.html.'), /href="\/api\/files\/raw\?project=blog&amp;path=a\.html"/);
 });
 
 test('app: a document in the viewer gets tables, headings by level and its images; the conversation stays as it was', () => {
   const { md } = runInNewContext(`${between('// ---------- Text and formats', 'const clockTime')} ({ md });`, {
-    mdTable, docImage, t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), baseName: p => p.split(/[\\/]/).pop(),
+    mdTable, docImage, appPath, t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (m, k) => v[k]), baseName: p => p.split(/[\\/]/).pop(),
     fileUrl: (what, ref) => `/api/files/${what}?${new URLSearchParams(ref)}`,
   });
   const text = '# Title\n\n## Part\n\n| A | B |\n|---|--:|\n| x | 1 |\n\n![Chart](img/c.png) and ![Web](https://example.com/w.png)';
@@ -1956,6 +1960,131 @@ test("a step's auto-compact window: 300k by default, the agent's over the projec
   }
 });
 
+test("the closing warning's band: 80k under the auto-compact window by default, the agent's over the project's over the installation's, off for none", () => {
+  assert.equal(compactWarn({ agent: {}, project: {}, config: {} }), 220_000);
+  assert.equal(compactWarn({ config: { compact_window: '200k' } }), 120_000);
+  assert.equal(compactWarn({ config: { compact_window: 100000 } }), 50_000, 'never under half the window');
+  assert.equal(compactWarn({ project: { compact_warn: '250k' }, config: { compact_warn: 200000 } }), 250_000);
+  assert.equal(compactWarn({ agent: { compact_warn: 'off' }, project: { compact_warn: '250k' } }), null);
+  assert.equal(compactWarn({ config: { compact_warn: '300k' } }), null, 'at the window, the forced compaction comes first');
+  // with the window "off" (Claude Code's own), only a band set on purpose
+  assert.equal(compactWarn({ config: { compact_window: 'off' } }), null);
+  assert.equal(compactWarn({ config: { compact_window: 'off', compact_warn: '500k' } }), 500_000);
+  // Claude Code steps only: a Codex or Grok step has no process kept between turns
+  assert.equal(closingState({ tool: 'codex', config: {} }), null);
+  assert.equal(closingState({ tool: 'grok', config: {} }), null);
+  assert.deepEqual(closingState({ tool: 'claude', config: {} }), { warn: 220_000, window: 300_000, phase: 'armed', asked: false, said: '', nearly: false, compacted: false });
+  assert.equal(closingState({ tool: 'claude', config: { compact_warn: 'off' } }), null);
+});
+
+test('the closing warning goes once at a safe point, then "/compact" with the agent\'s summary, then the agent goes on', () => {
+  let asked = 0;
+  const logged = [];
+  const log = text => logged.push(text);
+  const l = { closing: closingState({ config: {} }), context: { window: 1_000_000 }, process: { deliver: () => ++asked > 0 } };
+  // a turn's context, then the result of the action it asked for
+  const reading = used => {
+    l.context.used = used;
+    closingWatch(l, { type: 'context', used }, log);
+    closingWatch(l, { type: 'done', id: 'a1' }, log);
+  };
+  reading(150_000);
+  assert.equal(asked, 0, 'under the band');
+  l.context.used = 230_000;
+  closingWatch(l, { type: 'context', used: 230_000 }, log);
+  assert.equal(l.closing.phase, 'due');
+  assert.equal(asked, 0, 'not while the model answers: it may be about to ask for an action, which the end of the turn would drop');
+  closingWatch(l, { type: 'done', id: 'a1' }, log);
+  assert.equal(asked, 1, "the agent's turn is ended right after an action's result");
+  assert.match(logged[0], /230,000|230\.000/);
+  reading(235_000);
+  assert.equal(asked, 1, 'asked once');
+  // the agent ended its turn itself (its report) before the safe point: no warning on top of it, asked again later
+  assert.equal(closingTurn(l, { stopped: false }), null);
+  reading(240_000);
+  assert.equal(asked, 2);
+  // the owner's message waits first: no warning with it
+  assert.equal(closingTurn(l, { stopped: true }, { pending: true }), null);
+  reading(245_000);
+  assert.equal(asked, 3);
+  const warning = closingTurn(l, { stopped: true }, { log });
+  assert.match(warning, /context is at 245,000 tokens, and Claude Code compacts it on its own at 300,000 tokens/);
+  assert.match(warning, /commit what you changed on the branch, if anything/);
+  assert.match(warning, /End your turn right after those lines: no more actions, and not the step's report yet/);
+  assert.equal(l.closing.phase, 'told');
+  closingWatch(l, { type: 'say', text: 'Done: the parser.' }, log);
+  closingWatch(l, { type: 'say', text: 'Left: the tests of the parser.' }, log);
+  const command = closingTurn(l, {}, { log });
+  assert.equal(command, "/compact Keep what this step needs to finish its part. The agent's own summary of what is done and what is left: Done: the parser. Left: the tests of the parser.");
+  assert.equal(l.closing.phase, 'compact');
+  closingWatch(l, { type: 'compact', trigger: 'manual', before: 246_000 }, log);
+  const goOn = closingTurn(l, {}, { log });
+  assert.match(goOn, /^Chiefmate compacted this session's context, with your summary as its focus\. Go on with what is left of your part\./);
+  assert.match(goOn, /write that report now/);
+  assert.equal(l.closing.phase, 'done');
+  assert.equal(closingTurn(l, { stopped: true }), null, 'nothing more after it');
+  assert.equal(logged.length, 3);
+  // one warning per step: still over the band without a compaction, nothing; back under it and over again, once more
+  reading(260_000);
+  assert.equal(asked, 3);
+  reading(40_000);
+  assert.equal(l.closing.phase, 'armed');
+  reading(225_000);
+  assert.equal(asked, 4);
+});
+
+test('the closing warning: never in a live conversation, and a compaction of Claude Code\'s own meanwhile spares the second one', () => {
+  let asked = 0;
+  const l = { closing: closingState({ config: {} }), context: {}, process: { deliver: () => ++asked > 0 }, talkTurn: true };
+  closingWatch(l, { type: 'context', used: 230_000 });
+  closingWatch(l, { type: 'done', id: 'a1' });
+  assert.equal([l.closing.phase, asked].join(), 'due,0', 'not asked while the owner talks with the agent');
+  assert.equal(closingTurn(l, { stopped: true }), null);
+  l.talkTurn = false;
+  closingWatch(l, { type: 'context', used: 231_000 });
+  closingWatch(l, { type: 'done', id: 'a2' });
+  assert.equal(asked, 1);
+  // Claude Code compacted on its own before the warning went in: nothing left to warn about
+  closingWatch(l, { type: 'compact', trigger: 'auto' });
+  assert.equal(l.closing.phase, 'done');
+  assert.equal(closingTurn(l, { stopped: true }), null);
+  // told, then compacted on its own while the agent closed: no "/compact" on top, it goes on at once
+  Object.assign(l.closing, { phase: 'told', compacted: false });
+  closingWatch(l, { type: 'compact', trigger: 'auto' });
+  assert.match(closingTurn(l, {}), /^Chiefmate compacted/);
+  // the owner's messages waiting after the compaction: they are the next turn (they tell it to go on)
+  Object.assign(l.closing, { phase: 'compact', compacted: true });
+  assert.equal(closingTurn(l, {}, { pending: true }), null);
+  assert.equal(l.closing.phase, 'done');
+  // no summary: the plain command
+  assert.equal(compactCommand(''), '/compact');
+  // nearly done: a compaction would cost more than the few turns it saves, so none; the agent finishes in this context
+  Object.assign(l.closing, { phase: 'told', compacted: false });
+  closingWatch(l, { type: 'say', text: 'Committed.\n**Nearly done**: only the report is left.' });
+  // it went on working in that turn anyway: its last words are not its lines, the mark still counts
+  closingWatch(l, { type: 'say', text: 'REPORT: all good.' });
+  const finish = closingTurn(l, {});
+  assert.match(finish, /^No compaction, then: this session keeps its context\. Go on with what is left of your part\./);
+  assert.equal(l.closing.phase, 'done');
+  closingWatch(l, { type: 'context', used: 240_000 });
+  assert.equal(l.closing.phase, 'done', 'no second warning while it finishes over the band');
+  assert.equal(NEARLY_DONE.test('Done: the parser. Nearly done with the tests.'), false, 'only at the start of its lines');
+  // a step with no band (or a Codex/Grok one) has no closing
+  assert.equal(closingTurn({ closing: null }, { stopped: true }), null);
+  closingWatch({ closing: null }, { type: 'context', used: 900_000 });
+});
+
+test("a step's next turn in its live process: the closing warning goes before the owner's messages are checked, and only on a turn Chiefmate ended", () => {
+  const run = { id: 'closing-run', steps: [{ agent: 'generalist' }], talk: [] };
+  const l = { closing: { ...closingState({ config: {} }), phase: 'due', asked: true }, context: { used: 228_000 }, actions: [] };
+  assert.equal(liveTurn(run, 1, l, { stopped: false }, { config: {}, save: () => {} }), null, "the agent's own end of turn (its report) gets no warning");
+  l.closing.asked = true;
+  assert.match(liveTurn(run, 1, l, { stopped: true }, { config: {}, save: () => {} }), /^A note from Chiefmate \(not from the owner\): this session's context is at 228,000 tokens/);
+  assert.match(liveTurn(run, 1, l, {}, { config: {}, save: () => {} }), /^\/compact/);
+  assert.equal(liveTurn(run, 1, l, { error: true }, { config: {}, save: () => {} }), null, 'a turn that failed ends the process as before');
+  assert.ok(l.actions.length >= 1, 'the logbook says it');
+});
+
 test("a step back from a pause past the prompt cache with a long context starts a new session told what it did, the run's commits included", () => {
   // the rule: an hour and 150k tokens by default; the project's over the installation's; off
   assert.deepEqual(coldRule({}, {}), { after: 3_600_000, above: 150_000 });
@@ -1990,6 +2119,62 @@ test("a step back from a pause past the prompt cache with a long context starts 
   assert.match(section, /left for over an hour with a long context/);
   assert.match(section, /on this run's branch \(the steps before yours included\)/);
   assert.match(section, /abc1234 First part: a\.js/);
+});
+
+test("a fix the team lead sends back, and its next review round, go on in the member's earlier session while it is warm", () => {
+  // which steps are corrections: a fix, and the lead's final review past round 1
+  assert.equal(continuesWork({ agent: 'generalist', fix: 1 }), true);
+  assert.equal(continuesWork({ agent: 'lead', role: 'review', final: true, round: 2 }), true);
+  assert.equal(continuesWork({ agent: 'lead', role: 'review', final: true }), false, "the lead's first round reviews afresh");
+  assert.equal(continuesWork({ agent: 'lead', role: 'review', round: 2 }), false, 'a review that is no longer the final one gets its whole prompt');
+  assert.equal(continuesWork({ agent: 'generalist', task: 1 }), false, 'a planned task is no correction');
+  // warm: ended within the cold rule's time and with a context at most its threshold; off: always
+  const rule = coldRule({}, {});
+  const at = Date.now();
+  assert.equal(warmSession({ rule, context: 80_000, since: at - 10 * 60_000, at }), true);
+  assert.equal(warmSession({ rule, context: 80_000, since: at - 2 * 3_600_000, at }), false, 'past the prompt cache: a new session');
+  assert.equal(warmSession({ rule, context: 170_000, since: at - 10 * 60_000, at }), false, 'a long context: a new session');
+  assert.equal(warmSession({ rule: null, context: 170_000, since: at - 2 * 3_600_000, at }), true, 'cold_resume off: it always goes on');
+  assert.equal(warmSession({ rule, context: 0, since: null, at }), false, 'nothing known of its end: a new session');
+  // the earlier step: the same member and role, done on Claude Code with a session and the same model, no retry since
+  const ended = '2026-12-05T10:00:00.000Z';
+  const done = (agent, extra = {}) => ({ agent, status: 'done', tool: 'claude', session: `s-${agent}`, model: 'opus', started: ended, ended, ...extra });
+  const run = (steps, extra = {}) => ({ steps, ...extra });
+  const fixRun = run([done('generalist'), done('lead', { role: 'review', final: true, session: 's-review' }), { agent: 'generalist', status: 'pending', fix: 1 }, { agent: 'lead', role: 'review', status: 'pending', round: 2 }]);
+  assert.equal(continuedFrom(fixRun, 2, { model: 'opus' }), 0, "the fix goes on in the member's task");
+  assert.equal(continuedFrom(fixRun, 3, { model: 'opus' }), 1, "the second review goes on in the lead's first review, never its plan");
+  assert.equal(continuedFrom(fixRun, 2, { model: 'sonnet' }), -1, 'another model: the prompt cache is not shared, a new session');
+  // the task ran on an alias, the fix names the model Claude Code reported for it: the same model
+  const named = run([done('generalist', { modelId: 'claude-opus-5-5' }), done('lead', { role: 'review', final: true }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(named, 2, { model: 'claude-opus-5-5' }), 0, 'the alias and the id Claude Code ran it on are one model');
+  assert.equal(continuedFrom(named, 2, { model: 'claude-sonnet-5-5' }), -1);
+  const other = run([done('designer'), done('lead', { role: 'review' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(other, 2, { model: 'opus' }), -1, "another member's session is never continued");
+  const codex = run([done('generalist', { tool: 'codex' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(codex, 1, { model: 'opus' }), -1, 'another tool: a new session');
+  const failed = run([done('generalist', { status: 'failed' }), { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(failed, 1, { model: 'opus' }), -1, 'its last step failed: a new session');
+  const skipped = run([done('generalist'), { agent: 'generalist', status: 'skipped' }, { agent: 'generalist', status: 'pending', fix: 1 }]);
+  assert.equal(continuedFrom(skipped, 2, { model: 'opus' }), 0, 'a step of the member that never ran is passed over');
+  const redone = run(fixRun.steps, { retries: [{ at: '2026-12-05T10:30:00.000Z', step: 2 }] });
+  assert.equal(continuedFrom(redone, 2, { model: 'opus' }), -1, 'a step redone since (retry): a new session');
+  assert.equal(continuedFrom(run(fixRun.steps, { retries: [{ at: '2026-12-05T09:00:00.000Z', step: 1 }] }), 2, { model: 'opus' }), 0, 'a retry before that session ended changes nothing');
+  // the turn: what is asked, the commits and reports since, the rules it keeps; never the opening context again
+  const lead = { name: 'Rui' };
+  const asked = continuedLines({ run: { steps: [{ fix: 1 }] }, step: { agent: 'generalist', fix: 1, part: 'Fix the title.' }, lead });
+  const turn = continuedSection({ from: 1, asked, commits: [{ sha: 'abc1234', subject: 'Add the page', files: ['page.md'] }], pending: ['draft.md'], reports: ['', '### lead, final review round 1 (done)', 'Wrong title.'], memory: true }).join('\n');
+  for (const part of ['continues your session of step 1', 'fix round 1 of at most', 'Rui', 'Fix the title.', 'abc1234 Add the page: page.md', 'not committed yet (git status): draft.md', '### lead, final review round 1', 'Wrong title.', 'never push', '~~~agent-memory']) {
+    assert.ok(turn.includes(part), `the continued fix's turn lacks ${part}`);
+  }
+  assert.doesNotMatch(turn, /## Your part|## Project memory/);
+  assert.match(continuedSection({ from: 1, commits: null }).join('\n'), /could not tell the commits/);
+  assert.doesNotMatch(continuedSection({ from: 1, commits: [] }).join('\n'), /agent-memory/, 'no memory block for a member that keeps none');
+  const review = continuedSection({ from: 2, lead: true, commits: [], asked: continuedLines({ run: { steps: [{ fix: 1 }] }, step: { agent: 'lead', role: 'review', final: true, round: 2 }, lead }) }).join('\n');
+  for (const part of ['Review round 2', 'You may send it back 1 more time', '~~~chiefmate-review', '~~~project-memory', "Don't change any file", 'No commits since then.']) {
+    assert.ok(review.includes(part), `the continued review's turn lacks ${part}`);
+  }
+  const last = continuedLines({ run: { steps: [{ fix: MAX_ROUNDS }] }, step: { agent: 'lead', role: 'review', final: true, round: MAX_ROUNDS + 1 }, lead }).join('\n');
+  assert.match(last, /You may not send it back again/);
 });
 
 test('a pass past the limits says who gave it and when, how far it goes, and the old flag counts as one pass from no one known', () => {
@@ -4365,6 +4550,17 @@ test("the app reduces a big image before it goes (a screen print stays PNG), and
 });
 
 // ---------- From another device (the remote access) ----------
+
+test("a link to a file or a preview written with this computer's address opens from where the app was opened", () => {
+  const raw = '/api/files/raw?project=demo&path=docs%2Freview%2Fbefore-after.html';
+  // the app's own address on this computer, any port: its path, relative to the address the phone used
+  for (const host of ['127.0.0.1:4747', 'localhost:4747', '127.0.0.1:5000', '[::1]:4747']) assert.equal(appPath(`http://${host}${raw}`), raw, host);
+  assert.equal(appPath('http://127.0.0.1:4747/api/files/info?project=demo&path=a.md#top'), '/api/files/info?project=demo&path=a.md#top');
+  // a project's own system on this computer, another site, or not an address: kept as it is
+  for (const url of ['http://localhost:5173/', 'http://127.0.0.1:4747/api/state', 'https://example.com/api/files/raw?path=a', 'file:///C:/a.html', '/api/files/raw?path=a', 'not a link', undefined]) {
+    assert.equal(appPath(url), null, String(url));
+  }
+});
 
 test('from afar, what opens on the computer is refused and not offered, and the rest has a version that works', () => {
   for (const [action, { route, body }] of Object.entries(ONLY_ON_PC)) {
@@ -7295,6 +7491,10 @@ test('consumption: one ledger of every call, by purpose, area, project or agent,
   assert.match(usage, /cache read 90k, cache written 9k \(90% of the context read from the cache\)/);
   assert.match(usage, /context at the end 100k of 1.0M \(10%\); 0 compaction\(s\); 0 subagent\(s\); went on 1 time\(s\) after a stop/);
   assert.equal(c.stepUsageLine({ tokens: {} }), null);
+  // the compactions at the agent's closing point ("/compact", src/compaction.mjs), apart from the forced ones
+  assert.match(c.stepUsageLine({ tokens: { input: 1 }, context: { used: 50_000, compactions: 2, manual: 1 } }), /2 compaction\(s\) \(1 at the agent's closing point\)/);
+  assert.deepEqual(c.spendEntry({ result: { context: { used: 9, window: 10, compactions: 2, manual: 1 } } }).context, { used: 9, window: 10, compactions: 2, manual: 1 });
+  assert.deepEqual(c.spendEntry({ result: { context: { used: 9, window: 10, compactions: 1 } } }).context, { used: 9, window: 10, compactions: 1 });
 });
 
 test('consumption: only some purposes, the shares among them', async () => {
@@ -8382,4 +8582,29 @@ test('consulting the crew, end to end with a made-up Claude Code: recorded, resu
   assert.deepEqual(out.ledger[0], ['acme', 'analyst@acme', 'writer@acme']);
   // a step's, in its run and its report
   assert.deepEqual(out.run, { status: 'done', consults: [[1, 'done', true, true, 'Yes.']], kept: 't-unit', section: '\n\n---\n**Consultations of the crew during this step**\n- Sérgio was consulted: "Cheap?". Answer: "Yes."' });
+});
+
+test("a team lead runs on the leads' own base: short, without the manager's work, and never a crew member", () => {
+  const config = {
+    owner: 'Ana',
+    crew: { manager: { extra_instructions: 'Notes for the manager.' }, lead: { extra_instructions: 'Notes for every lead.' } },
+    projects: { shop: { name: 'Shop', lead: { name: 'Bia', extra_instructions: 'Notes for the lead of Shop.' } }, blog: { name: 'Blog' }, old: { name: 'Old', lead: { agent: 'manager' } } },
+  };
+  const agents = loadAgents(config);
+  const lead = projectCrew(config, 'shop', agents).lead;
+  assert.equal(lead.base, 'lead');
+  assert.deepEqual(lead.instructionParts.map(p => p.source), ['agents/lead.md', 'crew.lead.extra_instructions', 'Chiefmate (src/config.mjs, projectLead)', 'projects.shop.lead.extra_instructions']);
+  assert.ok(['Notes for every lead.', 'Notes for the lead of Shop.', 'team lead of the project Shop', 'Level 2', 'plan propose'].every(x => lead.instructions.includes(x)));
+  // none of the manager's own work: its conversation with the owner, its commands, its installation's notes
+  for (const x of ['## 1. Talking with Ana', 'ask-owner', 'merge <run id> --yes', 'Notes for the manager.', "not as Chiefmate's manager"]) assert.ok(!lead.instructions.includes(x), x);
+  assert.ok(lead.instructions.length * 5 < agents.manager.instructions.length, `${lead.instructions.length} of ${agents.manager.instructions.length}`);
+  // "agent": "manager" still gives the old base; either way the same model, effort, time and tools, never one that edits
+  const old = projectCrew(config, 'old', agents).lead;
+  assert.ok(old.base === 'manager' && old.instructions.includes('## 1. Talking with Ana') && !old.instructions.includes('Notes for every lead.'));
+  assert.deepEqual([lead.model, lead.effort, lead.max_minutes, lead.tools, lead.disallowed], [old.model, old.effort, old.max_minutes, old.tools, old.disallowed]);
+  // the leads' base is no agent: not in the crew, the roster, the takers of a plan, nor a base for an agent of the settings
+  assert.ok(!Object.hasOwn(agents, 'lead') && !Object.hasOwn(projectCrew(config, 'blog', agents), 'lead'));
+  assert.ok(!roster(config, agents).some(a => a.id === 'lead' || a.key === 'lead'));
+  assert.ok(!Object.hasOwn(taskTakers(projectCrew(config, 'shop', agents)), 'lead'));
+  assert.equal(explicitAgent({ ...config, agents: { rex: { base: 'lead', projects: ['blog'] } } }, 'rex', agents), null);
 });

@@ -30,3 +30,19 @@ export const onThisComputer = (host = globalThis.location?.hostname) => ['localh
 
 /** Whether an action is offered here. */
 export const offered = (action, host) => onThisComputer(host) || !(action in ONLY_ON_PC);
+
+/**
+ * A link to a file or a preview of the app written with this computer's address (http://127.0.0.1:4747/api/files/raw?…,
+ * http://localhost:…): its path, which opens from wherever the app was opened, the remote access on a phone too. Any
+ * other address (another site, a project's own system on this computer): null, kept as it is.
+ */
+export function appPath(url) {
+  let u;
+  try {
+    u = new URL(String(url ?? ''));
+  } catch {
+    return null;
+  }
+  const loopback = ['localhost', '[::1]'].includes(u.hostname) || /^127\.\d+\.\d+\.\d+$/.test(u.hostname);
+  return /^https?:$/.test(u.protocol) && loopback && u.pathname.startsWith('/api/files/') ? `${u.pathname}${u.search}${u.hash}` : null;
+}

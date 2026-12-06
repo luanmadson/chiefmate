@@ -9,6 +9,7 @@ import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } f
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
+import { closingState, closingTurn, closingWatch } from './compaction.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
 import { closeDefect, openDefects, releaseDefect, senderLabel } from './defects.mjs';
@@ -38,7 +39,7 @@ import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
-import { agentSays, backTurn, endTalk, ownerTurn, pendingTalk, talkOn, talkSection } from './talk.mjs';
+import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
 import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool, signedIn, stepDue, stepRecords, TOOL_NAMES, toolEffort, toolModel } from './tools.mjs';
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
@@ -47,6 +48,8 @@ import {
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
+import { continuedLines, continuesWork } from './leads.mjs';
+import { continuedFrom, continuedSection, warmSession } from './resume.mjs';
 
 /**
  * What the app shows as happening right now: one entry per run going on, by run id (runs of different projects go on
@@ -116,7 +119,7 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
 - If you get stuck, undo whatever is half-done and explain it in your report.
-- If you find work worth doing outside your part, don't do it: propose it for ${config.owner || 'the owner'}'s planning board, during the step or at its end, with \`${cliCommand()} plan propose ${projectId} "<short title, at most ${TITLE_MAX} characters: what will be done>" --summary "<1-2 sentences: what and why>" --agent <member who should do it> --priority high|medium|low\`. Propose only what has a clear gain, one item per idea, and check \`${cliCommand()} plan list --project ${projectId} --all\` first so you don't repeat an item. The manager triages the proposals and ${config.owner || 'the owner'} decides. Don't propose fixes within your own task or the next run of a mission already approved: those you just do.
+- When you see something wrong in the same place as your part, or of the same kind, fix it too if it is small, safe and needs no new decision, and list it in your report. Work worth doing beyond that (large, risky or in another area): don't do it, propose it for ${config.owner || 'the owner'}'s planning board, during the step or at its end, with \`${cliCommand()} plan propose ${projectId} "<short title, at most ${TITLE_MAX} characters: what will be done>" --summary "<1-2 sentences: what and why>" --agent <member who should do it> --priority high|medium|low\`. Propose only what has a clear gain, one item per idea, and check \`${cliCommand()} plan list --project ${projectId} --all\` first so you don't repeat an item. The manager triages the proposals and ${config.owner || 'the owner'} decides. Don't propose fixes within your own task or the next run of a mission already approved: those you just do.
 - Never read, list or copy Chiefmate's \`data/\` folder (including \`data/browser-profile\`, the browser profile Chiefmate uses for the owner), other projects' working copies or other projects' personal documentation. You only get the folders this step needs.
 - When you need ${config.owner || 'the owner'} to act (sign in somewhere, confirm something, do what only a person can do), don't stop and don't work around it: run \`${cliCommand()} needs-you "<what to do, in ${owner}>" [--url <address>] [--wait] [--check "<command that succeeds once it is done>"]\` with the Bash tool's timeout at 600000 ms. Chiefmate shows the request to the owner and opens the address in their browser. With --wait the command returns once the owner clicks "I did it" (or the check succeeds); if it says it is still waiting, run the command it prints. If it gives up waiting, finish what you can and say in your report what is left for the owner. Never type passwords or codes yourself.
 - When you notice an error or failure of Chiefmate or of the communication between agents (a notice that never came, outdated information on the board or in your opening context, a Chiefmate command or tool that failed, a missing instruction), report it on your own at once, without waiting for ${config.owner || 'the owner'} to ask: \`${cliCommand()} defect report "<what happened>. Expected: <what should have happened>."\`. One report per defect, then go on with your work, and mention it in your report. It reaches the manager marked as your step's, never as ${config.owner || 'the owner'}'s message, and writes nothing in the project's folder.
@@ -685,6 +688,9 @@ export const stillTalking = (config = loadConfig()) => `${config.owner || 'The o
  */
 export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save = saveRun } = {}) {
   if (l.cancelRequest || l.pauseRequest || ended.error || ended.limit) return null;
+  // The warning before the forced compaction, the "/compact" and the turn after it (src/compaction.mjs).
+  const closing = closingTurn(l, ended, { pending: pendingTalk(run, step).length > 0, log: text => logAction(l, { type: 'action', text }) });
+  if (closing) return closing;
   const messages = pendingTalk(run, step);
   if (!messages.length) {
     // A live conversation (src/talk.mjs): after its answer the agent waits for the owner's next message; once the
@@ -696,15 +702,18 @@ export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save
     l.talkEnded = null;
     logAction(l, { type: 'action', text: t('The live conversation ended: the agent goes back to its part, in the same session') });
     addSpeech(run, { step, agent: l.agent, by: 'auto', state: 'working', text: t('Back to my part, taking our conversation into account.') });
+    const interrupted = takeInterrupt(run, step);
     save(run);
-    return backTurn(why, config);
+    return backTurn(why, config, interrupted);
   }
   for (const m of messages) Object.assign(m, { status: 'delivered', delivered: now(), via: 'live' });
   l.reply = messages.at(-1).id;
   l.talkTurn = talkOn(run, step);
+  l.halting = false;
+  const interrupted = takeInterrupt(run, step);
   logAction(l, { type: 'action', text: l.talkTurn ? t('Your message was delivered: the agent answers, then waits for your next message') : t('Your message was delivered: the agent goes on with its browser and its background commands still running') });
   save(run);
-  return ownerTurn(messages, config, { kept: true, live: l.talkTurn });
+  return ownerTurn(messages, config, { kept: true, live: l.talkTurn, interrupted });
 }
 
 /**
@@ -715,9 +724,12 @@ export function liveTurn(run, step, l, ended = {}, { config = loadConfig(), save
 function waitForOwner(run, step, l, options) {
   if (!l.waiting) {
     l.waitingSince = now();
-    logAction(l, { type: 'action', text: t('The agent answered and waits for your next message') });
-    addSpeech(run, { step, agent: l.agent, by: 'auto', state: 'waiting', text: t('I answered; waiting for your next message.') });
+    // stopped by the owner's Interrupt (src/talk.mjs, interruptTalk), not by its own answer
+    const halted = !!l.halting;
+    logAction(l, { type: 'action', text: halted ? t('You interrupted the agent: it waits for your next message, in the same session') : t('The agent answered and waits for your next message') });
+    addSpeech(run, { step, agent: l.agent, by: 'auto', state: 'waiting', text: halted ? t('You interrupted me; waiting for your next message.') : t('I answered; waiting for your next message.') });
   }
+  l.halting = false;
   l.waiting = true;
   return new Promise(resolve => {
     l.wake = () => {
@@ -992,7 +1004,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     }));
   }
   if (project.playbook && run.kind === 'mission') {
-    add('playbook', `projects.${run.project}.playbook`, ['', `This mission's playbook is \`${project.playbook}\`. Read it before you start and do only your part.`]);
+    add('playbook', `projects.${run.project}.playbook`, ['', `This mission's playbook is \`${project.playbook}\`. Read it before you start: your step is the part of it that "Your part" says, the other steps do theirs.`]);
   }
   // From the prompt builder when there is one for the project; else the project's notes.
   if (built) add('builder', built.file, ['', '## Project instructions (from the prompt builder)', built.text]);
@@ -1111,13 +1123,15 @@ export function stepTools(agent, mcp, access) {
 
 /**
  * The context of the step at work: the tokens of its last turn, against the model's window, and how many times
- * Claude Code compacted it. Every step starts with a new session, so nothing more is done than showing and logging it.
+ * Claude Code compacted it (manual: at the agent's closing point). Past the warning band, the agent is told to close
+ * what it is doing before the forced compaction (src/compaction.mjs).
  */
 function followContext(l, event) {
   if (event.type === 'start' && event.model) l.context = { ...l.context, window: contextWindow(event.model) };
   if (event.type === 'context') l.context = { ...l.context, used: event.used, window: event.window };
+  closingWatch(l, event, text => logAction(l, { type: 'action', text }));
   if (event.type === 'compact') {
-    l.context = { ...l.context, compactions: (l.context?.compactions ?? 0) + 1 };
+    l.context = { ...l.context, compactions: (l.context?.compactions ?? 0) + 1, ...(event.trigger === 'manual' ? { manual: (l.context?.manual ?? 0) + 1 } : {}) };
     const before = event.before ? t('{tokens} tokens before', { tokens: formatNumber(event.before) }) : '';
     logAction(l, { type: 'action', text: (event.trigger === 'manual' ? t('Context compacted') : t('Context compacted automatically')) + (before ? ` (${before})` : '') });
   }
@@ -1139,7 +1153,7 @@ const TOOL_CONTEXT = {
 };
 
 /** What the step received, written next to its log as data/runs/<id>/<NN>-<agent>.context.md. */
-function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null, compact = null }) {
+function contextReport({ run, step, index, agent, dir, model, prompt, tools, disallowed, access, mcp, built, args, tool = 'claude', browserFiles = null, compact = null, warn = null }) {
   const builder = built
     ? [
       `- File: \`${built.file}\``,
@@ -1155,7 +1169,7 @@ function contextReport({ run, step, index, agent, dir, model, prompt, tools, dis
   return [
     `# Context received: ${step.agent} (step ${index + 1}), run ${run.id}`,
     '',
-    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min${compact ? `, auto-compact at ${formatNumber(compact)} tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW)` : ''}`,
+    `- Tool: ${TOOL_NAMES[tool]}. Model: \`${model ?? `${TOOL_NAMES[tool]}'s default`}\`${effort ? `, effort \`${effort}\`` : ''}, time limit ${agent.max_minutes ?? 60} min${compact ? `, auto-compact at ${formatNumber(compact)} tokens (CLAUDE_CODE_AUTO_COMPACT_WINDOW)` : ''}${warn ? `, closing warning from ${formatNumber(warn)} tokens (compact_warn)` : ''}`,
     `- Agent: \`${agent.id}\`${agent.base ? ` (based on \`${agent.base}\`, crew of ${agent.project})` : ''}, instructions from \`${agent.file}\``,
     TOOL_CONTEXT[tool],
     '',
@@ -1255,6 +1269,43 @@ async function stepWork(dir, step, run, base, { whole = false } = {}) {
   const from = (whole ? null : step.attempt?.head) ?? run.baseCommit;
   const commits = from ? await commitsSince(dir, from, base).catch(() => []) : [];
   return { commits, pending: await pendingChanges(dir).catch(() => []), run: whole || !step.attempt?.head };
+}
+
+/**
+ * The earlier session a correction goes on in (src/leads.mjs, continuesWork): its member's last step of this run
+ * (continuedFrom), still warm (warmSession, on the cold rule's numbers) and brought into the folder of the account this
+ * step runs on (home). Returns { index, session } or null: the step starts a new session.
+ */
+function warmFrom(run, index, { model, home, config, project }) {
+  const i = continuedFrom(run, index, { model });
+  if (i < 0) return null;
+  const s = run.steps[i];
+  const ended = sessionEnd(path.join(runDir(run.id), `${s.attempt?.log ?? stepFileName(i, s)}.jsonl`));
+  const rule = coldRule(config, config.projects?.[run.project] ?? project);
+  if (!warmSession({ rule, context: ended.context, since: ended.at ?? Date.parse(s.ended ?? '') })) return null;
+  const ranOn = sessionAccount(config, { account: s.account });
+  const from = s.configDir ?? (ranOn ? accountHome(ranOn, os.homedir()) : null);
+  if (bringConversation(s.session, home, { from, others: knownHomes(config, os.homedir()) }).status === 'missing') return null;
+  return { index: i, session: s.session };
+}
+
+/**
+ * The turn of a correction going on in its member's earlier session (warmFrom): what is asked now, the commits and the
+ * reports since that session ended, and the rules it keeps (src/resume.mjs, continuedSection). notes: the step's
+ * notes of the moment (its branch brought up to date, a conflict...).
+ */
+async function continuedTurn({ run, step, index, warm, dir, base, agents, memory, notes = [] }) {
+  const since = run.steps.slice(warm.index + 1, index);
+  // where the step after it started: that session's end, Chiefmate's commit of what it left included
+  const after = since.find(s => s.attempt?.head)?.attempt.head ?? null;
+  const commits = after ? await commitsSince(dir, after, base).catch(() => null) : null;
+  const role = p => (p.role === 'review' ? (p.final ? `, final review round ${p.round ?? 1}` : ', first review') : p.fix ? `, fix round ${p.fix}` : '');
+  const reports = since.filter(p => p.status === 'done' || p.status === 'failed')
+    .flatMap(p => ['', `### ${p.agent}${role(p)} (${p.status})`, fullReport(p) || p.error || '(no report)']);
+  const lead = step.agent === LEAD;
+  const asked = continuedLines({ run, step, lead: agents?.[LEAD], inbox: lead ? openInbox(run.project) : [] });
+  const section = continuedSection({ from: warm.index + 1, asked, commits, pending: await pendingChanges(dir).catch(() => []), reports, memory, lead });
+  return [section.join('\n'), ...notes].filter(Boolean).join('\n\n');
 }
 
 /** Notes the commit Chiefmate just made of what a step left uncommitted, so its resumption knows it for one. */
@@ -1374,6 +1425,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const ended = paused && !notCarried && tool === 'claude' ? sessionEnd(logFile) : null;
   const cold = !!ended && ranBefore && coldResume({ rule: coldRule(latest, latest.projects?.[run.project] ?? project), context: ended.context, since: ended.at ?? Date.parse(paused.at ?? '') });
   const resumable = !!paused && !notCarried && !cold;
+  // A fix the team lead asked, or its next review round, goes on in the session of its member's last step of this run
+  // while that one is warm: it keeps what it read and is told only what is new (warmFrom). Not a step redone (retry).
+  const warm = !paused && !ranBefore && !prior?.retry && tool === 'claude' && home && continuesWork(step)
+    ? warmFrom(run, index, { model, home, config: latest, project }) : null;
   const head = prior ? prior.head : ranBefore ? null : await headCommit(dir).catch(() => null);
   step.attempt = { ...prior, at: prior?.at ?? (ranBefore ? step.started : null) ?? now(), head, log: prior?.log ?? name, autos: prior?.autos ?? [] };
   step.costActivity ??= legacyStepCosts(step);
@@ -1387,7 +1442,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   // a pass past the limits lets this step run, and only this one
   usePass(run, index);
   Object.assign(l, {
-    step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null, talkTurn: false, talkEnded: null, waiting: false, waitingSince: null, wake: null,
+    step: index + 1, agent: step.agent, started: now(), context: { used: 0, window: contextWindow(model), compactions: 0 }, actions: [], heldUntil: 0, talking: false, reply: null, session: null, talkTurn: false, talkEnded: null, halting: false, waiting: false, waitingSince: null, wake: null,
     doing: finalReview ? t('reviewing the work') : step.role === 'plan' ? t('planning the request') : t('getting started'),
   });
   if (brought?.status === 'carried') {
@@ -1454,6 +1509,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   };
   // Every step keeps its Claude Code session, so a message from the owner can resume it (src/talk.mjs).
   let session = resumable ? { id: paused.session, resume: true } : { id: randomUUID() };
+  // The warning before the forced compaction, once past its band (src/compaction.mjs): Claude Code steps only.
+  l.closing = closingState({ tool, agent, project, config });
   const common = {
     dir,
     account,
@@ -1487,6 +1544,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
       logAction(l, event);
       if (event.doing) l.doing = event.doing;
       if (event.type === 'start' && event.session) l.session = event.session;
+      // the model Claude Code runs it on, an alias resolved: a fix naming it continues this session (continuedFrom)
+      if (event.type === 'start' && event.model && tool === 'claude') step.modelId = event.model;
       if (event.type === 'start' && event.init && !session.resume) appendLoaded(contextFile, event.init);
       // The first thing the agent says after the owner's message is its answer, shown next to the message; in a live
       // conversation (src/talk.mjs), all it says until it goes back to its part, as it comes.
@@ -1501,6 +1560,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   let spentMs = paused?.spentMs ?? 0;
   const total = paused?.total ?? { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, turns: 0, durationMs: 0, subagents: 0 };
   let resuming = resumable;
+  let continuing = false; // the first turn of a correction going on in an earlier session (warm): its context report is written
   const owner = config.owner || 'the owner';
   // The owner's messages sent while the step was stopped, or left undelivered when it stopped, go with its first turn.
   const told = ranBefore ? untoldTalk(run, index + 1) : [];
@@ -1519,7 +1579,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const conversation = conversationLines(run, index + 1, { owner, cli: cliCommand(), skip: told.map(m => m.id) });
     markTold((run.requests ?? []).filter(r => r.step === index + 1 && r.status === 'done'));
     const section = resumeSection({ started: step.attempt.at, stopped: prior?.stopped, lost: lostWhy, work, seen, conversation, owner, auto: step.attempt.autos });
-    return [prompt, section.join('\n').trim(), told.length ? ownerTurn(told, config, { live: talking }) : talking ? stillTalking(config) : ''].filter(Boolean).join('\n\n');
+    const interrupted = takeInterrupt(run, index + 1);
+    return [prompt, section.join('\n').trim(), interrupted ? interruptLine(interrupted, owner) : '', told.length ? ownerTurn(told, config, { live: talking }) : talking ? stillTalking(config) : ''].filter(Boolean).join('\n\n');
   };
   if (resumable) {
     // The owner's answers to its calls it never heard (given after its wait ended, or while it was stopped) go along,
@@ -1527,7 +1588,8 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     const skip = [paused.request, ...told.map(m => m.request)].filter(Boolean);
     const unheard = unheardAnswers(run, index + 1, skip).filter(r => !settlingNow(r));
     markTold([...unheard, ...(run.requests ?? []).filter(r => skip.includes(r.id) && r.status === 'done')]);
-    const notes = [...(programsNote ? [programsNote] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
+    const interrupted = takeInterrupt(run, index + 1);
+    const notes = [...(programsNote ? [programsNote] : []), ...(interrupted ? [interruptLine(interrupted, owner)] : []), ...decisionLines(unheard, owner), 'Your work in the working copy now:', ...workLines(await stepWork(dir, step, run, base), { auto: step.attempt.autos })];
     turn = updatedTurn(told, config, paused.why ?? 'update', [gitRecovery, droppedNote, halfNote, freshNote, clashNote].filter(Boolean).join(' '), pauseAbout(run, paused), notes, { halfway: !!paused.halfway, live: talking });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back from the pause and going on where I stopped.") });
     logAction(l, { type: 'action', text: (paused.why ?? 'update') === 'update' ? t('Chiefmate was updated: the agent goes on in the same session') : t('Back from the pause: the agent goes on in the same session') });
@@ -1536,6 +1598,13 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     if (cold) logAction(l, { type: 'action', text: t('Back after a long pause with a long context ({tokens} tokens): a new session, told what the step did, costs less than rereading it all', { tokens: formatNumber(ended.context) }) });
     addSpeech(run, { step: index + 1, agent: step.agent, by: 'auto', state: 'working', text: t("I'm back, in a new session, with a summary of what I had done; going on where I stopped.") });
     logAction(l, { type: 'action', text: t('The step goes on in a new session, told what it did before') });
+  } else if (warm) {
+    const notes = [gitRecovery, droppedNote, halfNote, afterNote(run), freshNote, clashNote];
+    turn = await continuedTurn({ run, step, index, warm, dir, base, agents, memory: !!memoryKeeper(config, run, step, finalReview), notes });
+    session = { id: warm.session, resume: true };
+    resuming = continuing = true;
+    step.resumed = { step: warm.index + 1, session: warm.session };
+    logAction(l, { type: 'action', text: t('Continued the session of step {n}: the agent already has its context and gets only what is new', { n: warm.index + 1 }) });
   }
   let r;
   let pausedNow = false;
@@ -1551,14 +1620,15 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     // Claude Code's process stays alive between turns: a message reaches the agent with its browser and its commands in
     // the background still running (liveTurn).
     const proc = tool === 'claude' ? runClaude({ ...common, prompt: turn, session, spentMs, nextTurn: ended => liveTurn(run, index + 1, l, ended, { config }) }) : runTool(tool, { ...common, prompt: turn, session, spentMs });
-    if (!session.resume) {
+    if (!session.resume || continuing) {
+      continuing = false;
       try {
-        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null }));
+        writeFileSync(contextFile, contextReport({ run, step, index, agent, dir, model, prompt: turn, tools, disallowed, access, mcp, built, args: proc.args, tool, browserFiles: common.addDirs.includes(browserFiles) ? browserFiles : null, compact: Number(common.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) || null, warn: l.closing?.warn ?? null }));
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't write the context report: {error}", { error: error.message }) });
       }
     }
-    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver };
+    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver, halt: proc.halt };
     l.pid = proc.pid; // the agent's process: its memory counts for the project, and it is never stopped from the Projects section
     // Canceled while the step was being prepared (or between two turns): stop the agent that just started.
     if (l.cancelRequest) proc.cancel(l.cancelRequest);
@@ -1584,7 +1654,12 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
       resuming = false;
       session = { id: randomUUID() };
       turn = await freshTurn('resume');
-      logAction(l, { type: 'action', text: t("The step's session could not be resumed: it goes on in a new session, told what it did") });
+      // A correction that could not go on in the earlier session (warm) starts with its whole prompt.
+      const lost = step.resumed;
+      delete step.resumed;
+      logAction(l, { type: 'action', text: lost
+        ? t('The session of step {n} could not be continued: the step starts in a new session', { n: lost.step })
+        : t("The step's session could not be resumed: it goes on in a new session, told what it did") });
       continue;
     }
     resuming = false;
@@ -1628,8 +1703,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     for (const m of messages) Object.assign(m, { status: 'delivered', delivered: now(), via: 'resume' });
     l.reply = messages.at(-1).id;
     l.talkTurn = talkOn(run, index + 1);
+    l.halting = false;
     session = { id: r.session ?? l.session ?? session.id, resume: true };
-    turn = ownerTurn(messages, config, { live: l.talkTurn });
+    turn = ownerTurn(messages, config, { live: l.talkTurn, interrupted: takeInterrupt(run, index + 1) });
     logAction(l, { type: 'action', text: t('Your message was delivered: the agent goes on in the same session') });
     saveRun(run);
   }
@@ -1693,7 +1769,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   Object.assign(step, {
     status: waitUntil ? 'pending' : r.ok ? 'done' : 'failed', ended: waitUntil ? null : now(), tokens: r.tokens, turns: r.turns,
     durationMs: r.durationMs, report: rest + talkSection(run, index + 1, id => t(agents[id]?.name ?? id), config) + consultSection(run, index + 1), error: r.error ?? null, subagents: r.subagents, actions: l.actions.length,
-    context: r.context ? { ...r.context, compactions: l.context?.compactions ?? r.context.compactions } : null,
+    context: r.context ? { ...r.context, compactions: l.context?.compactions ?? r.context.compactions, ...(l.context?.manual ? { manual: l.context.manual } : {}) } : null,
     outcome: outcome ? { ...outcome, lang: reportLang } : null,
   });
   // The step is over: a live conversation still open with it ends, said in the app and to the manager (src/talk.mjs).

@@ -663,10 +663,10 @@ async function openSeparate(sessions, projectId, { tool, choice, dryRun, about, 
  * with the project's context as it is now, that summary and the message in its first turn; the answer then carries the
  * new session ("session"). Any other message, and the manager's, goes as always (sayToSession).
  */
-export async function sayToWork(id, text, { by = 'owner', images = null, config = loadConfig() } = {}) {
+export async function sayToWork(id, text, { by = 'owner', images = null, replyTo = null, config = loadConfig() } = {}) {
   const sessions = await import('./sessions.mjs');
   const session = sessions.readSession(id);
-  if (by !== 'owner' || !(staleWork(session) || restarting.get(session?.project) === id)) return sessions.sayToSession(id, text, { by, images });
+  if (by !== 'owner' || !(staleWork(session) || restarting.get(session?.project) === id)) return sessions.sayToSession(id, text, { by, images, replyTo });
   const message = clip(String(text ?? '').trim(), 20_000);
   const attached = takeImages(`session/${id}`, images);
   if (!message && !attached.length) throw new Error(t('Write a message.'));

@@ -218,31 +218,53 @@ function parseValue(raw) {
 }
 
 /**
- * The crew: one agent per file in agents/, sorted by "order".
+ * The team leads' own base (agents/lead.md): only a project's team lead is built on it (projectLead), so it is never a
+ * crew member, never a base for one and never in loadAgents. "crew.lead" in the settings adjusts it for this
+ * installation, as for the other agents.
+ */
+export const LEAD_BASE = 'lead';
+
+/**
+ * One agent of agents/ (file: its name there), with the installation's settings for it ("crew.<id>"); null when the file
+ * has no header.
  * {{owner}} and {{language}} in the instructions are filled in from the settings, {{needs_you}} with the app's section
  * "Needs you" as the owner sees it (ui/locales), and "crew" in the settings adjusts an agent for this installation
  * only: { "writer": { "model": "...", "max_minutes": 90, "extra_instructions": "..." } }.
  */
-export function loadAgents(config = loadConfig()) {
+function readAgent(file, config) {
   const lang = config.language || 'en';
   const needsYou = (lang.startsWith('en') ? null : readJson(path.join(ROOT, 'ui', 'locales', `${lang}.json`), {})['Needs you']) ?? 'Needs you';
   const fill = text =>
     text.replaceAll('{{owner}}', config.owner || 'the owner').replaceAll('{{language}}', languageName(lang)).replaceAll('{{needs_you}}', needsYou);
+  let text;
+  try {
+    text = readFileSync(path.join(AGENTS_DIR, file), 'utf8');
+  } catch {
+    return null;
+  }
+  const parts = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+  if (!parts) return null;
+  const id = file.replace(/\.md$/, '');
+  const { extra_instructions: extra, ...settings } = config.crew?.[id] ?? {};
+  // Each part of the instructions with where it comes from (the project's Context tab shows them); joined, they are
+  // the instructions, as they are sent.
+  const instructionParts = [{ key: 'agent', source: `agents/${file}`, text: fill(parts[2].trim()) }];
+  if (extra) instructionParts.push({ key: 'installation', source: `crew.${id}.extra_instructions`, text: `\n\n## Notes for this installation\n\n${fill(extra)}` });
+  return { id, ...parseHeader(parts[1]), ...settings, instructions: joinParts(instructionParts), instructionParts, file: `agents/${file}` };
+}
+
+/** The crew: one agent per file in agents/ (but the team leads' base, LEAD_BASE), sorted by "order". */
+export function loadAgents(config = loadConfig()) {
   const agents = {};
-  for (const file of readdirSync(AGENTS_DIR).filter(f => f.endsWith('.md'))) {
-    const text = readFileSync(path.join(AGENTS_DIR, file), 'utf8');
-    const parts = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
-    if (!parts) continue;
-    const id = file.replace(/\.md$/, '');
-    const { extra_instructions: extra, ...settings } = config.crew?.[id] ?? {};
-    // Each part of the instructions with where it comes from (the project's Context tab shows them); joined, they are
-    // the instructions, as they are sent.
-    const instructionParts = [{ key: 'agent', source: `agents/${file}`, text: fill(parts[2].trim()) }];
-    if (extra) instructionParts.push({ key: 'installation', source: `crew.${id}.extra_instructions`, text: `\n\n## Notes for this installation\n\n${fill(extra)}` });
-    agents[id] = { id, ...parseHeader(parts[1]), ...settings, instructions: joinParts(instructionParts), instructionParts, file: `agents/${file}` };
+  for (const file of readdirSync(AGENTS_DIR).filter(f => f.endsWith('.md') && f !== `${LEAD_BASE}.md`)) {
+    const agent = readAgent(file, config);
+    if (agent) agents[agent.id] = agent;
   }
   return Object.fromEntries(Object.entries(agents).sort(([, a], [, b]) => (a.order ?? 99) - (b.order ?? 99)));
 }
+
+/** The team leads' base (agents/lead.md) with the installation's "crew.lead"; null when the file is missing. */
+export const leadBase = (config = loadConfig()) => readAgent(`${LEAD_BASE}.md`, config);
 
 const joinParts = parts => parts.map(p => p.text).join('');
 // A base agent without what is each agent's own (src/agents.mjs): a project's member or lead never takes its base's
@@ -364,25 +386,28 @@ export function explicitAgent(config, id, agents = loadAgents(config), projectId
 const LEAD_NO_EDIT = ['Edit', 'Write', 'NotebookEdit', 'MultiEdit'];
 
 /**
- * A project's team lead, from "projects.<id>.lead": { "name": "...", "agent": "<base agent, manager by default>",
- * "extra_instructions": "...", "model": "...", "max_minutes": 30, "delegated_review": true }. It is a member of the
- * project's crew with the id "lead": it keeps the project's memory, plans the requests sent with "ask", reviews the
- * crew's work (the final review of the level 1 runs, unless "delegated_review" is false) and hears its crew first
- * (src/leads.mjs). It sees only its project. null when the project has no lead.
+ * A project's team lead, from "projects.<id>.lead": { "name": "...", "agent": "<base agent: the team leads' own,
+ * agents/lead.md, by default; "manager" or a crew agent also work>", "extra_instructions": "...", "model": "...",
+ * "max_minutes": 30, "delegated_review": true }. It is a member of the project's crew with the id "lead": it keeps the
+ * project's memory, plans the requests sent with "ask", reviews the crew's work (the final review of the level 1 runs,
+ * unless "delegated_review" is false) and hears its crew first (src/leads.mjs). It sees only its project. null when the
+ * project has no lead.
  */
 export function projectLead(config, projectId, agents = loadAgents(config)) {
   const project = config.projects?.[projectId];
   const spec = project?.lead === true ? {} : project?.lead;
   if (!spec || typeof spec !== 'object') return null;
-  const { agent: baseId = 'manager', name, extra_instructions: extra, delegated_review: delegated, ...settings } = spec;
-  const base = agents[baseId] ?? agents.manager;
+  const { agent: baseId = LEAD_BASE, name, extra_instructions: extra, delegated_review: delegated, ...settings } = spec;
+  const base = (baseId !== LEAD_BASE && agents[baseId]) || leadBase(config) || agents.manager;
   if (!base) return null;
+  const own = base.id === LEAD_BASE;
   const projectName = project.name ?? projectId;
   const owner = config.owner || 'the owner';
   const review = delegated === false
     ? `- You do the first review of the crew's work and write your opinion for the manager, who does the final review and talks with ${owner}.`
     : `- You review the crew's work. In a level 1 run your review is the final one (delegated review): you approve it, and your report becomes the text that goes to ${owner}; you send it back to the crew with what to fix; or you escalate it to the manager. In any other run you do the first review and write your opinion for the manager, who does the final review and talks with ${owner}.`;
-  const role = `In this run you work only as the team lead of the project ${projectName}: not as Chiefmate's manager, and not as any other agent the instructions above describe. You don't talk to ${owner}, you don't queue work with Chiefmate's command line (proposing items for the planning board, as the crew's rules say, is fine) and you don't look at other projects: you see only this project, its working copy and its own documentation.
+  // On another base (the manager's, a crew agent's), its own work is not the lead's.
+  const role = `In this run you work only as the team lead of the project ${projectName}${own ? '' : ": not as Chiefmate's manager, and not as any other agent the instructions above describe"}. You don't talk to ${owner}, you don't queue work with Chiefmate's command line (proposing items for the planning board, as the crew's rules say, is fine) and you don't look at other projects: you see only this project, its working copy and its own documentation.
 - You answer to the manager, and the project's crew answers to you: what its members write to the manager (their messages and the defects they report) reaches you first. You answer what you can settle and pass on to the manager only what is the manager's to decide.
 - You keep the project's memory: the decisions, the history, ${owner}'s preferences in this project and what was tried. Chiefmate gives it to you in each prompt and saves the version you return.
 - You plan each request sent to this project into a few tasks for the project's crew.

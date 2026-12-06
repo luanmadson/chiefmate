@@ -13,26 +13,29 @@ import { formatDateTime, t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
 import { reportEvent } from './news.mjs';
 import { activeRun, liveOf, liveRuns } from './runs.mjs';
+import { cleanReply, replyField, withReply } from './reply.mjs';
 import { addSpeech } from './speech.mjs';
 import { listRuns, readRun, saveRun } from './store.mjs';
 import { clip, clipLines, languageName, now } from './util.mjs';
 
 /**
  * Sends a message to the agent of a run going on: the owner's, from the agent's panel, or the manager's (by
- * "manager", cli.mjs guide), recorded as the manager's. Returns the message, as recorded.
+ * "manager", cli.mjs guide), recorded as the manager's. replyTo: the earlier message of the talk the owner's answers
+ * (src/reply.mjs); the manager's carries none. Returns the message, as recorded.
  */
-export function talkTo(runId, text, { by = 'owner', resume = resumeRun } = {}) {
+export function talkTo(runId, text, { by = 'owner', resume = resumeRun, replyTo = null } = {}) {
   const message = String(text ?? '').trim();
   if (!message) throw new Error(t('Write your message to the agent.'));
+  const reply = by === 'owner' ? cleanReply(replyTo) : null;
   const id = String(runId ?? '');
   const l = liveOf(id);
   const run = activeRun(id);
   // A task paused in the middle of its step (parked, standby, an update, the account's limit): the owner's message
   // opens a live conversation with its agent and resumes it in the same session (talkToPaused).
-  if ((!l || !run) && by === 'owner') return talkToPaused(id, message, resume);
+  if ((!l || !run) && by === 'owner') return talkToPaused(id, message, resume, reply);
   if (!l || !run || !l.agent || !l.talking) throw new Error(t('No agent is at work on this run now: a message only goes to a step going on.'));
   const who = by === 'manager' ? 'manager' : 'owner';
-  const entry = { id: randomUUID().slice(0, 8), at: now(), who, step: l.step, agent: l.agent, text: clip(message, 4000), status: 'pending' };
+  const entry = { id: randomUUID().slice(0, 8), at: now(), who, step: l.step, agent: l.agent, text: clip(message, 4000), status: 'pending', ...replyField(reply) };
   (run.talk ??= []).push(entry);
   // The owner's words, or the manager's guidance, go in the agent's speech bubble too (src/speech.mjs).
   addSpeech(run, { step: l.step, agent: l.agent, by: who, text: entry.text });
@@ -60,7 +63,7 @@ const resumeRun = id => import('./queue.mjs').then(q => q.resume(id)).catch(erro
  * opens (when it was not), the message waits for the step, and the run resumes (resume: src/queue.mjs's). The step
  * then starts with the message in the same session (runs.mjs, untoldTalk), answers it and waits.
  */
-function talkToPaused(id, message, resume) {
+function talkToPaused(id, message, resume, reply = null) {
   const config = loadConfig();
   const saved = readRun(id);
   const paused = saved ? pausedStep(saved) : null;
@@ -69,7 +72,7 @@ function talkToPaused(id, message, resume) {
   if (fallback) throw new Error(fallbackLine(fallback, saved.title, config));
   openTalk(id, { config });
   const run = readRun(id);
-  const entry = { id: randomUUID().slice(0, 8), at: now(), who: 'owner', step: paused.n, agent: paused.step.agent, text: clip(message, 4000), status: 'pending' };
+  const entry = { id: randomUUID().slice(0, 8), at: now(), who: 'owner', step: paused.n, agent: paused.step.agent, text: clip(message, 4000), status: 'pending', ...replyField(reply) };
   (run.talk ??= []).push(entry);
   addSpeech(run, { step: paused.n, agent: paused.step.agent, by: 'owner', text: entry.text });
   saveRun(run);
@@ -91,15 +94,16 @@ export function agentSays(run, { step, agent, text, kind = 'answer', request = n
 
 /**
  * The next turn of a step: the messages of the owner (and of the manager), and what to do with them. kept: it goes
- * in the same process, whose programs still run.
+ * in the same process, whose programs still run. interrupted: when the owner interrupted the turn before (interruptTalk).
  */
-export function ownerTurn(messages, config = loadConfig(), { kept = false, live = false } = {}) {
+export function ownerTurn(messages, config = loadConfig(), { kept = false, live = false, interrupted = null } = {}) {
   const owner = config.owner || 'the owner';
   const fromManager = messages.some(m => m.who === 'manager');
   const fromOwner = messages.some(m => m.who !== 'manager');
   const from = fromManager && fromOwner ? `${owner} and from Chiefmate's manager` : fromManager ? "Chiefmate's manager" : owner;
-  if (live) return liveOwnerTurn(messages, config, { kept, fromManager });
+  if (live) return liveOwnerTurn(messages, config, { kept, fromManager, interrupted });
   const lines = [
+    ...(interrupted ? [interruptLine(interrupted, owner)] : []),
     `${messages.length > 1 ? `Messages from ${from}` : `Message from ${from}`}, sent to you directly while you were working${fromOwner ? ' (from the Chiefmate app)' : ''}.`,
     kept
       ? `${messages.length > 1 ? 'They reach' : 'It reaches'} you at a safe point: the branch, the files and this session are as you left them, and the programs you started are still running (the browser, with its pages and sign-ins, and the commands in the background).`
@@ -108,7 +112,7 @@ export function ownerTurn(messages, config = loadConfig(), { kept = false, live 
     '',
   ];
   const sender = m => (m.who === 'manager' ? 'the manager' : owner);
-  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${m.text}\n` : m.text);
+  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${withReply(m.text, m.replyTo, owner)}\n` : withReply(m.text, m.replyTo, owner));
   lines.push(
     '',
     `First answer ${fromOwner ? owner : 'the manager'} in one short message, in ${languageName(config.language || 'en')}: it shows in the app, next to the message.`,
@@ -121,9 +125,10 @@ export function ownerTurn(messages, config = loadConfig(), { kept = false, live 
  * The next turn in a live conversation (talkOn): the owner's messages (and the manager's, when it guided meanwhile);
  * the agent answers fully, does what is asked within its step's rules, then ends its turn and waits.
  */
-function liveOwnerTurn(messages, config, { kept, fromManager }) {
+function liveOwnerTurn(messages, config, { kept, fromManager, interrupted = null }) {
   const owner = config.owner || 'the owner';
   const lines = [
+    ...(interrupted ? [interruptLine(interrupted, owner)] : []),
     `${messages.length > 1 ? 'Messages' : 'A message'} from ${owner} in a live conversation with you, opened from the Chiefmate app ("Work now" on the project, or your panel): they are talking with you directly, here in your own session, about this task.`,
     kept
       ? 'Your work on your part is paused at a safe point: the branch, the files and this session are as you left them, and the programs you started are still running.'
@@ -132,7 +137,7 @@ function liveOwnerTurn(messages, config, { kept, fromManager }) {
     '',
   ];
   const sender = m => (m.who === 'manager' ? 'the manager' : owner);
-  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${m.text}\n` : m.text);
+  for (const m of messages) lines.push(messages.length > 1 || fromManager ? `[from ${sender(m)}, sent ${formatDateTime(m.at)}]\n${withReply(m.text, m.replyTo, owner)}\n` : withReply(m.text, m.replyTo, owner));
   lines.push(
     '',
     `Answer ${owner} fully, in ${languageName(config.language || 'en')}, plainly: your words show in the app as you write them. When they ask you to do something, do it now, in this working copy and on this branch, with your step's rules (commit on the branch, never push), and say what you did.`,
@@ -147,6 +152,7 @@ export function talkLines(run, step, agentName = id => id, config = loadConfig()
   return (run.talk ?? []).filter(m => m.step === step).map(m => {
     if (m.kind === 'talk-open') return t('{owner} opened a live conversation with {agent}, which waited between messages', { owner, agent: agentName(m.agent) });
     if (m.kind === 'talk-end') return t('The live conversation ended ({why})', { why: endWords(m.why, owner) });
+    if (m.kind === 'talk-interrupt') return t('{owner} interrupted {agent}', { owner, agent: agentName(m.agent) });
     if (m.who === 'owner') return t('{owner} guided: "{text}"', { owner, text: clip(m.text, 600) }) + (m.status === 'undelivered' ? ` (${t('not delivered')})` : '');
     if (m.who === 'manager') return t('The manager guided: "{text}"', { text: clip(m.text, 600) }) + (m.status === 'undelivered' ? ` (${t('not delivered')})` : '');
     if (m.kind === 'request') return t('{agent} asked for help: "{text}"', { agent: agentName(m.agent), text: clip(m.text, 400) });
@@ -161,9 +167,9 @@ export const endWords = (why, owner = t('the owner')) => (why === 'idle' ? t('{m
 /** The section added to a step's report when the owner talked to the agent during it. Empty when they didn't. */
 export function talkSection(run, step, agentName, config = loadConfig()) {
   const talk = (run.talk ?? []).filter(m => m.step === step);
-  if (!talk.some(m => m.who === 'owner' || m.who === 'manager')) return '';
+  if (!talk.some(m => m.who === 'owner' || m.who === 'manager' || m.kind === 'talk-interrupt')) return '';
   const lines = talkLines(run, step, agentName, config);
-  const heading = talk.some(m => m.who === 'owner')
+  const heading = talk.some(m => m.who === 'owner' || m.kind === 'talk-interrupt')
     ? t('Direct talk with {owner} during this step', { owner: config.owner || t('the owner') })
     : t('Guidance from the manager during this step');
   return `\n\n---\n**${heading}**\n${lines.map(l => `- ${l}`).join('\n')}`;
@@ -178,6 +184,7 @@ export function talkSituation(runs, owner = 'the owner') {
     const said = talk.slice(-6).map(m => {
       if (m.kind === 'talk-open') return `${owner} opened a live conversation with ${m.agent} (step ${m.step})`;
       if (m.kind === 'talk-end') return `the live conversation ended (${m.why === 'idle' ? `quiet for ${TALK_IDLE_MINUTES} minutes` : m.why === 'closed' ? `${owner} closed it` : m.why === 'ended' ? 'the task stopped' : `${owner} let the task go on`})`;
+      if (m.kind === 'talk-interrupt') return `${owner} interrupted ${m.agent} (step ${m.step}): it waits for their next message`;
       if (m.who === 'owner') return `${owner} guided step ${m.step} (${m.agent}): "${clip(m.text, 200)}"`;
       if (m.who === 'manager') return `You (the manager) guided step ${m.step} (${m.agent}): "${clip(m.text, 200)}"${m.status === 'pending' ? ' (waiting for a safe point)' : ''}`;
       return `${m.agent} ${m.kind === 'request' ? 'asked for help' : 'answered'}: "${clip(m.text, 160)}"`;
@@ -276,13 +283,14 @@ export function talkView(run, l, config = loadConfig()) {
   return { step: n, agent: stepAt(run, n)?.agent ?? null, fallback: talkFallback(run, n, config), paused: !l?.step, on: talkOn(run, n), state: talkState(run, l), since: run.liveTalk?.since ?? null };
 }
 
-/** What a live conversation shows in the app: "starting" (the task resumes for it), "pending" (a message waits for a safe point), "answering", "waiting" (for the owner), "working" (no message yet). */
+/** What a live conversation shows in the app: "starting" (the task resumes for it), "pending" (a message waits for a safe point), "stopping" (the owner interrupted it), "answering", "waiting" (for the owner), "working" (no message yet). */
 export function talkState(run, l) {
   if (!run?.liveTalk) return null;
   const n = run.liveTalk.step;
   if (!l || l.step !== n) return 'starting';
   if (pendingTalk(run, n).some(m => m.who === 'owner')) return 'pending';
   if (l.waiting) return 'waiting';
+  if (l.halting) return 'stopping';
   return l.talkTurn ? 'answering' : 'working';
 }
 
@@ -351,11 +359,51 @@ export function endTalk(runId, why = 'owner', { config = loadConfig() } = {}) {
   return true;
 }
 
-/** The turn that sends the agent back to its part once the conversation ends (why, as endTalk). */
-export function backTurn(why = 'owner', config = loadConfig()) {
+/**
+ * The owner's Interrupt, from the agent's panel (owner only: never the manager, never an agent): the turn of the step's
+ * agent ends now, the actions under way cut, with nothing lost. The step stays in the same session and process, the
+ * live conversation opens (when it was not) and the agent waits for the owner's next message, its clock stopped, as
+ * after an answer. That message (or the turn sending it back to its part) tells it it was interrupted and to check what
+ * was left half done (takeInterrupt). Recorded in the run's talk ("talk-interrupt"); the manager is told. Returns
+ * { interrupted, state }: false when the agent already waits for the owner. Throws when no agent of the run is at work.
+ */
+export function interruptTalk(runId, { config = loadConfig() } = {}) {
+  const id = String(runId ?? '');
+  const l = liveOf(id);
+  const run = activeRun(id);
+  if (!l || !run || !l.agent || !l.talking || !l.process) throw new Error(t('The agent is not working now: there is nothing to interrupt.'));
+  const fallback = talkFallback(run, l.step, config);
+  if (fallback) throw new Error(fallback === 'tool' ? t('This step runs on Codex or Grok, which can only stop at a safe point: write to it instead.') : t("This is a team lead's step, which only reads: it can't be interrupted here."));
+  if (l.waiting) return { interrupted: false, state: 'waiting' };
+  // Now, the actions under way cut (halt); a process with no input left stops instead, its session kept (interrupt).
+  if (!l.process.halt?.() && !l.process.interrupt?.({ cutWaits: true })) throw new Error(t('The agent is not working now: there is nothing to interrupt.'));
+  if (!talkOn(run, l.step)) openTalk(id, { config, tell: false });
+  Object.assign(l, { talkTurn: true, halting: true });
+  Object.assign(mark(run, 'talk-interrupt'), { told: false });
+  saveRun(run);
+  tellManager(`${config.owner || 'The owner'} interrupted ${l.agent}, the agent of step ${l.step} of the run "${run.title}" [${run.id}] (${run.project}), from its panel: its turn stopped now and it waits for their next message in a live conversation, its clock stopped. Nothing waits for your answer.`, config, { later: true });
+  return { interrupted: true, state: 'stopping' };
+}
+
+/**
+ * The owner's Interrupt not told to the agent yet, now marked told: when it was (the latest), or null. For the turn
+ * that follows it (interruptLine).
+ */
+export function takeInterrupt(run, step) {
+  const marks = (run?.talk ?? []).filter(m => m.kind === 'talk-interrupt' && m.step === step && m.told === false);
+  for (const m of marks) m.told = true;
+  return marks.at(-1)?.at ?? null;
+}
+
+/** What the agent is told of the owner's Interrupt (at: when), in its next turn. */
+export const interruptLine = (at, owner = 'the owner') => `${owner} interrupted your previous turn at ${formatDateTime(at)}, from the Chiefmate app: it stopped at once, and what you were doing then (a command, an edit, a tool call) may be cut or half done. Check it before you carry on.`;
+
+/** The turn that sends the agent back to its part once the conversation ends (why, as endTalk; interrupted: when the owner interrupted it, not told yet). */
+export function backTurn(why = 'owner', config = loadConfig(), interrupted = null) {
   const owner = config.owner || 'the owner';
   const how = why === 'idle' ? `${owner} has been quiet for ${TALK_IDLE_MINUTES} minutes, so the live conversation ended` : why === 'closed' ? `${owner} closed the live conversation` : `${owner} ended the live conversation and lets the task go on`;
   return [
+    ...(interrupted ? [interruptLine(interrupted, owner)] : []),
     `${how}.`,
     `Go back to your part now, from where you left it, taking into account everything said and done in the conversation: what ${owner} asked, decided or changed, and what you did for them. Don't wait for more messages: ${owner} may still write, and their messages reach you at a safe point as before.`,
     "When you finish, your last message is still the step's full report; mention there what the conversation changed.",

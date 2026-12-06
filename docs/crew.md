@@ -10,7 +10,7 @@ Each crew member is an agent of its own: a name, a base agent (its role), the pr
 | A base agent | `agents/<id>.md` (generalist, writer, curator, designer, promoter), adjusted by `crew.<id>` | its id, such as `writer` | every project without a crew of its own |
 | A project's member | `projects.<project>.crew.<member>` | `<member>@<project>`, such as `generalist@site` | that project only |
 
-Without `agents` in the settings, nothing changes: the base agents and the projects' crews are the agents, with the same ids as before. The manager is global and every project's team lead (`projects.<id>.lead`) stays its project's: neither is among the agents.
+Without `agents` in the settings, nothing changes: the base agents and the projects' crews are the agents, with the same ids as before. The manager is global and every project's team lead (`projects.<id>.lead`) stays its project's: neither is among the agents. The leads' own base, `agents/lead.md` (adjusted by `crew.lead`), isn't either: no agent or member can be based on it.
 
 An agent of your own joins the crew of each project it lists, whether that project has a crew of its own or uses the general crew. One with the id of a member of a project's own crew takes that member's place there. Its id can't be a base agent's, `manager` or `lead`.
 

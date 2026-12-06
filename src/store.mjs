@@ -1,4 +1,5 @@
 // What Chiefmate keeps: runs, account usage, the conversation with the manager, notifications and the schedule state.
+import { randomUUID } from 'node:crypto';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { accountData, defaultAccount } from './accounts.mjs';
@@ -197,10 +198,10 @@ export function recordDecision({ kind, ref, label = '', title = '', from = '', t
 
 export const readConversation = () => readJson(CONVERSATION_FILE, []);
 
-/** who: "you", "manager" or "system". */
+/** who: "you", "manager" or "system". Each message has an id (a reply in the app points to it): the queue's, or a new one. */
 export function addMessage(who, text, extra = {}) {
   const conversation = readConversation();
-  conversation.push({ who, text, at: now(), ...extra });
+  conversation.push({ id: randomUUID().slice(0, 8), who, text, at: now(), ...extra });
   writeJson(CONVERSATION_FILE, conversation.slice(-400));
 }
 

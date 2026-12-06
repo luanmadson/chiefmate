@@ -69,7 +69,7 @@ import {
 } from './sessions.mjs';
 import { folderUsers, startAssist, verifyAssist } from './signin.mjs';
 import { latestSwitches, switchAccount } from './switch.mjs';
-import { endTalk, openTalk, talkState, talkTargets, talkTo, talkView } from './talk.mjs';
+import { endTalk, interruptTalk, openTalk, talkState, talkTargets, talkTo, talkView } from './talk.mjs';
 import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
@@ -1243,10 +1243,12 @@ export function startServer() {
           return reply(res, 200, { seen: markSeen(Array.isArray(body.ids) ? body.ids : [body.id]) });
         case '/api/run/talk':
           // "by": "manager" for the manager's guidance (cli.mjs guide); the owner's from the agent's panel otherwise.
-          return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          return reply(res, 200, talkTo(body.run, body.text, { by: body.by === 'manager' ? 'manager' : 'owner', replyTo: body.by === 'manager' ? null : body.replyTo }));
         case '/api/run/talk-live':
           // The owner's live conversation with a task's agent (src/talk.mjs): "open" (from "Work now" or the agent's
-          // panel), or "end" ("why": "owner", let the task go on; "closed", the panel closed). The owner's only.
+          // panel), "end" ("why": "owner", let the task go on; "closed", the panel closed), or "interrupt" (the agent's turn
+          // stops now and it waits for the owner's next message). The owner's only: not in KEYLESS, and no command for it.
+          if (body.action === 'interrupt') return reply(res, 200, interruptTalk(String(body.run ?? '')));
           if (body.action === 'end') return reply(res, 200, { ended: endTalk(String(body.run ?? ''), body.why === 'closed' ? 'closed' : 'owner') });
           return reply(res, 200, openTalk(String(body.run ?? ''), { from: body.from === 'work-now' ? 'work-now' : 'panel' }));
         case '/api/say':
@@ -1308,7 +1310,7 @@ export function startServer() {
           }
           // The owner's images go with it ("images": ids uploaded to /api/attachments); never the manager's. A "Work now"
           // conversation quiet for a day starts again clean with the owner's message (src/worknow.mjs).
-          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images }));
+          return reply(res, 200, await sayToWork(String(body.id ?? ''), body.text, { by: body.by === 'manager' ? 'manager' : 'owner', images: body.by === 'manager' ? null : body.images, replyTo: body.by === 'manager' ? null : body.replyTo }));
         }
         case '/api/session/reply':
           // The manager's answer to a live session that wrote to it (src/sessions.mjs, replyToSession): never the owner's
@@ -1505,7 +1507,7 @@ export function startServer() {
             return reply(res, 202, { ok: true, id: item.id, lead: lead.name, project: lead.project });
           }
           // The owner's images ("images": ids uploaded to /api/attachments) go with the message; an agent's take none.
-          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images }) });
+          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images, replyTo: sender ? null : body.replyTo }) });
         }
         case '/api/defect': {
           // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager;
