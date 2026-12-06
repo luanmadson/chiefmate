@@ -20,6 +20,7 @@ import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
+import { Audience, audienceAddress } from './audience.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
@@ -869,7 +870,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project (also shown in the project's "builder" tab).
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'usage', 'project', 'session'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'project', 'session'];
 const pageProject = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[0]) : null);
 const PROJECT_TABS = ['overview', 'charge', 'live', 'manager', 'crew', 'tasks', 'planning', 'files', 'context', 'builder'];
 const pageTab = () => {
@@ -888,7 +889,7 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
 const currentView = () => (pageProject() ? 'project' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
-  : VIEWS.includes(hashView()) ? hashView() : 'manager');
+  : audienceAddress(location.hash) ? 'audience' : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js); its list stays out of
 // the way while the section shows its Instructions tab.
 const deliveries = new Deliveries({
@@ -921,6 +922,13 @@ function drawInstructions() {
   const n = $('#counter-deliveries')?.textContent ?? '';
   draw('#counter-deliveries-tab', n, n);
 }
+// The Audience section (ui/audience.js, #audience[/<id>]) and its card on a project's At a glance.
+const audience = new Audience({
+  api, t, esc, locale, draw, relative, inTime, applyFolds, box: '#audience',
+  shown: () => currentView() === 'audience',
+  cardProject: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+  cardChanged: () => state && currentView() === 'project' && pageTab() === 'overview' && drawProjectPage(),
+});
 const touchScreen = () => matchMedia('(pointer: coarse)').matches;
 const phoneQuery = matchMedia('(max-width: 600px)'); // the phone layout of ui/style.css
 /** In a message field, Enter sends and Shift+Enter starts a new line; on a touch screen, Enter starts a new line and the Send button sends. */
@@ -1068,6 +1076,7 @@ function showView() {
   }
   drawInstructions();
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
+  audience.draw();
   // A project's page lights Projects; a session's page, Operations (where the sessions are listed).
   const section = { project: 'projects', session: 'operations' }[view] ?? view;
   for (const a of document.querySelectorAll('.nav a')) a.classList.toggle('active', a.dataset.view === section);
@@ -5919,7 +5928,7 @@ function drawProjectSummary(id, p, info) {
   const note = state.charge?.[id]?.work?.notes?.[0];
   const cut = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n - 1)}…` : String(s ?? ''));
   const lastWork = note ? card('live', t('Your last session'), `<span class="primary">${esc(cut(note.done, 140))}</span><span class="hint">${esc(note.open ? t('Left open: {open}', { open: cut(note.open, 140) }) : relative(note.at))}</span>`) : '';
-  const html = `<div class="project-summary">${card('tasks', t('Crew now'), crewNow)}${card('tasks', t('Last run'), result)}${card('planning', t('Planning'), board)}${lastWork}</div>`;
+  const html = `<div class="project-summary">${card('tasks', t('Crew now'), crewNow)}${card('tasks', t('Last run'), result)}${card('planning', t('Planning'), board)}${lastWork}${audience.card(id)}</div>`;
   draw('#project-summary', html, html);
 }
 
@@ -8356,6 +8365,7 @@ async function refresh() {
   }
   deliveries.draw(state.deliveries);
   drawInstructions();
+  audience.draw();
   if (currentView() === 'builder') {
     placeBuilder(false);
     if (builder.project !== builderProjectOf() || !builder.data) openBuilder(builderProjectOf());
@@ -9286,7 +9296,7 @@ document.addEventListener('submit', event => instructions.submit(event) || conte
 for (const query of [narrowQuery, phoneQuery]) query.addEventListener('change', drawInstructions);
 
 document.addEventListener('click', event => {
-  if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event)) return;
+  if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event) || audience.click(event)) return;
   const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root]');
   if (!el) return;
   event.preventDefault();

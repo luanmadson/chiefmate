@@ -3080,3 +3080,144 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .viewer-related { flex-wrap: wrap; max-height: 30%; overflow-x: visible; overflow-y: auto; }
   .viewer-related .tab { flex: 0 1 auto; white-space: normal; text-align: left; }
 }
+
+/* Site audience (ui/audience.js): the projects compared over 7 days, then the project shown: the state of its reads, its
+   numbers, the daily visits and the detail folded. Brass marks the last 7 days and the project shown, the rest is gray;
+   a trend says its direction with an arrow and words, and a failed read says so in words with its reason. The detail's
+   lines (ui/folds.js) show on every screen, folded until opened */
+#audience { max-width: 1120px; }
+.aud-compare { margin: 0 0 18px; }
+.aud-compare-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 8px; }
+.aud-compare-head .label { margin: 0; }
+.aud-compare-total { color: var(--muted); font-size: 12.5px; }
+.aud-compare-columns, .aud-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(80px, 2fr) 4.5rem 3.2rem minmax(9.5rem, 1.2fr); align-items: center; gap: 4px 14px; }
+.aud-compare-columns { padding: 0 14px 4px 17px; font-size: 11px; }
+.aud-compare-columns span:nth-child(3) { text-align: right; }
+.aud-rows { border: 1px solid var(--line); background: var(--panel); }
+.aud-row { min-height: 44px; padding: 8px 14px; color: var(--text); border-left: 3px solid transparent; }
+.aud-row + .aud-row { border-top: 1px solid var(--line); }
+.aud-row:hover { background: var(--hover); text-decoration: none; }
+.aud-row[aria-current] { border-left-color: var(--accent); background: var(--accent-bg); }
+.aud-row-name { min-width: 0; color: var(--strong); font-weight: 600; overflow-wrap: anywhere; }
+.aud-row-visits, .aud-row-share { text-align: right; }
+.aud-row-visits { color: var(--strong); }
+.aud-row-share { color: var(--muted); }
+.aud-row-trend { display: flex; flex-wrap: wrap; gap: 2px 10px; font-size: 12.5px; }
+.aud-meter-track { display: block; height: 8px; background: var(--raised); }
+.aud-meter-track > span { display: block; height: 100%; background: var(--faint); }
+.aud-row[aria-current] .aud-meter-track > span, .aud-meters .aud-meter:first-child .aud-meter-track > span { background: var(--accent); }
+.aud-unset { margin: 8px 0 0; }
+.aud-trend { white-space: nowrap; color: var(--text); }
+.aud-trend[data-dir="up"] .aud-arrow { color: var(--ok); }
+.aud-trend[data-dir="down"] .aud-arrow { color: var(--warn); }
+.aud-trend[data-dir="flat"] .aud-arrow, .aud-trend[data-dir="none"] { color: var(--muted); }
+.aud-failed { color: var(--error); white-space: nowrap; }
+.aud-stale { margin: 0 0 12px; color: var(--warn); }
+.aud-empty h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; color: var(--strong); overflow-wrap: anywhere; }
+.aud-empty p { margin: 0 0 6px; max-width: 72ch; }
+.aud-project { padding: 16px 18px 12px; }
+.aud-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; margin-bottom: 12px; }
+.aud-head h2 { margin: 0; min-width: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.aud-head h2 a { color: var(--strong); }
+.aud-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.aud-actions .button { text-decoration: none; }
+.aud-actions .button[disabled] { opacity: 0.7; cursor: progress; }
+.aud-note { margin: 0 0 10px; color: var(--warn); }
+.aud-status { display: flex; gap: 10px; align-items: baseline; margin: 0 0 14px; padding: 8px 12px; border-left: 3px solid var(--line-strong); background: var(--raised); }
+.aud-status .hint { margin-top: 3px; }
+.aud-status[data-state="ok"] .aud-status-mark { color: var(--ok); }
+.aud-status[data-state="waiting"] .aud-status-mark { color: var(--muted); }
+.aud-status[data-state="failed"] { border-left-color: var(--error); background: linear-gradient(rgba(224, 112, 106, 0.1), rgba(224, 112, 106, 0.1)), var(--panel); }
+.aud-status[data-state="failed"] :is(.aud-status-mark, strong) { color: var(--error); }
+.aud-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1px; margin: 0 0 18px; background: var(--line); border: 1px solid var(--line); }
+.aud-tile { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 14px 12px; background: var(--panel); }
+.aud-tile .label { margin-bottom: 2px; }
+.aud-tile-main { box-shadow: inset 0 2px 0 var(--accent); }
+.aud-tile-value strong { font-size: 26px; font-weight: 600; line-height: 1.15; color: var(--strong); }
+.aud-tile-line { color: var(--muted); font-size: 12.5px; }
+.aud-tile-line .aud-trend { font-size: 13px; }
+.aud-chart-block { margin: 0 0 16px; }
+.aud-chart-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 4px 12px; margin-bottom: 6px; }
+.aud-chart-head .label { margin: 0; }
+.tabs.aud-ranges { margin: 0; border-bottom: 0; }
+.aud-ranges .tab { padding: 6px 10px; }
+.aud-ranges [data-aud-mode] { margin-left: 6px; border-left: 1px solid var(--line); }
+.aud-chart-box { width: 100%; overflow: hidden; }
+.aud-chart { width: 100%; height: auto; }
+.aud-bar { fill: var(--faint); }
+.aud-bar.last { fill: var(--accent); }
+.aud-bar.today { fill: var(--accent-bg); stroke: var(--accent); stroke-width: 1.2; }
+.aud-line { fill: none; stroke: var(--faint); stroke-width: 1.5; stroke-linejoin: round; }
+.aud-line.last { stroke: var(--accent); stroke-width: 2; }
+.aud-bracket { fill: none; stroke: var(--faint); stroke-width: 1; }
+.aud-bracket.last { stroke: var(--accent); }
+.aud-hit:hover { fill: rgba(255, 255, 255, 0.05); }
+.aud-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 6px; color: var(--muted); font-size: 12px; }
+.aud-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.aud-key { flex: none; width: 10px; height: 10px; background: var(--faint); }
+.aud-key.last { background: var(--accent); }
+.aud-key.today { background: var(--accent-bg); border: 1px solid var(--accent); }
+.aud-day-table { max-height: 340px; overflow-y: auto; border: 1px solid var(--line); }
+.aud-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.aud-table th { padding: 6px 8px; text-align: left; font-family: inherit; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--line-strong); }
+.aud-table td { padding: 6px 8px; vertical-align: top; border-bottom: 1px solid var(--line); }
+.aud-table .num { text-align: right; }
+.aud-table td:first-child { overflow-wrap: anywhere; }
+.aud-table .hint { font-size: 12px; }
+.aud-cell-name { display: block; color: var(--strong); }
+.aud-path { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
+.aud-detail { margin: 4px 0 10px; }
+.aud-detail > .label { margin-bottom: 6px; }
+.aud-fold + .aud-fold { margin-top: -1px; }
+.aud-fold .fold-line {
+  appearance: none; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 6px 12px; text-align: left;
+  background: var(--panel); border: 1px solid var(--line); border-left: 3px solid var(--line-strong); border-radius: 0; color: var(--text); font: inherit; cursor: pointer;
+}
+.aud-fold .fold-line:hover { background: var(--hover); }
+.aud-fold .fold-line:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+.aud-fold .fold-line[aria-expanded="true"] { border-left-color: var(--accent); }
+.aud-fold .fold-line-text { flex: 1; min-width: 0; display: grid; line-height: 1.35; }
+.aud-fold .fold-line-name { color: var(--strong); font-size: 14px; font-weight: 600; }
+.aud-fold .fold-line-under { color: var(--muted); font-size: 12.5px; }
+.aud-fold .fold-line-toggle { flex: none; color: var(--accent); font-size: 12.5px; }
+.aud-fold .fold-line-toggle::after { content: " \25BE"; }
+.aud-fold .fold-line[aria-expanded="true"] .fold-line-toggle::after { content: " \25B4"; }
+.aud-fold .fold-line[aria-expanded="false"] .when-open, .aud-fold .fold-line[aria-expanded="true"] .when-closed { display: none; }
+.aud-fold .fold-line[aria-expanded="false"] + .aud-fold-body { display: none; }
+.aud-fold-body { padding: 10px 12px 14px; border: 1px solid var(--line); border-top: 0; }
+.aud-fold-body > .hint:first-child { margin: 0 0 8px; }
+.aud-sub { margin: 14px 0 6px; color: var(--strong); font-size: 13px; font-weight: 600; }
+.aud-sub:first-child { margin-top: 0; }
+.aud-meters { display: grid; gap: 6px; margin: 0 0 6px; }
+.aud-meter { display: grid; grid-template-columns: minmax(6rem, 14rem) minmax(60px, 1fr) 4rem 3rem; align-items: center; gap: 10px; font-size: 13px; }
+.aud-meter-name { min-width: 0; overflow-wrap: anywhere; }
+.aud-meter .num { text-align: right; }
+.aud-meter-share { color: var(--muted); }
+.aud-links { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
+.aud-links li { overflow-wrap: anywhere; }
+.aud-foot { margin: 8px 0 0; }
+@media (pointer: coarse) {
+  .aud-actions .button, .aud-ranges .tab { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; }
+}
+@media (max-width: 600px) {
+  .aud-compare-columns { display: none; }
+  .aud-row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name visits share" "bar bar bar" "trend trend trend"; gap: 4px 10px; padding: 8px 12px; }
+  .aud-row-name { grid-area: name; }
+  .aud-row > .aud-meter-track { grid-area: bar; height: 6px; }
+  .aud-row-visits { grid-area: visits; }
+  .aud-row-share { grid-area: share; min-width: 2.6rem; }
+  .aud-row-trend { grid-area: trend; }
+  .aud-project { padding: 12px; }
+  .aud-head h2 { font-size: 16px; }
+  .aud-actions { width: 100%; }
+  .aud-actions .button { flex: 1 1 auto; padding-inline: 10px; }
+  .aud-tiles { grid-template-columns: 1fr 1fr; }
+  .aud-tile { padding: 8px 10px 10px; }
+  .aud-tile-value strong { font-size: 22px; }
+  .aud-table th, .aud-table td { padding: 6px 5px; }
+  .aud-meter { grid-template-columns: minmax(0, 1fr) 3.2rem 2.6rem; grid-template-areas: "name value share" "track track track"; gap: 3px 8px; }
+  .aud-meter-name { grid-area: name; }
+  .aud-meter > .aud-meter-track { grid-area: track; height: 6px; }
+  .aud-meter > .num:not(.aud-meter-share) { grid-area: value; }
+  .aud-meter-share { grid-area: share; }
+}
