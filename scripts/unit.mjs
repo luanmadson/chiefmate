@@ -99,6 +99,7 @@ import { changeCounts, changesLine, changesOf, filterChoices, gapBetween, hunkRa
 import {
   addDays, Audience, audienceAddress, audienceHash, countryName, dateIn, dayChartSvg, exitPages, hasGap, openDay, pageLink, share, rangeChoices, rangeDays, searchConsoleUrl, shownProject, trendBetween, trendShort, trendWords, weekWindows,
 } from '../ui/audience.js';
+import { bestScore, clearedFilters, NO_TRACK, RADAR_DEFAULTS, radarView, readRadarFilters, sortIdeas, trackChoices, trackOf } from '../ui/radar.js';
 import { devLog, startDev } from '../src/projects.mjs';
 import { connectionOwner, deliveriesReadBody, fromAfar, fromServe, isTailscaleService, ownAddresses, ownerOnly, readRaw, remoteRefusal, tailnetSource } from '../src/server.mjs';
 import { denyRules } from '../src/access.mjs';
@@ -8764,4 +8765,52 @@ test("a team lead runs on the leads' own base: short, without the manager's work
   assert.ok(!roster(config, agents).some(a => a.id === 'lead' || a.key === 'lead'));
   assert.ok(!Object.hasOwn(taskTakers(projectCrew(config, 'shop', agents)), 'lead'));
   assert.equal(explicitAgent({ ...config, agents: { rex: { base: 'lead', projects: ['blog'] } } }, 'rex', agents), null);
+});
+
+test("the radar's filters and orders work together, and a broken or old choice falls back to the default", () => {
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const day = n => new Date(now - n * 86400000).toISOString();
+  const idea = (id, title, [potential, effort, risk], status, created, updated = created, summary = '') => ({ id, title, summary, scores: { potential, effort, risk }, status, created, updated });
+  const ideas = [
+    idea(1, 'Escola: agenda de provas', [5, 4, 3], 'new', day(2), day(2), 'Calendário para pais'),
+    idea(2, 'Loja de discos usados', [3, 1, 1], 'studying', day(40), day(1)),
+    idea(3, 'escola: Cantina online', [4, 2, 2], 'chosen', day(10)),
+    idea(4, 'Clínica: fila virtual', [5, 2, 4], 'discarded', day(100)),
+    idea(5, 'Bairro: feira de trocas e muito mais palavras aqui: fim', [2, 2, 2], 'new', day(5)),
+  ];
+  // the track is the title's short prefix before ":"; case and accents don't split it
+  assert.deepEqual([trackOf('Escola: agenda'), trackOf('Sem prefixo'), trackOf('Um prefixo longo demais para trilha: x'), trackOf('Hora:minuto'), trackOf('#3: nada')], ['Escola', '', '', '', '']);
+  assert.deepEqual(trackChoices(ideas), [{ track: 'Escola', count: 2 }, { track: 'Bairro', count: 1 }, { track: 'Clínica', count: 1 }, { track: NO_TRACK, count: 1 }]);
+  assert.deepEqual(trackChoices([ideas[1]]), [], 'no track at all: no track filter');
+  const f = changes => ({ ...readRadarFilters(null), ...changes });
+  const ids = v => [v.cards.map(i => i.id), v.discarded.map(i => i.id)];
+  // by default: every idea, the highest potential first, the discarded ones in their own list
+  const all = radarView(ideas, f({}), now);
+  assert.deepEqual([ids(all), all.shown, all.total, all.inUse], [[[1, 3, 2, 5], [4]], 5, 5, 0]);
+  // the best bet: high potential, low effort and risk (2·P − E − R)
+  assert.deepEqual([bestScore({ potential: 5, effort: 4, risk: 3 }), sortIdeas(ideas, 'best').map(i => i.id)], [3, [4, 3, 2, 1, 5]]);
+  assert.deepEqual(['newest', 'updated', 'effort'].map(s => sortIdeas(ideas, s).map(i => i.id)), [[1, 5, 3, 2, 4], [2, 1, 5, 3, 4], [2, 4, 3, 5, 1]]);
+  // filters together: potential 4 or more, effort up to 2, in the last 30 days: only #3
+  assert.deepEqual(ids(radarView(ideas, f({ potential: 4, effort: 2, when: 'created:30' }), now)), [[3], []]);
+  assert.deepEqual(ids(radarView(ideas, f({ when: 'updated:7', sort: 'updated' }), now)), [[2, 1, 5], []]);
+  assert.deepEqual(ids(radarView(ideas, f({ track: 'ESCOLA' }), now)), [[1, 3], []]);
+  assert.deepEqual(ids(radarView(ideas, f({ track: NO_TRACK }), now)), [[2], []]);
+  // statuses: the discarded list only with no status picked or "discarded" picked
+  assert.deepEqual(ids(radarView(ideas, f({ statuses: ['new'] }), now)), [[1, 5], []]);
+  assert.deepEqual(ids(radarView(ideas, f({ statuses: ['discarded', 'chosen'], risk: 3 }), now)), [[3], []]);
+  assert.deepEqual(ids(radarView(ideas, f({ statuses: ['discarded'] }), now)), [[], [4]]);
+  // the search: every word, accents and case aside, in the title, the summary or the number
+  assert.deepEqual(ids(radarView(ideas, f({ q: 'calendario PAIS' }), now)), [[1], []]);
+  assert.deepEqual(ids(radarView(ideas, f({ q: '#2' }), now)), [[2], []]);
+  const some = radarView(ideas, f({ q: 'escola', risk: 2, statuses: ['chosen'] }), now);
+  assert.deepEqual([ids(some), some.shown, some.inUse], [[[3], []], 1, 3]);
+  // a track gone from the radar is not a filter anymore
+  const gone = radarView(ideas, f({ track: 'Padaria' }), now);
+  assert.deepEqual([gone.shown, gone.inUse], [5, 0]);
+  // what was kept in the browser: cleaned, never thrown
+  assert.deepEqual(readRadarFilters('{broken'), { ...RADAR_DEFAULTS, statuses: [] });
+  assert.deepEqual(readRadarFilters({ sort: 'x', potential: 9, effort: 2, when: 'ever', statuses: ['new', 'new', 3], q: 7, open: 'yes' }), { ...RADAR_DEFAULTS, statuses: ['new'], effort: 2 });
+  assert.deepEqual(readRadarFilters(JSON.stringify({ sort: 'best', track: 'Escola', open: false })), { ...RADAR_DEFAULTS, statuses: [], sort: 'best', track: 'Escola', open: false });
+  // clearing keeps the order and the panel
+  assert.deepEqual(clearedFilters(f({ q: 'x', sort: 'newest', risk: 2, open: true, statuses: ['new'] })), { ...RADAR_DEFAULTS, statuses: [], sort: 'newest', open: true });
 });

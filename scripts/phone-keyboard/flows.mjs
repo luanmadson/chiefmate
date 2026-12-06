@@ -1759,6 +1759,69 @@ export const FLOWS = {
       return result;
     },
   },
+  // The project radar's filters (the radar scene: a dozen ideas in three tracks): as it opens, the list, then a status,
+  // a minimum potential and the best-bet order together, a search, a search with no match, and the choice kept after
+  // the page opens again. An older app (--app-from) has no filters: the same captures show what it had.
+  radar: {
+    scene: 'radar',
+    desktop: true,
+    async run({ open, capture, sleep, page }) {
+      const sideways = () => page.eval('Math.max(0, document.documentElement.scrollWidth - innerWidth)');
+      const atTop = selector => page.eval(`document.querySelector(${JSON.stringify(selector)})?.scrollIntoView({ block: 'start' })`);
+      const count = () => page.eval("document.querySelector('#radar-count')?.textContent.trim() ?? ''");
+      const set = (key, value) => page.eval(`(() => { const e = document.querySelector('[data-radar-filter="${key}"]'); if (!e) return false;
+        e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event(e.tagName === 'INPUT' ? 'input' : 'change', { bubbles: true })); return true; })()`);
+      const result = { sideways: {} };
+      await open('#radar');
+      for (let i = 0; i < 80 && !(await page.eval("!!document.querySelector('#view-radar .radar-card')")); i++) await sleep(250);
+      await sleep(500);
+      await capture('top');
+      result.sideways.top = await sideways();
+      result.cards = await page.eval("document.querySelectorAll('#view-radar .radar-card').length");
+      await atTop('#radar-list');
+      await sleep(300);
+      await capture('list');
+      // a status, a minimum potential and the best bet, together
+      if (await page.eval("document.querySelector('[data-radar-more]')?.getAttribute('aria-expanded') === 'false'")) await page.eval("document.querySelector('[data-radar-more]').click()");
+      await page.eval("document.querySelector('[data-radar-status=\"new\"]')?.click()");
+      result.filtered = (await set('potential', '4')) && (await set('sort', 'best'));
+      await sleep(400);
+      await page.eval('scrollTo(0, 0)');
+      await atTop('#radar-summary');
+      await sleep(300);
+      await capture('filtered');
+      result.filteredCount = await count();
+      result.filteredCards = await page.eval("[...document.querySelectorAll('#view-radar .radar-card')].map(c => Number(c.dataset.idea))");
+      result.sideways.filtered = await sideways();
+      await atTop('#radar-chart');
+      await sleep(300);
+      await capture('filtered-list');
+      // a search on top of them; then one that matches nothing
+      await set('q', 'escola');
+      await sleep(400);
+      await atTop('#radar-filters');
+      await sleep(300);
+      await capture('search');
+      result.searchCards = await page.eval("[...document.querySelectorAll('#view-radar .radar-card')].map(c => Number(c.dataset.idea))");
+      await set('q', 'padaria');
+      await sleep(400);
+      await atTop('#radar-filters');
+      await sleep(300);
+      await capture('empty');
+      result.empty = await page.eval("!!document.querySelector('#radar-list .empty [data-radar-clear]')");
+      result.sideways.empty = await sideways();
+      // the choice is kept in the browser: the page loaded again shows the same
+      await set('q', 'escola');
+      await open('#radar');
+      await sleep(800);
+      result.kept = { q: await page.eval("document.querySelector('[data-radar-filter=\"q\"]')?.value ?? ''"), count: await count() };
+      // clearing the filters keeps the order
+      await page.eval("document.querySelector('[data-radar-clear]')?.click()");
+      await sleep(400);
+      result.cleared = { count: await count(), sort: await page.eval("document.querySelector('[data-radar-filter=\"sort\"]')?.value ?? ''"), q: await page.eval("document.querySelector('[data-radar-filter=\"q\"]')?.value ?? ''") };
+      return result;
+    },
+  },
   // The Audience section with no project set up (the projects scene has no audience): the calm state saying who fills it in.
   'audience-none': {
     scene: 'projects',

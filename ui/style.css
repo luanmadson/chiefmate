@@ -2187,8 +2187,38 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
 /* The project radar: a plain summary, the potential x effort chart, then the cards, highest potential first. */
 .radar-overview p { margin: 0 0 10px; color: var(--strong); }
-.radar-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 18px; }
-.radar-counts .num { margin-left: -10px; color: var(--text); }
+/* The counts by status are the status filter: each one a toggle */
+.radar-counts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.radar-status { display: inline-flex; align-items: center; gap: 8px; padding: 4px 10px; }
+.radar-status .num { margin: 0; color: var(--text); }
+.radar-status.active { color: var(--text); }
+.radar-status.active .num { color: var(--accent); font-weight: 600; }
+/* The search, the order and the filters; then how many ideas show */
+.radar-filters { margin-top: 12px; }
+.radar-find { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.radar-search { flex: 1 1 260px; min-width: 0; }
+.radar-search input { margin-top: 0; }
+.radar-pick { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.radar-pick select { width: auto; min-width: 0; margin-top: 0; }
+.radar-more-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 8px 14px; font-size: 13px; }
+.radar-more-toggle[aria-expanded="true"] { border-color: var(--muted); }
+.radar-more-toggle.in-use { border-color: var(--accent); color: var(--accent); background: var(--accent-bg); }
+.radar-filter-more { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.radar-filter-more[hidden] { display: none; }
+.radar-count { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; margin: 10px 0 0; color: var(--muted); font-size: 13px; }
+.radar-count .link-button, .empty .link-button { font-size: 13px; }
+@media (max-width: 600px) {
+  .radar-find { gap: 8px; }
+  .radar-search { flex-basis: 100%; }
+  .radar-find .radar-pick { flex: 1 1 0; }
+  .radar-find .radar-pick select { flex: 1; }
+  .radar-filter-more { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 8px; }
+  .radar-filter-more .radar-pick { flex-direction: column; align-items: stretch; gap: 4px; }
+  .radar-filter-more .radar-pick select { width: 100%; }
+  .radar-filter-more .radar-pick-track { grid-column: 1 / -1; }
+  .radar-status { padding: 4px 8px; gap: 6px; }
+}
+@media (pointer: coarse) { .radar-count .link-button, .empty [data-radar-clear] { min-height: 44px; } }
 .radar-chart { margin-top: 12px; }
 .radar-chart svg { display: block; width: 100%; max-width: 520px; height: auto; }
 .radar-chart .grid { stroke: var(--line); stroke-width: 1; }

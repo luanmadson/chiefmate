@@ -369,6 +369,34 @@ const PROJECTS = {
   convite: project('Convite da festa', 'Página de um evento.'), // finished: its work merged days ago
 };
 
+/**
+ * The radar scene: a dozen made-up ideas in three tracks (the title's prefix before ":") and some with none, every
+ * status, scores and dates spread out, so the filters and orders have something to tell apart.
+ */
+export function seedRadar(data) {
+  const DAY = 24 * 60;
+  const idea = (id, title, [potential, effort, risk], status, days, updated = days, summary = 'Uma ideia de exemplo, com fontes.') => ({
+    id, title, summary, problem: '', audience: '', fundamentals: { market: '', competitors: [], trend: '', revenue: '', advantage: '', risks: '' },
+    scores: { potential, effort, risk }, sources: [{ name: 'Pesquisa de exemplo', url: 'https://example.com/pesquisa' }], series: [],
+    status, created: ago(days * DAY), updated: ago(updated * DAY), by: 'manager', plan: status === 'chosen' ? 7 : null, project: status === 'project' ? 'site' : null,
+    discarded_at: status === 'discarded' ? ago(updated * DAY) : null, discard_reason: status === 'discarded' ? 'Concorrência demais.' : '',
+  });
+  write(path.join(data, 'radar.json'), { next: 13, ideas: [
+    idea(1, 'Escola: agenda de provas para pais', [5, 2, 2], 'new', 2, 2, 'Calendário das provas e trabalhos, com aviso no celular dos pais.'),
+    idea(2, 'Escola: cantina com pedido antecipado', [4, 3, 3], 'new', 5),
+    idea(3, 'Escola: troca de livros usados', [3, 2, 1], 'studying', 40, 6),
+    idea(4, 'Clínica: fila virtual da recepção', [5, 4, 3], 'new', 1),
+    idea(5, 'Clínica: lembrete de retorno', [4, 2, 4], 'chosen', 20, 3),
+    idea(6, 'Bairro: feira de trocas', [2, 2, 1], 'studying', 70, 30),
+    idea(7, 'Bairro: mapa de serviços locais', [3, 3, 2], 'discarded', 90, 50),
+    idea(8, 'Orçamento de reforma por cômodo', [4, 4, 2], 'new', 12),
+    idea(9, 'Guia de feiras de artesanato', [3, 2, 2], 'project', 110, 60),
+    idea(10, 'Aluguel de ferramentas entre vizinhos', [4, 2, 3], 'studying', 35, 10),
+    idea(11, 'Diário de treino de corrida', [2, 1, 1], 'new', 3),
+    idea(12, 'Comparador de planos de internet', [3, 3, 4], 'discarded', 120, 80),
+  ] });
+}
+
 /** The projects scene before the server starts: three live sessions (one idle for two days), the board's items, finished work and the pause. */
 export function seedProjects(data) {
   const DAY = 24 * 60;
