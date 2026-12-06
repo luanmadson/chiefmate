@@ -25,8 +25,11 @@ import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters } from
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
+import { follower, keepScroll } from './follow.js';
 
 const $ = selector => document.querySelector(selector);
+// The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
+const follow = follower({ scrollerOf: feed => scrollerOf(feed), t, typing: () => document.documentElement.classList.contains('typing') });
 let state = null;
 let online = false;
 let started = false;
@@ -810,6 +813,7 @@ let speechRun = null;
 function openSpeech(runId) {
   speechRun = runId;
   delete signatures['#speech-list'];
+  follow.toEnd($('#speech-list')); // newest first: its top
   drawSpeechDialog();
   $('#speech-dialog').showModal();
 }
@@ -1138,7 +1142,10 @@ function showChargeChat() {
  */
 function placeChat(home = $('#view-manager')) {
   const column = $('#manager-form').closest('.chat-column');
-  if (column.parentElement !== home) home.append(column);
+  if (column.parentElement !== home) {
+    home.append(column);
+    follow.keep($('#chat')); // a box moved in the page loses its scroll: the place comes back
+  }
   column.classList.toggle('in-project', home.id !== 'view-manager');
 }
 window.addEventListener('hashchange', showView);
@@ -2165,7 +2172,8 @@ let attnOpen = false; // the band shows every notice, not only the most urgent
  */
 function drawAlerts(force = false) {
   const html = alertsHtml();
-  if (draw('#alerts', html, html, { force })) markLongCalls();
+  // The call bar and the open band scroll on a phone, and are drawn anew: the place in them is kept.
+  if (keepScroll($('#alerts'), ['.call-bar', '.attn-band'], () => draw('#alerts', html, html, { force }))) markLongCalls();
 }
 
 /**
@@ -3036,15 +3044,12 @@ document.addEventListener('error', event => {
   link.replaceWith(gone);
 }, true);
 
-let chatScrolled = false;
 // A message's id in the conversation, for a reply to it: its own, or (an older one, kept before ids) its time.
 const chatId = m => m.id ?? (m.at ? `at:${m.at}` : null);
 
 function drawChat() {
   const g = state.manager;
   const manager = member('manager');
-  const box = $('#chat');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   let html = g.messages.length ? '' : `<div class="msg system">${esc(t('No messages yet. Ask the manager how things are going, or ask for a job.'))}</div>`;
   for (const m of g.messages) {
     // Each message's kind (ui/tones.js): its color, icon and badge; Chiefmate's own lines are gray.
@@ -3101,13 +3106,9 @@ function drawChat() {
   // It acts at once, so what it does is on the button itself.
   const waiting = g.pending?.length ?? 0;
   $('#interrupt').title = `${t('The manager stops what it is doing now. The conversation goes on in the same session, and your next message tells it the answer was interrupted.')}${waiting ? ` ${t('{count:The message in the queue goes|The {count} messages in the queue go} right after.', { count: waiting })}` : ''}`;
-  // The last action, the queue and Interrupt beside the field change the height: the end comes into view after them.
-  const queued = drawChatQueue();
+  // The queue and Interrupt beside the field change the conversation's height: its place is kept (ui/follow.js).
+  drawChatQueue();
   drawQuote('manager');
-  if ((drawn || queued) && (atBottom || !chatScrolled)) {
-    box.scrollTop = box.scrollHeight;
-    chatScrolled = true;
-  }
 }
 
 function managerLastAction(g) {
@@ -3650,12 +3651,10 @@ function drawRun(a) {
   draw(`#${k}-context`, JSON.stringify([a.agent, a.context]), a.agent ? `<div class="step-context">${agentContextMeter(a)}</div>` : '');
   const head = `${working ? face(working, faceState(working), 28) : ''}<div class="label">${esc(working ? t('Logbook: {agent} at work', { agent: t(working.name) }) : t('Logbook: preparing the working copy'))}</div>`;
   draw(`#${k}-head`, head, head);
-  const before = $(`#${k}-logbook`);
-  const atBottom = before.scrollHeight - before.scrollTop - before.clientHeight < 60 || !signatures[`#${k}-logbook`];
+  follow.watch($(`#${k}-logbook`), { news: 'activity', transient: true });
   const lines = a.actions.map(p => `<div><time>${clockTime(p.at)}</time><span class="${p.type === 'say' ? 'say' : ''}">${esc(p.text)}</span></div>`);
   // The server sends the last 80 actions: the signature looks at the newest one, not only at how many there are.
-  const changed = draw(`#${k}-logbook`, JSON.stringify([a.actions.length, last?.at, last?.text]), lines.join('') || `<div><time></time><span>${esc(t('Preparing…'))}</span></div>`);
-  if (changed && atBottom) before.scrollTop = before.scrollHeight;
+  draw(`#${k}-logbook`, JSON.stringify([a.actions.length, last?.at, last?.text]), lines.join('') || `<div><time></time><span>${esc(t('Preparing…'))}</span></div>`);
 }
 
 /**
@@ -3802,7 +3801,7 @@ function drawSessions() {
 
 // The conversation shown: its session, its history (read in pieces, from "next" on) and the timer that follows it.
 // opened: the consultations whose long answer is unfolded; mention: the "@" list, while it shows ({ list, active }).
-const liveChat = { id: null, items: [], next: 0, data: null, timer: null, loading: false, scrolled: false, firstOpen: false, opened: new Set(), mention: null };
+const liveChat = { id: null, items: [], next: 0, data: null, timer: null, loading: false, firstOpen: false, opened: new Set(), mention: null };
 
 const sessionHash = x => (!x.project || !state?.projects.some(p => p.id === x.project) ? `#session/${encodeURIComponent(x.id)}`
   : x.charge ? `#project/${encodeURIComponent(x.project)}/charge` : `#project/${encodeURIComponent(x.project)}/live/${encodeURIComponent(x.id)}`);
@@ -3815,11 +3814,12 @@ function placeLive(home) {
   const body = $('#live-body');
   if (body.parentElement !== home) home.append(body);
   body.hidden = false;
+  follow.keep($('#live-feed'));
 }
 
 function stopLive() {
   clearInterval(liveChat.timer);
-  Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, scrolled: false, firstOpen: false, opened: new Set() });
+  Object.assign(liveChat, { id: null, items: [], next: 0, data: null, timer: null, firstOpen: false, opened: new Set() });
   closeMention();
   $('#live-body').hidden = true;
 }
@@ -3828,7 +3828,8 @@ function stopLive() {
 function openLive(id) {
   if (liveChat.id !== id) {
     clearInterval(liveChat.timer);
-    Object.assign(liveChat, { id, items: [], next: 0, data: null, scrolled: false, firstOpen: false, opened: new Set() });
+    Object.assign(liveChat, { id, items: [], next: 0, data: null, firstOpen: false, opened: new Set() });
+    follow.toEnd($('#live-feed')); // another conversation opens at its end
     for (const part of ['#live-head', '#live-feed', '#live-asks', '#live-queue']) delete signatures[part];
     $('#live-text').value = '';
     closeMention();
@@ -4199,14 +4200,7 @@ function drawLive() {
     <div class="live-phase${['permission', 'login'].includes(x.phase) || x.status === 'login' || (x.phase === 'working' && x.turn?.waiting) ? ' warn' : ''}">${esc(livePhaseLine(x))}</div>${paused}`;
   draw('#live-head', JSON.stringify([x.id, x.status, x.phase, x.ram, x.turns, x.resumable, x.work, x.copy, x.held, x.quiet, x.stale, x.queued, waitKey(x), online, system, language(), sessionChip(x)]), head);
 
-  const box = $('#live-feed');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  if (draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x))) {
-    if (atBottom || !liveChat.scrolled) {
-      box.scrollTop = box.scrollHeight;
-      liveChat.scrolled = !!d;
-    }
-  }
+  draw('#live-feed', JSON.stringify([x.id, liveChat.next, liveChat.items.length, x.phase, x.status, x.turn?.since, x.turn?.last?.at, x.turn?.waiting?.since, !!d, language(), sessionChip(x), [...liveChat.opened], (d?.crew ?? []).map(c => c.key)]), liveFeedHtml(x));
 
   drawQuote('live');
 
@@ -4293,7 +4287,7 @@ async function sendLive() {
     clearImages('live');
     // The reply went with it; a question to a member of the crew ("@Name") keeps it for the message to the agent.
     if (!m.consult) setQuote('live', null, `live:${id}`);
-    liveChat.scrolled = false; // what you sent comes into view, also after replying to a message far up
+    follow.toEnd($('#live-feed')); // what you sent comes into view, also after replying to a message far up
     // A "Work now" conversation quiet for a day started again clean with this message: the new one is shown.
     if (m.session) {
       toast(t('This conversation had been quiet for over a day: it ended with its summary, and your message opens a new one, with the project as it is now.'));
@@ -7707,6 +7701,7 @@ function openAgentPanel(id) {
   delete signatures['#agent-convo'];
   $('#agent-feed').innerHTML = '';
   for (const key of ['#agent-head', '#agent-talk']) delete signatures[key];
+  for (const feed of [$('#agent-feed'), $('#agent-talk')]) follow.toEnd(feed); // the panel opens at their ends
   $('#agent-panel').hidden = false;
   clearInterval(agentPanel.timer);
   agentPanel.timer = setInterval(pollAgent, 1500);
@@ -7727,10 +7722,9 @@ function closeAgentPanel() {
   stopDictation($('#agent-form').text);
 }
 
-/** Adds what the agent did since the last reading, keeping the view at the end when it was there. */
+/** Adds what the agent did since the last reading (its place kept by ui/follow.js). */
 function appendFeed(f, first) {
   const box = $('#agent-feed');
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
   const html = [];
   if (first) html.push(`<div class="feed-step">${esc(t('Step {n} of {total}', { n: f.step, total: f.total }))} · ${esc(f.agent ? agentName(f.agent, f.project) : t('preparing'))}</div>`);
   for (const i of f.items) {
@@ -7741,7 +7735,6 @@ function appendFeed(f, first) {
   if (!html.length) return;
   box.insertAdjacentHTML('beforeend', html.join(''));
   while (box.childElementCount > 800) box.firstElementChild.remove();
-  if (atBottom || first) box.scrollTop = box.scrollHeight;
 }
 
 function drawAgentHead(f) {
@@ -7903,10 +7896,7 @@ function drawAgentTalk(f) {
     return `<div class="talk${asking ? ' request' : ''}"${r.attrs}><div class="talk-head">${r.tools}${faceChip(m.agent, f.project)}<span class="talk-who">${esc(agentName(m.agent, f.project))}</span> · ${esc([...meta, asking ? t('asks for your help') : ''].filter(Boolean).join(' · '))}${button}</div><div class="talk-text">${linked(m.text)}</div>${choices}${hint ? `<div class="hint">${esc(hint)}</div>` : ''}</div>`;
   });
   const html = entries.join('') || `<div class="hint">${esc(t('Nothing yet. Write below: the agent pauses at a safe point, reads your message and goes on in the same session, on the same branch.'))}</div>`;
-  if (draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html)) {
-    placeTalk();
-    requestAnimationFrame(placeTalk); // once the panel is laid out
-  }
+  draw('#agent-talk', JSON.stringify([f.run, f.talk.map(m => [m.id, m.status, faceChip(m.agent, f.project)]), [...open.keys()]]), html);
   drawQuote('agent');
 }
 
@@ -7918,8 +7908,8 @@ function scrollerOf(feed) {
 }
 
 /**
- * The talk at its end; an open question last in it and taller than the room for it, from its first line instead. On a
- * phone the panel scrolls as one page (ui/style.css), between its head and its field.
+ * The talk's end, while it is followed (ui/follow.js): an open question last in it and taller than the room for it,
+ * from its first line instead. On a phone the panel scrolls as one page (ui/style.css), between its head and its field.
  */
 function placeTalk() {
   const box = $('#agent-talk');
@@ -8035,7 +8025,7 @@ $('#agent-feed-toggle').addEventListener('click', () => {
   const open = !$('#agent-panel').classList.contains('feed-open');
   localStorage.setItem(feedKey(), open ? 'open' : 'closed');
   showAgentFeed(open);
-  if (open) $('#agent-feed').scrollTop = $('#agent-feed').scrollHeight;
+  if (open) follow.toEnd($('#agent-feed'));
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && agentPanel.run && !document.querySelector('dialog[open]')) {
@@ -8518,7 +8508,7 @@ ${typed}` : typed;
     fitField($('#message'));
     clearImages('manager');
     setQuote('manager', null);
-    chatScrolled = false; // what you sent comes into view, also after replying to a message far up
+    follow.toEnd($('#chat')); // what you sent comes into view, also after replying to a message far up
     // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
     // queue waits for the renewal (its head says when).
     if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
@@ -9594,48 +9584,19 @@ document.addEventListener('focusin', ({ target }) => {
   if (box) setTimeout(() => document.activeElement === target && !root.classList.contains('typing') && box.scrollIntoView({ block: 'nearest' }), 400);
 });
 
-// A conversation whose box changes height (the keyboard, the field growing) keeps the same last line in view.
-const feedBottoms = new WeakMap();
-const keepBottom = new ResizeObserver(entries => {
-  for (const { target: feed } of entries) {
-    const was = feedBottoms.get(feed);
-    if (!feed.clientHeight) continue; // hidden with its screen
-    if (was?.height !== feed.clientHeight) feed.scrollTop = feed.scrollHeight - feed.clientHeight - (was?.below ?? 0);
-  }
-});
-for (const feed of [$('#chat'), $('#live-feed'), $('#agent-talk'), $('#agent-feed')]) {
-  // How far the last line seen is from the end, and the box's height then
-  const remember = () => feed.clientHeight && feedBottoms.set(feed, { below: feed.scrollHeight - feed.scrollTop - feed.clientHeight, height: feed.clientHeight });
-  feed.addEventListener('scroll', remember, { passive: true });
-  keepBottom.observe(feed);
-}
-
-// "To the end" in the conversations (a live session's, a step's talk and its live feed): shown once the view is a
-// screen away from the last line, it goes back there. One button after each feed, on the shared class "to-end". A feed
-// with no scroll of its own (a step's talk on a phone, ui/style.css) follows the panel that scrolls it.
-for (const feed of [$('#live-feed'), $('#agent-talk'), $('#agent-feed')]) {
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.className = 'button secondary small to-end';
-  button.dataset.t = 'To the end';
-  button.textContent = t('To the end');
-  button.hidden = true;
-  feed.after(button);
-  const scroller = () => (feed.clientHeight ? scrollerOf(feed) : feed);
-  const show = () => {
-    const box = scroller();
-    button.hidden = !feed.clientHeight || !box.clientHeight || box.scrollHeight - box.scrollTop - box.clientHeight < Math.max(160, box.clientHeight);
-  };
-  feed.addEventListener('scroll', show, { passive: true });
-  for (const around of [feed.closest('.agent-main'), feed.closest('.agent-panel')]) around?.addEventListener('scroll', show, { passive: true });
-  new MutationObserver(show).observe(feed, { childList: true });
-  new ResizeObserver(show).observe(feed);
-  button.addEventListener('click', () => {
-    const box = scroller();
-    box.scrollTop = box.scrollHeight;
-    button.hidden = true;
-  });
-}
+// ---------- Scrolling
+// The conversations (the manager's, a live session's, a step's talk) and the live feeds (a step's, a run's logbook, its
+// speech history) keep the reader's place (ui/follow.js): they follow their end only while the reader is there, within
+// a small slack; scrolled up, nothing moves under the reader when messages arrive, grow as they stream in or are drawn
+// again, when an image or a card above loads, or when the box changes height (the keyboard, the field growing: the last
+// line seen stays). One button after each feed, on the shared class "to-end": "New messages" once something arrived
+// meanwhile, "To the end" a screen away; it goes back to the end. A feed with no scroll of its own (a step's talk on a
+// phone, ui/style.css) keeps the place in the panel that scrolls it.
+follow.watch($('#chat'));
+follow.watch($('#live-feed'));
+follow.watch($('#agent-talk'), { end: placeTalk });
+follow.watch($('#agent-feed'), { news: 'activity' });
+follow.watch($('#speech-list'), { edge: 'start', button: false });
 
 /**
  * Phones: a field to write (a conversation's, an agent's panel's, an answer's) grows with its text up to five lines (its
