@@ -27,6 +27,7 @@ import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resiz
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
 import { follower, keepScroll } from './follow.js';
+import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -3306,7 +3307,7 @@ const afterWhy = r => t('Waits for the work of {runs} to be merged', {
 });
 
 /** A run's marks in the queue: do now, held (by whom), waiting for its account's sign-in, resumes first, past the limits. */
-const queueTags = r => `${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.accountHold ? `<span class="tag held" title="${esc(t("Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it."))}">${esc(t('Waiting for its account'))}</span>` : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
+const queueTags = r => `${frontTag(r, { t, esc })}${r.doNow ? `<span class="tag do-now">${esc(t('Do now'))}</span>` : ''}${r.hold ? holdTag(r.hold) : ''}${r.accountHold ? `<span class="tag held" title="${esc(t("Its Claude account's folder shows another account, the same as another one's, or no one signed in: it starts once the manager confirms it."))}">${esc(t('Waiting for its account'))}</span>` : ''}${r.first ? `<span class="tag first" title="${esc(t("It keeps its project's working copy as its step left it, so it goes first."))}">${esc(t('Resumes first'))}</span>` : ''}${passTag(r)}`;
 
 /**
  * A queued run's controls: up and down (within the list shown: prev and next, or the whole queue), Release when held,
@@ -3327,6 +3328,7 @@ function queueControls(r, { prev = null, next = null, list = queueOrder(), key =
   const items = [
     top ? item('move', t('Move to the top'), 'data-where="top"') : '',
     r.doNow ? item('do-now-end', t('Release the others')) : item('do-now', t('Do now…')),
+    frontMenuItems(r, item, { t }),
     r.waitsAfter?.length ? item('no-wait', t('Start without waiting…')) : '',
     held ? item('release', t('Release it')) : r.keepsCopy || r.doNow ? '' : item('hold', r.hold ? t('Hold until you release it…') : t('Hold…')),
     item('cancel', t('Cancel…')),
@@ -3391,6 +3393,8 @@ function queueChangeText(c) {
 // A drag of a row of the queue going on (a mouse or a pen): the queue is not drawn again meanwhile (at most a minute, in
 // case the row went away with the drag).
 let queueDrag = null;
+// What the queue was last drawn with of the parallel fronts (frontsKey).
+let queueFronts = '';
 
 /** The queue, numbered in the order it will run, with the next run marked, what holds each run and the controls. */
 function drawQueue() {
@@ -3403,8 +3407,10 @@ function drawQueue() {
   // a project the owner's focus holds (src/steer.mjs) starts nothing: its runs wait, and none of them is next; nor a
   // run held in the queue
   const steerHold = id => state.steer?.projects.find(p => p.id === id)?.hold ?? null;
+  // a parallel front may start beside the runs of its project going on, up to its max_fronts (ui/fronts.js)
+  const goingIn = project => going().filter(a => a.project === project).length;
   const expected = r => () => {
-    if (busy.has(r.project)) return t('when the run of its project ends');
+    if (busy.has(r.project) && !joinsProject(r, goingIn(r.project))) return t('when the run of its project ends');
     busy.add(r.project);
     return room-- > 0 ? t('in a moment') : t('when a run ends');
   };
@@ -3414,16 +3420,20 @@ function drawQueue() {
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
-      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${crewChips(r)}${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.waitsForCopy ? `<span class="queue-why">${esc(copyWhy(r))}</span>` : ''}${r.waitsAfter?.length ? `<span class="queue-why">${esc(afterWhy(r))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}</td>
+      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${crewChips(r)}${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.waitsForCopy ? `<span class="queue-why">${esc(copyWhy(r))}</span>` : ''}${r.waitsAfter?.length ? `<span class="queue-why">${esc(afterWhy(r))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}${frontLine(r, state.fronts, { t, esc, withTag: false })}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
     </tr>`);
+  // a parallel front's mark, wait or files in common changed (ui/fronts.js): the queue is drawn again
+  const fronts = frontsKey(list, state.fronts);
+  if (fronts !== queueFronts) delete signatures['#op-queue'];
+  queueFronts = fronts;
   const changes = state.queueControl?.changes ?? [];
   const history = changes.length
     ? `<details class="steer-history queue-history" data-keep-open="queue-history"><summary>${esc(t('Latest changes to the queue ({count})', { count: changes.length }))}</summary><ul>${changes.map(c => `<li><span class="hint">${esc(shortDate(c.at))}</span> ${esc(queueChangeText(c))}</li>`).join('')}</ul></details>`
     : '';
-  const html = list.length || state.queueControl?.doNow
-    ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}
+  const html = list.length || state.queueControl?.doNow || state.fronts?.kept?.length
+    ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}${keptHtml(state.fronts?.kept, { t, esc, projectName })}
     ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
   const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, crewChips(r), r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved, r.waitsAfter]), state.queueControl, Math.floor(Date.now() / 60000)];
@@ -3467,6 +3477,20 @@ function doNowChoice(r) {
   dialog.returnValue = '';
   dialog.showModal();
   return new Promise(resolve => dialog.addEventListener('close', () => resolve(['project', 'all'].includes(dialog.returnValue) ? dialog.returnValue : null), { once: true }));
+}
+
+/**
+ * "Do now in parallel" (ui/fronts.js): what it does and the files the run may have in common with the others of its
+ * project, confirmed first (it uses more of the account); then the run is marked and goes first.
+ */
+async function frontNowAsk(r) {
+  const { overlap } = await api('/api/run/front', { action: 'preview', id: r.id });
+  const text = frontNowText(r, { busy: going().filter(a => a.project === r.project).length, overlap, project: projectName(r.project), t });
+  if (!(await confirmDialog(t('Do now in parallel'), text, t('Do now in parallel')))) return;
+  const run = await api('/api/run/front', { action: 'now', id: r.id });
+  const common = overlapWords(run.overlap, { t });
+  toast(`${t('“{title}” goes first, as a parallel front.', { title: r.title })}${common ? ` ${common}.` : ''}`);
+  await refresh();
 }
 
 /** Hold: the reason the owner gives (it shows in the queue), '' for none, or null when they give up. */
@@ -3518,6 +3542,12 @@ document.addEventListener('click', async event => {
       const scope = await doNowChoice(r);
       if (!scope) return;
       await changeQueue({ action: 'do-now', id, scope }, t('Do now: “{title}” goes first.', { title: r.title }));
+    } else if (action === 'front-now' && r) {
+      await frontNowAsk(r);
+    } else if (action === 'front-off' && r) {
+      await api('/api/run/front', { action: 'off', id });
+      toast(t('“{title}” waits for its project’s turn again.', { title: r.title }));
+      await refresh();
     } else if (action === 'do-now-end') {
       await changeQueue({ action: 'do-now-end' }, t('The runs held for “Do now” go on.'));
     } else if (action === 'no-wait' && r) {
@@ -3603,6 +3633,7 @@ function liveCard(a, key) {
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
         ${passLine(a, 'div')}
+        ${frontLine(a, state.fronts, { t, esc, tag: 'div' })}
         ${liveTalkLine(a)}
       </div>
       <div class="live-clock"><span class="label">${esc(t('Elapsed'))}</span><strong>${ticking(a.started)}</strong></div>
@@ -3654,7 +3685,7 @@ function drawRun(a) {
   if (block && block.dataset.level !== (a.needsYou ? 'urgent' : '')) block.dataset.level = a.needsYou ? 'urgent' : '';
   const statuses = a.steps.map(s => s.status);
   const working = a.agent ? member(a.agent, a.project) : null;
-  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits, a.liveTalk?.state]), liveCard(a, k))) {
+  if (draw(`#${k}-live`, JSON.stringify([online, a.title, a.summary, a.step, a.agent, a.stepStarted, statuses, working?.status, a.pastLimits, a.liveTalk?.state, frontsKey([a], state.fronts)]), liveCard(a, k))) {
     delete signatures[`#${k}-last`];
     delete signatures[`#${k}-speech`];
   }
@@ -3713,7 +3744,7 @@ function drawOperations() {
   const runs = going();
   const parallel = state.parallel?.max ?? 1;
   const head = runs.length > 1 || (runs.length && parallel > 1)
-    ? `<div class="hint run-count">${esc(t('{count} of at most {max} runs at once, one per project.', { count: runs.length, max: parallel }))}</div>`
+    ? `<div class="hint run-count">${esc(runCountText(runs, parallel, { t }))}</div>`
     : '';
   // With several runs, each logbook is shorter, so every run fits in view one after another.
   const skeleton = `<div id="op-attention"></div>${head}${runs.length ? `<div class="runs${runs.length > 1 ? ' several' : ''}">${runs.map(runBlock).join('')}</div>` : '<div class="panel" id="op-idle"></div>'}<div id="op-queue"></div><div id="op-sessions"></div>`;
@@ -6042,7 +6073,7 @@ function drawProjectRuns(id) {
   const all = online ? queueOrder() : [];
   const waiting = queue.map((r, i) => `<div class="project-run queued-run"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}>
       <span class="num queue-place" title="${esc(t('Place in the queue'))}">${all.indexOf(r) + 1}</span>
-      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}${r.waitsForCopy ? `<div class="queue-why">${esc(copyWhy(r))}</div>` : ''}${r.waitsAfter?.length ? `<div class="queue-why">${esc(afterWhy(r))}</div>` : ''}${r.accountHold ? `<div class="queue-why">${esc(accountHoldWhy(r.accountHold))}</div>` : ''}${passLine(r, 'div')}</div>
+      <div style="min-width:0"><div class="name" title="${esc(r.summary ?? '')}">${queueTags(r)}${esc(r.title)}</div><div class="hint">${stateHtml(runLabel(r))}${r.notBefore && new Date(r.notBefore).getTime() > Date.now() + skew ? ` · ${esc(t('not before {when}', { when: shortDate(r.notBefore) }))}` : ''}</div>${r.hold ? `<div class="queue-why">${esc(holdWhy(r.hold))}</div>` : ''}${r.waitsForCopy ? `<div class="queue-why">${esc(copyWhy(r))}</div>` : ''}${r.waitsAfter?.length ? `<div class="queue-why">${esc(afterWhy(r))}</div>` : ''}${r.accountHold ? `<div class="queue-why">${esc(accountHoldWhy(r.accountHold))}</div>` : ''}${passLine(r, 'div')}${frontLine(r, state.fronts, { t, esc, tag: 'div', withTag: false })}</div>
       <div class="queue-actions">${queueControls(r, { prev: queue[i - 1], next: queue[i + 1], list: all, key: 'project' })}</div>
     </div>`);
   const html = `<div class="panel">
@@ -6050,7 +6081,7 @@ function drawProjectRuns(id) {
       <div class="label" style="margin-top:16px">${esc(t('Queue'))}</div>${waiting.join('') || `<div class="hint">${esc(t('Nothing in the queue for this project.'))}</div>`}
     </div>`;
   const signature = [online, runs.map(a => [a.id, a.title, a.step, a.agent, a.status, a.doing, a.speech?.now, member(a.agent ?? 'manager', a.project).status]),
-    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved, r.waitsAfter])];
+    queue.map(r => [r.id, r.title, r.summary, r.status, r.notBefore, r.needsYou, all.indexOf(r), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved, r.waitsAfter]), frontsKey(queue, state.fronts)];
   if (draw('#project-runs', JSON.stringify(signature), html)) restoreQueueFocus();
 }
 
