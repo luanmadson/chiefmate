@@ -1818,6 +1818,18 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
   html.typing .pstrip { display: none; }
 }
 
+/* The owner's sections (stripTabs and moreRows in ui/tabs.js; none: nothing here shows). In the strip, a section's name
+   before its tabs, in capitals like the app's labels but in the text's color, after a gap and a strong line, as the gap
+   between the groups; the projects with no section first, after them a bare line. In More's list, the name over its
+   rows on a darker band, kept in sight while they scroll. */
+.pstrip-section { flex: none; display: block; max-width: 22ch; margin-left: 14px; padding: 0 12px 0 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 42px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--text); border-left: 1px solid var(--line-strong); }
+.pstrip-section:empty { padding: 0; }
+.pstrip-section:first-child { margin-left: 0; border-left: 0; }
+.pmore-section { position: sticky; top: 0; z-index: 1; padding: 12px 14px 6px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; overflow-wrap: anywhere; color: var(--text); background: var(--panel); border-bottom: 1px solid var(--line-strong); }
+@media (max-width: 600px) {
+  .pstrip-section { max-width: 21ch; margin-left: 2px; padding: 0 2px 0 10px; line-height: 36px; letter-spacing: 0.1em; }
+  .pstrip-section:first-child { padding-left: 0; }
+}
 /* A project's page, and the way to it: the tabs at the top and the projects' names elsewhere */
 .project-link { color: inherit; }
 .project-link:hover { color: var(--accent); text-decoration: underline; }
@@ -2860,6 +2872,22 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .steer-until { justify-content: space-between; }
   .steer-until select { flex: 1; min-width: 0; }
   .steer-pick-item { min-height: 44px; }
+}
+/* The owner's sections (ui/sections.js) in the Focus panel, the Projects page and Crew: the section's name over its
+   projects, in capitals like the labels but in the text's color, how many beside it and a line to the end; in the
+   choice of a focus, the name over its projects. None: nothing here shows. */
+.area-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 0; font-size: 10.5px; font-weight: 600; line-height: 1.4; letter-spacing: 0.14em; text-transform: uppercase; white-space: normal; color: var(--text); }
+.area-head::after { content: ""; flex: 1 1 24px; align-self: center; border-top: 1px solid var(--line-strong); }
+.area-name { min-width: 0; overflow-wrap: anywhere; }
+.area-count { flex: none; font-size: 12px; font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--muted); }
+.steer-cards > .area-head, .teams > .area-head { grid-column: 1 / -1; margin-top: 10px; }
+.steer-cards > .area-head:first-child, .teams > .area-head:first-child { margin-top: 0; }
+.table tr.area-row > th { padding: 22px 10px 8px; letter-spacing: normal; text-transform: none; }
+.steer-pick-area { flex: 1 0 100%; padding-top: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; overflow-wrap: anywhere; color: var(--muted); }
+.steer-pick-area:first-child { padding-top: 0; }
+@media (max-width: 600px) {
+  .table:not(.inner) > tbody > tr.area-row { padding: 20px 10px 8px; border-bottom-color: var(--line-strong); }
+  .table:not(.inner) > tbody > tr.area-row > th { flex: 1 1 100%; min-width: 0; padding: 0; border: 0; }
 }
 /* On a phone the top bar is narrow: with the focus' mark, it takes the place of the run's line (the panel has it all) */
 @media (max-width: 600px) {

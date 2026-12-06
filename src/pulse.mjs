@@ -130,7 +130,7 @@ export function projectPulse(state, now = Date.now()) {
   const holds = new Map((state.steer?.projects ?? []).map(p => [p.id, p.hold ?? null]));
   const open = state.sessions?.open ?? [];
   const recent = state.sessions?.recent ?? [];
-  const list = projects.map(({ id, name }) => {
+  const list = projects.map(({ id, name, section }) => {
     const live = open.filter(s => s.project === id).map(s => ({
       id: s.id, name: s.name, tool: TOOLS[s.tool] ?? s.tool ?? null,
       agent: s.memberName ?? (s.charge ? state.charge?.[id]?.name ?? null : null), charge: !!s.charge, mode: s.mode, phase: s.phase ?? null, turn: sessionTurn(s),
@@ -161,7 +161,7 @@ export function projectPulse(state, now = Date.now()) {
             : hold || queued ? 'paused'
               : live.length ? 'cooled'
                 : 'idle';
-    return { id, name: name ?? id, state: state_, group, live, crew, queued, queuedHeld, needs, board, hold, lastActivity };
+    return { id, name: name ?? id, ...(section ? { section } : {}), state: state_, group, live, crew, queued, queuedHeld, needs, board, hold, lastActivity };
   });
   // the latest activity first; none at the end, in the settings' order
   const order = new Map(list.map((p, i) => [p.id, i]));
