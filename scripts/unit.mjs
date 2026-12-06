@@ -7477,10 +7477,20 @@ test('consumption: one ledger of every call, by purpose, area, project or agent,
   // A ceiling per area, in points of an account's week: past it, an alert; no ceiling, none.
   assert.deepEqual(c.overBudget(areas, { security: 10, app: 50 }), [{ area: 'security', account: 'max', points: 12.5, ceiling: 10 }]);
   assert.deepEqual(c.overBudget(areas, {}), []);
+  // A key "project:<id>" is a project's ceiling, in the same points; the areas' and the projects' never mix.
+  const projects = c.consumption({ by: 'project', days: 7, at, entries, samples });
+  assert.deepEqual(c.budgetCeilings({ security: 10, 'project:p': 8, 'project:': 3, 'project:q': 0, bad: 'x' }), { areas: { security: 10 }, projects: { p: 8 } });
+  assert.deepEqual(c.budgetCeilings(null), { areas: {}, projects: {} });
+  assert.deepEqual(c.overBudget(projects, { 'project:p': 8, security: 10 }), [{ project: 'p', account: 'max', points: 50, ceiling: 8 }]);
+  assert.deepEqual(c.overBudget(projects, { 'project:p': 60, 'project:other': 1 }), []);
+  assert.deepEqual(c.overBudget(areas, { 'project:p': 8 }), []);
+  assert.deepEqual(c.overBudget(r, { 'project:p': 8 }), []);
   const line = c.consumptionLine({ entries, samples, budget: { security: 10 }, at });
   assert.match(line, /by purpose crew 60%, review 20%, manager 20%/);
   assert.match(line, /ALERT: area security took 12.5 points/);
   assert.doesNotMatch(c.consumptionLine({ entries, samples, at }), /ALERT/);
+  assert.match(c.consumptionLine({ entries, samples, budget: { 'project:p': 8 }, at }), /ALERT: project p took 50 points of account max's plan week, over its ceiling of 8/);
+  assert.doesNotMatch(c.consumptionLine({ entries, samples, budget: { 'project:p': 50 }, at }), /ALERT/);
   assert.match(c.consumptionTable(r, { max: 'Max' }), /Max: 5 h 30 pts, week 37.5 pts/);
   // What woke the manager.
   assert.equal(answerTrigger([{ from: 'chiefmate', text: 'n' }]), 'news');

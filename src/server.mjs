@@ -56,7 +56,7 @@ import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
 import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
-import { accountSamples, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
+import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
@@ -1688,7 +1688,7 @@ export function startServer() {
         }
         case '/api/consumption': {
           // The consumption by purpose, area, project or agent (src/consumption.mjs), for the app's Usage section:
-          // { by, days, total, rows, answers, accounts, names (account id: name), over (the areas past usage_budget) }.
+          // { by, days, total, rows, answers, accounts, names (account id: name), over (the areas and projects past usage_budget) }.
           const config = loadConfig();
           const days = body.days ?? 7;
           const reach = Date.now() - (Number(days) + 7) * 86_400_000;
@@ -1696,8 +1696,9 @@ export function startServer() {
           const entries = spendSince(reach, { runs: listRuns() });
           const samples = accountSamples(config, reach);
           const result = consumption({ by: body.by ?? 'purpose', days, entries, samples });
-          const areas = result.by === 'area' ? result : consumption({ by: 'area', days, entries, samples });
-          return reply(res, 200, { ...result, names: Object.fromEntries(listAccounts(config).map(a => [a.id, a.name])), over: overBudget(areas, config.usage_budget ?? {}) });
+          const of = by => (result.by === by ? result : consumption({ by, days, entries, samples }));
+          const over = [...overBudget(of('area'), config.usage_budget ?? {}), ...overBudget(of('project'), config.usage_budget ?? {})];
+          return reply(res, 200, { ...result, names: Object.fromEntries(listAccounts(config).map(a => [a.id, a.name])), over });
         }
         case '/api/plan-usage': {
           // What each project took of each account's plan in a period (src/consumption.mjs planUsage), for the chart
@@ -1705,11 +1706,18 @@ export function startServer() {
           const config = loadConfig();
           const reach = Date.now() - 100 * 86_400_000;
           const list = listAccounts(config);
+          const entries = spendSince(reach, { runs: listRuns() });
+          const samples = accountSamples(config, reach);
           const result = planUsage({
-            period: body.period ?? 'week', from: body.from, to: body.to, entries: spendSince(reach, { runs: listRuns() }),
-            samples: accountSamples(config, reach), accounts: list.map(a => a.id), legacy: legacyAccount(config)?.id ?? null,
+            period: body.period ?? 'week', from: body.from, to: body.to, entries,
+            samples, accounts: list.map(a => a.id), legacy: legacyAccount(config)?.id ?? null,
           });
-          return reply(res, 200, { ...result, names: Object.fromEntries(list.map(a => [a.id, a.name])) });
+          // The projects' ceilings (usage_budget "project:<id>") and the projects over theirs in the last 7 days, to mark the bars.
+          const ceilings = budgetCeilings(config.usage_budget).projects;
+          const over = Object.keys(ceilings).length
+            ? overBudget(consumption({ by: 'project', days: 7, entries, samples }), config.usage_budget)
+            : [];
+          return reply(res, 200, { ...result, names: Object.fromEntries(list.map(a => [a.id, a.name])), ceilings, over });
         }
         case '/api/costs/expense':
           return reply(res, 200, changeExpense(body, { projects: loadConfig().projects, by: 'owner' }));

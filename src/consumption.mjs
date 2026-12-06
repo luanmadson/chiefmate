@@ -400,25 +400,46 @@ export function stepUsageLine(step) {
   ].filter(Boolean).join('; ');
 }
 
+const PROJECT_KEY = 'project:';
+
 /**
- * The areas over their ceiling (usage_budget in the settings: { <area>: <% of an account's plan week> }): each with the
- * account, the points it took of that account's week in the period and its ceiling. No ceiling, no alert.
+ * The ceilings in usage_budget, apart: { areas: { <area>: n }, projects: { <project id>: n } }. A key "project:<id>" is a
+ * project's, any other an area's; a value that is not a number above 0 is no ceiling.
+ */
+export function budgetCeilings(budget = {}) {
+  const out = { areas: {}, projects: {} };
+  for (const [key, cap] of Object.entries(budget && typeof budget === 'object' ? budget : {})) {
+    const ceiling = Number(cap);
+    if (!Number.isFinite(ceiling) || ceiling <= 0) continue;
+    if (key.startsWith(PROJECT_KEY)) {
+      if (key.length > PROJECT_KEY.length) out.projects[key.slice(PROJECT_KEY.length)] = ceiling;
+    } else out.areas[key] = ceiling;
+  }
+  return out;
+}
+
+/**
+ * What is over its ceiling (usage_budget in the settings: { <area>: <% of an account's plan week>, "project:<id>": ... }).
+ * result is consumption() by area (the areas' ceilings) or by project (the projects'): each one over has the account, the
+ * points it took of that account's week in the period and its ceiling, as { area } or { project }. No ceiling, no alert.
  */
 export function overBudget(result, budget = {}) {
-  if (result.by !== 'area') return [];
-  return Object.entries(budget ?? {}).flatMap(([area, cap]) => {
-    const ceiling = Number(cap);
-    const r = result.rows.find(x => x.key === area);
-    if (!r || !Number.isFinite(ceiling) || ceiling <= 0) return [];
-    return Object.entries(r.points).filter(([, p]) => p.seven_day > ceiling).map(([account, p]) => ({ area, account, points: p.seven_day, ceiling }));
+  const field = result.by === 'area' ? 'area' : result.by === 'project' ? 'project' : null;
+  if (!field) return [];
+  return Object.entries(budgetCeilings(budget)[`${field}s`]).flatMap(([name, ceiling]) => {
+    const r = result.rows.find(x => x.key === name);
+    if (!r) return [];
+    return Object.entries(r.points).filter(([, p]) => p.seven_day > ceiling).map(([account, p]) => ({ [field]: name, account, points: p.seven_day, ceiling }));
   });
 }
 
-/** The manager's line: the 3 largest by purpose, area and project over 7 days, and the areas over their ceiling. */
+/** The manager's line: the 3 largest by purpose, area and project over 7 days, and the areas and projects over their ceiling. */
 export function consumptionLine({ entries, samples = {}, budget = {}, at = Date.now() }) {
   const top = by => consumption({ by, days: 7, at, entries, samples }).rows.slice(0, 3).map(r => `${r.key} ${r.share}%`).join(', ');
   const areas = consumption({ by: 'area', days: 7, at, entries, samples });
   if (!areas.total.calls) return 'Consumption, last 7 days: nothing recorded yet.';
-  const over = overBudget(areas, budget).map(o => `area ${o.area} took ${o.points} points of account ${o.account}'s plan week, over its ceiling of ${o.ceiling} (usage_budget)`);
+  const projects = consumption({ by: 'project', days: 7, at, entries, samples });
+  const over = [...overBudget(areas, budget), ...overBudget(projects, budget)]
+    .map(o => `${o.area ? `area ${o.area}` : `project ${o.project}`} took ${o.points} points of account ${o.account}'s plan week, over its ceiling of ${o.ceiling} (usage_budget)`);
   return `Consumption, last 7 days (share of the weighted tokens; node src/cli.mjs costs --by purpose|area|project|agent): by purpose ${top('purpose')}; by area ${top('area')}; by project ${top('project')}.${over.length ? ` ALERT: ${over.join('; ')}.` : ''}`;
 }
