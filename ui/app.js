@@ -7303,7 +7303,7 @@ function drawPlanning(force = false) {
   const filters = `<label><span>${esc(t('Project'))}</span><select data-plan-filter="project">${planOptions([['', t('All projects')], ...projects], planFilter.project)}</select></label>
     <label><span>${esc(t('Priority'))}</span><select data-plan-filter="priority">${planOptions([['', t('All priorities')], ...state.planning.priorities.map(p => [p, priorityLabel(p)])], planFilter.priority)}</select></label>
     <label><span>${esc(t('Status'))}</span><select data-plan-filter="status">${planOptions([['open', t('Open (not completed)')], ['waiting', t('Waiting for your decision or action')], ['all', t('All')], ...state.planning.statuses.map(s => [s, planState(s)[0]]), ['archived', t('Archived')]], planFilter.status)}</select></label>
-    <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Updated most recently')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
+    <label><span>${esc(t('Order'))}</span><select data-plan-filter="sort">${planOptions([['priority', t('By priority')], ['updated', t('Recently updated')], ['number', t('By number')]], planFilter.sort)}</select></label>`;
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 
   // The form's lists: filled again only when the projects change, so what you chose stays.
@@ -7517,6 +7517,25 @@ function radarFiltersHtml(f, tracks, inUse) {
   </div>`;
 }
 
+/** The Filters button's count of filters in use, without drawing the block (and its search box) again. */
+function markRadarInUse(inUse) {
+  const button = document.querySelector('#radar-filters [data-radar-more]');
+  if (!button) return;
+  button.classList.toggle('in-use', inUse > 0);
+  let counter = button.querySelector('.counter');
+  if (!inUse) {
+    counter?.remove();
+    button.textContent = t('Filters');
+    return;
+  }
+  if (!counter) {
+    button.append(' ');
+    counter = button.appendChild(document.createElement('span'));
+    counter.className = 'counter';
+  }
+  counter.textContent = String(inUse);
+}
+
 function drawRadar() {
   if (!state?.radar) return;
   const ideas = radarIdeasNow();
@@ -7541,10 +7560,12 @@ function drawRadar() {
     : `<div class="empty">${esc(t('The radar is empty. A weekly mission researches 2 to 4 ideas, with sources; ask the manager to create it.'))}</div>`;
   draw('#radar-summary', summary, summary);
 
-  // The filters: the search box is not drawn again while the owner types in it (its text is out of the signature).
+  // The filters: the search box is not drawn again while the owner types in it. Its text and the count of filters in
+  // use (which the first letter changes) are out of the signature; the Filters button's count is set in place.
   const tracks = view.tracks.map(x => `${x.track}:${x.count}`).join('|');
   const bar = ideas.length ? radarFiltersHtml(f, view.tracks, view.inUse) : '';
-  draw('#radar-filters', ideas.length ? JSON.stringify({ ...f, q: null, tracks, inUse: view.inUse, lang: t('Filters') }) : '', bar);
+  draw('#radar-filters', ideas.length ? JSON.stringify({ ...f, q: null, tracks, lang: t('Filters') }) : '', bar);
+  markRadarInUse(view.inUse);
   const clear = view.inUse && view.shown ? `<button type="button" class="link-button" data-radar-clear>${esc(t('Clear filters'))}</button>` : '';
   const count = ideas.length
     ? `<p class="radar-count"><span>${esc(t('Showing {shown} of {count} {count:idea|ideas}.', { shown: view.shown, count: view.total }))}${f.sort === 'best' ? ` <span class="hint">${esc(t('Best bet: high potential with low effort and risk.'))}</span>` : ''}</span>${clear}</p>`

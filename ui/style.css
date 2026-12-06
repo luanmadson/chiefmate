@@ -2212,7 +2212,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .radar-search { flex-basis: 100%; }
   .radar-find .radar-pick { flex: 1 1 0; }
   .radar-find .radar-pick select { flex: 1; }
-  .radar-filter-more { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 8px; }
+  .radar-filter-more { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 8px; }
   .radar-filter-more .radar-pick { flex-direction: column; align-items: stretch; gap: 4px; }
   .radar-filter-more .radar-pick select { width: 100%; }
   .radar-filter-more .radar-pick-track { grid-column: 1 / -1; }

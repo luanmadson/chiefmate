@@ -1781,6 +1781,29 @@ export const FLOWS = {
       await atTop('#radar-list');
       await sleep(300);
       await capture('list');
+      // typing with real keys, one letter at a time (setting .value never redraws as a keyboard does): the box keeps
+      // focus and the whole text, and the Filters button counts the search as 1 in use; erasing it all keeps focus too
+      const box = "document.querySelector('[data-radar-filter=\"q\"]')";
+      const typing = () => page.eval(`(() => { const e = ${box}; const b = document.querySelector('[data-radar-more]');
+        return { focus: !!e && document.activeElement === e, value: e?.value ?? null, inUse: b?.querySelector('.counter')?.textContent ?? '', marked: !!b?.classList.contains('in-use') }; })()`);
+      const backspace = async () => { for (const type of ['keyDown', 'keyUp']) await page.send('Input.dispatchKeyEvent', { type, key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8, nativeVirtualKeyCode: 8 }); };
+      await page.eval(`${box}?.focus()`);
+      result.typing = [];
+      for (const letter of 'esc') {
+        await page.send('Input.insertText', { text: letter });
+        await sleep(250);
+        result.typing.push(await typing());
+      }
+      await capture('typing');
+      for (let i = 0; i < 3; i++) {
+        await backspace();
+        await sleep(250);
+      }
+      result.erased = await typing();
+      const last = result.typing.at(-1);
+      result.typingKept = result.typing.every(x => x.focus) && last.value === 'esc' && last.inUse === '1' && last.marked
+        && result.erased.focus && result.erased.value === '' && result.erased.inUse === '' && !result.erased.marked;
+      await page.eval(`${box}?.blur()`);
       // a status, a minimum potential and the best bet, together
       if (await page.eval("document.querySelector('[data-radar-more]')?.getAttribute('aria-expanded') === 'false'")) await page.eval("document.querySelector('[data-radar-more]').click()");
       await page.eval("document.querySelector('[data-radar-status=\"new\"]')?.click()");
