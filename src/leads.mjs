@@ -532,6 +532,31 @@ export function memberLines({ run, step, lead, memory, answers = [] }) {
   return lines;
 }
 
+/**
+ * Whether a step corrects earlier work of its run: a fix the lead's final review asked, or that review's next round.
+ * Such a step may go on in the session of its member's last step of the run (src/resume.mjs, continuedFrom).
+ */
+export const continuesWork = step => !!step?.fix || (step?.agent === LEAD && step?.role === 'review' && !!step.final && (step.round ?? 1) > 1);
+
+/** What a correction going on in its member's earlier session is asked now (src/resume.mjs, continuedSection). */
+export function continuedLines({ run, step, lead, inbox = [] }) {
+  if (step.agent === LEAD) {
+    const left = Math.max(0, MAX_ROUNDS - returnsUsed(run));
+    return [
+      `## Review round ${step.round ?? 1}: the crew made the fixes you sent back`,
+      `Review the work again with the same rules as your last review: check that each fix does what you asked and that nothing else broke (the commits and the fix reports below, and the diffs that matter), and run the checks again. ${SCRATCH_NOT_WORK} Don't fix anything yourself.`,
+      `Decide again in the ~~~chiefmate-review block: "approve", "return" (the fixes, each with its "kind") or "escalate". ${left ? `You may send it back ${left} more time(s); after that, the manager reviews it.` : 'You may not send it back again: if it still needs fixes, escalate it.'}`,
+      ...inboxLines(inbox),
+    ];
+  }
+  return [
+    `## The team lead sent the work back (fix round ${step.fix} of at most ${MAX_ROUNDS})`,
+    `The team lead (${lead?.name ?? LEAD}) did the final review of this run (its report is below) and asks you to fix this:`,
+    step.part,
+    'Fix exactly that, commit, and say in your report what you changed. Then the team lead reviews the work again.',
+  ];
+}
+
 /** For the manager's final review: the lead's plan and its opinion, which the manager weighs. */
 export function finalReviewLines(run, lead) {
   if (!run.lead) return [];
