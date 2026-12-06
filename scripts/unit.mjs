@@ -4691,7 +4691,7 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/planning', { action: 'approve', id: 1 }], ['/api/planning', { action: 'set', id: 1, status: 'approved' }], ['/api/radar', { action: 'choose', id: 1 }],
     ['/api/radar', { action: 'choose', id: 1, by: 'crew' }], ['/api/radar', { action: 'set', id: 1, status: 'virou projeto', by: 'crew' }], ['/api/radar', { action: 'set', id: 1 }],
     ['/api/update-now', { interruptManager: true }], ['/api/usage-reader', { enabled: true }], ['/api/files/open', { path: 'x' }], ['/api/effort', {}],
-    ['/api/autopilot', {}], ['/api/away', { on: true }], ['/api/away', { on: false, use: true }], ['/api/away', { on: true, by: 'owner' }], ['/api/attention/seen', { ids: [] }], ['/api/run/talk', {}], ['/api/new-conversation', {}],
+    ['/api/autopilot', {}], ['/api/away', { on: true }], ['/api/away', { on: false, use: true }], ['/api/away', { on: true, by: 'owner' }], ['/api/away', { on: true, by: 'manager' }], ['/api/attention/seen', { ids: [] }], ['/api/run/talk', {}], ['/api/new-conversation', {}],
     ['/api/session/permission', {}], ['/api/work-now', {}], ['/api/voice-input', {}], ['/api/no-such-route', {}],
     ['/api/planning', { action: 'triage', id: 1, recommend: 'now' }], ['/api/planning', { action: 'reorder', ids: [1] }], ['/api/planning', { action: 'restore', id: 1 }],
     ['/api/planning', { action: 'add', project: 'p', title: 't', status: 'triaged' }], ['/api/planning', { action: 'triage', id: 1, by: 'owner' }],
@@ -4723,8 +4723,8 @@ test('without the key, a command may do only what an agent may, never as the own
     ['/api/level', {}], ['/api/cancel', {}], ['/api/resume', {}], ['/api/planning', { action: 'propose', project: 'p', title: 't', run: 'r' }],
     ['/api/planning', { action: 'approve', id: 1, by: 'manager' }], ['/api/radar', { action: 'add', by: 'crew' }], ['/api/session', { profile: 'x' }],
     ['/api/radar', { action: 'set', id: 1, summary: 'x', by: 'crew' }], ['/api/radar', { action: 'set', id: 1, status: 'project', project: 'p', by: 'manager' }],
-    // the manager's away switch (cli.mjs away; on only on the owner's words, awayByManager)
-    ['/api/away', { on: false, by: 'manager' }], ['/api/away', { on: true, by: 'manager', ownerSaid: 'x' }],
+    // the manager's away switch (cli.mjs away off; its "on" is refused, awayByManager)
+    ['/api/away', { on: false, by: 'manager' }],
     ['/api/session/end', { id: 's' }], ['/api/session/say', { id: 's', text: 'x', by: 'manager' }], ['/api/steer', { by: 'manager' }],
     ['/api/merge', { run: 'r', preview: true }], ['/api/merge', { run: 'r', by: 'manager' }], ['/api/merge', { pr: 'o/r#1', by: 'manager' }], ['/api/close-pr', { run: 'r', by: 'manager' }],
     ['/api/limits', {}], ['/api/stop-project', { project: 'p', pids: [1] }], ['/api/project/dev', {}],

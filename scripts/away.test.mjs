@@ -1,5 +1,5 @@
 // Tests of away mode with energy saving (src/news.mjs, src/energy.mjs): turning energy saving on turns away mode on, the
-// owner turning it off or using the app again brings them back, the manager's own switch and its limits. The settings
+// owner turning it off or using the app again brings them back, and the manager's switch: off only. The settings
 // are made-up objects saved nowhere; the rest goes to its own data folder: CHIEFMATE_DATA when given (run twice on the
 // same one, they pass again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
@@ -100,21 +100,23 @@ test('using the app again brings the owner back, not in the first minute, and th
   assert.deepEqual(backOnUse(config, later()), { away: null, back: false });
 });
 
-test("the manager's switch: off freely, on only on the owner's words while it answers", () => {
-  const conversation = [{ who: 'you', text: 'Vou dormir agora, até amanhã', at: new Date().toISOString() }, { who: 'manager', text: 'Boa noite', at: new Date().toISOString() }];
-  assert.throws(() => awayByManager(true, { ownerSaid: 'vou dormir', conversation, answering: false, config }), /while it answers/);
-  assert.throws(() => awayByManager(true, { conversation, answering: true, config }), /--owner-said/);
-  assert.throws(() => awayByManager(true, { ownerSaid: 'Boa noite', conversation, answering: true, config }), /not in the owner's messages/);
+test("the manager's switch: its on is refused, its off works", () => {
+  // turning it on is the owner's alone: in away mode the manager's restart of the computer skips the owner's card
+  assert.throws(() => awayByManager(true, config), /Away mode is the owner's to turn on: the app's button, or energy saving\./);
   assert.equal(awayInfo(), null);
-  const away = awayByManager(true, { ownerSaid: 'vou dormir', conversation, answering: true, config });
-  assert.equal(away.by, 'manager');
-  assert.match(awayLine('Ana'), /You turned it on, on Ana's words: it ends when Ana uses the app again\./);
-  agedBy(BACK_ON_USE_AFTER_MS + 1000);
-  assert.equal(backOnUse(config).back, true);
-  awayByManager(true, { ownerSaid: 'vou dormir', conversation, answering: true, config });
-  assert.equal(awayByManager(false, { config }), null);
-  // its route goes without the owner's key only as the manager's; the app's "use" needs the key
-  assert.equal(ownerOnly('/api/away', { on: true, by: 'manager' }), false);
+  assert.equal(ownerOnly('/api/away', { on: true, by: 'manager' }), true);
+  assert.equal(ownerOnly('/api/away', { on: true, by: 'manager', ownerSaid: 'vou dormir' }), true);
+  // a "manager" away from before is not kept as such: it waits for the owner like the button's
+  saveState({ ...readState(), away: { since: new Date(Date.now() - 2 * BACK_ON_USE_AFTER_MS).toISOString(), held: [], by: 'manager' } });
+  assert.equal(awayInfo().by, undefined);
+  assert.equal(backOnUse(config).back, false);
+  // off goes without the owner's key, whoever turned it on
+  assert.equal(ownerOnly('/api/away', { on: false, by: 'manager' }), false);
+  assert.equal(awayByManager(false, config), null);
+  energy(true);
+  assert.equal(awayByManager(false, config), null);
+  assert.equal(config.energy.enabled, true); // energy saving stays on
+  // the app's "use" and the owner's own switch need the key
   assert.equal(ownerOnly('/api/away', { on: false, use: true }), true);
   assert.equal(ownerOnly('/api/away', { on: true }), true);
 });

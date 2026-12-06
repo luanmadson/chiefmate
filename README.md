@@ -935,7 +935,7 @@ Use **Away mode**, the clock at the top of the app, whenever you step away, for 
 - **No step waits for you.** A call made while you are away (or one waiting when you step out) stops waiting at once: the step goes on with what it can, its bubble says so, and its call stays open, in the call bar and in the summary when you are back (see "The call bar").
 - **Back.** Click the button again: the manager gets everything kept meanwhile (`back`), with the requests still waiting for you, and writes you one summary, the most important first, with the questions it kept and one line on how many matters wait in Needs you. The app opens the conversation.
 - **With energy saving.** Turning on energy saving (see "Energy saving") turns on away mode too, with the same effect as the button; its tooltip says so. You are back when you turn energy saving off, or when you use the app again: a press or a key after 5 minutes without any on that page (a page left open reading by itself doesn't count), once its first minute is over. The "Done" band then says you are back, with **Undo** for a touch by mistake. The manager turning energy saving off leaves you away; the button's own away mode still ends only with its click.
-- **Through the manager.** Tell the manager you are stepping out and it may turn away mode on (`node src/cli.mjs away on --owner-said "<your words>"`, only with words from your messages to it); tell it you are back and it turns it off. Its away mode also ends when you use the app again.
+- **Through the manager.** Tell the manager you are back and it turns away mode off (`node src/cli.mjs away off`); `node src/cli.mjs away` shows it. Turning it on stays yours (the button, or energy saving): in away mode the manager's restart of the computer skips your card.
 
 `away` and `back` always reach the manager, whatever `manager_updates` says.
 
@@ -1285,10 +1285,10 @@ node src/cli.mjs energy [status] | on | off | cancel [--hours 23:00-07:00|off] [
                                               manager turns it off or cancels, and changes anything else only on your
                                               words (--owner-said "..."); a step or a live session only reads it.
                                               Turned on, away mode comes on too; your "off" brings you back
-node src/cli.mjs away [status] | on | off [--owner-said "<words>"]
-                                              away mode (see "Away mode"); off: back, with the manager's summary. The
-                                              manager turns it off when you tell it you are back, and on only on your
-                                              words (--owner-said "..."); a step or a live session only reads it
+node src/cli.mjs away [status] | on | off
+                                              away mode (see "Away mode"); off: back, with the manager's summary. Yours
+                                              to turn on (or energy saving's); the manager turns it off when you tell it
+                                              you are back; a step or a live session only reads it
 node src/cli.mjs reboot --reason "<why>" [--yes]
                                               restarts the computer at a safe point and resumes everything afterwards
                                               (see "Restarting the computer"); without --yes, only shows what would
@@ -1359,7 +1359,7 @@ English is the source. The app, the notifications and the reports follow `langua
 - `npm test` runs the unit tests (`scripts/unit.mjs`, with `node:test`, and `scripts/energy.test.mjs` for energy saving, with a made-up Windows: the computer never sleeps nor restarts): the file viewer's checks of paths, the opening on the computer of a file of your user folder (with nothing really opened) and its CSV and XLSX readers; the deliveries' choice of files, study folders, titles and summaries, and their new and read state (in temporary folders, with nothing written in the project).
   - `scripts/needs-cards.test.mjs`: the cards of your pull requests with no run and the manager's questions, with a made-up GitHub (nothing reaches the real one).
   - `scripts/actions.test.mjs`: the cards of what only you can do: each kind shows up, has its buttons, leaves when its cause ends and is never counted twice.
-  - `scripts/away.test.mjs`: away mode with energy saving: on with it, back when you turn it off or use the app again, and the manager's switch, on only on your words.
+  - `scripts/away.test.mjs`: away mode with energy saving: on with it, back when you turn it off or use the app again, and the manager's switch, off only.
 - `npm run smoke` starts a temporary Chiefmate on a spare port, with no queue, schedule or updates and with records of its own in a temporary folder (`CHIEFMATE_DATA`), and checks that the app and the API answer. It never starts a real answer of the manager.
   - It removes its temporary folders as it ends, and any left over a day ago by a test cut off midway.
 - [docs/playbook.md](docs/playbook.md) has the rules for changing Chiefmate, for the crew and for people alike.

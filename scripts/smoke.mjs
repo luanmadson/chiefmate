@@ -245,6 +245,15 @@ try {
     const awayState = (await (await fetch(`${base}/api/state`)).json()).away;
     const awayOff = await (await post('/api/away', { on: false })).json();
     expect(awayOn.away?.since && awayState?.since === awayOn.away.since && awayOff.away === null && state.away === null, `the away mode's button did not turn it on and off: ${JSON.stringify({ awayOn, awayState, awayOff })}`);
+    // The manager's switch: its "on" is refused, with the owner's key too (in away mode its restart of the computer skips
+    // the owner's card); its "off" goes without the key.
+    const managerOn = await post('/api/away', { on: true, by: 'manager' });
+    const managerOnKeyless = await keyless('/api/away', { on: true, by: 'manager' });
+    expect(managerOn.status === 403 && managerOnKeyless.status === 403 && (await (await fetch(`${base}/api/state`)).json()).away === null,
+      `the manager turned on away mode: ${managerOn.status}, ${managerOnKeyless.status}`);
+    await post('/api/away', { on: true });
+    const managerOff = await keyless('/api/away', { on: false, by: 'manager' });
+    expect(managerOff.ok && (await managerOff.json()).away === null, `the manager's away off did not turn it off: ${managerOff.status}`);
     expect(html.includes('id="away"'), "the app's title bar has no away mode button");
     // Dictation: its setting in the state, its first-use notice and its module (not switched here: the settings may be the installation's own).
     const voice = await (await fetch(`${base}/voice.js`)).text();

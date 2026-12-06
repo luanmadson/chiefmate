@@ -41,7 +41,7 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
     api: async (route, body) => {
       calls.push([route, { ...body }]);
       if (route === '/api/away' && body.use) {
-        // as backOnUse in src/news.mjs: only the away mode energy saving or the manager turned on ends
+        // as backOnUse in src/news.mjs: only the away mode energy saving turned on ends
         const back = !!state.away?.by;
         if (back) state.away = null;
         return { back, ...(back ? { undo: `mode-${calls.length}` } : {}) };
@@ -104,9 +104,8 @@ test('away mode turned on with energy saving says so, and ends when the app is u
   assert.equal(location.hash, '#operations');
   assert.equal(nodes.away['aria-pressed'], 'false');
   // the presses and keys right after are the same sitting: nothing more is asked
-  state.away = { since: '2026-11-26T21:40:00-03:00', held: 0, by: 'manager' };
+  state.away = { since: '2026-11-26T21:40:00-03:00', held: 0, by: 'energy' };
   draw();
-  assert.match(nodes.away.title, /ligado pelo gerente a seu pedido/);
   await used.keydown();
   assert.equal(calls.length, 1);
 });

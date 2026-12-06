@@ -11,16 +11,16 @@
 // "manager_updates" turns this off or picks the events.
 //
 // Away mode: the owner tells the manager from the app that they are away ("away"), or turns on energy saving
-// (src/energy.mjs), which turns it on too, or tells the manager in the conversation (its "away on"). The work goes on
+// (src/energy.mjs), which turns it on too. Turning it on is the owner's alone: in away mode the manager's restart of the
+// computer skips the owner's card (src/server.mjs), so the manager only turns it off ("back"). The work goes on
 // alone; the events that only inform (HELD_WHILE_AWAY) wait in data/state.json ("away") and go together when the owner
 // is back ("back"), for the manager's summary. The others still wake the manager, which does its own part and asks
 // nothing that can wait. The Windows notifications that aren't urgent wait too (src/notify.mjs). The owner's own button
-// ends it only with its click; turned on by energy saving or by the manager, it also ends when the owner uses the app
-// again (backOnUse) and, by energy saving's, when the owner turns energy saving off.
+// ends it only with its click; turned on by energy saving, it also ends when the owner uses the app again (backOnUse)
+// or turns energy saving off.
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
-import { ownerWordsFound } from './needs.mjs';
 import { listRuns, readState, runEnded, saveState } from './store.mjs';
 import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 
@@ -203,14 +203,14 @@ export function startNews() {
 
 // ---------- Away mode ----------
 
-/** Who turned away mode on, besides the owner's own button: energy saving or the manager. */
-export const AWAY_BY = ['energy', 'manager'];
-/** Away mode turned on by energy saving or the manager ends when the app is used again, but not in its first minute. */
+/** Who turned away mode on, besides the owner's own button: energy saving. */
+export const AWAY_BY = ['energy'];
+/** Away mode turned on by energy saving ends when the app is used again, but not in its first minute. */
 export const BACK_ON_USE_AFTER_MS = 60_000;
 
 /**
  * The away mode, for the app and the manager: { since, held, by } (held: the events waiting for the owner; by: "energy"
- * or "manager" when not the owner's own button), or null.
+ * when energy saving turned it on), or null.
  */
 export function awayInfo(state = readState()) {
   if (!state.away) return null;
@@ -222,8 +222,7 @@ const events = n => (n === 1 ? '1 event' : `${n} events`);
 /** The manager's line while the owner is away, or null. */
 export function awayLine(owner = 'the owner', away = awayInfo()) {
   if (!away) return null;
-  const how = away.by === 'energy' ? ` It came on with energy saving: it ends when ${owner} uses the app again or turns energy saving off.`
-    : away.by === 'manager' ? ` You turned it on, on ${owner}'s words: it ends when ${owner} uses the app again.` : '';
+  const how = away.by === 'energy' ? ` It came on with energy saving: it ends when ${owner} uses the app again or turns energy saving off.` : '';
   return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}.${how} The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${events(away.held)} so far). Do your own part (the triage, the autopilot) and ask ${owner} nothing in the conversation: what depends on them waits as a card in "${t('Needs you')}". If ${owner} writes to you meanwhile, answer as usual. "node src/cli.mjs away off" when ${owner} tells you they are back.`;
 }
 
@@ -243,9 +242,10 @@ export function waitingLine(runs = listRuns()) {
 /**
  * Turns the away mode on or off and tells the manager: within a minute when turning it on (the window of an Undo), at
  * once when turning it off. Turning it off hands the manager the events held meanwhile, with "back", for its summary.
- * by: who turns it on ("owner", the app's button; "energy", energy saving turned on; "manager"), and why (owner's words or
- * who turned energy saving on: "app", "cli", "manager", "remote:<login>"). why, turning it off: "use" (the app used
- * again), "energy" (energy saving turned off), "manager", or none (the button). Returns awayInfo().
+ * by: who turns it on ("owner", the app's button or the owner's terminal; "energy", energy saving turned on), and who
+ * (who turned energy saving on: "app", "cli", "manager", "remote:<login>"). why, turning it off: "use" (the app used
+ * again), "energy" (energy saving turned off), "manager" (the owner told it they are back), or none (the button).
+ * Returns awayInfo().
  */
 export function setAway(on, config = loadConfig(), { by = 'owner', who = null, why = null } = {}) {
   const state = readState();
@@ -256,8 +256,7 @@ export function setAway(on, config = loadConfig(), { by = 'owner', who = null, w
     saveState({ ...state, away: { since, held: [], ...(AWAY_BY.includes(by) ? { by } : {}) } });
     const text = by === 'energy'
       ? `Energy saving was turned on ${who === 'manager' ? `by you, on ${owner}'s words` : `by ${owner}${String(who ?? '').startsWith('remote:') ? ' from another device' : ''}`}, and away mode with it: ${owner} is away until they use the app again or turn energy saving off.`
-      : by === 'manager' ? `You turned on away mode on ${owner}'s words ("${clip(String(who ?? ''), 300)}").`
-        : `${owner} turned on away mode in the app.`;
+      : `${owner} turned on away mode in the app.`;
     // gathered for a minute (not flushed at once): an Undo right after takes it back before the manager reads it
     reportEvent('away', text, { config, ref: awayRef(since) });
     return awayInfo(readState());
@@ -280,7 +279,7 @@ const awayRef = since => `away:${since}`;
 
 /**
  * The owner used the app again (a press or a key after a while without any, ui/app.js): away mode turned on by energy
- * saving or by the manager ends ("back"), once its first minute is over. The button's own away waits for its click.
+ * saving ends ("back"), once its first minute is over. The button's own away waits for its click.
  * Returns { away (awayInfo()), back (whether it ended now) }.
  */
 export function backOnUse(config = loadConfig(), at = Date.now()) {
@@ -289,17 +288,16 @@ export function backOnUse(config = loadConfig(), at = Date.now()) {
   return { away: setAway(false, config, { why: 'use' }), back: true };
 }
 
+/** Turning away mode on is the owner's alone (the app's button, or energy saving): the manager only turns it off. */
+export const AWAY_ON_REFUSED = "Away mode is the owner's to turn on: the app's button, or energy saving.";
+
 /**
- * The manager's switch ("node src/cli.mjs away on|off"): off freely (the owner told it they are back); on only on the
- * owner's own words (ownerSaid), found in their messages to it of the last day, while it answers. Returns awayInfo().
+ * The manager's switch ("node src/cli.mjs away off", when the owner tells it they are back): off only; on is refused
+ * (AWAY_ON_REFUSED), since in away mode the manager's restart of the computer skips the owner's card. Returns awayInfo().
  */
-export function awayByManager(on, { ownerSaid = '', conversation = [], answering = false, config = loadConfig() } = {}) {
-  if (!on) return setAway(false, config, { why: 'manager' });
-  if (!answering) throw new Error(t("Only the manager, while it answers the owner, turns on away mode on the owner's word."));
-  const said = clip(String(ownerSaid ?? '').trim(), 500);
-  if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
-  if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
-  return setAway(true, config, { by: 'manager', who: said });
+export function awayByManager(on, config = loadConfig()) {
+  if (on) throw new Error(t(AWAY_ON_REFUSED));
+  return setAway(false, config, { why: 'manager' });
 }
 
 /**
