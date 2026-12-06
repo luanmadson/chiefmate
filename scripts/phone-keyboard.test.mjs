@@ -61,15 +61,15 @@ test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge 
         assert.deepEqual([use.opened.card, use.inView, use.bar], [use.call, true, false], "the call's card was not shown, or the bar repeats it");
       });
       // The manager's conversation and a step's talk (ui/follow.js): followed at the end; scrolled up, the message read
-      // stays in its place as others arrive and as the field grows, "New messages" offered, going back to the end.
+      // stays in its place as others arrive and as the block below grows, "New messages" offered, going back to the end.
       await t.test('the conversations keep your place', () => {
         const f = found.find(r => r.screen === 'follow');
         const near = (a, b, what) => assert.ok(Math.abs(a - b) <= 2, `${what}: moved from ${b} to ${a}`);
         assert.ok(f.managerAtEnd.end <= 2, "the manager's conversation did not follow its end");
         assert.equal(f.managerArrived.first, f.managerUp.first, "a new message moved the one read in the manager's conversation");
         near(f.managerArrived.top, f.managerUp.top, 'the message read, as others arrived');
-        assert.equal(f.managerFieldGrew.last, f.managerArrived.last, 'the field growing moved the last line seen');
-        near(f.managerFieldGrew.bottom, f.managerArrived.bottom, 'the last line seen, as the field grew');
+        assert.equal(f.managerBelow.first, f.managerArrived.first, 'the block below growing moved the message read');
+        near(f.managerBelow.y, f.managerArrived.y, 'the message read on the screen, as the block below grew');
         assert.equal(f.managerArrived.button, 'Mensagens novas');
         assert.deepEqual([f.managerBack.end <= 2, f.managerBack.button], [true, null], 'New messages did not go to the end');
         assert.ok(f.talkAtEnd.end <= 2, "the step's talk did not follow its end");

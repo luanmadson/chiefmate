@@ -1194,9 +1194,9 @@ export const FLOWS = {
     },
   },
   // The reader's place in the conversations (ui/follow.js): the manager's and a step's talk in the agent's panel. Each
-  // grows long and is read at its end, then the owner scrolls up; messages arrive (and, in the manager's, the field
-  // grows two lines, as when typing): the message read must stay where it was, with "New messages" offered, which goes
-  // back to the end. Messages come through the API, as from elsewhere: a session's agent to the manager, the owner's to
+  // grows long and is read at its end, then the owner scrolls up; messages arrive (and, in the manager's, the block below
+  // the conversation grows, as when the queue or a second line of the field shows): the message read must stay where it
+  // was on the screen, with "New messages" offered, which goes back to the end. Messages come through the API, as from elsewhere: a session's agent to the manager, the owner's to
   // the step (kept by the stand-in, proxy.mjs).
   follow: {
     scene: 'action',
@@ -1211,7 +1211,8 @@ export const FLOWS = {
         for (let i = from; i < from + n; i++) await post('/api/run/talk', { run: server.runs.loja, text: `Pergunta ${i}: ${'e o frete para o Norte? '.repeat(1 + (i % 4))}` });
       };
       // Where the reader is in a feed: how far from the end, the first message in view and how far below the top of
-      // the view it starts, the last one in view and how far above the bottom it ends, and the button over the feed.
+      // the view it starts (and where on the screen), the last one in view and how far above the bottom it ends, and the
+      // button over the feed.
       const look = feed => page.eval(`(() => {
         const feed = document.querySelector(${JSON.stringify(feed)});
         let box = feed;
@@ -1222,7 +1223,7 @@ export const FLOWS = {
         const first = items.find(x => x.getBoundingClientRect().bottom > r.top + 1);
         const last = [...items].reverse().find(x => x.getBoundingClientRect().top < r.bottom - 1);
         const b = feed.nextElementSibling;
-        return { end: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight), first: first && key(first), top: first && Math.round(first.getBoundingClientRect().top - r.top),
+        return { end: Math.round(box.scrollHeight - box.scrollTop - box.clientHeight), first: first && key(first), top: first && Math.round(first.getBoundingClientRect().top - r.top), y: first && Math.round(first.getBoundingClientRect().top),
           last: last && key(last), bottom: last && Math.round(r.bottom - last.getBoundingClientRect().bottom), button: b?.classList.contains('to-end') && !b.hidden ? b.textContent : null };
       })()`);
       const scrollUp = (feed, by) => page.eval(`(() => {
@@ -1245,7 +1246,13 @@ export const FLOWS = {
       out.managerArrived = await look('#chat');
       await page.eval("(() => { const m = document.querySelector('#message'); m.style.height = (m.offsetHeight + 48) + 'px'; })()");
       await sleep(800);
-      out.managerFieldGrew = await look('#chat');
+      out.managerBelow = await look('#chat');
+      // the stand-in's error names the folder it runs from, with the computer's user: cut from the picture, which is
+      // published with the design reviews
+      await page.eval(`(() => {
+        const walk = document.createTreeWalker(document.querySelector('#chat'), NodeFilter.SHOW_TEXT);
+        for (let n = walk.nextNode(); n; n = walk.nextNode()) n.nodeValue = n.nodeValue.replace(/[A-Za-z]:\\\\Users\\\\\\S*?(no-claude\\.exe)/g, '…\\\\$1');
+      })()`);
       await capture('follow-manager');
       await page.eval("document.querySelector('#chat + .to-end')?.click()");
       await sleep(500);
