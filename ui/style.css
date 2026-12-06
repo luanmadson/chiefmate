@@ -1756,7 +1756,7 @@ a.menu-item { text-decoration: none; }
 .msg.consult[data-state="running"] { border-left-color: var(--accent); }
 .msg.consult[data-state="failed"] { border-left-color: var(--error); }
 .consult-head { display: flex; align-items: center; gap: 10px; min-width: 0; margin-bottom: 8px; }
-.consult-head .face { width: 30px; height: 30px; }
+.consult-head .face { width: 40px; height: 40px; }
 .consult-who { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
 .consult .msg-author { color: var(--strong); }
 .consult-skill { overflow: hidden; color: var(--muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }

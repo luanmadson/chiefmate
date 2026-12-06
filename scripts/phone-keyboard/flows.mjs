@@ -1498,7 +1498,7 @@ export const FLOWS = {
     desktop: true,
     async run(ctx) {
       const { measure, capture, sleep, page, afterReading } = ctx;
-      // made up in the page: Claude Code found, the manager answering, the generalist at work and the designer waiting
+      // made up in the page: Claude Code found, the manager answering, the generalist at work (a run going on) and the designer waiting
       if (!page.madeUp) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
         const real = window.fetch;
         const status = { generalist: 'working', designer: 'waiting' };
@@ -1509,6 +1509,13 @@ export const FLOWS = {
           d.ai = { ...d.ai, claude: { found: true, version: '2.1.0' }, account: { ...d.ai?.account, status: 'allowed' } };
           d.manager = { ...d.manager, responding: true, since: new Date(Date.now() - 40000).toISOString() };
           for (const a of [...(d.crew ?? []), ...(d.teams ?? []).flatMap(x => x.members ?? [])]) a.status = status[a.id] ?? 'idle';
+          // the generalist's run going on in the manual (it has no process here): the Running now card in In progress
+          const started = new Date(Date.now() - 28 * 60000).toISOString(), title = 'Páginas de troca do manual';
+          if (!(d.running ?? []).some(r => r.id === 'manual-trocas')) d.running = [...(d.running ?? []), {
+            id: 'manual-trocas', kind: 'task', project: 'manual', title, summary: title, status: 'running', origin: 'app', branch: 'chiefmate/manual-trocas', created: started, started,
+            steps: [{ agent: 'generalist', status: 'running', instruction: title, started }], step: 1, agent: 'generalist', stepStarted: started, context: null, actions: [],
+            doing: 'Revendo os links das páginas de troca', pastLimits: null, speech: null,
+          }];
           return new Response(JSON.stringify(d), { status: 200, headers: { 'content-type': 'application/json' } });
         };
       })()` });
@@ -1529,6 +1536,7 @@ export const FLOWS = {
       };
       await shot('conversation', '#manager');
       await shot('operations', '#operations');
+      await shot('operations-live', '#operations', '#view-operations .panel.live'); // Running now: the agent at work, under the call bar
       await shot('manager-page', '#manager-page');
       for (const tab of ['decided', 'needs', 'queue', 'usage']) await shot(`manager-${tab}`, `#manager-page/${tab}`);
       await shot('project', '#project/loja');
