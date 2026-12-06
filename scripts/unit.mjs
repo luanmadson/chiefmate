@@ -32,7 +32,7 @@ import {
   agentHistory, agentKey, agentMemoryFile, agentMemoryLines, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankAdvice,
   rankProposal, roster, settleRank, takeAgentMemory, teamLines, trimMemory,
 } from '../src/agents.mjs';
-import { effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
+import { askedLevels, conflictLevels, effortChangeLine, effortHistory, effortSource, levelsLabel, parseEffort, runEffortChanges, setEffort, taskEffort, taskLevels, taskModel } from '../src/effort.mjs';
 import { checkPath, compareKind, embedImages, kindOf, listFolder, newestCopy, opening, openOnComputer, projectPlaces, rawHeaders, rootsFor, runFiles, viewerRoots, viewFile } from '../src/files.mjs';
 import { group, startedAt } from '../src/machine.mjs';
 import {
@@ -7070,6 +7070,53 @@ test("model and effort for one task: given with the run or by the lead's plan, n
   const lines = project => leadLines({ run: ask, step: ask.steps[0], agents: crew, memory: '', base: 'main', project }).join('\n');
   assert.ok(lines({}).includes(SCALE_RULE[0]) && lines({}).includes('Dev; opus, effort high') && lines({}).includes('"model": "sonnet", "effort": "medium"'));
   assert.ok(!lines({ sensitive: true }).includes(SCALE_RULE[0]));
+});
+
+/** What a script that queues runs prints, in a child on records of its own. "load" imports a module of src/. */
+function onOwnRecords(script) {
+  const env = { ...process.env, CHIEFMATE_DATA: mkdtempSync(path.join(temp, 'queued-')), CHIEFMATE_SMOKE: '1' };
+  const load = `const load = name => import(new URL(name + '.mjs', ${JSON.stringify(`${pathToFileURL(path.resolve('src')).href}/`)}).href);`;
+  const out = execFileSync(process.execPath, ['--input-type=module', '-e', `${load}\n${script}\nprocess.exit();`], { env, encoding: 'utf8', windowsHide: true, timeout: 60_000 });
+  return JSON.parse(out.trim().split('\n').at(-1));
+}
+
+const levelProjects = { p: { name: 'P', repository: 'https://github.com/o/r' } };
+
+test("a mission's step may name its own model and effort: its run keeps them, never its final review nor a sensitive project", () => {
+  assert.deepEqual(askedLevels({ model: 'sonnet', effort: 'Medium' }), { modelAsked: 'sonnet', effortAsked: 'medium' });
+  for (const none of [{}, { model: '', effort: 'default' }]) assert.deepEqual(askedLevels(none), {});
+  const steps = [{ agent: 'generalist', part: 'A', model: 'sonnet', effort: 'medium' }, { agent: 'writer', part: 'B' }];
+  const mission = list => ({ name: 'Tidy', project: 'p', description: 'A made-up routine.', steps: list, review: { agent: 'manager', part: 'R', model: 'haiku', effort: 'low' } });
+  const config = { projects: levelProjects, missions: { tidy: mission(steps), wrong: mission([{ agent: 'generalist', part: 'A', effort: 'huge' }]) } };
+  const out = onOwnRecords(`
+    const { createRun } = await load('runs');
+    const config = ${JSON.stringify(config)};
+    const run = createRun({ kind: 'mission', missionId: 'tidy', origin: 'schedule' }, config);
+    let refused = '';
+    try { createRun({ kind: 'mission', missionId: 'wrong' }, config); } catch (error) { refused = error.message; }
+    console.log(JSON.stringify({ run, refused }));`);
+  assert.deepEqual(out.run.steps.map(s => [s.agent, s.modelAsked ?? null, s.effortAsked ?? null]), [['generalist', 'sonnet', 'medium'], ['writer', null, null]]);
+  assert.deepEqual([out.run.review.modelAsked, out.run.review.effortAsked], [undefined, undefined]);
+  assert.match(out.refused, /huge/);
+  assert.deepEqual(taskLevels(out.run, out.run.steps[0]), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(taskLevels(out.run, out.run.steps[0], { project: { sensitive: true } }), { model: null, effort: null });
+  assert.deepEqual(taskLevels(out.run, out.run.review, { finalReview: true }), { model: null, effort: null });
+});
+
+test("a conflict's fix runs with the model and effort of \"conflict_fix\", else each member's own; a wrong value never holds it back", () => {
+  assert.deepEqual(conflictLevels({}), { model: null, effort: null, dropped: [] });
+  const old = { id: 'r1', project: 'p', title: 'A change', branch: 'chiefmate/r1', pullRequest: 'https://github.com/o/r/pull/41', ended: '2026-11-27T10:00:00.000Z' };
+  const out = onOwnRecords(`
+    const { queueFix } = await load('merge');
+    const queue = conflict_fix => queueFix(${JSON.stringify(old)}, { base: 'main', config: { projects: ${JSON.stringify(levelProjects)}, ...(conflict_fix ? { conflict_fix } : {}) }, runs: [] });
+    console.log(JSON.stringify({ set: queue({ model: 'sonnet', effort: 'medium' }), unset: queue(null), wrong: queue({ model: 'not a model!', effort: 'low' }) }));`);
+  assert.deepEqual([out.set.queued, out.set.fix.model, out.set.fix.effort, out.set.dropped], [true, 'sonnet', 'medium', undefined]);
+  assert.deepEqual([out.unset.fix.model, out.unset.fix.effort, out.unset.dropped], [undefined, undefined, undefined]);
+  assert.deepEqual([out.wrong.queued, out.wrong.fix.model, out.wrong.fix.effort, out.wrong.dropped.length], [true, undefined, 'low', 1]);
+  const [crewStep] = out.set.fix.steps;
+  assert.deepEqual(taskLevels(out.set.fix, crewStep), { model: 'sonnet', effort: 'medium' });
+  assert.deepEqual(taskLevels(out.set.fix, crewStep, { project: { sensitive: true } }), { model: null, effort: null });
+  assert.deepEqual(taskLevels(out.set.fix, out.set.fix.review, { finalReview: true }), { model: null, effort: null });
 });
 
 test("model and effort in the records: each step's, its tokens, and the comparison by model and effort", () => {
