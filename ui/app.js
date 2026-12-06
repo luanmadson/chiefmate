@@ -18,6 +18,7 @@ import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
+import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
@@ -1315,6 +1316,8 @@ function presence() {
   if (!online) [text, kind, look] = [t('No connection to Chiefmate'), 'error', 'offline'];
   else if (state.ai.claude.found === false) [text, kind, look] = [t('Claude Code not found'), 'error', 'offline'];
   else if (state.ai.account.status === 'rejected') [text, kind, look] = [t('Account limit reached'), 'warn', 'waiting'];
+  // beside the focus line, which names the work, only the state (ui/notices.js)
+  else if (going().length && !presenceNamesWork({ focus: focusMode(), phone: phoneQuery.matches })) [text, kind, look] = [t('On duty'), 'info', 'working'];
   else if (going().length > 1) [text, kind, look] = [t('On duty: {count} runs at once', { count: going().length }), 'info', 'working'];
   else if (going().length) [text, kind, look] = [t('On duty: {title}', { title: going()[0].title }), 'info', 'working'];
   else if (state.manager.responding) [text, kind, look] = [t('Thinking…'), 'info', 'thinking'];
@@ -1527,7 +1530,11 @@ function drawFocus() {
     return;
   }
   const parts = [kindLabel(f.kind), f.title];
-  if (f.state === 'running') parts.push(f.agent ? agentName(f.agent, f.project) : t('preparing'), ...(f.doing ? [f.doing] : []), t('for {time}', { time: elapsed(f.since) }));
+  if (f.state === 'running') {
+    const run = going().find(r => r.id === f.run);
+    const step = run?.steps?.length > 1 ? [t('step {n} of {total}', { n: run.step ?? 1, total: run.steps.length })] : [];
+    parts.push(f.agent ? agentName(f.agent, f.project) : t('preparing'), ...step, ...(f.doing ? [f.doing] : []), t('for {time}', { time: elapsed(f.since) }));
+  }
   else {
     parts.unshift(t('Next in the queue'));
     if (f.agent) parts.push(agentName(f.agent, f.project));
@@ -2216,12 +2223,12 @@ function alertsHtml() {
   const list = bandItems();
   const fresh = unseen(list);
   if (!fresh.length && !attnOpen) return band;
-  const others = fresh.length - 1;
-  const toggle = list.length > 1 || attnOpen
-    ? `<button type="button" class="button secondary small" data-attn-more aria-expanded="${attnOpen}">${esc(attnOpen ? t('Show less') : others > 0 ? t('+{count} more', { count: others }) : t('See all'))}</button>`
+  // one notice; the others a quiet link away (ui/notices.js)
+  const { shown, more } = bandLine(list, attnOpen);
+  const toggle = attnOpen ? `<button type="button" class="button secondary small" data-attn-more aria-expanded="true">${esc(t('Show less'))}</button>`
+    : list.length > 1 ? `<button type="button" class="attn-rest" data-attn-more aria-expanded="false">${esc(more ? t('{count} more', { count: more }) : t('See all'))}</button>`
     : '';
   const all = fresh.some(i => i.seenable) ? `<button type="button" class="button secondary small" data-attn-seen="${esc(fresh.filter(i => i.seenable).map(i => i.id).join(' '))}">${esc(t('Mark all as seen'))}</button>` : '';
-  const shown = attnOpen ? list : fresh.slice(0, 1);
   return `${band}<div class="attn-band" data-level="${topLevel(list) ?? 'info'}"${topLevel(list) === 'urgent' ? ' role="alert"' : ''}>
       ${shown.map(i => attnNotice(i, true)).join('') || `<div class="attn" data-level="info"><div class="attn-text">${esc(t('Nothing needs you now.'))}</div></div>`}
       ${toggle || (attnOpen && all) ? `<div class="attn-more">${attnOpen ? attnArchivedLink() : ''}${toggle}${attnOpen ? all : ''}</div>` : ''}
@@ -2239,7 +2246,8 @@ function bandItems(view = currentView()) {
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
   const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && (ownerNeed(i) || boardWait(i))) || (view === 'project' && ofProject(pageProject())(i)));
-  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !callLater(i) && !(phone && i.level === 'info') && !skip(i));
+  const now = Date.now() + skew;
+  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !callLater(i) && !(phone && i.level === 'info') && !skip(i) && inBand(i, now));
 }
 
 /**
@@ -2301,11 +2309,11 @@ function drawStatusbar() {
   const runs = going();
   const { account } = state.usage;
   let left;
-  if (runs.length > 1) left = stateHtml([t('{count} runs going on: {list}', { count: runs.length, list: runs.map(r => projectName(r.project)).join(', ') }), 'info']);
-  else if (runs.length) left = stateHtml([stepLine(runs[0]), 'info']);
-  else if (state.queue.some(r => r.status === 'waiting')) left = stateHtml([t("Waiting for the account's limit to reset"), 'warn']);
-  else if (state.queue.length) left = stateHtml([t('{count} in the queue', { count: state.queue.length }), 'info']);
-  else left = stateHtml([t('Idle'), 'ok']);
+  // The work going on, or nothing running, is said once, by the focus line at the top: here only the queue (ui/notices.js)
+  const work = barWork(runs.length > 0, state.queue);
+  if (work?.kind === 'waiting') left = stateHtml([t("Waiting for the account's limit to reset"), 'warn']);
+  else if (work) left = stateHtml([t('{count} in the queue', { count: work.count }), 'info']);
+  else left = '';
   const claude = state.ai.claude;
   const now = Date.now() + skew;
   // Each window: its share and when it renews (live, as the state is read every few seconds); a phone shows the short name.
@@ -2327,7 +2335,9 @@ function drawStatusbar() {
   const right = [
     `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
     left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
-    ...(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]),
+    // the account's usage, said only here (In progress shows it while this bar is hidden); on a computer it opens Usage
+    // (a phone's bar is too thin to tap: Usage is under More)
+    `<${phoneQuery.matches ? 'span' : `a href="#usage" title="${esc(t('See Usage'))}"`} class="sb-usage">${(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]).join('')}</${phoneQuery.matches ? 'span' : 'a'}>`,
     `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
   ].join('');
   const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;
@@ -5111,7 +5121,10 @@ function accountsPanel() {
     const reader = state.plan?.reader?.enabled ? (state.plan.readers ?? []).find(r => r.account === a.id) : null;
     const readLine = !reader ? '' : reader.signIn
       ? `<div class="hint">${esc(t('claude.ai: the reading needs you to sign in with this account.'))} <button type="button" class="button secondary small" data-reader="login" data-account="${esc(a.id)}">${esc(t('Open the sign-in window'))}</button></div>`
-      : reader.status?.read_at ? `<div class="hint">${esc(t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }))}</div>` : '';
+      : [reader.status?.read_at ? t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }) : '',
+        // a failing reading stays a line here once its notice is seen (src/attention.mjs)
+        reader.status?.error ? t('The last attempt failed ({when}): {error}', { when: shortDate(reader.status.attempted), error: reader.status.error }) : '']
+        .filter(Boolean).map(line => `<div class="hint">${esc(line)}</div>`).join('');
     const tabs = SESSION_MODES().map(([key, label, about]) =>
       `<button type="button" class="tab${key === s.configured?.mode ? ' active' : ''}" aria-pressed="${key === s.configured?.mode}" data-session-mode="${key}" data-account="${esc(a.id)}" title="${esc(about)}">${esc(label)}</button>`).join('');
     // its folder, who is signed in (and who should be, when another one is), until when, and whether its crew waits

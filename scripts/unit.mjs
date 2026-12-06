@@ -7900,6 +7900,76 @@ test('the installation out of main: a branch not on GitHub stops the update and 
   assert.equal(attentionItems({ config: { owner: 'Ana' }, identities: [], switches: [], twins: [], logins: [], update: { offMain: null } }).some(i => i.id.startsWith('update:branch')), false);
 });
 
+test('notices leave by themselves and the band shows one; each fact of the state is said once', async () => {
+  const { BAND_AGE, INFO_LIFE, bandLine, barWork, inBand, noticeAge, presenceNamesWork } = await import('../ui/notices.js');
+  const { attentionItems } = await import('../src/attention.mjs');
+  const { profileOf } = await import('../src/usagepage.mjs');
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const before = hours => new Date(now - hours * 3600_000).toISOString();
+  assert.deepEqual([INFO_LIFE, BAND_AGE], [24 * 3600_000, 48 * 3600_000]);
+  // an old notice is not on top: the usage reading failing for 8 days leaves the band (its section still lists it)
+  assert.equal(inBand({ level: 'important', kind: 'reader', at: before(8 * 24) }, now), false);
+  assert.equal(inBand({ level: 'important', kind: 'pr', at: before(47) }, now), true);
+  // a routine notice expires from the band in a day
+  assert.equal(inBand({ level: 'info', kind: 'done', at: before(23) }, now), true);
+  assert.equal(inBand({ level: 'info', kind: 'done', at: before(25) }, now), false);
+  // urgent and still current stays; an urgent event (a run failed) leaves after two days
+  assert.equal(inBand({ level: 'urgent', kind: 'paused', at: before(10 * 24) }, now), true);
+  assert.equal(inBand({ level: 'urgent', kind: 'failed', at: before(49) }, now), false);
+  // a call or a session's request never leaves while open, left for later too; a state with no time shows while it lasts
+  assert.equal(inBand({ level: 'urgent', kind: 'needs', at: before(30 * 24) }, now), true);
+  assert.equal(inBand({ level: 'important', kind: 'needs', at: before(30 * 24) }, now), true);
+  assert.equal(inBand({ level: 'important', kind: 'account' }, now), true);
+  assert.equal(noticeAge({ at: 'not a date' }, now), 0);
+  // one notice in the band, the others a count away; opened, all of them
+  const list = [{ id: 'a' }, { id: 'b' }, { id: 'c' }, { id: 'd', seen: true }];
+  assert.deepEqual(bandLine(list), { shown: [list[0]], more: 2 });
+  assert.deepEqual(bandLine(list, true), { shown: list, more: 2 });
+  assert.deepEqual(bandLine([list[3]]), { shown: [], more: 0 });
+
+  // the server's side (src/attention.mjs): a resolved failure is gone, a routine notice expired, a call or decision kept
+  const base = { config: { owner: 'Ana' }, identities: [], switches: [], twins: [], logins: [] };
+  const backup = { target: 'local', cause: 'no_access', since: new Date(Date.now() - 3600_000).toISOString() };
+  assert.ok(attentionItems({ ...base, backups: [backup] }).some(i => i.id === 'backup:local:no_access'));
+  assert.ok(!attentionItems({ ...base, backups: [] }).some(i => i.id === 'backup:local:no_access'), 'its cause ended: gone');
+  const done = (id, h) => ({ id, project: 'shop', title: id, status: 'done', created: new Date(Date.now() - (h + 1) * 3600_000).toISOString(), ended: new Date(Date.now() - h * 3600_000).toISOString() });
+  const ids = attentionItems({ ...base, backups: [], runs: [done('fresh-task', 2), done('old-task', 25)] }).map(i => i.id);
+  assert.ok(ids.includes('done:fresh-task') && !ids.includes('done:old-task'), 'a finished task is told for a day');
+  const month = new Date(Date.now() - 30 * 24 * 3600_000).toISOString();
+  const kept = attentionItems({
+    ...base, backups: [],
+    needs: [{ run: 'r-old', id: 'q1', title: 'Old task', what: 'Sign in', at: month }],
+    items: [{ id: 9901, title: 'An old proposal', status: 'triaged', triaged_at: month, updated: month }],
+  });
+  assert.deepEqual(['needs:r-old:q1', 'decide:9901'].map(id => kept.find(i => i.id === id)?.level), ['urgent', 'important'], 'a call and a decision never expire');
+
+  // the usage reading failing while Claude Code still reports the usage: once seen it stays seen, and says so
+  const status = path.join(path.dirname(profileOf()), 'usage-page.json');
+  const had = existsSync(status) ? readFileSync(status, 'utf8') : null;
+  const profile = !existsSync(profileOf()) && profileOf(); // signed in: the reading's profile is there
+  if (profile) mkdirSync(profile, { recursive: true });
+  writeFileSync(status, JSON.stringify({ ok: false, error: 'timeout', cause: 'timeout', failing_since: month, attempted: month }));
+  try {
+    const reader = usage => attentionItems({ ...base, backups: [], config: { owner: 'Ana', usage_reader: { enabled: true } }, usage }).find(i => i.kind === 'reader');
+    const fresh = reader({ updated: new Date(Date.now() - 3600_000).toISOString() });
+    assert.ok(fresh && !fresh.remind && /still comes from Claude Code/.test(fresh.text));
+    const stale = reader({ updated: month });
+    assert.ok(stale && stale.remind === 24 * 3600_000 && !/still comes/.test(stale.text), 'no fresh usage: it comes back once a day');
+  } finally {
+    if (had === null) rmSync(status, { force: true });
+    else writeFileSync(status, had);
+    if (profile) rmSync(profile, { recursive: true, force: true });
+  }
+
+  // each fact once: the status bar never says the run going on nor idle (the focus line at the top does)
+  assert.equal(barWork(true, [{ status: 'waiting' }]), null);
+  assert.equal(barWork(false, []), null);
+  assert.deepEqual(barWork(false, [{ status: 'waiting' }, { status: 'queued' }]), { kind: 'waiting' });
+  assert.deepEqual(barWork(false, [{ status: 'queued' }, { status: 'queued' }]), { kind: 'queue', count: 2 });
+  // the title bar's presence names the work only where the focus line doesn't show it
+  assert.deepEqual([presenceNamesWork(), presenceNamesWork({ focus: true }), presenceNamesWork({ phone: true })], [false, true, true]);
+});
+
 test("a session in the installation's folder offers the restart and the way back to main (item 291)", async () => {
   const { isInstallation, sessionPrompt } = await import('../src/sessions.mjs');
   assert.ok(isInstallation(ROOT) && isInstallation(`${ROOT}${path.sep}`) && !isInstallation(temp));

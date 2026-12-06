@@ -33,6 +33,7 @@ export const STALE_AFTER = 12 * HOUR; // a delivery with no merge or discard by 
 const STALE_FOR = 30 * DAY; // ...and stays so, with its card, for a month at most
 const STALE_HOLD = DAY; // the owner left the delivery for later: its stalled alert waits for a day
 const GONE_FOR = HOUR; // an action left for later stays so if its cause ends and is back within this time
+const USAGE_FRESH = 12 * HOUR; // Claude Code reported the account's usage this recently: a failed page reading can wait
 const ARCHIVE_MAX = 500;
 const CHECK_EVERY = 5 * 60_000; // a pull request's state on GitHub is asked at most every 5 minutes
 const WINDOWS = [
@@ -208,7 +209,8 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   }
   // Important: the reading of the account's usage page needs you to sign in (one card, with the button that opens the
   // window), or fails otherwise (the usage shown may be stale). One id per cause: seen, it stays seen while the cause
-  // lasts, and comes back once a day ("remind").
+  // lasts, and comes back once a day ("remind"); a failure while Claude Code still reports the account's usage (within
+  // USAGE_FRESH) says so and, once seen, stays seen: Usage keeps its line.
   // With several Claude accounts (src/accounts.mjs), each one's reading, on a profile of its own, named.
   for (const account of many ? readerAccounts(config) : [null]) {
     const reader = readerStatus(account ?? undefined);
@@ -221,7 +223,10 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
         ...(account ? { account: account.id } : {}),
       });
     } else if (readerSettings(config).enabled && reader.error) {
-      add({ id: `reader:${reader.cause ?? 'other'}${tag}`, level: 'important', kind: 'reader', title: `${t('Usage reading failed')}${named}`, text: t('Reading claude.ai: {problem}', { problem: reader.error }), view: 'usage', at: reader.failing_since ?? reader.attempted ?? null, remind: DAY });
+      const reported = (account ? readUsage(account) : usage)?.updated;
+      const fresh = !!reported && ago(reported, USAGE_FRESH);
+      const text = t('Reading claude.ai: {problem}', { problem: reader.error }) + (fresh ? ` ${t('The usage shown still comes from Claude Code, reported {when}.', { when: formatDateTime(reported) })}` : '');
+      add({ id: `reader:${reader.cause ?? 'other'}${tag}`, level: 'important', kind: 'reader', title: `${t('Usage reading failed')}${named}`, text, view: 'usage', at: reader.failing_since ?? reader.attempted ?? null, ...(fresh ? {} : { remind: DAY }) });
     }
   }
   // The board's items waiting for the owner. Important: a delivery to approve (a pull request, or a branch with its card)
