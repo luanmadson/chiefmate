@@ -8,6 +8,7 @@
 // its work knows of it (its work, its log, its conversation, carried to another account); a "Work now" session gone
 // quiet, or quiet for a day; a crew member consulted in real time.
 // Usage: npm test. Everything is made up, in a temporary folder removed at the end.
+import './unit-data.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
