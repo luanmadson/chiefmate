@@ -3763,7 +3763,7 @@
   "Traffic sources": "Origens",
   "Last day read": "Último dia lido",
   "{date}: partial, up to the last good read": "{date}: parcial, até a última leitura boa",
-  "Last day read, partial": "Último dia lido, parcial",
+  "Last day read, partial": "Último dia lido, parcial",
   "Any": "Qualquer",
   "Highest potential": "Maior potencial",
   "Best bet": "Melhor aposta",
@@ -3793,5 +3793,13 @@
   "Showing {shown} of {count} {count:idea|ideas}.": "Mostrando {shown} de {count} {count:ideia|ideias}.",
   "Best bet: high potential with low effort and risk.": "Melhor aposta: potencial alto com esforço e risco baixos.",
   "No idea matches these filters.": "Nenhuma ideia com esses filtros.",
-  "Updated most recently": "Atualizadas por último"
+  "Updated most recently": "Atualizadas por último",
+  "Answering": "Respondendo",
+  "Online": "No ar",
+  "Account limit": "Limite da conta",
+  "Decided by itself": "Decidiu sozinho",
+  "Accounts and usage": "Contas e uso",
+  "{name} talks with you, hands the work out across the projects and reports back.": "{name} conversa com você, distribui o trabalho entre os projetos e presta contas.",
+  "What was settled without you in the last day, by the manager, the autopilot or Chiefmate itself, newest first. What has had no effect yet can still be undone.": "O que foi decidido sem você no último dia, pelo gerente, pelo piloto automático ou pelo próprio Chiefmate, do mais recente ao mais antigo. O que ainda não teve efeito pode ser desfeito.",
+  "Nothing was settled without you in the last day.": "Nada foi decidido sem você no último dia."
 }
