@@ -775,6 +775,16 @@ try {
     const allRead = await post('/api/deliveries/read', { all: true });
     expect(allRead.status === 200 && (await allRead.json()).counts?.new === 0, 'marking every delivery read did not answer');
 
+    // Each project's audience (src/audience.mjs): listed with no key, never cached, refused to another site; a refresh
+    // needs no key, and its project is checked (the endpoint's own tests: scripts/audience.test.mjs).
+    const audienceList = await fetch(`${base}/api/audience`);
+    const audienceData = await audienceList.json();
+    expect(audienceList.status === 200 && audienceData.format === 1 && Array.isArray(audienceData.projects) && audienceList.headers.get('cache-control') === 'no-store'
+      && !/"(url|token)"/.test(JSON.stringify(audienceData)), `the audience did not answer: ${audienceList.status} ${JSON.stringify(audienceData).slice(0, 200)}`);
+    expect((await fetch(`${base}/api/audience?project=no-such-project`)).status === 404, 'the audience answered a made-up project');
+    expect((await ask(port, '/api/audience', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, 'the audience answered another site');
+    expect((await keyless('/api/audience/refresh', { project: 'no-such-project' })).status === 404, "the audience's refresh took a made-up project");
+
     // The instructions' history (src/instructions.mjs): listed with no key, as the Context tab; refused to another site;
     // the project, the agent and the entry checked; marking it read is the owner's; a note without the key, the manager's.
     const instructionList = await fetch(`${base}/api/instructions`);

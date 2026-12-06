@@ -272,3 +272,64 @@ export function sampleUsagePage({ row = '', dialog = 'Isso redefine o seu limite
   </div>
 </body></html>`;
 }
+
+// ---------- A made-up audience endpoint's answers (src/audience.mjs) ----------
+
+const shift = (day, n) => new Date(Date.parse(`${day}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/** A made-up project's visits and pages on a day: a weekly rhythm, a slow rise (growth: a share a month), a weekly trend around December 2026 (trend: a share a week) and a little noise, the same each time. */
+export function sampleDay(day, { base = 40, growth = 0.03, seed = 1, trend = 0 } = {}) {
+  const n = Math.round(Date.parse(`${day}T00:00:00Z`) / 86_400_000);
+  const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+  const noise = ((Math.sin(n * 12.9898 + seed * 78.233) * 43758.5453) % 1 + 1) % 1;
+  const visits = Math.max(0, Math.round(base * (1 + (growth * Math.max(0, n - 20500)) / 30) * (weekday === 0 || weekday === 6 ? 0.7 : 1.1) * (0.85 + noise * 0.3) * Math.exp((trend * (n - 20790)) / 7)));
+  return { visits, pages: Math.round(visits * (2.2 + noise)) };
+}
+
+/**
+ * A made-up answer of the audience format, version 1 (the Portuguese names an endpoint serves), for the day "today":
+ * its last 14 days, its windows, sections, pages, exits, sources, countries and newsletter. sparse: only the days and
+ * the totals, as a site without countries nor a newsletter. trend: see sampleDay.
+ */
+export function sampleAudienceAnswer({ today = '2026-12-05', base = 40, seed = 1, trend = 0, sparse = false } = {}) {
+  const span = (end, n) => Array.from({ length: n }, (_, i) => shift(end, i - n + 1)).map(dia => ({ dia, ...sampleDay(dia, { base, seed, trend }) }));
+  const total = n => {
+    const days = span(today, n);
+    const visitas = days.reduce((s, d) => s + d.visits, 0);
+    const paginas = days.reduce((s, d) => s + d.pages, 0);
+    return { de: days[0].dia, ate: today, visitas, paginas, paginasPorVisita: visitas ? Math.round((paginas / visitas) * 100) / 100 : null };
+  };
+  const answer = {
+    formato: 1, geradoEm: `${today}T21:00:00.000Z`, fuso: 'America/Sao_Paulo', hoje: today, contandoDesde: '2026-09-01',
+    dias: span(today, 14).map(d => ({ dia: d.dia, visitas: d.visits, paginas: d.pages, paginasPorVisita: d.visits ? Math.round((d.pages / d.visits) * 100) / 100 : null })),
+    totais: { hoje: total(1), ultimos7: total(7), ultimos14: total(14), ultimos30: total(30) },
+  };
+  if (sparse) return answer;
+  const week = total(7).visitas;
+  const share = (n, parts) => parts.map(p => Math.round(n * p));
+  const [g, d, nl, so] = share(week, [0.48, 0.27, 0.15, 0.1]);
+  const row = (caminho, paginas, entradas, saidas) => ({ caminho, paginas, entradas, saidas, paginasMedidas: paginas, taxaDeSaida: paginas ? Math.round((saidas / paginas) * 100) / 100 : null });
+  return {
+    ...answer,
+    origemDesde: '2026-10-01', saidasDesde: '2026-10-15', paisesDesde: '2026-11-01', conferencia: 'pagina',
+    periodo: { de: '2026-09-01', ate: today, visitas: week * 13, paginas: week * 31, enderecos: 42 },
+    secoes: [
+      { secao: 'guias', nome: 'Guias', revisao: '3', ultimos7: { paginas: Math.round(week * 1.1), entradas: Math.round(week * 0.4), saidas: Math.round(week * 0.3) }, anteriores7: { paginas: Math.round(week * 0.9), entradas: Math.round(week * 0.35), saidas: Math.round(week * 0.25) } },
+      { secao: 'ferramentas', nome: 'Ferramentas', revisao: '1', ultimos7: { paginas: Math.round(week * 0.7), entradas: Math.round(week * 0.3), saidas: Math.round(week * 0.2) }, anteriores7: { paginas: Math.round(week * 0.8), entradas: Math.round(week * 0.3), saidas: null } },
+      { secao: 'novidades', nome: 'Novidades', revisao: '2', ultimos7: { paginas: Math.round(week * 0.4), entradas: Math.round(week * 0.2), saidas: null }, anteriores7: { paginas: Math.round(week * 0.4), entradas: Math.round(week * 0.2), saidas: null } },
+      { secao: 'sobre', nome: 'Sobre', revisao: '1', ultimos7: { paginas: Math.round(week * 0.1), entradas: 3, saidas: 2 }, anteriores7: { paginas: Math.round(week * 0.12), entradas: 4, saidas: 2 } },
+    ],
+    paginas: [row('/', Math.round(week * 0.9), Math.round(week * 0.4), Math.round(week * 0.15)), row('/guias/primeiros-passos', Math.round(week * 0.5), Math.round(week * 0.2), Math.round(week * 0.1)), row('/ferramentas/calculadora?ref=news', Math.round(week * 0.3), Math.round(week * 0.1), Math.round(week * 0.08))],
+    entradas: [row('/', Math.round(week * 0.9), Math.round(week * 0.4), Math.round(week * 0.15)), row('/guias/primeiros-passos', Math.round(week * 0.5), Math.round(week * 0.2), Math.round(week * 0.1)), row('/novidades/dezembro', Math.round(week * 0.2), Math.round(week * 0.12), null)],
+    saidas: { de: shift(today, -6), visitas: week, total: 37, lista: ['https://example.org/parceiro', 'https://example.net/loja?utm=1', 'mailto:alguem@example.com'] },
+    origens: { de: shift(today, -6), visitas: week, comOrigem: g + d + nl + so, lista: [{ origem: 'google', visitas: g }, { origem: 'direto', visitas: d }, { origem: 'newsletter', visitas: nl }, { origem: 'instagram.com', visitas: so }] },
+    paises: {
+      de: shift(today, -6), visitas: week, comPais: week - 4, lista: [{ pais: 'BR', visitas: week - 20 }, { pais: 'PT', visitas: 10 }, { pais: 'US', visitas: 6 }],
+      semanas: [{ de: shift(today, -13), ate: shift(today, -7), parcial: false, conhecidas: week - 5, foraDoBrasil: 14, fracao: 0.13 }, { de: shift(today, -6), ate: today, parcial: true, conhecidas: week - 4, foraDoBrasil: 16, fracao: 0.15 }],
+    },
+    newsletter: {
+      confirmados: 128 + seed * 3, esperandoConfirmacao: 4, novosConfirmados7: 6, novosConfirmados14: 11,
+      porOrigem: [{ origem: 'rodape', nome: 'Rodapé', confirmados: 90, esperandoConfirmacao: 3, novosConfirmados7: 4, novosConfirmados7Antes: 3 }, { origem: 'guia', nome: 'Fim do guia', confirmados: 38 + seed * 3, esperandoConfirmacao: 1, novosConfirmados7: 2, novosConfirmados7Antes: 2 }],
+    },
+  };
+}
