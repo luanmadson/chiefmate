@@ -4511,6 +4511,68 @@ function returnsBox() {
   return { dir, at, git, put, other, clone, data, config, told, give, hub: file => git(at('hub.git'), 'show', `main:${file}`), here: file => readFileSync(path.join(clone, file), 'latin1') };
 }
 
+test('a long hint in one line with the rest on tap; one New session control with a menu of profiles', () => {
+  const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  // the help: the line always, the rest behind the "?"; without a rest, the plain hint
+  assert.equal(helpHtml({ line: 'Short <one>.' }, { esc }), '<p class="hint">Short &lt;one&gt;.</p>');
+  assert.equal(helpHtml({ line: 'Short.', more: 'The rest & more.', key: 'k1', cls: 'for-x' }, { esc }),
+    '<details class="help for-x" data-keep-open="help:k1"><summary><span class="help-line">Short.</span><span class="help-mark" aria-hidden="true">?</span></summary><div class="help-more">The rest &amp; more.</div></details>');
+  const raw = helpHtml({ lineHtml: '<b>Line</b>', moreHtml: '<p>One</p><p>Two</p>' }, { esc });
+  assert.ok(raw.includes('<span class="help-line"><b>Line</b></span>') && raw.includes('<div class="help-more"><p>One</p><p>Two</p></div>') && !raw.includes('data-keep-open'));
+
+  // the profiles, each named apart: a configured one by its own name, an automatic one by its tool
+  const t = (s, v = {}) => s.replace(/\{count:([^|}]*)\|([^}]*)\}/g, (_, one, other) => (v.count === 1 ? one : other)).replace(/\{(\w+)\}/g, (_, k) => v[k]);
+  const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
+  const shortModel = m => m.replace('claude-', '');
+  const profiles = [
+    { id: 'shop-checkout', name: 'Shop: checkout (Claude Code)', tool: 'claude', model: 'claude-sonnet-5-5', blocks: ['Shop', 'Checkout'] },
+    { id: 'project-shop-codex', name: 'Project (Codex)', tool: 'codex', blocks: [], auto: true },
+    { id: 'shop-copy', name: 'Shop <copy>', tool: 'claude', blocks: ['Shop'] },
+  ];
+  const items = profileItems(profiles, { t, esc, toolName, shortModel });
+  assert.deepEqual(items.map(x => [x.name, x.detail]), [
+    ['Shop: checkout', 'Claude Code · sonnet-5-5 · 2 blocks of the prompt builder'],
+    ['Codex', 'automatic, in your clone'],
+    ['Shop <copy>', 'Claude Code · 1 block of the prompt builder'],
+  ]);
+  assert.equal(items[0].attrs, 'data-session-open="shop-checkout"');
+  assert.equal(items[0].title, 'Shop: checkout (Claude Code) · Shop · Checkout');
+
+  // the control: nothing with no profile; one button with one; a menu naming each with several; disabled with a reason
+  assert.equal(choiceHtml({ label: 'New session', items: [] }, { esc }), '');
+  assert.equal(choiceHtml({ label: 'New session', one: 'New session: Codex', items: [items[1]] }, { esc }),
+    '<button type="button" class="button secondary" data-session-open="project-shop-codex" title="Project (Codex)">New session: Codex</button>');
+  const menu = choiceHtml({ label: 'New session', items, key: 'new-session:shop' }, { esc });
+  assert.ok(menu.startsWith('<details class="menu choose" data-keep-open="new-session:shop"><summary class="button secondary">New session</summary><div class="menu-list">'));
+  assert.equal(menu.match(/class="menu-item menu-choice"/g).length, 3);
+  assert.ok(menu.includes('data-session-open="shop-copy" title="Shop &lt;copy&gt; · Shop"><span class="menu-choice-name">Shop &lt;copy&gt;</span><span class="menu-choice-detail">Claude Code · 1 block of the prompt builder</span></button>'));
+  assert.equal(choiceHtml({ label: 'New session', items, off: 'No clone "here".' }, { esc }),
+    '<button type="button" class="button secondary" disabled title="No clone &quot;here&quot;.">New session</button>');
+
+  // the keys in an open menu: the arrows go round its items, Escape closes it and gives the focus back to its button
+  const focused = [];
+  const summary = { focus: () => focused.push('button') };
+  const rows = [];
+  const box = { open: true, querySelector: () => summary, querySelectorAll: () => rows };
+  for (const i of [0, 1, 2]) rows.push({ focus: () => focused.push(i), closest: sel => (sel === '.menu-item' ? rows[i] : box) });
+  const button = { closest: sel => (sel === '.menu-item' ? null : box) };
+  const key = (k, target) => {
+    const done = [];
+    menuKey({ key: k, target, preventDefault: () => done.push('prevent'), stopPropagation: () => done.push('stop') });
+    return done;
+  };
+  assert.deepEqual(key('ArrowDown', button), ['prevent']);
+  assert.deepEqual(key('ArrowDown', rows[2]), ['prevent']);
+  assert.deepEqual(key('ArrowUp', rows[0]), ['prevent']);
+  assert.deepEqual(key('ArrowUp', button), ['prevent']);
+  assert.deepEqual(focused, [0, 0, 2, 2]);
+  assert.deepEqual(key('a', rows[1]), []);
+  assert.deepEqual(key('Escape', rows[1]), ['prevent', 'stop']);
+  assert.equal(box.open, false);
+  assert.deepEqual(focused, [0, 0, 2, 2, 'button']);
+  assert.deepEqual(key('Escape', { closest: () => null }), [], 'a key outside an open menu is left alone');
+});
+
 test('a returned file is told by its name (a browser or Word copy too) and by its content, inside the project only', () => {
   const config = { projects: { book: { returns: { files: ['Book/Main file.docx', '../out.docx', '/abs.docx', '.git/config', 'C:/x.docx', 7] } }, plain: {} } };
   assert.deepEqual(returnTargets(config).map(x => x.rel), ['Book/Main file.docx', '7']);
@@ -9029,65 +9091,4 @@ test('project sections in the app: the strip in blocks, More, the headings and t
 
   // phones: the Focus panel's line says the sections too
   assert.match(projectsLine({ projects: 6, working: 1, areas: [['Home', 4]] }, ui), /1 at work<\/span> · 4 in Home</);
-});
-test('a long hint in one line with the rest on tap; one New session control with a menu of profiles', () => {
-  const esc = v => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  // the help: the line always, the rest behind the "?"; without a rest, the plain hint
-  assert.equal(helpHtml({ line: 'Short <one>.' }, { esc }), '<p class="hint">Short &lt;one&gt;.</p>');
-  assert.equal(helpHtml({ line: 'Short.', more: 'The rest & more.', key: 'k1', cls: 'for-x' }, { esc }),
-    '<details class="help for-x" data-keep-open="help:k1"><summary><span class="help-line">Short.</span><span class="help-mark" aria-hidden="true">?</span></summary><div class="help-more">The rest &amp; more.</div></details>');
-  const raw = helpHtml({ lineHtml: '<b>Line</b>', moreHtml: '<p>One</p><p>Two</p>' }, { esc });
-  assert.ok(raw.includes('<span class="help-line"><b>Line</b></span>') && raw.includes('<div class="help-more"><p>One</p><p>Two</p></div>') && !raw.includes('data-keep-open'));
-
-  // the profiles, each named apart: a configured one by its own name, an automatic one by its tool
-  const t = (s, v = {}) => s.replace(/\{count:([^|}]*)\|([^}]*)\}/g, (_, one, other) => (v.count === 1 ? one : other)).replace(/\{(\w+)\}/g, (_, k) => v[k]);
-  const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
-  const shortModel = m => m.replace('claude-', '');
-  const profiles = [
-    { id: 'shop-checkout', name: 'Shop: checkout (Claude Code)', tool: 'claude', model: 'claude-sonnet-5-5', blocks: ['Shop', 'Checkout'] },
-    { id: 'project-shop-codex', name: 'Project (Codex)', tool: 'codex', blocks: [], auto: true },
-    { id: 'shop-copy', name: 'Shop <copy>', tool: 'claude', blocks: ['Shop'] },
-  ];
-  const items = profileItems(profiles, { t, esc, toolName, shortModel });
-  assert.deepEqual(items.map(x => [x.name, x.detail]), [
-    ['Shop: checkout', 'Claude Code · sonnet-5-5 · 2 blocks of the prompt builder'],
-    ['Codex', 'automatic, in your clone'],
-    ['Shop <copy>', 'Claude Code · 1 block of the prompt builder'],
-  ]);
-  assert.equal(items[0].attrs, 'data-session-open="shop-checkout"');
-  assert.equal(items[0].title, 'Shop: checkout (Claude Code) · Shop · Checkout');
-
-  // the control: nothing with no profile; one button with one; a menu naming each with several; disabled with a reason
-  assert.equal(choiceHtml({ label: 'New session', items: [] }, { esc }), '');
-  assert.equal(choiceHtml({ label: 'New session', one: 'New session: Codex', items: [items[1]] }, { esc }),
-    '<button type="button" class="button secondary" data-session-open="project-shop-codex" title="Project (Codex)">New session: Codex</button>');
-  const menu = choiceHtml({ label: 'New session', items, key: 'new-session:shop' }, { esc });
-  assert.ok(menu.startsWith('<details class="menu choose" data-keep-open="new-session:shop"><summary class="button secondary">New session</summary><div class="menu-list">'));
-  assert.equal(menu.match(/class="menu-item menu-choice"/g).length, 3);
-  assert.ok(menu.includes('data-session-open="shop-copy" title="Shop &lt;copy&gt; · Shop"><span class="menu-choice-name">Shop &lt;copy&gt;</span><span class="menu-choice-detail">Claude Code · 1 block of the prompt builder</span></button>'));
-  assert.equal(choiceHtml({ label: 'New session', items, off: 'No clone "here".' }, { esc }),
-    '<button type="button" class="button secondary" disabled title="No clone &quot;here&quot;.">New session</button>');
-
-  // the keys in an open menu: the arrows go round its items, Escape closes it and gives the focus back to its button
-  const focused = [];
-  const summary = { focus: () => focused.push('button') };
-  const rows = [];
-  const box = { open: true, querySelector: () => summary, querySelectorAll: () => rows };
-  for (const i of [0, 1, 2]) rows.push({ focus: () => focused.push(i), closest: sel => (sel === '.menu-item' ? rows[i] : box) });
-  const button = { closest: sel => (sel === '.menu-item' ? null : box) };
-  const key = (k, target) => {
-    const done = [];
-    menuKey({ key: k, target, preventDefault: () => done.push('prevent'), stopPropagation: () => done.push('stop') });
-    return done;
-  };
-  assert.deepEqual(key('ArrowDown', button), ['prevent']);
-  assert.deepEqual(key('ArrowDown', rows[2]), ['prevent']);
-  assert.deepEqual(key('ArrowUp', rows[0]), ['prevent']);
-  assert.deepEqual(key('ArrowUp', button), ['prevent']);
-  assert.deepEqual(focused, [0, 0, 2, 2]);
-  assert.deepEqual(key('a', rows[1]), []);
-  assert.deepEqual(key('Escape', rows[1]), ['prevent', 'stop']);
-  assert.equal(box.open, false);
-  assert.deepEqual(focused, [0, 0, 2, 2, 'button']);
-  assert.deepEqual(key('Escape', { closest: () => null }), [], 'a key outside an open menu is left alone');
 });
