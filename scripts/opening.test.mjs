@@ -216,6 +216,10 @@ test('a board item naming a pull request only in its text follows it: merged, do
   const bare = addItem({ project: key, title: 'Search box', description: 'Waits for #374 on the board.', status: 'todo' });
   const later = addItem({ project: key, title: 'Follow-up of PR #262', description: 'Tests for what it changed.', status: 'in_progress' });
   const waits = addItem({ project: key, title: 'Docs after the cart fix', description: 'Starts once PR #263 is merged.', status: 'todo' });
+  // Queued with a run of its own, still without a pull request (waiting for another, --after): it follows its run.
+  const first = run({ id: id('r-first'), project: key, title: 'Cart fix', status: 'running' });
+  const ownRun = run({ id: id('r-after'), project: key, title: 'Docs after the cart fix', status: 'queued', after: [first.id] });
+  const linked = addItem({ project: key, title: 'Docs after the cart fix, queued', description: 'Starts once PR #263 is merged.', run: ownRun.id, status: 'queued' });
   const at = Date.parse(merged.created);
   const asked = [];
   const gh = async (...args) => {
@@ -237,7 +241,11 @@ test('a board item naming a pull request only in its text follows it: merged, do
   assert.equal(now(later.id).status, 'in_progress', 'a follow-up written after the merge was marked done');
   assert.equal(now(waits.id).status, 'todo', 'an item not under way, waiting for the pull request, was marked done');
   assert.equal(now(waits.id).pr_outcomes[`acme/${key}#263`].state, 'merged');
-  assert.deepEqual(facts.prs.find(p => p.key.endsWith('#263')).follows, [merged.id, waits.id]);
+  assert.equal(now(linked.id).status, 'queued', 'an item with a run of its own was marked done by a pull request it only names');
+  assert.equal(now(linked.id).run, ownRun.id);
+  assert.ok(!now(linked.id).pr, 'the item with a run took the named pull request as its own');
+  assert.equal(now(linked.id).pr_outcomes[`acme/${key}#263`].state, 'merged', 'the item with a run has no note of the pull request it names');
+  assert.deepEqual([...facts.prs.find(p => p.key.endsWith('#263')).follows].sort((a, b) => a - b), [merged.id, waits.id, linked.id].sort((a, b) => a - b));
   assert.equal(now(bare.id).status, 'todo');
   assert.ok(!now(bare.id).pr_outcomes);
   const m = openMatters(config, key, { runs: [], items: planItems() });

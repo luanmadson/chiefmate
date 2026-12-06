@@ -273,7 +273,8 @@ const CARRIED = ['in_progress', 'queued', 'waiting_owner']; // an item whose wor
  * The board items that name pull requests only in their text (citedPrKeys) follow them, as a run's item follows its run:
  * an item under way (CARRIED) is done once every one it names is merged or closed and one was merged after the item was
  * written (not a follow-up of work merged before); any other keeps its status (the pull request may be one it waits
- * for), and so does one closed without merging. Each outcome is noted on the
+ * for), and so do one closed without merging and one with a run of its own (it follows its run: syncRun). Each
+ * outcome is noted on the
  * item ("pr_outcomes": { key: { url, state, at, seen } }, shown on the board) and told once: to the manager, and to the
  * project's open sessions. answers: GitHub's states now, by key (Map of { url, state, at }). Returns the items changed.
  */
@@ -289,7 +290,7 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
     const before = { ...item };
     const merged = keys.map(k => known[k]).filter(o => o?.state === 'merged' && !(o.at && item.created && o.at < item.created));
     item.pr_outcomes = known;
-    if (keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status)) Object.assign(item, { status: 'done', pr: merged[0].url });
+    if (keys.every(k => known[k]) && merged.length && CARRIED.includes(item.status) && !item.run) Object.assign(item, { status: 'done', pr: merged[0].url });
     item.updated = now();
     told.push({ before, item, fresh: fresh.map(k => known[k]), merged: merged.filter(o => fresh.some(f => f.url === o.url)) });
   }
@@ -303,8 +304,10 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
       itemChanged(before, item, 'outside');
       reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}) is done: the pull request it names, ${item.pr}, was merged on GitHub${on(fresh.find(o => o.url === item.pr) ?? {})}.`, { routine: true, config });
     } else if (merged.length) {
-      // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work.
-      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}. Its status stays as it was: see whether it is done.`, { routine: true, config });
+      // Not under way (proposed, to do, approved...): the pull request may be a dependency, not its work. With a run of
+      // its own, the item follows that run.
+      const why = item.run ? ` (it follows its run, ${item.run})` : '';
+      reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${merged.map(o => `${o.url}, merged on GitHub${on(o)}`).join('; ')}. Its status stays as it was${why}: see whether it is done.`, { routine: true, config });
     }
     if (closed.length) {
       reportEvent('merged', `Board item #${item.id} "${clip(item.title, 100)}" (project ${item.project}, ${item.status.replace('_', ' ')}) names ${closed.map(o => `${o.url}, closed on GitHub without merging${on(o)}`).join('; ')}. Its status stays as it was: see whether it still applies (update it, discard it or link it to the pull request that carries the work).`, { routine: true, config });

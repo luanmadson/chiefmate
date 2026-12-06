@@ -13,8 +13,10 @@ export const GH_WRITES = [
 
 // gh api reads with GET; one of these options makes it write (another method, fields, a body). Claude Code's rules take
 // "*" anywhere and read the words without their quotes, so each catches the option wherever it comes ("-XPOST",
-// "--method=PATCH", "-f body=x" after the address).
-const API_WRITE_OPTIONS = ['-X', '--method', '-f', '-F', '--field', '--raw-field', '--input'];
+// "--method=PATCH", "-f body=x" after the address). gh takes short options grouped ("-iX PUT", "-if body=x",
+// "-iFbody=x"), so the short ones are caught as their letter anywhere after a "-": a read with such a letter after a
+// "-" (a --jq naming a field with an "f") asks too. "-*f*" covers --field and --raw-field as well.
+const API_WRITE_OPTIONS = ['-*X', '-*f', '-*F', '--method', '--input'];
 export const GH_API_WRITES = API_WRITE_OPTIONS.map(o => `Bash(gh api* ${o}*)`);
 
 // The reads a live session runs without asking: pull requests' state, checks and changes, and gh api (with

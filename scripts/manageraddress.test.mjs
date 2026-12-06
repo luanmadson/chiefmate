@@ -186,7 +186,9 @@ const READS = ['gh pr view 263', 'gh pr list', 'gh api repos/o/r/pulls/1', 'gh p
 const WRITES = ['gh pr merge 263', 'gh pr comment 263 --body "Looks good"', 'git push', 'git push origin main', 'gh repo create acme-site --public', 'gh pr close 261', 'gh pr review 262 --approve',
   'gh pr create --fill', 'gh pr -R o/r merge 1', 'cd x && gh pr merge 1', 'git remote set-url origin x', 'gh repo delete o/r --yes'];
 const API_WRITES = ['gh api -X POST repos/o/r/issues/1/comments -f body=x', 'gh api repos/o/r/pulls/1/merge -X PUT', 'gh api --method=PATCH repos/o/r/pulls/1 -F state=closed',
-  'gh api graphql -f query=x', 'gh api repos/o/r/issues --input body.json', 'gh api repos/o/r/pulls/1 "-XPOST"'];
+  'gh api graphql -f query=x', 'gh api repos/o/r/issues --input body.json', 'gh api repos/o/r/pulls/1 "-XPOST"',
+  // gh takes short options grouped.
+  'gh api -iX PUT repos/o/r/pulls/1/merge', 'gh api repos/o/r/issues/1/comments -if body=x', 'gh api -iFbody=x repos/o/r/issues/1/comments'];
 // The rules of the sessions in the app before reading became free: gh api was never among them.
 const BEFORE = ['Bash(git push:*)', 'Bash(gh pr:*)', 'Bash(gh repo:*)', 'Bash(git remote:*)'];
 const RULE = '## Where work stands: check before you state it';
