@@ -5,12 +5,13 @@
 // comes from and its approximate size in tokens. Then the first message of each live session of the project, and what
 // changed since the last real run (against the .context.md files the steps wrote). The owner's changes from the app
 // (the prompt builder's blocks, extra instructions and notes) are previewed before they are saved, and each saving is
-// kept in data/projects/<id>/context-history.jsonl.
+// kept in data/projects/<id>/context-history.jsonl and, for the instructions, in their history (src/instructions.mjs).
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { loadAgents, loadConfig, projectCrew, saveConfig } from './config.mjs';
 import { t } from './i18n.mjs';
+import { cleanReason, HISTORY_FILE, lineOps, recordConfigChange } from './instructions.mjs';
 import { LEAD, leadReviewStep, markReview, memoryFile } from './leads.mjs';
 import { projectOf } from './projects.mjs';
 import { builderSettings, builderStatus, projectInstructions, readBuilder } from './prompts.mjs';
@@ -240,29 +241,13 @@ function lastRecorded(projectId, memberId) {
 export function lineDiff(before, after) {
   const a = String(before ?? '').split(/\r?\n/);
   const b = String(after ?? '').split(/\r?\n/);
-  if (a.length * b.length > 4_000_000) {
+  const { ops, exact } = lineOps(a, b);
+  if (!exact) {
     const sa = new Set(a);
     const sb = new Set(b);
     return { removed: a.filter(l => !sb.has(l)), added: b.filter(l => !sa.has(l)) };
   }
-  const m = a.length;
-  const n = b.length;
-  const table = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
-  for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1]);
-  const removed = [];
-  const added = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (a[i] === b[j]) {
-      i++;
-      j++;
-    } else if (table[i + 1][j] >= table[i][j + 1]) removed.push(a[i++]);
-    else added.push(b[j++]);
-  }
-  removed.push(...a.slice(i));
-  added.push(...b.slice(j));
-  return { removed, added };
+  return { removed: ops.filter(([op]) => op === '-').map(([, l]) => l), added: ops.filter(([op]) => op === '+').map(([, l]) => l) };
 }
 
 // The prompt's sections that belong to one run (its task, the reports before): never compared.
@@ -531,14 +516,20 @@ export function previewChanges(id, changes, config = loadConfig()) {
   return { changed, members, sessions };
 }
 
-/** Saves the changes, records them in the project's history and returns the context as it is now. */
-export function saveChanges(id, changes, { by = 'app', config = loadConfig(), save = saveConfig } = {}) {
+/**
+ * Saves the changes, records them in the project's history and the instructions' in src/instructions.mjs (the owner's,
+ * through the app or the owner's terminal: by), and returns the context as it is now. reason: why, optional.
+ * instructions: that history's file (by default the installation's when the settings are saved there, else none).
+ */
+export function saveChanges(id, changes, { by = 'app', reason = null, config = loadConfig(), save = saveConfig, instructions = save === saveConfig ? HISTORY_FILE : null } = {}) {
+  const why = cleanReason(reason);
   const { config: next, changed } = applyChanges(config, id, changes);
   if (!changed.length) throw new Error(t('Nothing changed.'));
   save(next);
   const file = historyFile(id);
   ensureDir(path.dirname(file));
-  appendFileSync(file, `${JSON.stringify({ at: now(), by, changes: changed })}\n`);
+  appendFileSync(file, `${JSON.stringify({ at: now(), by, ...(why ? { reason: why } : {}), changes: changed })}\n`);
+  recordConfigChange(config, next, { by: 'owner', via: by === 'cli' ? 'cli' : 'app', reason: why, file: instructions });
   return { changed, context: projectContext(next, id) };
 }
 

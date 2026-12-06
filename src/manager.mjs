@@ -15,6 +15,7 @@ import { accountSamples, consumptionLine, spendSince } from './consumption.mjs';
 import { creditText } from './credit.mjs';
 import { effortChangeLine, effortHistory } from './effort.mjs';
 import { identityLines } from './identity.mjs';
+import { noteManagerTurn } from './instructions.mjs';
 import { accountFor, outOfUsage, outReason, switchLines } from './switch.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
@@ -1215,6 +1216,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     addMessage('manager', back ? t("I couldn't answer: {error}. What I was given went back to the queue: it goes with the next answer.", { error: said }) : t("I couldn't answer: {error}", { error: said }), { error: said });
     if (back) holdRetry(record?.streak ?? 1);
   } finally {
+    // The turn's window, for the instructions' history: a hand edit of the settings in it was likely the manager's.
+    noteManagerTurn(chat.since);
     Object.assign(chat, { responding: false, interrupting: false, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, since: null });
     // The messages sent meanwhile go first; the renewal waits for a quiet moment.
     if (!deliverPending()) setImmediate(() => renewIfFull().catch(error => console.error('Renewal:', error.message)));

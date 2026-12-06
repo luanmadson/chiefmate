@@ -775,6 +775,23 @@ try {
     const allRead = await post('/api/deliveries/read', { all: true });
     expect(allRead.status === 200 && (await allRead.json()).counts?.new === 0, 'marking every delivery read did not answer');
 
+    // The instructions' history (src/instructions.mjs): listed with no key, as the Context tab; refused to another site;
+    // the project, the agent and the entry checked; marking it read is the owner's; a note without the key, the manager's.
+    const instructionList = await fetch(`${base}/api/instructions`);
+    const instructionView = await instructionList.json();
+    expect(instructionList.status === 200 && Array.isArray(instructionView.entries) && typeof instructionView.new === 'number' && typeof instructionView.total === 'number'
+      && instructionList.headers.get('cache-control') === 'no-store', `the instructions' history did not answer: ${instructionList.status} ${JSON.stringify(instructionView).slice(0, 200)}`);
+    expect((await fetch(`${base}/api/instructions?project=no-such-project`)).status === 404, "the instructions' history answered a made-up project");
+    expect((await fetch(`${base}/api/instructions?agent=..%2Fx`)).status === 400, "the instructions' history answered a made-up agent");
+    expect((await fetch(`${base}/api/instructions?id=..%2Fx`)).status === 400, "the instructions' history answered a made-up entry");
+    expect((await ask(port, '/api/instructions', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, "the instructions' history answered another site");
+    expect((await keyless('/api/instructions/read', {})).status === 403, "the instructions' history was marked read without the owner's key");
+    expect((await post('/api/instructions/read', {})).status === 200, "the owner's read mark on the instructions' history was refused");
+    expect((await keyless('/api/instructions/note', { id: 'deadbeef', reason: 'x' })).status === 403, "a note on the instructions' history was taken without the key nor the manager");
+    const madeUpNote = await keyless('/api/instructions/note', { id: 'deadbeef', reason: 'x', by: 'manager' });
+    expect(madeUpNote.status === 404, `the manager's note on a made-up change was not refused as such: ${madeUpNote.status} ${await madeUpNote.text()}`);
+    expect(typeof (await (await fetch(`${base}/api/state`)).json()).instructions?.new === 'number', "the state lacks the instructions' history counts");
+
     // The watchdog: its news for the manager (never delivered here) and a look that changes nothing.
     expect((await post('/api/watchdog', { text: 'smoke' })).status === 200, "the watchdog's news was refused");
     const cli = (args, env = {}) => execFileSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), ...args], { env: { ...process.env, CHIEFMATE_PORT: String(port), ...env }, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
