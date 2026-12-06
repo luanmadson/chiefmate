@@ -36,7 +36,7 @@ Options: `--phones` (`android`, `iphone`, `desktop` at 1440×900, `laptop` at 13
 
 `node --test scripts/phone-width.test.mjs` runs `width` at 360 and 390 px (about 6 minutes), then the Needs you scenes (about 2 minutes), and fails when the page or any block scrolls sideways (beyond `ALLOWED`), when a screen is not reached (renamed, moved or empty) and when a section, dialog or project tab of the app is not among `SCREENS`. `CHIEFMATE_APP_FROM=<folder>` runs it on an older interface (`git archive <commit> src agents ui package.json`, unpacked), as below: on one from before the fixes, it must fail.
 
-`node --test scripts/phone-keyboard.test.mjs` runs `keyboard-states`, `keyboard-needs`, `needs-use`, `keyboard-instructions` and `follow` on the three phones and fails when the field or Send is covered or off the screen, or when Needs you or a conversation loses the owner's place (about 14 minutes; it needs Edge or Chrome and is skipped without one, so `npm test` leaves it out). `CHIEFMATE_APP_FROM=<folder>` tests another version of the app, taken as for `--app-from`. Only one run of the check or of the test at a time: they share `.tmp/phone-keyboard/`.
+`node --test scripts/phone-keyboard.test.mjs` runs `keyboard-states`, `keyboard-needs`, `needs-use`, `keyboard-instructions` and `follow` on the three phones and fails when the field or Send is covered or off the screen, or when Needs you or a conversation loses the owner's place (about 23 minutes; it needs Edge or Chrome and is skipped without one, so `npm test` leaves it out). `CHIEFMATE_APP_FROM=<folder>` tests another version of the app, taken as for `--app-from`. Only one run of the check or of the test at a time: they share `.tmp/phone-keyboard/`.
 
 ## What only a real phone shows
 

@@ -1,7 +1,7 @@
 // The on-screen keyboard never covers the field nor Send (nor a live session's "@" list) in the manager's conversation, a live session, an agent's
 // panel, the answers of Needs you and the reason of a change to the instructions: walked on simulated phones with the phone check (scripts/phone-keyboard/), the keyboard cutting the visible area,
 // in each state of the blocks, zoomed and with the keyboard not recognized. The conversations keep the reader's place
-// as messages arrive (the "follow" screen). Headless Edge or Chrome needed (skipped without one); about 12 minutes.
+// as messages arrive (the "follow" screen). Headless Edge or Chrome needed (skipped without one); about 23 minutes.
 //   node --test scripts/phone-keyboard.test.mjs
 //   CHIEFMATE_APP_FROM=<folder> node --test ...   the same over another version's interface (git archive <commit>)
 import assert from 'node:assert/strict';
@@ -27,7 +27,7 @@ function walk() {
   });
 }
 
-test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge or Chrome here', timeout: 1_200_000 }, async t => {
+test('the phone keyboard', { skip: BROWSERS.some(existsSync) ? false : 'no Edge or Chrome here', timeout: 2_400_000 }, async t => {
   rmSync(OUT, { recursive: true, force: true });
   const results = await walk();
   for (const [model, phone] of Object.entries(PHONES)) {
