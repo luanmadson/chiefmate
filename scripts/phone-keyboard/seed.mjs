@@ -62,7 +62,7 @@ export const config = (port, scene = null, homes = '') => ({
 // ---------- Audience (src/audience.mjs): made-up endpoints, never fetched (the smoke test's Chiefmate asks no real site) ----------
 
 /** A made-up audience setting: the address and the key are examples only. */
-const audienceSetting = id => ({ url: `https://example.com/${id}/api/audiencia`, token: 'a'.repeat(64), site: `https://example.com/${id}` });
+const audienceSetting = id => ({ url: `https://example.com/${id}/api/stats`, token: 'a'.repeat(64), site: `https://example.com/${id}` });
 
 /**
  * The shop's and the blog's audience: 30 days of history, one made-up answer kept each day. The shop's visits rise
