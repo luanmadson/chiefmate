@@ -215,8 +215,8 @@ export function situation(libraries = []) {
   const pass = l => (passMark(activeRun(l.run)) ? `, ${passText(passMark(activeRun(l.run)), config.owner || 'the owner')}` : '');
   lines.push(
     going.length
-      ? `Running (${going.length} of at most ${maxParallel(config)} at once, one per project): ${going.map(l => `${l.title} (project ${l.project}, step ${l.step ?? '-'}: ${l.agent ?? 'preparing'}${doingNow(l) ? `, ${doingNow(l)}` : ''}${pass(l)}), run ${l.run}`).join('; ')}.`
-      : `Running: nothing (up to ${maxParallel(config)} runs of different projects go on at once).`,
+      ? `Running (${going.length} of at most ${maxParallel(config)} at once, one per project unless marked as a parallel front): ${going.map(l => `${l.title} (project ${l.project}, step ${l.step ?? '-'}: ${l.agent ?? 'preparing'}${doingNow(l) ? `, ${doingNow(l)}` : ''}${pass(l)}), run ${l.run}`).join('; ')}.`
+      : `Running: nothing (up to ${maxParallel(config)} runs of different projects go on at once; a run marked as a parallel front may join one of its project).`,
   );
   const runs = listRuns();
   // In the order it runs, with what holds each run and why, the owner's "Do now" and the latest changes (src/queue.mjs).

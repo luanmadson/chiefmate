@@ -74,7 +74,8 @@ const flatten = text => String(text ?? '').toLowerCase().replace(/\//g, '\\').re
  * itself when it is a folder, ~/Documents/GitHub/<repository name> when it exists, and any "local_dirs" in its settings.
  */
 export function projectFolders(id, project) {
-  const list = [path.join(WORKSPACES, id), project.local_clone, ...(project.local_dirs ?? [])];
+  // with the copies of its parallel fronts (src/fronts.mjs), each a worktree of the working copy
+  const list = [path.join(WORKSPACES, id), path.join(WORKSPACES, '.fronts', id), project.local_clone, ...(project.local_dirs ?? [])];
   const repository = String(project.repository ?? '');
   if (repository && !/^[a-z][\w+.-]*:\/\//i.test(repository) && !/^[\w.-]+@/.test(repository) && existsSync(repository)) list.push(repository);
   const name = path.basename(repository.replace(/[\\/]+$/, '')).replace(/\.git$/, '');

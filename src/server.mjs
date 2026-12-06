@@ -56,7 +56,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
-import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, holdRun, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
+import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, holdRun, markFront, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
 import { changeExpense, projectCosts } from './costs.mjs';
@@ -78,7 +78,7 @@ import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
 import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
 import { changeWindowReset, resetFacts, resetNotices, resetView, useWindowReset, whyText } from './windowreset.mjs';
-import { projectDir } from './workspace.mjs';
+import { runCopy } from './workspace.mjs';
 
 const UI = path.join(ROOT, 'ui');
 const TYPES = {
@@ -244,10 +244,15 @@ function serveImage(req, res, conversation, id) {
   res.end(content);
 }
 
+// "parallel" with a new run: marked as a parallel front (src/fronts.mjs), by the owner (their key, or from afar) or the manager.
+const markParallel = (run, body, req, remote) => body.parallel === true && Object.assign(run, markFront(run.id, true, remote || isOwner(req.headers) ? 'owner' : 'manager', body.reason));
+
 const summary = run => ({
   id: run.id, title: run.title, summary: run.summary ?? null, outcome: run.outcome ?? null, kind: run.kind, mission: run.mission, project: run.project, origin: run.origin, status: run.status,
   created: run.created, started: run.started, ended: run.ended, notBefore: run.notBefore, due: run.due ?? null, note: run.note, result: run.result,
   pullRequest: run.pullRequest, needsYou: (run.requests ?? []).filter(r => r.status === 'open').length, onHold: !!run.onHold,
+  // Marked as a parallel front, and its own copy (src/fronts.mjs): { by, at, reason, dir, kept, removed }.
+  front: run.front ?? null,
   // The run's speech bubble lines (src/speech.mjs), while it has not ended: a paused or waiting run shows its last ones.
   speech: runEnded(run) ? null : speechView(run),
   steps: stepsOf(run).map(s => ({
@@ -334,7 +339,7 @@ function runFeed(id, params) {
   const step = steps[n - 1];
   const file = step ? path.join(runDir(id), `${String(n).padStart(2, '0')}-${step.agent}.jsonl`) : null;
   const from = params.has('from') ? Number(params.get('from')) : null;
-  const { items, next } = file ? readFeed(file, projectDir(run.project), from) : { items: [], next: 0 };
+  const { items, next } = file ? readFeed(file, runCopy(run), from) : { items: [], next: 0 };
   return {
     run: id, title: run.title, summary: run.summary ?? null, doing: l ? doingNow(l) : null, project: run.project, status: run.status, live: !!l, talking: !!l?.talking && l.step === n,
     step: n, current, total: steps.length, agent: step?.agent ?? null, stepStatus: step?.status ?? null, stepStarted: step?.started ?? null,
@@ -1172,6 +1177,7 @@ export function startServer() {
         case '/api/mission': {
           if (body.plan) planItem(body.plan); // the board's item to link must exist
           const run = createRun({ kind: 'mission', missionId: body.mission, origin: body.origin ?? 'app', plan: body.plan ?? null, ...brief(body) });
+          markParallel(run, body, req, remote);
           nudgeQueue();
           return reply(res, 200, summary(run));
         }
@@ -1183,6 +1189,7 @@ export function startServer() {
             // From the app's prompt builder: the steps get this prompt instead of the one put together from the document.
             prompt: typeof body.prompt === 'string' ? body.prompt : null,
           });
+          markParallel(run, body, req, remote);
           nudgeQueue();
           return reply(res, 200, summary(run));
         }
@@ -1190,6 +1197,7 @@ export function startServer() {
           // A request for a project's team lead, who plans it into tasks for the project's crew.
           if (body.plan) planItem(body.plan);
           const run = createRun({ kind: 'ask', projectId: body.project, instruction: body.request, origin: body.origin ?? 'app', plan: body.plan ?? null, ...brief(body) });
+          markParallel(run, body, req, remote);
           nudgeQueue();
           return reply(res, 200, summary(run));
         }
@@ -1286,7 +1294,8 @@ export function startServer() {
           return reply(res, 200, summary(editQueued(body.id, body.changes ?? {}, { by: body.by === 'owner' ? 'owner' : 'manager' })));
         case '/api/retry': {
           // Redoes a step of a run that stopped, with another agent, tool, model or effort if given (src/runs.mjs, retryRun).
-          const run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool, model: body.model, effort: body.effort }, { by: body.by === 'owner' ? 'owner' : 'manager' });
+          let run = retryRun(body.id, { step: body.step, agent: body.agent, tool: body.tool, model: body.model, effort: body.effort }, { by: body.by === 'owner' ? 'owner' : 'manager' });
+          if (body.parallel != null) run = markFront(run.id, body.parallel === true, body.by === 'owner' ? 'owner' : 'manager', body.reason);
           nudgeQueue();
           return reply(res, 200, summary(run));
         }

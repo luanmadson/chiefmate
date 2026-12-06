@@ -3808,5 +3808,19 @@
   "Showing everything, with the {count} {count:delivery|deliveries} set aside marked.": "Mostrando tudo; {count} {count:entrega fora da lista aparece marcada|entregas fora da lista aparecem marcadas}.",
   "Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.": "Só o que é para você ler ou decidir. {count} fora da lista: trabalho com merge feito, anotações de tarefas, documentos internos, resultados antigos de rotinas e projetos hibernados.",
   "Nothing here waits for you to read or decide.": "Nada aqui espera você ler ou decidir.",
-  "Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.": "Nada aqui espera você ler ou decidir. {count} fora da lista: trabalho com merge feito, anotações de tarefas, documentos internos, resultados antigos de rotinas e projetos hibernados."
+  "Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.": "Nada aqui espera você ler ou decidir. {count} fora da lista: trabalho com merge feito, anotações de tarefas, documentos internos, resultados antigos de rotinas e projetos hibernados.",
+  "Preparing a copy of its own (parallel front)": "Preparando uma cópia própria (frente paralela)",
+  "The folder {path} already has files: the parallel front was not opened over them.": "A pasta {path} já tem arquivos: a frente paralela não foi aberta por cima deles.",
+  "Making its own copy again from its branch (parallel front)": "Refazendo a cópia própria a partir do branch (frente paralela)",
+  "it is not a worktree of the project": "ela não é um worktree do projeto",
+  "a Git {operation} is halfway": "há um {operation} do Git pela metade",
+  "changes not committed": "mudanças não commitadas",
+  "Its own copy (parallel front) was kept in {path}: {why} ({count} {count:file|files}). Commit or discard them there; it is removed once nothing is left uncommitted.": "A cópia própria (frente paralela) ficou em {path}: {why} ({count} {count:arquivo|arquivos}). Faça o commit ou descarte lá; ela é removida quando não sobrar nada sem commit.",
+  "The project's working copy isn't there yet: a parallel front starts from it.": "A cópia de trabalho do projeto ainda não existe: uma frente paralela parte dela.",
+  "Only a run that waits (in the queue or paused) is marked as a parallel front, or has that mark taken off (this one is {status}).": "Só uma execução que espera (na fila ou pausada) é marcada como frente paralela ou tem essa marca tirada (esta está {status}).",
+  "{owner} marked this run as a parallel front: only they change it.": "{owner} marcou esta execução como frente paralela: só essa pessoa muda isso.",
+  "This run already works in a copy of its own: it stays a parallel front until it ends.": "Esta execução já trabalha numa cópia própria: continua frente paralela até terminar.",
+  "This run works in a copy of its own (parallel front): {path}": "Esta execução trabalha numa cópia própria (frente paralela): {path}",
+  "Its own copy (parallel front) was made again from its branch.": "A cópia própria (frente paralela) foi refeita a partir do branch.",
+  "Its own copy (parallel front) was removed: its branch {branch} stays.": "A cópia própria (frente paralela) foi removida: o branch {branch} continua."
 }
