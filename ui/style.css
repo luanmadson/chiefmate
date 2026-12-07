@@ -355,12 +355,16 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
 .help-more { margin-top: 6px; padding: 2px 0 2px 10px; border-left: 1px solid var(--accent); line-height: 1.55; max-width: 72ch; }
 .help-more p { margin: 0 0 6px; }
 .view-header .help { margin: 3px 0 0; }
-#project-manager > .help { margin: 0 0 10px; }
 /* One control with a choice (ui/choose.js): the menu opens under its button, each item a name and a muted detail */
 .choose > .menu-list { left: 0; right: auto; min-width: max(100%, 240px); max-width: min(380px, calc(100vw - 24px)); }
 .menu-choice { display: flex; flex-direction: column; gap: 1px; }
 .menu-choice-name { color: var(--strong); overflow-wrap: anywhere; }
 .menu-choice-detail { font-size: 12px; color: var(--muted); }
+/* A profile with its ways (New session, on this computer): its name, then "In the app" and "In a window" side by side */
+.menu-ways { padding: 8px 14px 6px; border-top: 1px solid var(--line); }
+.menu-ways:first-child { border-top: 0; }
+.menu-ways-row { display: flex; gap: 6px; margin-top: 6px; }
+.menu-ways-row .menu-way { flex: 1 1 0; padding: 5px 10px; text-align: center; border: 1px solid var(--line-strong); }
 @media (max-width: 600px) {
   .help > summary { display: flex; align-items: center; width: auto; }
   .help-mark { flex: none; }
@@ -1930,10 +1934,24 @@ a.menu-item { text-decoration: none; }
 .live-card .hint { grid-column: 1 / -1; }
 .live-card:hover { border-color: var(--line-strong); }
 .live-card.active { border-color: var(--accent); border-left-width: 3px; }
+/* The agent in charge's conversation, pinned first ("Team lead · pinned"); a session in a window, with End */
+button.live-card { appearance: none; font: inherit; text-align: left; cursor: pointer; }
+.live-pinned { border-color: var(--line-strong); }
+.live-pin { grid-column: 1 / -1; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent); }
+.live-pinned .primary .face-chip { vertical-align: -5px; }
+.live-window .live-window-actions { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.live-requests .label { margin-bottom: 0; }
+/* "About: <project>" over the Conversation's field: its next messages say which project they are about */
+.about-bar[hidden] { display: none; }
+.about-bar { margin: 0 0 6px; }
+.about-tag { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 4px 2px 10px; border: 1px solid var(--accent); background: var(--accent-bg); color: var(--strong); font-size: 12.5px; }
+.about-tag > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.about-off { appearance: none; flex: none; min-width: 24px; min-height: 24px; padding: 0 4px; background: none; border: 0; color: var(--muted); font: inherit; font-size: 15px; cursor: pointer; }
+.about-off:hover, .about-off:focus-visible { color: var(--strong); }
+/* The project's tabs: "Tasks and history" says "Tasks" on a phone, so the five fit */
+#project-tabs .short { display: none; }
 .live-session[hidden] { display: none; }
 .live-session .chat-column { height: 62vh; min-height: 380px; }
-/* The manager's conversation borrowed by a project's Manager tab (placeChat in app.js) */
-#project-manager > .hint { margin: 0 0 10px; }
 /* The manager's page (#manager-page): a project page's head with the manager's portrait, then its tabs */
 .mpage-title { display: flex; align-items: center; gap: 16px; min-width: 0; }
 .mpage-title .face { flex: none; }
@@ -1958,14 +1976,17 @@ a.menu-item { text-decoration: none; }
 .work-runs li { margin: 2px 0; }
 /* A path to copy (#path-dialog): whole, broken anywhere, selected with one tap. */
 .path-dialog-path { display: block; margin: 8px 0 14px; padding: 8px 10px; background: var(--raised); border: 1px solid var(--line); word-break: break-all; user-select: all; }
-/* The project's agent in charge: who it is, its requests to the manager (each with its state), then the conversation. */
+/* Work now with its arrow on the right, which opens the list of the crew (ui/workwith.js pickArrowHtml) */
+.action-split { display: flex; min-width: 0; }
+.action-split > .action-big { flex: 1 1 auto; }
+.action-arrow { appearance: none; flex: none; display: inline-flex; align-items: center; justify-content: center; width: 40px; padding: 0; margin-left: -1px; font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line-strong); cursor: pointer; }
+.action-arrow:hover { background: var(--hover); color: var(--strong); }
+.action-arrow:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+.action-split > .action-big.primary + .action-arrow { background: var(--accent); border-color: var(--accent); border-left-color: color-mix(in srgb, var(--on-accent) 30%, var(--accent)); color: var(--on-accent); }
+.action-split > .action-big.primary + .action-arrow:hover { filter: brightness(1.08); }
 .action-big.accent { border-color: var(--accent); }
 .action-big.accent .action-title { color: var(--accent); }
-.charge-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin: 4px 0 14px; }
-.charge-head > div { min-width: 0; flex: 1 1 320px; }
-.charge-head .label { display: block; }
-.charge-name { display: block; color: var(--strong); font-size: 15px; margin: 2px 0 4px; }
-.charge-head .hint { margin: 0; max-width: 760px; }
+/* The agent in charge's requests to the manager (the Live tab, above its pinned conversation), each with its state */
 .charge-requests { border: 1px solid var(--line); background: var(--panel); margin: 6px 0 14px; }
 .charge-request { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 14px; align-items: start; padding: 10px 14px; border-top: 1px solid var(--line); }
 .charge-request:first-child { border-top: 0; }
@@ -1980,17 +2001,7 @@ a.menu-item { text-decoration: none; }
 @media (max-width: 600px) {
   .charge-request { grid-template-columns: minmax(0, 1fr); }
 }
-/* With its conversation open, the conversation comes first, and who is in charge and its requests stand beside it
-   (under it on narrower screens) */
-#project-charge:not([hidden]):has(> #live-body:not([hidden])) { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 300px); grid-template-areas: "chat side"; gap: 0 20px; align-items: start; }
-#project-charge > #live-body { grid-area: chat; }
-#project-charge > #project-charge-top { grid-area: side; }
-#project-charge:has(> #live-body:not([hidden])) .charge-request { grid-template-columns: minmax(0, 1fr); }
-#project-charge:has(> #live-body:not([hidden])) .charge-head { margin-top: 10px; }
-@media (max-width: 1100px) {
-  #project-charge:not([hidden]):has(> #live-body:not([hidden])) { grid-template-columns: minmax(0, 1fr); grid-template-areas: "chat" "side"; }
-  #project-charge:has(> #live-body:not([hidden])) .charge-head { margin-top: 16px; }
-}
+#project-live:has(> #live-body:not([hidden])) .charge-request { grid-template-columns: minmax(0, 1fr); }
 .live-head { padding: 10px 0 12px; }
 .live-title .primary { color: var(--strong); font-weight: 600; margin-right: 10px; }
 .live-title .secondary { font: 11.5px var(--mono); color: var(--faint); overflow-wrap: anywhere; }
@@ -2000,22 +2011,21 @@ a.menu-item { text-decoration: none; }
 @media (min-width: 601px) { .live-head-interrupt { display: none; } }
 /* "Back to the project": only in the room below */
 .live-room-close { display: none; }
-/* Wide, a session's conversation (the Live tab, the agent in charge) is a room over the content area, as a step's: the
-   conversation in the middle, at a reading width; at its right, the other sessions or who is in charge and its requests */
+/* Wide, a session's conversation (the Live tab) is a room over the content area, as a step's: the conversation in the
+   middle, at a reading width; at its right, the sessions (the agent in charge's pinned first, its requests above it) */
 @media (min-width: 1000px) {
-  #project-live:not([hidden]):has(> #live-body:not([hidden])), #project-charge:not([hidden]):has(> #live-body:not([hidden])) {
+  #project-live:not([hidden]):has(> #live-body:not([hidden])) {
     position: absolute; inset: 0; z-index: 5; display: grid; grid-template: "head head" auto "chat side" minmax(0, 1fr) / minmax(0, 1fr) 340px; grid-template-areas: "head head" "chat side"; gap: 0; align-items: stretch; background: var(--panel); }
-  :is(#project-live, #project-charge) > #live-body { display: contents; }
-  :is(#project-live, #project-charge) #live-head { grid-area: head; padding: 14px 22px 12px; border-bottom: 1px solid var(--line); }
-  :is(#project-live, #project-charge) .live-room-close { display: inline-flex; }
-  :is(#project-live, #project-charge) > #live-body .chat-column { grid-area: chat; height: auto; min-height: 0; border: 0; }
-  :is(#project-live, #project-charge) > #live-body .to-end { margin-right: max(12px, calc((100% - 900px) / 2 + 12px)); }
-  :is(#project-live, #project-charge) #live-feed { padding-inline: max(0px, calc((100% - 900px) / 2)); overscroll-behavior: contain; }
-  :is(#project-live, #project-charge) #live-form, :is(#project-live, #project-charge) #live-asks, :is(#project-live, #project-charge) #live-queue { width: min(100%, 924px); margin-inline: auto; }
-  #project-live:has(> #live-body:not([hidden])) > #project-live-list, #project-charge:has(> #live-body:not([hidden])) > #project-charge-top {
+  #project-live > #live-body { display: contents; }
+  #project-live #live-head { grid-area: head; padding: 14px 22px 12px; border-bottom: 1px solid var(--line); }
+  #project-live .live-room-close { display: inline-flex; }
+  #project-live > #live-body .chat-column { grid-area: chat; height: auto; min-height: 0; border: 0; }
+  #project-live > #live-body .to-end { margin-right: max(12px, calc((100% - 900px) / 2 + 12px)); }
+  #project-live #live-feed { padding-inline: max(0px, calc((100% - 900px) / 2)); overscroll-behavior: contain; }
+  #project-live #live-form, #project-live #live-asks, #project-live #live-queue { width: min(100%, 924px); margin-inline: auto; }
+  #project-live:has(> #live-body:not([hidden])) > #project-live-list {
     grid-area: side; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 14px 16px; border-left: 1px solid var(--line); background: var(--bg); }
   #project-live:has(> #live-body:not([hidden])) .live-list, #project-live:has(> #live-body:not([hidden])) .live-earlier { flex-direction: column; }
-  #project-charge:has(> #live-body:not([hidden])) .charge-head { margin-top: 0; }
 }
 .live-phase { margin-top: 8px; padding: 6px 12px; border-left: 2px solid var(--line-strong); color: var(--muted); }
 .live-phase.warn { border-left-color: var(--accent); background: var(--accent-bg); color: var(--strong); }
@@ -2116,7 +2126,7 @@ a.menu-item { text-decoration: none; }
 .summary-card .label { margin-bottom: 4px; }
 .summary-card .primary { color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-card .hint { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#project-computer .section-title, #project-sessions .section-title { margin-top: 24px; }
+#project-computer .section-title { margin-top: 24px; }
 .browser-badge { display: inline-block; min-width: 26px; margin-right: 8px; padding: 2px 4px; background: var(--project); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-align: center; }
 tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .project-facts { grid-template-columns: 190px minmax(0, 1fr); margin: 0; }
@@ -2482,8 +2492,8 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   html.typing-panel .agent-form textarea { min-height: 44px; height: 44px; } /* one line, growing with the text (fitField) */
   html.typing-panel .agent-form-foot { justify-content: flex-end; }
   html.typing-chat .app-header, html.typing-chat .view-header, html.typing-chat .focus-bar, html.typing-chat #session-page,
-  html.typing-chat #view-project > :not(#project-live):not(#project-charge):not(#project-manager), html.typing-chat #project-live-list, html.typing-chat .live-head,
-  html.typing-chat #project-charge-top, html.typing-chat #project-manager > .hint, html.typing-chat #view-manager-page > :not(#mpage-talk) { display: none; }
+  html.typing-chat #view-project > :not(#project-live), html.typing-chat #project-live-list, html.typing-chat .live-head,
+  html.typing-chat #view-manager-page > :not(#mpage-talk) { display: none; }
   html.typing-chat .app { padding-top: env(safe-area-inset-top); }
   html.typing-chat .view.active { padding-top: 0; padding-bottom: 0; overflow: hidden; } /* the same width: the messages don't reflow */
   html.typing-chat #view-manager .chat-column, html.typing-chat .live-session .chat-column, html.typing-chat .chat-column.in-project { height: var(--view-h, 60dvh); min-height: 0; border-top-width: 0; border-bottom-width: 0; }
@@ -3158,7 +3168,6 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .agent-head .agent-doing { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   /* Rows that open a page with everything: three lines of each text */
   #log-list .secondary:not(.button), #project-history .secondary:not(.button) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
-  #project-planning td.num:first-child { align-self: start; padding-top: 3px; }
   /* The Log: a run's page takes the list's place */
   #view-log:not(.run-open) #log-detail, #view-log.run-open #log-list { display: none; }
   #view-log.run-open .log-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 4px; }
@@ -3210,6 +3219,10 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   #work-dialog .actions, #do-now-dialog .actions, #steer-dialog .actions { flex-direction: column; align-items: stretch; }
   .menu-item { min-height: 44px; }
   #project-actions .action-big { justify-content: center; }
+  .action-arrow { width: 44px; min-height: 44px; }
+  #project-tabs .long { display: none; }
+  #project-tabs .short { display: inline; }
+  .about-off { min-width: 44px; min-height: 44px; margin: -10px -4px -10px 0; }
   .file-crumbs .link-button { display: inline-flex; align-items: center; min-height: 44px; min-width: 44px; }
 }
 

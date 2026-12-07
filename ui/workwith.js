@@ -55,15 +55,16 @@ export function pickListHtml(list, { t, esc, chip, noClone = '' }) {
 }
 
 /**
- * The project page's "with whom" button, beside Work now: how many can be called, the first names; '' with only the
- * agent in charge (there is no one else to choose).
+ * The project page's "with whom" arrow, on Work now's right: it opens the list of the crew (the first names in its
+ * tip); '' with only the agent in charge (there is no one else to choose).
  */
-export function pickButtonHtml(list, { t, esc, disabled = '' }) {
+export function pickArrowHtml(list, { t, esc }) {
   if (list.length < 2) return '';
   const others = list.filter(a => !a.inCharge);
   const names = others.slice(0, 3).map(a => t(a.name).split(' (')[0]);
-  const hint = others.length > 3 ? t('{names} and {count} more', { names: names.join(', '), count: others.length - 3 }) : names.join(', ');
-  return `<button type="button" class="action-big work-pick-open" data-work-pick${disabled}><span class="action-title">${esc(t('Work with another agent'))}</span><span class="action-hint">${esc(hint)}</span></button>`;
+  const who = others.length > 3 ? t('{names} and {count} more', { names: names.join(', '), count: others.length - 3 }) : names.join(', ');
+  const label = t('Work now with another agent: {names}', { names: who });
+  return `<button type="button" class="action-arrow work-pick-open" data-work-pick aria-haspopup="dialog" aria-label="${esc(label)}" title="${esc(label)}"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>`;
 }
 
 /**

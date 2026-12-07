@@ -91,6 +91,8 @@
           <form id="manager-form" class="compose">
             <!-- The message being answered (ui/reply.js), with X to cancel -->
             <div id="manager-quote" class="quote-bar" hidden aria-live="polite"></div>
+            <!-- The project the next messages are about, with × to take it off (drawChatAbout in app.js) -->
+            <div id="manager-about" class="about-bar" hidden></div>
             <textarea id="message" rows="3" placeholder="Write to the manager. Enter sends; Shift+Enter starts a new line." data-t-placeholder="Write to the manager. Enter sends; Shift+Enter starts a new line."></textarea>
             <div class="compose-footer">
               <div id="suggestions" class="suggestions"></div>
@@ -257,10 +259,6 @@
           <div id="project-facts"></div>
           <div id="project-computer"></div>
         </div>
-        <div id="project-crew" class="project-tab" hidden>
-          <div id="project-team"></div>
-          <div id="project-sessions"></div>
-        </div>
         <div id="project-tasks" class="project-tab" hidden>
           <div class="project-grid">
             <div id="project-runs"></div>
@@ -276,17 +274,8 @@
           </div>
           <div id="project-history"></div>
         </div>
-        <div id="project-planning" class="project-tab" hidden></div>
         <div id="project-files" class="project-tab" hidden></div>
         <div id="project-context" class="project-tab" hidden></div>
-        <div id="project-builder" class="project-tab" hidden></div>
-        <div id="project-charge" class="project-tab" hidden>
-          <div id="project-charge-top"></div>
-        </div>
-        <!-- The conversation with the manager, brought here from the Conversation (placeChat in app.js) -->
-        <div id="project-manager" class="project-tab" hidden>
-          <details class="help"><summary><span class="help-line" data-t="Your conversation with the manager, without leaving the project.">Your conversation with the manager, without leaving the project.</span><span class="help-mark" aria-hidden="true">?</span></summary><div class="help-more" data-t="What you send from here says which project it is about.">What you send from here says which project it is about.</div></details>
-        </div>
         <div id="project-live" class="project-tab" hidden>
           <div id="project-live-list"></div>
           <div id="live-body" class="live-session" hidden>
