@@ -6,6 +6,12 @@
 
 const WEB = /^https?:\/\//i;
 
+/** Why a file is not a link, without the path the row already shows ("File not found: docs/x.md." -> "File not found"). */
+function offWhy({ text = '', why = '' }) {
+  const shown = [text, String(text).replace(/\\/g, '/').replace(/^\.\//, '')].find(p => p && String(why).includes(p));
+  return shown ? String(why).replace(shown, '').replace(/[\s:.,]+$/, '').trim() || why : why;
+}
+
 /** The attachments' row, or '' with none. "cls": the class of each link (the app's small secondary buttons). */
 export function linksHtml(links, { t, esc, cls = 'button secondary small' }) {
   const html = (Array.isArray(links) ? links : []).map(l => {
@@ -26,7 +32,7 @@ export function linksHtml(links, { t, esc, cls = 'button secondary small' }) {
     }
     if (l.kind === 'report' && l.run) return `<a class="${cls}"${kind} href="#log/${encodeURIComponent(l.run)}">${label}</a>`;
     if (l.kind === 'item' && l.item != null) return `<a class="${cls}"${kind} href="#planning">${label}</a>`;
-    if (l.kind === 'text') return `<span class="card-link-off"${kind}>${label}: <code>${esc(l.text)}</code> <span class="secondary">(${esc(l.why)})</span></span>`;
+    if (l.kind === 'text') return `<span class="card-link-off"${kind}>${label}: <code>${esc(l.text)}</code> <span class="secondary">(${esc(offWhy(l))})</span></span>`;
     return '';
   }).filter(Boolean);
   return html.length ? `<div class="brief-links card-links" role="group" aria-label="${esc(t('Attachments'))}">${html.join('')}</div>` : '';

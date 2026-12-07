@@ -741,8 +741,9 @@ textarea { resize: vertical; min-height: 64px; }
 .news-event { font: 11.5px var(--mono); }
 .news-event time { color: var(--faint); }
 .news-event .tone-icon { margin: 0 5px 0 2px; vertical-align: -1px; color: var(--tone); }
-/* Needs you (src/decisions.mjs, ui/needs.js): how many wait, then one list of compact cards colored by level (the kind's
-   icon and word, where and since when, what it is and the buttons); what changes, the risk and the rest under Details */
+/* Needs you (src/decisions.mjs, ui/needs.js): how many wait, then one list of cards apart, edged by level: a head band
+   with the project (its color and name) and the kind, level and age; what it is, the attachments, the recommendation in
+   a brass box, the buttons, a foot with Talk about this and the quiet outcomes as text; the rest under Details */
 .needs-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; max-width: 980px; margin: 0 0 12px; color: var(--muted); font-size: 13px; }
 .needs-line:empty { display: none; }
 .needs-line strong { color: var(--strong); font-size: 15px; font-weight: 600; }

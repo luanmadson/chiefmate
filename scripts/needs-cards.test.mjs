@@ -749,7 +749,10 @@ test('the app draws the attachments escaped, http(s) only, and each option with 
     { kind: 'file', label: 'Antes e depois', run: 'r1', file: 'docs/antes-depois.pdf', page: 'pdf' },
     { kind: 'report', label: 'Relatório', run: 'r 1' },
     { kind: 'text', label: 'Segredo', text: 'C:\\x\\.env', why: 'protected <file>' },
+    { kind: 'text', label: 'Rascunho', text: './docs\\rascunho.md', why: 'File not found: docs/rascunho.md.' },
   ], { t: same, esc });
+  // the path once: in the row, not again in its reason
+  assert.ok(html.includes('<code>./docs\\rascunho.md</code> <span class="secondary">(File not found)</span>'));
   assert.ok(html.includes('&lt;b&gt;Painel&lt;/b&gt;') && !html.includes('<b>'));
   assert.ok(!html.includes('javascript:'));
   assert.ok(html.includes('data-file="C:\\x\\plano.md"'));

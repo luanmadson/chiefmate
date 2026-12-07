@@ -2651,10 +2651,12 @@ function drawClock() {
 
 // ---------- Decisions: what waits for your decision, as cards ----------
 // Built by the server (src/decisions.mjs) from the notices: a pull request or branch to merge, a proposal the manager
-// triaged, a question the manager asked, something only you can do. They have a tab of their own (Decisions), as compact cards: what it is, where,
-// the recommendation's verdict and one button per outcome, each with its line of what happens (ui/outcomes.js); what
-// changes, the risk and the rest folded under Details. "Not now" fades a card to the end, under "Left for later"; a
-// proposal's "Later" sends its item back to Planning as later.
+// triaged, a question the manager asked, something only you can do. They have a tab of their own (Decisions), as cards
+// apart, each read in one order: its project first (needHead: the project's color and name, then the kind, level and
+// age), what it is, its attachments, the recommendation once with its reason (adviceHtml), the risk when it is decided
+// here, one button per outcome with its line of what happens (ui/outcomes.js), then at its foot Talk about this and the
+// quiet outcomes (needFoot: Not now, Close unanswered, Won't do it); the rest folded under Details. "Not now"
+// fades a card to the end, under "Left for later"; a proposal's "Later" sends its item back to Planning as later.
 
 const decisionsNow = () => (online ? state?.decisions ?? [] : []);
 const decisionKind = c => (c.kind === 'cleanup'
@@ -2742,7 +2744,8 @@ function outcomesHtml(rows, button, top = '') {
  * the same buttons drawn as plain words, each with its line of what happens in its tooltip.
  */
 function needFoot(c, rows, button, lead) {
-  const quiet = rows.filter(r => quietOutcome(c, r)).map(r => {
+  // Not now before the ones that close it for good (Close unanswered, Won't do it)
+  const quiet = rows.filter(r => quietOutcome(c, r)).sort((a, b) => (a.style === 'danger') - (b.style === 'danger')).map(r => {
     const made = button(r, r.style === 'danger' ? ' quiet danger' : ' quiet');
     return made && r.line ? made.replace(/^<(button|a)\b/, `<$1 title="${esc(r.line)}"`) : made;
   }).join('');
