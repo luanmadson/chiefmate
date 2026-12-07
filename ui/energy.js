@@ -143,11 +143,13 @@ export function energyNoticeHtml(e, ui) {
     <button type="button" class="button energy-cancel" data-energy-cancel>${esc(t('Cancel'))}</button>`;
 }
 
-/** The button that turns it on or off: { label, what (where it stands and what a click does) }. */
-export function powerLook(e, { t }) {
-  return e?.enabled
-    ? { label: t('Turn off energy saving'), what: t('It is on. Turned off, the computer stays on.') }
-    : { label: t('Turn on energy saving'), what: e ? t('It is off. Turned on, the computer sleeps when there is nothing to do.') : '' };
+/**
+ * The button that turns it on or off: { label, what (where it stands and what a click does) }. Turning it on turns on
+ * away mode too, and turning it off brings the owner back (src/energy.mjs): away is the state's "away", or null.
+ */
+export function powerLook(e, { t }, away = null) {
+  if (!e?.enabled) return { label: t('Turn on energy saving'), what: e ? t('It is off. Turned on, the computer sleeps when there is nothing to do, and away mode comes on with it.') : '' };
+  return { label: t('Turn off energy saving'), what: away ? t('It is on, and so is away mode. Turned off, the computer stays on and you are back.') : t('It is on. Turned off, the computer stays on.') };
 }
 
 /** The hours as the fields show them: { allDay, from, to }. */
@@ -236,7 +238,7 @@ export function energyControls(app) {
     $('#energy-next').hidden = !next;
     put('#energy-next', next);
     const on = $('#energy-on');
-    const power = powerLook(e, ui());
+    const power = powerLook(e, ui(), app.online() ? app.state()?.away ?? null : null);
     on.textContent = power.label;
     on.disabled = !e;
     // the countdown's Cancel is the one that stands out then

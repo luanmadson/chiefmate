@@ -24,12 +24,14 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
   let answer = true;
   const location = { hash: '#operations' };
   let fail = false;
+  const used = {}; // the page's own listeners of a press or a key (back by using the app)
+  const document = { addEventListener: (type, callback) => (used[type] = callback) };
   const draw = runInNewContext(`
     ${app.slice(app.indexOf('// ---------- Away mode'), app.indexOf('// ---------- Power modes'))}
     ${app.slice(app.indexOf('const AUTOPILOT_MODES'), app.indexOf('/** Who changed the autopilot'))}
     drawAway;
   `, {
-    $: selector => nodes[selector.slice(1)], state, online: true, location,
+    $: selector => nodes[selector.slice(1)], state, online: true, location, document,
     clockTime: () => '21:26', percent: value => `${Math.round(value * 100)}%`,
     t: (key, values = {}) => (pt[key] ?? key).replace(/\{(\w+)\}/g, (_, name) => values[name]),
     toast: message => toasts.push(message),
@@ -38,6 +40,12 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
     refresh: () => draw(),
     api: async (route, body) => {
       calls.push([route, { ...body }]);
+      if (route === '/api/away' && body.use) {
+        // as backOnUse in src/news.mjs: only the away mode energy saving turned on ends
+        const back = !!state.away?.by;
+        if (back) state.away = null;
+        return { back, ...(back ? { undo: `mode-${calls.length}` } : {}) };
+      }
       if (route === '/api/away') state.away = body.on ? { since: '2026-11-26T21:26:00-03:00', held: 0 } : null;
       else if (fail) throw Error('Could not save');
       else state.autopilot.mode = body.mode;
@@ -46,7 +54,7 @@ function awayUi({ enabled = true, mode = 'normal', week_pace = 1 } = {}) {
   });
   draw();
   return {
-    nodes, state, calls, toasts, bands, confirms, location, draw,
+    nodes, state, calls, toasts, bands, confirms, location, draw, used,
     refuse: () => (answer = false),
     toggle: listeners.click,
     choose: value => {
@@ -80,6 +88,43 @@ test('away mode uses the general absence wording in Brazilian Portuguese', async
   assert.equal(location.hash, '#manager');
   assert.equal(bands.at(-1), 'Ausência desligada: você voltou');
   assert.deepEqual(calls, [['/api/away', { on: true }], ['/api/away', { on: false }]]);
+});
+
+test('away mode turned on with energy saving says so, and ends when the app is used again', async () => {
+  const { nodes, state, calls, bands, location, draw, used } = awayUi();
+  state.away = { since: '2026-11-26T21:26:00-03:00', held: 2, by: 'energy' };
+  draw();
+  assert.equal(nodes.away['aria-pressed'], 'true');
+  assert.match(nodes.away.title, /^Ausente desde 21:26, ligado com a economia de energia..*\(2 até agora\)\. Usar o app de novo, ou desligar a economia, marca a sua volta/);
+  // the first press on this page after a while: back, with the Done band and its Undo; the conversation is not forced open
+  await used.pointerdown();
+  assert.deepEqual(calls, [['/api/away', { on: false, use: true }]]);
+  assert.equal(state.away, null);
+  assert.equal(bands.at(-1), 'Ausência desligada: você voltou');
+  assert.equal(location.hash, '#operations');
+  assert.equal(nodes.away['aria-pressed'], 'false');
+  // the presses and keys right after are the same sitting: nothing more is asked
+  state.away = { since: '2026-11-26T21:40:00-03:00', held: 0, by: 'energy' };
+  draw();
+  await used.keydown();
+  assert.equal(calls.length, 1);
+});
+
+test('a press on the away button itself is left to its own click', async () => {
+  const { state, calls, used, draw } = awayUi();
+  state.away = { since: '2026-11-26T21:26:00-03:00', held: 0, by: 'energy' };
+  draw();
+  await used.pointerdown({ target: { closest: selector => (selector === '#away' ? {} : null) } });
+  assert.deepEqual(calls, []);
+});
+
+test("the away button's own away mode is not ended by using the app", async () => {
+  const { state, calls, used, draw } = awayUi();
+  state.away = { since: '2026-11-26T21:26:00-03:00', held: 0 };
+  draw();
+  await used.pointerdown();
+  await used.keydown();
+  assert.deepEqual(calls, []);
 });
 
 test('the away notice shows the configured pace and saves a change in place', async () => {

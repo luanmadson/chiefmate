@@ -367,7 +367,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 work is over an hour away, and wakes 5 minutes before it. Without --yes,
                                                 only shows what it would do now and what keeps it awake. Yours; the
                                                 manager turns it off or cancels, and changes anything else only on your
-                                                words (--owner-said "..."); a step or a live session only reads it
+                                                words (--owner-said "..."); a step or a live session only reads it.
+                                                Turned on, away mode comes on too; your "off" brings you back
+  node src/cli.mjs away [status] | on | off
+                                                away mode (the app's "Away mode"): on, the news that only informs waits
+                                                for a summary when you are back, and no step waits for you; off: back,
+                                                with that summary. Yours to turn on (or energy saving's); the manager
+                                                turns it off when you tell it you are back; a step or a live session
+                                                only reads it
   node src/cli.mjs reboot --reason "<why>" [--yes]
                                                 restarts the computer (the manager's, or your terminal's): shows what
                                                 stops; with --yes, pauses everything at a safe point as for an update,
@@ -1516,6 +1523,29 @@ async function energyCommand() {
   console.log(energyText(await api('/api/energy', action === 'cancel' ? { action, by } : { action: 'set', by, ...changes, ...(option('--owner-said') !== undefined ? { ownerSaid: option('--owner-said') } : {}) })));
 }
 
+/** Away mode (src/news.mjs) in one line. a: awayInfo, or null. */
+function awayText(a) {
+  if (!a) return 'Away mode: off (the owner is here).';
+  const how = a.by === 'energy' ? ', turned on with energy saving (it ends when the owner uses the app again or turns energy saving off)' : '';
+  return `Away mode: on since ${formatDateTime(a.since)}${how}. Held for the summary when the owner is back: ${a.held === 1 ? '1 event' : `${a.held} events`}.`;
+}
+
+/**
+ * "away": the owner's away mode (src/news.mjs). The owner's terminal turns it on or off; the manager only shows it and
+ * turns it off when the owner tells it they are back (on is the owner's: in away mode the manager's restart of the
+ * computer skips the owner's card). Refused inside a step or a live session.
+ */
+async function awayCommand() {
+  const action = words()[0] ?? 'status';
+  if (!['status', 'on', 'off'].includes(action)) throw new Error('Use: node src/cli.mjs away [status] | on | off');
+  if (action === 'status') return console.log(awayText((await api('/api/state')).away ?? null));
+  const manager = !!process.env.CHIEFMATE_MANAGER;
+  if (manager && action === 'on') throw new Error("Away mode is the owner's to turn on: the app's button, or energy saving.");
+  if (!manager && (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION)) throw new Error("Away mode is the owner's: a step or a live session never changes it.");
+  const r = await api('/api/away', { on: action === 'on', ...(manager ? { by: 'manager' } : {}) });
+  console.log(awayText(r.away ?? null));
+}
+
 /** What an update going on is doing, in one line. */
 function updateLine(u) {
   const job = u.installing;
@@ -2329,6 +2359,10 @@ async function main() {
     }
     case 'energy': {
       await energyCommand();
+      return;
+    }
+    case 'away': {
+      await awayCommand();
       return;
     }
     case 'focus':

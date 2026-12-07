@@ -245,6 +245,15 @@ try {
     const awayState = (await (await fetch(`${base}/api/state`)).json()).away;
     const awayOff = await (await post('/api/away', { on: false })).json();
     expect(awayOn.away?.since && awayState?.since === awayOn.away.since && awayOff.away === null && state.away === null, `the away mode's button did not turn it on and off: ${JSON.stringify({ awayOn, awayState, awayOff })}`);
+    // The manager's switch: its "on" is refused, with the owner's key too (in away mode its restart of the computer skips
+    // the owner's card); its "off" goes without the key.
+    const managerOn = await post('/api/away', { on: true, by: 'manager' });
+    const managerOnKeyless = await keyless('/api/away', { on: true, by: 'manager' });
+    expect(managerOn.status === 403 && managerOnKeyless.status === 403 && (await (await fetch(`${base}/api/state`)).json()).away === null,
+      `the manager turned on away mode: ${managerOn.status}, ${managerOnKeyless.status}`);
+    await post('/api/away', { on: true });
+    const managerOff = await keyless('/api/away', { on: false, by: 'manager' });
+    expect(managerOff.ok && (await managerOff.json()).away === null, `the manager's away off did not turn it off: ${managerOff.status}`);
     expect(html.includes('id="away"'), "the app's title bar has no away mode button");
     // Dictation: its setting in the state, its first-use notice and its module (not switched here: the settings may be the installation's own).
     const voice = await (await fetch(`${base}/voice.js`)).text();
@@ -2538,6 +2547,18 @@ try {
   const summary = readPending().find(m => m.from === 'chiefmate');
   expect(!news.awayInfo() && summary?.events.map(e => e.kind).join() === 'run_failed,back' && composeMessage('Owner', [summary]).includes('summary of the time away'), `back from away mode, the held events did not go with "back": ${JSON.stringify(summary)}`);
   removePending(summary.id);
+  // Away mode turned on with energy saving: the manager is told why, and the owner back by using the app is said so.
+  news.setAway(true, away, { by: 'energy', who: 'app' });
+  await news.flushNews();
+  await settle();
+  const withEnergy = readPending().find(m => m.from === 'chiefmate');
+  expect(news.awayInfo()?.by === 'energy' && /Energy saving was turned on by Owner, and away mode with it/.test(withEnergy?.events[0]?.text ?? ''), `energy saving's away mode was not told as such: ${JSON.stringify(withEnergy)}`);
+  removePending(withEnergy.id);
+  const used = news.backOnUse(away, Date.now() + news.BACK_ON_USE_AFTER_MS + 1000);
+  await settle();
+  const backByUse = readPending().find(m => m.from === 'chiefmate');
+  expect(used.back && !news.awayInfo() && /is back: away mode off \(they used the app again\)/.test(backByUse?.events.at(-1)?.text ?? ''), `back by using the app was not told: ${JSON.stringify(backByUse)}`);
+  removePending(backByUse.id);
   // An owner's merge that fails on a conflict (a local branch, in a made-up clone): the manager is told at once, without
   // waiting for the minute, with git's output and the board item; the error says so. The manager's own failure is not news.
   const { mergeRun } = await import(pathToFileURL(path.join(root, 'src', 'merge.mjs')).href);
