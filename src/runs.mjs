@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { instructionFiles, stepAccess, stepMcp } from './access.mjs';
+import { citedDocs, citedLibraries, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
@@ -940,7 +940,7 @@ export const libraryIds = project => [...(project.library ?? []), ...(project.do
  */
 function libraryLines(project, libraries, access) {
   const lines = [];
-  const shown = libraries.filter(l => access.addDirs.includes(l.dir));
+  const shown = libraries.filter(l => (access.whole ?? access.addDirs).includes(l.dir));
   if (shown.length) lines.push('', '## Reference library (read only)');
   for (const l of shown) lines.push(`- ${l.name}: \`${l.dir}\`. ${l.about}`.trim());
   if (shown.length) lines.push('Read what helps. It is a copy: anything you change there is discarded before the next run.');
@@ -954,6 +954,23 @@ function libraryLines(project, libraries, access) {
   }
   return lines;
 }
+
+/**
+ * The prompt's lines about the documents of a library the task cites (src/access.mjs, citedDocs): where to read each one,
+ * or why this step can't, so that it asks instead of searching.
+ */
+function citedLines(cited) {
+  if (!cited?.length) return [];
+  const why = {
+    ok: c => `\`${c.file}\` (read only: a copy of the library, brought up to date from GitHub before the run).`,
+    private: () => "not open to this step: it is in another project's folder or in the owner's private folders. If the task truly needs it, ask the manager (`chat say`, in the rules below) and go on with the rest meanwhile.",
+    missing: () => "not in the library's copy, brought up to date from GitHub before the run: it may not have been sent to GitHub yet, or its path changed. Say so in your report instead of searching other folders for it.",
+  };
+  return ['', '## Documents this task cites', ...cited.map(c => `- \`${c.name}\`: ${why[c.status](c)}`)];
+}
+
+/** The texts of a run that may cite a library's document: the step's part, the run's instruction and the manager's additions. */
+const taskTexts = (run, step) => [...new Set([step?.part, run.instruction, ...(run.additions ?? []).map(a => a.text)].filter(x => typeof x === 'string' && x))];
 
 const stepFileName = (index, step) => `${String(index + 1).padStart(2, '0')}-${step.agent}`;
 
@@ -1016,6 +1033,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   if (projectNotes) add('notes', `projects.${run.project}.notes`, [...notesHead, projectNotes]);
   if (memberNotes) add('agent-notes', `projects.${run.project}.agent_notes.${noteKey}`, projectNotes ? ['', memberNotes] : [...notesHead, memberNotes]);
   add('libraries', `projects.${run.project}.library, projects.${run.project}.docs`, libraryLines(project, libraries, access));
+  add('cited', 'Chiefmate (src/access.mjs, citedDocs)', citedLines(access.cited));
   if (finalReview) {
     const lines = [];
     // Someone else reviews and merges this project's work ("merge_by_owner": false): the verdict is an opinion for that
@@ -1367,7 +1385,9 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
   const unsigned = !resumedOn && choice.task && choice.tool !== 'claude' && !(await signedIn(choice.tool));
   const tool = resumedOn ?? (unsigned ? 'claude' : choice.tool);
   const model = tool === 'claude' ? agent.model ?? config.default_model : toolModel(tool, agent.model);
-  const access = stepAccess({ config, projectId: run.project, project, libraries, manager: step.agent === 'manager', copy: dir });
+  const manager = step.agent === 'manager';
+  const cited = citedDocs(taskTexts(run, step), { config, projectId: run.project, project, manager, copy: dir });
+  const access = stepAccess({ config, projectId: run.project, project, libraries, manager, copy: dir, cited });
   const mcp = stepMcp(config, project, agent);
   // Playwright's browser on the project's own profile, its window named after the project and the run, and its files
   // in the run's folder outside the working copy: emptied when a step starts afresh, kept while a paused one waits and
@@ -2238,6 +2258,11 @@ export async function execute(run, { front = false } = {}) {
     const builderLibrary = builderSettings(config).library;
     if (builderLibrary?.known && !libraries.some(x => x.id === builderLibrary.id)) {
       await prepareLibrary(builderLibrary.id, config.library[builderLibrary.id], log).catch(error => log(error.message));
+    }
+    // The libraries the task cites (src/access.mjs, citedDocs): their copies up to date too, for the steps to read.
+    const cites = [...new Set(run.steps.flatMap(s => taskTexts(run, s)))];
+    for (const id of citedLibraries(cites, { config })) {
+      if (!libraries.some(x => x.id === id) && id !== builderLibrary?.id) await prepareLibrary(id, config.library[id], log).catch(error => log(error.message));
     }
 
     // The steps in order, the final review last. The order is read again after every step: a team lead's plan adds
