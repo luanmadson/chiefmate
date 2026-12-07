@@ -49,6 +49,7 @@ import { offMainText, updateInfo, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { sessionLine } from './spending.mjs';
 import { projectCosts } from './costs.mjs';
+import { archivedLine } from './standing.mjs';
 import { steerManagerLine } from './steer.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, VERSION, writeJson } from './util.mjs';
 import { windowResetLines } from './windowreset.mjs';
@@ -210,6 +211,9 @@ export function situation(libraries = []) {
   lines.push(`Chiefmate ${VERSION}${updateInfo.waiting ? `; an approved update with ${updateInfo.waiting} change(s) is waiting to be installed${updateInfo.installing ? ` (being installed now: ${updateInfo.installing.stage})` : updateInfo.blocked ? ` (blocked: ${updateInfo.blocked})` : ''}` : ''}. Updates: "${updateInfo.mode}" mode${updateInfo.mode === 'pause' ? ' (the work going on pauses at a safe point and resumes after the restart)' : ' (installed once the crew and you are free)'}.${updateInfo.offMain ? ` ${offMainText(updateInfo.offMain)}` : ''}`);
   lines.push(focusLine(config));
   lines.push(steerManagerLine(config));
+  // the projects hibernated or retired and the missions suspended, in one line, never their items (src/standing.mjs)
+  const archived = archivedLine(config);
+  if (archived) lines.push(archived);
   const going = liveRuns();
   // a run going past the limits says so, with who allowed it (src/queue.mjs)
   const pass = l => (passMark(activeRun(l.run)) ? `, ${passText(passMark(activeRun(l.run)), config.owner || 'the owner')}` : '');
@@ -271,7 +275,7 @@ export function situation(libraries = []) {
   }
   const working = workLine(sessions, config);
   if (working) lines.push(working);
-  lines.push(planningLine(config.owner || 'the owner'));
+  lines.push(planningLine(config.owner || 'the owner', config));
   const stale = staleLine(runs, config.owner || 'the owner', config, planItems());
   if (stale) lines.push(stale);
   lines.push(radarLine(config.owner || 'the owner'));
