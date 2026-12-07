@@ -4293,6 +4293,37 @@ try {
     for (const name of ['beta', 'DocsBETA', 'Notes', 'other', 'data']) expect(denied.includes(`/${name}/**)`), `a step was not denied ${name}`);
     expect(!denied.includes('DocsALPHA') && !/\/alpha\/\*\*\)/.test(denied), "a step was denied its own folders");
     expect(/^Read\(\/\/[a-z]\//.test(access.denied[0]) || access.denied[0].startsWith('Read(///'), 'the permission rules do not use absolute paths');
+
+    // A document of a library the task cites reaches its step: open to read with its path in the prompt, unless it is
+    // another project's or a private folder; a project's documentation deep in a library leaves its neighbors closed.
+    const { citedDocs, citedLibraries } = await import(src('access.mjs'));
+    const cws = path.join(temp, 'cited');
+    for (const f of ['lib/PROJECTS/alpha/strategy.md', 'lib/PROJECTS/beta/plan.md', 'lib/PROJECTS/shared.md', 'lib/Studies/market.md', 'lib/Studies/notes.md', 'lib/DocsBETA/secret.md', 'lib/README.md', 'other/x.md']) {
+      mkdirSync(path.dirname(path.join(cws, '.library', f)), { recursive: true });
+      writeFileSync(path.join(cws, '.library', f), 'x');
+    }
+    mkdirSync(path.join(cws, 'alpha', 'docs'), { recursive: true });
+    writeFileSync(path.join(cws, 'alpha', 'docs', 'x.md'), 'x');
+    const libConfig = { library: { lib: { name: 'Notes library', repository: 'owner/lib' } }, projects: { alpha: { name: 'Alpha', docs: 'lib/PROJECTS/alpha' }, beta: { docs: 'lib/DocsBETA' } } };
+    const task = `Start from lib/Studies/market.md and \`PROJECTS/alpha/strategy.md\` §3, then ${path.join(cws, '.library', 'lib', 'PROJECTS', 'shared.md')}. Not lib/DocsBETA/secret.md, lib/PROJECTS/beta/plan.md, lib/Studies/gone.md nor docs/x.md.`;
+    const cited = citedDocs([task], { config: libConfig, projectId: 'alpha', project: libConfig.projects.alpha, copy: path.join(cws, 'alpha'), workspaces: cws });
+    const seen = cited.map(c => `${c.name} ${c.status}`).sort().join(', ');
+    expect(seen === 'lib/DocsBETA/secret.md private, lib/PROJECTS/alpha/strategy.md ok, lib/PROJECTS/beta/plan.md private, lib/PROJECTS/shared.md ok, lib/Studies/gone.md missing, lib/Studies/market.md ok', `the documents a task cites were read wrong: ${seen}`);
+    expect(citedDocs([task], { config: libConfig, projectId: 'alpha', project: libConfig.projects.alpha, manager: true, workspaces: cws }).every(c => c.status !== 'private'), 'the manager was kept from a document a task cites');
+    expect(citedLibraries(['see "Notes library/Studies/x.md"'], { config: libConfig, workspaces: cws }).join() === 'lib', 'a library cited by its name is not brought up to date for the run');
+    const libs = [{ id: 'lib', dir: path.join(cws, '.library', 'lib') }];
+    const opened = stepAccess({ config: libConfig, projectId: 'alpha', project: libConfig.projects.alpha, libraries: libs, cited, workspaces: cws, data: path.join(temp, 'data') });
+    const rules = opened.denied.join('\n');
+    expect(opened.addDirs.some(d => d.endsWith('Studies')) && opened.addDirs.some(d => d.endsWith('PROJECTS')) && !opened.whole.length, `a cited document's folder was not given to the step: ${opened.addDirs.join(', ')}`);
+    for (const name of ['Studies/notes.md)', 'PROJECTS/beta/**)', 'DocsBETA/**)', 'lib/README.md)', 'other/**)']) expect(rules.includes(`/${name}`), `a step was not denied ${name} beside the documents it reads`);
+    expect(!/market\.md|strategy\.md|shared\.md|PROJECTS\/alpha|Studies\/\*\*/.test(rules), 'a step was denied a document its task cites');
+    const before = stepAccess({ config: libConfig, projectId: 'alpha', project: libConfig.projects.alpha, libraries: libs, workspaces: cws, data: path.join(temp, 'data') }).denied.join('\n');
+    expect(before.includes('/PROJECTS/beta/**)') && before.includes('/lib/Studies/**)'), "another project's folder beside a project's documentation is open to it, or a library it doesn't cite is");
+    const { promptParts } = await import(src('runs.mjs'));
+    const citedRun = { id: 'smoke-cited', kind: 'task', project: 'alpha', title: 'Plan', branch: 'b', steps: [{ agent: 'generalist', part: task, status: 'pending' }] };
+    const told = promptParts({ run: citedRun, step: citedRun.steps[0], project: libConfig.projects.alpha, previous: [], finalReview: false, changes: '', traces: [], config: { ...libConfig, owner: 'Owner' }, libraries: libs, base: 'main', access: opened, built: null, agents: {} })
+      .find(p => p.key === 'cited')?.lines.join('\n') ?? '';
+    expect(told.includes('## Documents this task cites') && told.includes(path.join(cws, '.library', 'lib', 'Studies', 'market.md')) && /secret\.md`: not open to this step/.test(told) && /gone\.md`: not in the library's copy/.test(told), `a step is not told where the documents its task cites are: ${told}`);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
