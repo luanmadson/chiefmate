@@ -787,7 +787,7 @@ export async function traces(dir, base, branch = null) {
   const head = branch ? `refs/heads/${branch}` : 'HEAD';
   branch ??= await git(dir, 'branch', '--show-current');
   // The run's branch itself may already be on origin (a pull request that failed after the push).
-  const own = [head, '--not', ...(branch ? [`--exclude=refs/remotes/origin/${branch}`] : []), '--remotes', `origin/${base}`];
+  const own = [head, '--not', ...(branch ? [`--exclude=origin/${branch}`] : []), '--remotes', `origin/${base}`];
   const found = [];
   const log = await git(dir, 'log', '--format=%h %an <%ae> %cn <%ce>%n%B%x00', ...own);
   for (const entry of log.split('\0').map(e => e.trim()).filter(Boolean)) {

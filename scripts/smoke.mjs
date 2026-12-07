@@ -992,6 +992,17 @@ try {
     expect(/Energy saving: off/.test(refusal(['energy'], as.step).out) && /Nothing was changed/.test(refusal(['energy', 'on', '--hours', '23:00-07:00'], as.manager).out), 'the energy command does not show what it would do');
     for (const who of ['step', 'session']) expect(/never changes it/.test(refusal(['energy', 'on', '--yes'], as[who]).error), `a ${who} turned energy saving on`);
     expect(refusal(['energy', 'on', '--owner-said', 'made-up words', '--yes'], as.manager).error && (await energyNow()).enabled === false, "the manager turned energy saving on without the owner's words");
+    // A pull request on the owner's words (src/localpr.mjs, /api/open-pr): refused with neither the manager nor a dry
+    // run, from another site, and to the manager outside its answer to the owner (the server checks, not the command).
+    const prTries = await Promise.all([
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir' }),
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }, { 'sec-fetch-site': 'cross-site' }),
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }),
+      keyless('/api/open-pr', { run: 'no-such-run', dryRun: true }),
+    ]);
+    const prErrors = await Promise.all(prTries.map(r => r.json().then(b => b.error ?? '')));
+    expect(prTries.map(r => r.status).join() === '403,403,400,400' && /owner's key/.test(prErrors[0]) && /while it answers the owner|not in the owner's messages/.test(prErrors[2]) && /Run not found/.test(prErrors[3]),
+      `open-pr on the owner's words was not refused as it should: ${prTries.map(r => r.status)} ${prErrors.join(' | ')}`);
     const idOf = out => Number(/#(\d+)/.exec(out ?? '')?.[1]);
     try {
       const fromStep = refusal(['plan', 'propose', 'Sample', 'Smoke keyless proposal', '--summary', 'From a step.', '--agent', 'generalist', '--priority', 'low'], as.step);

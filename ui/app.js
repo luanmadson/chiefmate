@@ -3019,7 +3019,7 @@ function drawDecisions() {
 
 const decisionLogNow = () => (online ? state?.decisionLog ?? [] : []);
 const decisionBy = e => ({ owner: t('you'), manager: t('the manager'), autopilot: t('the autopilot'), chiefmate: t('Chiefmate, by itself') })[e.by] ?? e.by;
-const decisionVia = e => ({ app: t('in the app'), remote: t('through the remote access'), cli: t('from the command line'), auto: t('automatically') })[e.via] ?? e.via;
+const decisionVia = e => ({ app: t('in the app'), remote: t('through the remote access'), cli: t('from the command line'), auto: t('automatically'), manager: t('in your conversation with the manager') })[e.via] ?? e.via;
 const undoBlockWord = block => ({
   final: t("can't be undone"), undone: t('undone'), read: t('already read'), started: t('its task started'), used: t('permission used'),
   expired: t('expired'), ended: t('the run ended'), changed: t('changed since'), gone: t('no longer exists'),

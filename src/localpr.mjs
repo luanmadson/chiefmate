@@ -9,13 +9,20 @@
 // ("merge_by_owner": false) stays theirs. The text is the delivery's summary and its final review's report, without the
 // "Done by Chiefmate" footer of src/runs.mjs; with no trace on (noTrace, src/workspace.mjs), the branch's name, its
 // commits, the title and the text are checked for traces of Chiefmate first, and nothing goes while one is left.
+// The manager may also send on the owner's own words in its conversation ("open-pr ... --owner-said", sendOnWords,
+// through the server, which alone knows that conversation and whether the manager is answering): a run's delivery, or
+// a branch already on GitHub that is no run's ("--branch --repo", never pushed from here), with a title and a text the
+// manager wrote; "--dry-run" checks everything and only shows what would go.
 // In the smoke test and the tests, GitHub's command line is a stand-in (CHIEFMATE_GH, a .mjs run with this Node.js).
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { outcomeMarkdown } from './digest.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { finalStep } from './leads.mjs';
+import { ownerWordsFound } from './needs.mjs';
 import { reportEvent } from './news.mjs';
 import { repoOf } from './pushes.mjs';
 import { readDecisionLog, readRun, recordDecision, runDir, saveRun } from './store.mjs';
@@ -26,6 +33,25 @@ import { baseBranch, namesChiefmate, noTrace, projectDir, run as exec, traces } 
 export function ghIn(args, dir) {
   const stand = process.env.CHIEFMATE_SMOKE && process.env.CHIEFMATE_GH;
   return stand ? exec(process.execPath, [stand, ...args], dir, { maxMinutes: 1 }) : exec('gh', args, dir, { maxMinutes: 3 });
+}
+
+/**
+ * A read of GitHub's API ("gh api <route>", GET only), its whole answer parsed: { code, data, error }. ghIn keeps only
+ * the end of a long output, too little for a comparison of two branches.
+ */
+export function ghApi(route, dir = os.tmpdir()) {
+  const stand = process.env.CHIEFMATE_SMOKE && process.env.CHIEFMATE_GH;
+  const args = ['api', '--method', 'GET', route];
+  return new Promise(resolve => {
+    execFile(stand ? process.execPath : 'gh', stand ? [stand, ...args] : args, { cwd: dir, windowsHide: true, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 180_000 }, (error, stdout, stderr) => {
+      if (error) return resolve({ code: typeof error.code === 'number' ? error.code : -1, data: null, error: clip(`${stderr || stdout || error.message}`.trim(), 400) });
+      try {
+        resolve({ code: 0, data: JSON.parse(stdout), error: null });
+      } catch {
+        resolve({ code: -1, data: null, error: clip(`unreadable answer: ${stdout}`, 400) });
+      }
+    });
+  });
 }
 
 /** The project's repository as "owner/name" when it is on GitHub, else null (a local folder, none). */
@@ -87,8 +113,9 @@ async function branchHome(run) {
  * branch, and is still in the owner's clone or the working copy, whose origin is the project's repository; with no
  * trace on, nothing in the branch's name, its commits, the title or the text names Chiefmate. Returns what goes:
  * { repo, base, branch, dir, tip, title, body, digest }; throws, with nothing sent, when anything is off.
+ * given: the manager's own title, text or base (sendOnWords), in place of the delivery's.
  */
-export async function prepare(run, config) {
+export async function prepare(run, config, given = {}) {
   if (!run) throw new Error(t('Run not found.'));
   const project = config?.projects?.[run.project];
   if (!project) throw new Error(t('The project {project} is not in the settings: nothing was sent.', { project: run.project }));
@@ -99,7 +126,7 @@ export async function prepare(run, config) {
   if (run.merged) throw new Error(t('This run was already merged.'));
   if (run.discarded) throw new Error(t('This delivery was discarded: nothing was sent.'));
   if (run.status !== 'done' || !run.delivered || !run.branch) throw new Error(t('Only a finished delivery can be sent: nothing was sent.'));
-  const base = run.base ?? await baseBranch(project);
+  const base = given.base ?? run.base ?? await baseBranch(project);
   const branch = run.branch;
   if (protectedBranch(branch, base, project)) throw new Error(t('The branch {branch} is the base or the main branch: it is never sent from here.', { branch }));
   const strict = noTrace(project);
@@ -110,7 +137,9 @@ export async function prepare(run, config) {
   if (origin.code !== 0 || repoOf(origin.output.trim()) !== repo) {
     throw new Error(t('The origin of {path} is not the repository {repo}: nothing was sent.', { path: home.dir, repo }));
   }
-  const { title, body } = sendText(run, config);
+  const own = sendText(run, config);
+  const title = given.title ?? own.title;
+  const body = given.body ?? own.body;
   if (!title) throw new Error(t('The delivery has no title: nothing was sent.'));
   if (strict) {
     const left = [...(namesChiefmate(title) ? [t('the title')] : []), ...(namesChiefmate(body) ? [t('the text')] : [])];
@@ -137,9 +166,13 @@ async function openFor(p, gh) {
 async function pushAndOpen(id, p, gh) {
   const pushed = await exec('git', ['push', 'origin', `${p.tip}:refs/heads/${p.branch}`], p.dir, { maxMinutes: 3 });
   if (pushed.code !== 0) throw new Error(t('The push of {branch} to {repo} was refused (never forced; no pull request was opened): {output}', { branch: p.branch, repo: p.repo, output: clip(pushed.output.trim(), 400) }));
+  return openOrTake(p, gh, path.join(runDir(id), 'pull-request-sent.md'));
+}
+
+/** Opens the pull request of a branch already on the repository (its text kept in "file"), or takes the one open. */
+async function openOrTake(p, gh, file) {
   const open = await openFor(p, gh);
   if (open) return { url: open, reused: true };
-  const file = path.join(runDir(id), 'pull-request-sent.md');
   writeFileSync(file, p.body);
   const r = await gh(['pr', 'create', '--repo', p.repo, '--base', p.base, '--head', p.branch, '--title', p.title, '--body-file', file], p.dir);
   const url = r.code === 0 ? pullUrl(r.output) : null;
@@ -153,7 +186,7 @@ async function pushAndOpen(id, p, gh) {
 const about = run => `run ${run.id} "${run.title}" (project ${run.project})`;
 
 /** Sends with an OK on record: the run's pull request saved and the OK used up, or the failure kept on the run. */
-async function attempt(run, p, { by, gh, config }) {
+async function attempt(run, p, { by, gh, config, words = false }) {
   const third = config?.projects?.[run.project]?.merge_by_owner === false;
   try {
     const { url, reused } = await pushAndOpen(run.id, p, gh);
@@ -165,7 +198,7 @@ async function attempt(run, p, { by, gh, config }) {
       ? t('Sent to {repo}: the branch {branch} went with the pull request already open for it, {url}.', { repo: p.repo, branch: p.branch, url })
       : t('Sent to {repo}: pull request {url} opened from {branch} into {base}.', { repo: p.repo, branch: p.branch, base: p.base, url });
     saveRun(fresh);
-    const who = by === 'owner' ? "on the owner's click in the app" : "by your open-pr, with the owner's OK recorded";
+    const who = by === 'owner' ? "on the owner's click in the app" : words ? "by your open-pr, on the owner's words in your conversation" : "by your open-pr, with the owner's OK recorded";
     const next = third ? "Someone else reviews and merges it (merge_by_owner false): nothing for the owner to approve, don't ask them to."
       : "It now waits for the owner's approval like any pull request.";
     // the owner's own click, or the manager's command: nothing new for the owner, so it is the manager's quiet news
@@ -174,6 +207,8 @@ async function attempt(run, p, { by, gh, config }) {
   } catch (error) {
     const fresh = readRun(run.id);
     fresh.prSendFailed = { at: now(), by, why: clip(error.message, 300) };
+    // The owner's words were for that one send: no OK is left waiting (the card offers the owner's click again).
+    if (words) delete fresh.prGrant;
     saveRun(fresh);
     if (by === 'owner') {
       reportEvent('owner_decided', `The owner gave the OK to send the local delivery of ${about(run)} as a pull request on ${p.repo}, but it failed: ${clip(error.message, 400)} The OK stays recorded for commit ${p.tip.slice(0, 7)} and that title and text: once the cause is fixed (network, gh sign-in), run node src/cli.mjs open-pr ${run.id}. Never force a push.`, { urgent: true, config });
@@ -224,4 +259,230 @@ export async function sendWithOk(id, { gh = ghIn, config } = {}) {
     throw new Error(`The title, the text or the target changed since the owner's OK of ${formatDateTime(ok.at)}: nothing was sent. The owner gives a new OK on the card.`);
   }
   return attempt(run, p, { by: 'manager', gh, config });
+}
+
+// ---------- On the owner's words in the manager's conversation (open-pr --owner-said) ----------
+
+/** GitHub's limits for a pull request's title and text, in characters. */
+export const TITLE_MAX = 256;
+export const BODY_MAX = 65_536;
+const WORDS_MAX = 500;
+const RUN_ID = /^[\w.-]{1,80}$/;
+const BRANCH_NAME = /^(?![-/.])(?!.*(\.\.|\/\/|@\{|\.lock$|[/.]$))[\w./-]{1,200}$/;
+const REPO_NAME = /^[\w-]{1,39}\/(?!\.\.?$)[\w.-]{1,100}$/;
+const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+const chars = text => [...text].length;
+
+/** A title or a text the manager gives: plain text within GitHub's limits (a text's byte order mark dropped). */
+export function givenText(value, what, max, { line = false } = {}) {
+  if (value == null) return null;
+  if (typeof value !== 'string') throw new Error(`The ${what} must be text: nothing was sent.`);
+  const text = line ? value.trim() : value.replace(/^﻿/, '');
+  if (!text.trim()) throw new Error(`The ${what} is empty: nothing was sent.`);
+  if (chars(text) > max) throw new Error(`The ${what} has ${chars(text)} characters, past GitHub's limit of ${max}: nothing was sent.`);
+  if (CONTROL.test(text) || (line && /[\r\n]/.test(text))) throw new Error(`The ${what} must be plain text${line ? ' on one line' : ''}: nothing was sent.`);
+  // a title goes to gh as an argument: never one gh could read as an option
+  if (line && text.startsWith('-')) throw new Error(`The ${what} can't start with "-": nothing was sent.`);
+  return text;
+}
+
+/** The request's fields, checked: a run, or a branch and a repository; and the title, text and base given. */
+function askOf(input) {
+  const named = (value, what, pattern) => {
+    if (value == null || value === '') return null;
+    if (typeof value !== 'string' || !pattern.test(value)) throw new Error(`Not a valid ${what}: nothing was sent.`);
+    return value;
+  };
+  const ask = {
+    run: named(input.run, 'run', RUN_ID), branch: named(input.branch, 'branch name', BRANCH_NAME), repo: named(input.repo, 'repository ("owner/name")', REPO_NAME),
+    base: named(input.base, 'base branch', BRANCH_NAME), title: givenText(input.title, 'title', TITLE_MAX, { line: true }), body: givenText(input.body, 'text', BODY_MAX),
+  };
+  if (ask.run ? ask.branch || ask.repo : !(ask.branch && ask.repo)) {
+    throw new Error("Give a run (open-pr <run>), or --branch and --repo for a branch already on GitHub that is no run's: nothing was sent.");
+  }
+  return ask;
+}
+
+/** The repository's default branch on GitHub; throws when it can't be read. */
+async function defaultBranchOf(repo, dir, api) {
+  const r = await api(`repos/${repo}`, dir);
+  const name = r.data?.default_branch;
+  if (r.code !== 0 || typeof name !== 'string' || !name) throw new Error(`Couldn't read the repository ${repo} on GitHub (${r.error ?? 'no default branch'}): nothing was sent.`);
+  return name;
+}
+
+/** The commit a branch points to on GitHub, or null when the branch is not there. */
+async function tipOn(repo, branch, dir, api) {
+  const r = await api(`repos/${repo}/git/ref/heads/${branch}`, dir);
+  if (r.code !== 0) {
+    if (/\b404\b|not found/i.test(r.error ?? '')) return null;
+    throw new Error(`Couldn't read the branch ${branch} of ${repo} on GitHub (${r.error}): nothing was sent.`);
+  }
+  const sha = r.data?.object?.sha;
+  return r.data?.ref === `refs/heads/${branch}` && /^[0-9a-f]{40,64}$/.test(sha ?? '') ? sha : null;
+}
+
+/**
+ * What in a branch on GitHub names Chiefmate: { how, found }. In a clone of a project of that repository where the
+ * branch is at that same commit, the run's own check (traces: commits, files, added lines); else GitHub's comparison
+ * of base...branch (commit messages and authors, file names, added lines). Throws when neither can tell.
+ */
+async function branchTraces(p, config, api) {
+  for (const [id, project] of Object.entries(config?.projects ?? {})) {
+    if (githubRepo(project) !== p.repo) continue;
+    for (const dir of [...new Set([project.local_clone, projectDir(id)].filter(Boolean).map(d => path.resolve(d)))]) {
+      if (!existsSync(path.join(dir, '.git'))) continue;
+      const origin = await git(dir, 'config', '--get', 'remote.origin.url');
+      if (origin.code !== 0 || repoOf(origin.output.trim()) !== p.repo) continue;
+      const tip = await git(dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${p.branch}^{commit}`);
+      if (tip.code !== 0 || tip.output.trim() !== p.tip) continue;
+      try {
+        return { how: 'clone', found: await traces(dir, p.base, p.branch) };
+      } catch {
+        // GitHub's comparison, below
+      }
+    }
+  }
+  const r = await api(`repos/${p.repo}/compare/${p.base}...${p.branch}`, p.dir);
+  const d = r.data;
+  if (r.code !== 0 || !Array.isArray(d?.commits)) throw new Error(`Couldn't check the commits of ${p.branch} for traces of Chiefmate (${r.error ?? 'no comparison'}): nothing was sent.`);
+  if (!Number.isInteger(d.total_commits) || d.commits.length < d.total_commits || (d.files?.length ?? 0) >= 300) {
+    throw new Error(`The branch ${p.branch} has too many commits or files for GitHub's comparison to check them all for traces of Chiefmate: nothing was sent.`);
+  }
+  if (!d.ahead_by) throw new Error(`The branch ${p.branch} has no commit that ${p.base} lacks: there is nothing to open a pull request for.`);
+  const found = [];
+  for (const c of d.commits) {
+    const m = c?.commit ?? {};
+    const who = `${m.author?.name ?? ''} <${m.author?.email ?? ''}> ${m.committer?.name ?? ''} <${m.committer?.email ?? ''}>`;
+    if (namesChiefmate(`${who}\n${m.message ?? ''}`) || /claude|anthropic/i.test(who)) found.push(t('commit {commit}', { commit: String(c.sha ?? '').slice(0, 7) }));
+  }
+  for (const f of d.files ?? []) {
+    if (/chiefmate/i.test(f?.filename ?? '')) found.push(t('file {file}', { file: f.filename }));
+    else if (String(f?.patch ?? '').split('\n').some(l => l.startsWith('+') && /chiefmate/i.test(l))) found.push(t('text in {file}', { file: f.filename }));
+  }
+  return { how: 'github', found };
+}
+
+/** A run's delivery on the owner's words: prepare with the manager's title, text and base, and GitHub's default branch. */
+async function onRun(ask, config, api) {
+  const run = readRun(ask.run);
+  if (!run) throw new Error(t('Run not found.'));
+  const project = config?.projects?.[run.project];
+  if (project?.merge_by_owner === false && ask.body == null) {
+    throw new Error(`${project.name ?? run.project} is someone else's repository (merge_by_owner false): its pull request needs the neutral text you wrote for it, with --body-file. The review's report never goes there from here. Nothing was sent.`);
+  }
+  const p = await prepare(run, config, ask);
+  const fallback = await defaultBranchOf(p.repo, p.dir, api);
+  if (p.branch === fallback) throw new Error(t('The branch {branch} is the base or the main branch: it is never sent from here.', { branch: p.branch }));
+  if (!(await tipOn(p.repo, p.base, p.dir, api))) throw new Error(`The base ${p.base} is not a branch of ${p.repo} on GitHub: nothing was sent.`);
+  return { ...p, run, checked: noTrace(project) ? 'clone' : 'off' };
+}
+
+/** A branch already on GitHub that is no run's: never pushed from here; its title and text are the manager's. */
+async function onBranch(ask, config, api) {
+  const { repo, branch, title, body } = ask;
+  if (!title || body == null) throw new Error("A branch that is no run's needs your own --title and --body-file: nothing was sent.");
+  if (namesChiefmate(branch)) throw new Error(t('Not sent: the name of the branch {branch} names Chiefmate.', { branch }));
+  const named = [...(namesChiefmate(title) ? [t('the title')] : []), ...(namesChiefmate(body) ? [t('the text')] : [])];
+  if (named.length) throw new Error(t('Not sent: the delivery still names Chiefmate ({list}).', { list: named.join('; ') }));
+  const projects = Object.entries(config?.projects ?? {}).filter(([, project]) => githubRepo(project) === repo);
+  const dir = projects.flatMap(([id, project]) => [project.local_clone, projectDir(id)]).filter(Boolean).find(d => existsSync(d)) ?? os.tmpdir();
+  const fallback = await defaultBranchOf(repo, dir, api);
+  const base = ask.base ?? fallback;
+  if ([base, fallback, 'main', 'master', ...projects.map(([, project]) => mainOf(project))].filter(Boolean).includes(branch)) {
+    throw new Error(t('The branch {branch} is the base or the main branch: it is never sent from here.', { branch }));
+  }
+  const tip = await tipOn(repo, branch, dir, api);
+  if (!tip) throw new Error(`The branch ${branch} is not on ${repo} on GitHub: this mode never pushes. Push it first (node src/cli.mjs push <folder> <branch>), or give its run.`);
+  if (!(await tipOn(repo, base, dir, api))) throw new Error(`The base ${base} is not a branch of ${repo} on GitHub: nothing was sent.`);
+  const p = { repo, base, branch, dir, tip, title, body, digest: digestOf(title, body) };
+  const { how, found } = await branchTraces(p, config, api);
+  if (found.length) throw new Error(t('Not sent: the delivery still names Chiefmate ({list}).', { list: clip(found.join('; '), 300) }));
+  return { ...p, checked: how };
+}
+
+/**
+ * The manager's open-pr on the owner's words (src/server.mjs, /api/open-pr): only while the manager answers the owner,
+ * and only with words the owner wrote to it in the last day. input: { run } (a finished local delivery, pushed with a
+ * plain push) or { branch, repo } (already on GitHub, never pushed); title, body, base: the manager's own; ownerSaid;
+ * dryRun (every check, nothing sent nor recorded, no words needed). The base, main and default branches are never
+ * sent; with no trace on (always for a branch that is no run's), the branch's name, its commits, the title and the
+ * text are checked for traces of Chiefmate; the OK is recorded as the owner's, given through the manager, with their
+ * words. An open pull request for the branch is taken, never a second; nothing here ever merges. Answers as
+ * sendByOwner, or { dryRun: true, run, repo, base, branch, tip, pushes, checked, existing, title, body }.
+ */
+export async function sendOnWords(input = {}, { config, conversation = [], answering = false, gh = ghIn, api = ghApi } = {}) {
+  const ask = askOf(input ?? {});
+  const dryRun = input?.dryRun === true;
+  let said = null;
+  if (!dryRun) {
+    if (!answering) throw new Error("Only the manager, while it answers the owner, opens a pull request on the owner's word: nothing was sent.");
+    said = typeof input.ownerSaid === 'string' ? input.ownerSaid.trim() : '';
+    if (!said) throw new Error("Give the owner's own words with --owner-said, or look first with --dry-run: nothing was sent.");
+    if (chars(said) > WORDS_MAX || CONTROL.test(said)) throw new Error(`Quote only the owner's words that say to open it (plain text, at most ${WORDS_MAX} characters): nothing was sent.`);
+    if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
+  }
+  const p = ask.run ? await onRun(ask, config, api) : await onBranch(ask, config, api);
+  const existing = await openFor(p, gh);
+  if (dryRun) {
+    return { dryRun: true, run: p.run?.id ?? null, repo: p.repo, base: p.base, branch: p.branch, tip: p.tip, pushes: !!p.run, checked: p.checked, existing, title: p.title, body: p.body };
+  }
+  const label = t('Branch {branch} of {project}', { branch: p.branch, project: p.run ? config.projects?.[p.run.project]?.name ?? p.run.project : p.repo });
+  const entry = recordDecision({
+    kind: 'send', ref: p.run ? p.run.id : `${p.repo}:${p.branch}`, label, title: p.title, from: 'pending', to: 'allowed', by: 'owner', via: 'manager', answer: said,
+  });
+  if (p.run) {
+    const fresh = readRun(p.run.id);
+    fresh.prGrant = { at: entry.at, by: 'owner', via: 'manager', decision: entry.id, ownerSaid: said, repo: p.repo, branch: p.branch, base: p.base, tip: p.tip, digest: p.digest, used: null };
+    delete fresh.prSendFailed;
+    saveRun(fresh);
+    return attempt(fresh, p, { by: 'manager', gh, config, words: true });
+  }
+  const temp = mkdtempSync(path.join(os.tmpdir(), 'pr-text-'));
+  try {
+    return { done: 'pr_opened', ...(await openOrTake(p, gh, path.join(temp, 'body.md'))) };
+  } catch (error) {
+    return { done: 'send_failed', why: error.message };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+/** What a dry run of sendOnWords would send, for the manager to show the owner: the title and the text exactly. */
+export function previewText(r) {
+  const checked = { clone: 'checked in the local clone', github: "checked through GitHub's comparison", off: 'not checked (this project has no trace off)' }[r.checked] ?? 'not checked';
+  return [
+    'Dry run: nothing was pushed, sent nor recorded.',
+    `Repository: ${r.repo}`,
+    `Base: ${r.base}`,
+    `Branch: ${r.branch}`,
+    `Tip commit: ${r.tip} (${r.pushes ? 'in the local clone: a plain push sends it' : 'on GitHub: never pushed from here'})`,
+    ...(r.run ? [`Run: ${r.run}`] : []),
+    `Traces of Chiefmate in the commits: ${checked}; none found.`,
+    r.existing ? `Already open for the branch: ${r.existing} (it would be taken, never a second one).` : 'No pull request open for the branch: one would be opened.',
+    `Title: ${r.title}`,
+    'Text:',
+    '-----',
+    r.body,
+    '-----',
+  ].join('\n');
+}
+
+/** The text of open-pr's --body-file: UTF-8 text only, within GitHub's limit. */
+export function readBodyFile(file) {
+  let raw;
+  try {
+    raw = statSync(file).isFile() ? readFileSync(file) : null;
+  } catch {
+    raw = null;
+  }
+  if (!raw) throw new Error(`Can't read the text file ${file}: nothing was sent.`);
+  if (raw.length > BODY_MAX * 4) throw new Error(`The text file ${file} is past GitHub's limit of ${BODY_MAX} characters: nothing was sent.`);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  } catch {
+    throw new Error(`The file ${file} is not UTF-8 text: nothing was sent.`);
+  }
+  return givenText(text, 'text', BODY_MAX);
 }

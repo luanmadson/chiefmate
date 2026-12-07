@@ -24,6 +24,8 @@ const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summ
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
+// open-pr's options with a value (a branch that is no run's, its repository, the text's file and the base).
+VALUED.push('--branch', '--repo', '--body-file', '--base');
 /** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
 const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
 const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
@@ -337,6 +339,20 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 owner's OK recorded by their click on its card ("Send and open the pull
                                                 request") and only while its branch and text are what they agreed to:
                                                 to try again after that click's push or gh failed. Never merges
+  node src/cli.mjs open-pr <run> | --branch <name> --repo <account>/<name> --owner-said "<the owner's words>"
+                            [--title "<title>"] [--body-file <file.md>] [--base <branch>] [--dry-run]
+                                                for the manager, on the owner's words in your conversation (quoted as
+                                                written, from their messages of the last day, only while you answer
+                                                them): opens the pull request of a run's local delivery (a plain push
+                                                first) or of a branch already on GitHub that is no run's (never pushed;
+                                                --title and --body-file required), with your own neutral title and
+                                                text (--body-file: plain text, at most 65536 characters; required for
+                                                someone else's repository, merge_by_owner false). Never the base, main
+                                                or default branch; no trace of Chiefmate in the branch's name, its
+                                                commits, the title or the text; an open pull request for the branch is
+                                                taken. The owner's OK is recorded with their words. --dry-run checks
+                                                everything and prints what would go (no words needed): show it to the
+                                                owner first. Never merges
   node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]
                                                 for the manager: creates a private repository in the owner's GitHub
                                                 account for a local folder at once, adds it to the folder as "origin"
@@ -2393,10 +2409,31 @@ async function main() {
       return;
     }
     case 'open-pr': {
-      // A local delivery sent as a pull request, only with the owner's OK from its card (src/localpr.mjs). Never from a
-      // step of a run, and never with an OK of the manager's own: there is no option to give one.
+      // A local delivery sent as a pull request, only with the owner's OK: from its card, or in their own words to the
+      // manager (src/localpr.mjs). Never from a step of a run, and never with an OK of the manager's own.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never pushes nor opens pull requests: Chiefmate does that at the end of a run.');
       const [id] = words();
+      // On the owner's words in the manager's conversation, or its dry run: checked by Chiefmate's server, which alone
+      // knows that conversation and whether the manager is answering (src/localpr.mjs, sendOnWords).
+      if (['--owner-said', '--branch', '--repo', '--title', '--body-file', '--base'].some(o => option(o) !== undefined) || has('--dry-run')) {
+        const usage = 'node src/cli.mjs open-pr <run> | --branch <name> --repo <account>/<name> --owner-said "<the owner\'s words, as written to you>" [--title "..."] [--body-file <file.md>] [--base <branch>] [--dry-run]';
+        const dryRun = has('--dry-run');
+        if (!dryRun && !process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager, in its conversation, opens a pull request on the owner\'s words: click "Send and open the pull request" on the delivery\'s card, or look first with --dry-run.');
+        if (!id === !option('--branch') || (!dryRun && !option('--owner-said'))) throw new Error(usage);
+        const { previewText, readBodyFile } = await import('./localpr.mjs');
+        const file = option('--body-file');
+        const r = await api('/api/open-pr', {
+          run: id ?? null, branch: option('--branch') ?? null, repo: option('--repo') ?? null, title: option('--title') ?? null, base: option('--base') ?? null,
+          body: file ? readBodyFile(path.resolve(file)) : null, ownerSaid: option('--owner-said') ?? null, dryRun, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner',
+        });
+        if (r.dryRun) {
+          console.log(previewText(r));
+          return;
+        }
+        if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} The owner's words were for that send: once the cause is fixed, run the same command again while you answer them. Never force a push.`);
+        console.log(`${r.reused ? 'The pull request already open for the branch was taken' : 'Opened'}: ${r.url}. The owner's OK is on record with their words. Tell the owner in one line, with its address. Never merge it.`);
+        return;
+      }
       if (!id) throw new Error('Which run? node src/cli.mjs open-pr <run>');
       const { sendWithOk } = await import('./localpr.mjs');
       const r = await sendWithOk(id, { config: loadConfig() });
