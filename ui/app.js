@@ -18,6 +18,9 @@ import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
+import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
+import { helpHtml } from './help.js';
+import { choiceHtml, menuKey, profileItems } from './choose.js';
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
@@ -277,6 +280,8 @@ document.addEventListener('click', async event => {
 // ---------- Text and formats ----------
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+/** A hint in one line, the rest of it behind its "?" (ui/help.js). */
+const hintHelp = (line, more, options = {}) => helpHtml({ line, more, ...options }, { esc });
 
 // A file's path in a text, which opens the viewer: absolute (C:\… or C:/…, with spaces inside `code`), or relative with
 // a folder and a known extension (from the project, or from your user folder: Documents\…, ~\…), with "/" or "\", any
@@ -1316,6 +1321,8 @@ function presence() {
   if (!online) [text, kind, look] = [t('No connection to Chiefmate'), 'error', 'offline'];
   else if (state.ai.claude.found === false) [text, kind, look] = [t('Claude Code not found'), 'error', 'offline'];
   else if (state.ai.account.status === 'rejected') [text, kind, look] = [t('Account limit reached'), 'warn', 'waiting'];
+  // beside the focus line, which names the work, only the state (ui/notices.js)
+  else if (going().length && !presenceNamesWork({ focus: focusMode(), phone: phoneQuery.matches })) [text, kind, look] = [t('On duty'), 'info', 'working'];
   else if (going().length > 1) [text, kind, look] = [t('On duty: {count} runs at once', { count: going().length }), 'info', 'working'];
   else if (going().length) [text, kind, look] = [t('On duty: {title}', { title: going()[0].title }), 'info', 'working'];
   else if (state.manager.responding) [text, kind, look] = [t('Thinking…'), 'info', 'thinking'];
@@ -1528,7 +1535,11 @@ function drawFocus() {
     return;
   }
   const parts = [kindLabel(f.kind), f.title];
-  if (f.state === 'running') parts.push(f.agent ? agentName(f.agent, f.project) : t('preparing'), ...(f.doing ? [f.doing] : []), t('for {time}', { time: elapsed(f.since) }));
+  if (f.state === 'running') {
+    const run = going().find(r => r.id === f.run);
+    const step = run?.steps?.length > 1 ? [t('step {n} of {total}', { n: run.step ?? 1, total: run.steps.length })] : [];
+    parts.push(f.agent ? agentName(f.agent, f.project) : t('preparing'), ...step, ...(f.doing ? [f.doing] : []), t('for {time}', { time: elapsed(f.since) }));
+  }
   else {
     parts.unshift(t('Next in the queue'));
     if (f.agent) parts.push(agentName(f.agent, f.project));
@@ -2217,12 +2228,12 @@ function alertsHtml() {
   const list = bandItems();
   const fresh = unseen(list);
   if (!fresh.length && !attnOpen) return band;
-  const others = fresh.length - 1;
-  const toggle = list.length > 1 || attnOpen
-    ? `<button type="button" class="button secondary small" data-attn-more aria-expanded="${attnOpen}">${esc(attnOpen ? t('Show less') : others > 0 ? t('+{count} more', { count: others }) : t('See all'))}</button>`
+  // one notice; the others a quiet link away (ui/notices.js)
+  const { shown, more } = bandLine(list, attnOpen);
+  const toggle = attnOpen ? `<button type="button" class="button secondary small" data-attn-more aria-expanded="true">${esc(t('Show less'))}</button>`
+    : list.length > 1 ? `<button type="button" class="attn-rest" data-attn-more aria-expanded="false">${esc(more ? t('{count} more', { count: more }) : t('See all'))}</button>`
     : '';
   const all = fresh.some(i => i.seenable) ? `<button type="button" class="button secondary small" data-attn-seen="${esc(fresh.filter(i => i.seenable).map(i => i.id).join(' '))}">${esc(t('Mark all as seen'))}</button>` : '';
-  const shown = attnOpen ? list : fresh.slice(0, 1);
   return `${band}<div class="attn-band" data-level="${topLevel(list) ?? 'info'}"${topLevel(list) === 'urgent' ? ' role="alert"' : ''}>
       ${shown.map(i => attnNotice(i, true)).join('') || `<div class="attn" data-level="info"><div class="attn-text">${esc(t('Nothing needs you now.'))}</div></div>`}
       ${toggle || (attnOpen && all) ? `<div class="attn-more">${attnOpen ? attnArchivedLink() : ''}${toggle}${attnOpen ? all : ''}</div>` : ''}
@@ -2240,7 +2251,8 @@ function bandItems(view = currentView()) {
   const carded = cardedIds();
   const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
   const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && (ownerNeed(i) || boardWait(i))) || (view === 'project' && ofProject(pageProject())(i)));
-  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !callLater(i) && !(phone && i.level === 'info') && !skip(i));
+  const now = Date.now() + skew;
+  return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !callLater(i) && !(phone && i.level === 'info') && !skip(i) && inBand(i, now));
 }
 
 /**
@@ -2302,11 +2314,11 @@ function drawStatusbar() {
   const runs = going();
   const { account } = state.usage;
   let left;
-  if (runs.length > 1) left = stateHtml([t('{count} runs going on: {list}', { count: runs.length, list: runs.map(r => projectName(r.project)).join(', ') }), 'info']);
-  else if (runs.length) left = stateHtml([stepLine(runs[0]), 'info']);
-  else if (state.queue.some(r => r.status === 'waiting')) left = stateHtml([t("Waiting for the account's limit to reset"), 'warn']);
-  else if (state.queue.length) left = stateHtml([t('{count} in the queue', { count: state.queue.length }), 'info']);
-  else left = stateHtml([t('Idle'), 'ok']);
+  // The work going on, or nothing running, is said once, by the focus line at the top: here only the queue (ui/notices.js)
+  const work = barWork(runs.length > 0, state.queue);
+  if (work?.kind === 'waiting') left = stateHtml([t("Waiting for the account's limit to reset"), 'warn']);
+  else if (work) left = stateHtml([t('{count} in the queue', { count: work.count }), 'info']);
+  else left = '';
   const claude = state.ai.claude;
   const now = Date.now() + skew;
   // Each window: its share and when it renews (live, as the state is read every few seconds); a phone shows the short name.
@@ -2328,7 +2340,9 @@ function drawStatusbar() {
   const right = [
     `<span class="sb-desk">${claude.found ? `Claude Code <span class="num">${esc(claude.version ?? '')}</span>` : esc(claude.found === false ? t('Claude Code not found') : t('Checking Claude Code…'))}</span>`,
     left5h ? `<span class="sb-spare">${esc(t('{free} spare, renews in {left}', { free: percent(left5h.free), left: left5h.left }))} · <a href="#usage" data-goto="spending">${esc(t('Session'))}</a></span>` : '',
-    ...(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]),
+    // the account's usage, said only here (In progress shows it while this bar is hidden); on a computer it opens Usage
+    // (a phone's bar is too thin to tap: Usage is under More)
+    `<${phoneQuery.matches ? 'span' : `a href="#usage" title="${esc(t('See Usage'))}"`} class="sb-usage">${(perAccount ?? [usage('sb-five', t('5-hour window'), t('5 h'), account.five_hour), usage('sb-week', t("Plan's week"), t('Week'), account.seven_day)]).join('')}</${phoneQuery.matches ? 'span' : 'a'}>`,
     `<span class="sb-desk">${esc(t('Free memory'))} <span class="num">${percent(state.computer.memory.free / state.computer.memory.total)}</span></span>`,
   ].join('');
   const html = `<div class="group sb-run">${left}</div><div class="group">${right}</div>`;
@@ -2738,7 +2752,7 @@ function decisionHistoryHtml(log) {
     ? t('Your recent decisions ({count}) · {open} can still change', { count: log.length, open })
     : t('Your recent decisions ({count})', { count: log.length });
   return `<details class="decision-history" data-detail="history"><summary>${esc(title)}</summary>
-      <p class="hint">${esc(t('The last day, newest first. What has had no effect yet (a task not started, an answer the agent has not read) can be undone or answered again; a merge cannot.'))}</p>
+      ${hintHelp(t('The last day, newest first.'), t('What has had no effect yet (a task not started, an answer the agent has not read) can be undone or answered again; a merge cannot.'), { key: 'decision-history' })}
       <ol>${log.map(historyRowHtml).join('')}</ol></details>`;
 }
 
@@ -3838,7 +3852,7 @@ function drawSessions() {
   const profiles = s.profiles.filter(p => !p.auto);
   const html = `<div class="label" style="margin-top:24px">${esc(t('Live sessions'))}</div>
     <div class="panel sessions">
-      <p class="hint">${esc(t('A conversation with Claude Code or Codex here in the app, for work you do together, while the crew works in the background. It starts with the blocks of the prompt builder its profile names.'))}</p>
+      ${hintHelp(t('Claude Code or Codex here in the app, for work you do together.'), t('The crew goes on working in the background. Each session starts with the blocks of the prompt builder its profile names.'), { key: 'sessions' })}
       ${sessionTable(s.open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : `<p class="hint">${esc(t('No session profiles yet: add them under "sessions" in the settings (see the README).'))}</p>`}
     </div>`;
@@ -4293,13 +4307,17 @@ function drawProjectLive(id) {
       <span class="hint">${esc([x.status === 'ended' ? t('ended {when}', { when: relative(x.ended) }) : t('open since {time}', { time: clockTime(x.started) }), x.ram ? bytes(x.ram) : ''].filter(Boolean).join(' · '))}</span></a>`;
   // Phones: with a session on the screen, the list is one line until opened; another session's state shows in it.
   const line = chosen ? sessionsLine({ open: open.length, earlier: earlier.length, others: open.filter(x => x !== chosen).map(x => ({ name: x.work ? workerName(x) : toolName(x.tool), word: sessionState(x)[0], waits: sessionState(x)[1] === 'warn' })) }, { t, esc }) : '';
+  // One "New session": the profile itself when there is one, else a menu naming each profile (ui/choose.js).
+  const items = profileItems(profiles, { t, esc, toolName, shortModel });
+  const off = noClone ? t('No clone of yours on this computer: set "local_clone" in its settings.') : '';
   const html = `${line}<div class="live-list">
       ${open.map(card).join('')}
-      ${profiles.map(p => `<button type="button" class="button secondary" data-session-open="${esc(p.id)}"${noClone} title="${esc(p.name)}">${esc(t('New session: {tool}', { tool: toolName(p.tool) }))}</button>`).join('')}
+      ${choiceHtml({ label: t('New session'), one: profiles.length ? t('New session: {tool}', { tool: toolName(profiles[0].tool) }) : '', items, key: `new-session:${id}`, off }, { esc })}
     </div>
     ${earlier.length ? `<div class="live-earlier"><span class="label">${esc(t('Earlier'))}</span>${earlier.map(card).join('')}</div>` : ''}
-    ${sessions.length ? '' : `<p class="hint">${esc(t("A conversation with Claude Code or Codex here in the app, in your clone of the project: you see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."))}</p>`}`;
-  if (draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => p.id), !!noClone, language(), line]), html) && line) applyFolds();
+    ${sessions.length ? '' : hintHelp(t('Claude Code or Codex here in the app, in your clone of the project.'), t("You see what it says and each action (commands, files read and edited) as it happens. It starts with the project's blocks of the prompt builder."), { key: 'live-intro' })}`;
+  // An open menu stays as it is under the pointer or the keyboard; the list is drawn again once it closes.
+  if (!$('#project-live-list details.menu[open]') && draw('#project-live-list', JSON.stringify([id, sessions.map(x => [x.id, x.status, x.phase, Math.round(x.ram / 1048576), x.queued, waitKey(x)]), chosen?.id, profiles.map(p => [p.id, p.name, p.model]), !!noClone, language(), line]), html) && line) applyFolds();
   if (!chosen) {
     stopLive();
     return;
@@ -4643,7 +4661,7 @@ function rankRulesHtml(v) {
   };
   const up = r => (r ? t('Up: at least {tasks} tasks, {clean} or more with no correction, at most {failed} {failed:failure|failures}.', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
   const down = r => (r ? t('Down: under {clean} with no correction, or {failed} failures or more (from {tasks} tasks on).', { tasks: r.tasks, clean: share(r.clean, 1), failed: r.failed }) : '');
-  return `<p class="hint">${esc(t('A higher rank means more autonomy and responsibility. The criteria weigh the latest {window} tasks of each agent; the manager proposes a change and you decide it on its card.', { window: v.window }))}</p>
+  return `${hintHelp(t('A higher rank means more autonomy and responsibility.'), t('The criteria weigh the latest {window} tasks of each agent; the manager proposes a change and you decide it on its card.', { window: v.window }), { key: 'rank' })}
     <dl class="facts rank-facts">${(v.ranks ?? []).map(r => `<dt>${rankMark(r)}</dt><dd>${esc(does[r] ?? '')}<div class="hint">${esc([up(v.rules?.[r]?.up), down(v.rules?.[r]?.down)].filter(Boolean).join(' '))}</div></dd>`).join('')}</dl>`;
 }
 
@@ -4841,7 +4859,7 @@ function drawCallsSettings() {
   const notifyButton = { ask: ['allow', t('Allow notifications')], on: ['off', t('Turn off')], off: ['on', t('Turn on')] }[notify];
   const html = `<div class="panel calls-panel">
       <div class="label">${esc(t('Calls from the crew'))}</div>
-      <p class="hint">${esc(t("When a step needs you, a bar at the top of every page calls you: the agent and its role, the project and what it needs, with Open, I did it, Answer here and Not now. Out of sight, the window's title blinks and the browser notifies you; the sound is optional."))}</p>
+      ${hintHelp(t('When a step needs you, a bar at the top of every page calls you.'), t("It shows the agent and its role, the project and what it needs, with Open, I did it, Answer here and Not now. Out of sight, the window's title blinks and the browser notifies you; the sound is optional."), { key: 'calls' })}
       <dl class="facts">
         <dt>${esc(t('Longest wait with you here'))}</dt><dd>${wait} <span class="hint">${esc(t('then the step goes on with what it can, and the call stays open.'))}</span></dd>
         <dt>${esc(t('In away mode'))}</dt><dd>${esc(t('No wait: the call stays open and the step goes on with what it can.'))}</dd>
@@ -5142,7 +5160,10 @@ function accountsPanel() {
     const reader = state.plan?.reader?.enabled ? (state.plan.readers ?? []).find(r => r.account === a.id) : null;
     const readLine = !reader ? '' : reader.signIn
       ? `<div class="hint">${esc(t('claude.ai: the reading needs you to sign in with this account.'))} <button type="button" class="button secondary small" data-reader="login" data-account="${esc(a.id)}">${esc(t('Open the sign-in window'))}</button></div>`
-      : reader.status?.read_at ? `<div class="hint">${esc(t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }))}</div>` : '';
+      : [reader.status?.read_at ? t('claude.ai read {when}: session {session}, week {week}.', { when: shortDate(reader.status.read_at), session: percent(reader.status.five_hour), week: percent(reader.status.seven_day) }) : '',
+        // a failing reading stays a line here once its notice is seen (src/attention.mjs)
+        reader.status?.error ? t('The last attempt failed ({when}): {error}', { when: shortDate(reader.status.attempted), error: reader.status.error }) : '']
+        .filter(Boolean).map(line => `<div class="hint">${esc(line)}</div>`).join('');
     const tabs = SESSION_MODES().map(([key, label, about]) =>
       `<button type="button" class="tab${key === s.configured?.mode ? ' active' : ''}" aria-pressed="${key === s.configured?.mode}" data-session-mode="${key}" data-account="${esc(a.id)}" title="${esc(about)}">${esc(label)}</button>`).join('');
     // its folder, who is signed in (and who should be, when another one is), until when, and whether its crew waits
@@ -5176,7 +5197,7 @@ function accountsPanel() {
   };
   return `<div class="panel accounts-panel">
       <div class="label">${esc(t('Your Claude accounts'))}</div>
-      <p class="hint">${esc(t('Each project works only on its own account: one account running out holds only its projects. The manager switches a project to another account when needed, with a reason, and tells you.'))}</p>
+      ${hintHelp(t('Each project works only on its own account.'), t('One account running out holds only its projects. The manager switches a project to another account when needed, with a reason, and tells you.'), { key: 'accounts' })}
       <div class="accounts">${list.map(card).join('')}</div>
     </div>`;
 }
@@ -5233,8 +5254,7 @@ function drawUsage() {
     </div>
     <div class="panel">
       <div class="label">${esc(t('How Chiefmate looks after your plan'))}</div>
-      <p class="hint">${esc(t("Before every step, Chiefmate checks the current limits: {window} of the session (its mode, below) and {week} of the plan's week. A run paused by these limits returns to the queue after the reset or when you raise the limit enough for the current usage.", { window: percent(state.spending?.session?.limit ?? 0.85), week: l.pause_at_plan_week ? percent(l.pause_at_plan_week) : t('none') }))}</p>
-      <p class="hint">${esc(t('If the account runs out in the middle of a step, that step starts over after the reset. Each step also has a time limit, in case an agent gets stuck.'))}</p>
+      ${helpHtml({ line: t('Before every step, Chiefmate checks the limits: {window} of the session and {week} of the week.', { window: percent(state.spending?.session?.limit ?? 0.85), week: l.pause_at_plan_week ? percent(l.pause_at_plan_week) : t('none') }), moreHtml: `<p>${esc(t("The session's limit follows its mode, below. A run paused by these limits returns to the queue after the reset or when you raise the limit enough for the current usage."))}</p><p>${esc(t('If the account runs out in the middle of a step, that step starts over after the reset. Each step also has a time limit, in case an agent gets stuck.'))}</p>`, key: 'limits' }, { esc })}
     </div>
   </div>`;
   draw('#usage', html, html);
@@ -5331,7 +5351,7 @@ function drawSpending() {
         <button type="button" class="button small" data-autopilot-mode="all">${esc(t('Use "Spend all"'))}</button></p>` : ''}
     </div>`;
   const html = `<div class="label">${esc(t('Spending'))}</div>
-    <p class="hint">${esc(t('Saving means going slower, not stopping. Each part has its shortcuts; change a value by hand and the mode shows as Custom.'))}</p>
+    ${hintHelp(t('Saving means going slower, not stopping.'), t('Each part has its shortcuts; change a value by hand and the mode shows as Custom.'), { key: 'spending' })}
     <div class="usage-grid spending-grid">${session}${week}</div>`;
   // not redrawn while one of its lists is open
   if (!$('#spending').contains(document.activeElement) || document.activeElement.tagName !== 'SELECT') draw('#spending', html, html);
@@ -5476,7 +5496,7 @@ function drawAutopilot() {
     <div class="label autopilot-today-label">${esc(t('Today'))}</div>
     ${items.length ? `<ul class="autopilot-today">${items.join('')}</ul>` : `<p class="hint">${esc(t('It put nothing on the queue today.'))}</p>`}
     <p class="hint">${esc(woke.length ? t('It woke the manager {count} {count:time|times} for an empty queue: {projects}.', { count: a.wakes.length, projects: woke.map(projectName).join(', ') }) : t('It woke the manager for no empty queue today.'))}${items.length ? ` <a href="#planning">${esc(t('See on the board'))}</a>` : ''}</p>
-    <p class="hint">${esc(t('Items recommended "later" always wait for you. With the away mode on, it carries on within these limits; the daily report tells you what it did.'))}</p>
+    ${hintHelp(t('Items recommended "later" always wait for you.'), t('With the away mode on, it carries on within these limits; the daily report tells you what it did.'), { key: 'autopilot-later' })}
     <div class="label autopilot-today-label">${esc(t('Latest changes'))}</div>
     ${changes.length ? `<ul class="autopilot-today">${changes.join('')}</ul>` : `<p class="hint">${esc(t('No change recorded yet.'))}</p>`}`;
   draw('#autopilot', html, html);
@@ -5575,7 +5595,7 @@ function browsersHtml() {
     ? `<table class="table"><thead><tr><th>${esc(t('Project'))}</th><th>${esc(t('Task'))}</th><th>${esc(t('For how long'))}</th><th>${esc(t('Status'))}</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>`
     : `<div class="empty">${esc(t('No browser of the crew open.'))}</div>`;
   return `<h2 class="section-title">${esc(t('Open browsers'))}</h2>
-    <p class="hint">${esc(t("Each project's browser has its own profile, its color on the frame and its name in the window's title. Chiefmate closes it when its task ends, unless a request waits for you, such as a sign-in."))}${offered('browser-focus') ? '' : ` ${esc(t('Bringing one to the front is done on the computer where Chiefmate runs.'))}`}</p>
+    ${helpHtml({ line: t('Chiefmate closes each browser when its task ends, unless a request waits for you.'), moreHtml: `<p>${esc(t("Each project's browser has its own profile, its color on the frame and its name in the window's title. A request that keeps it open is one such as a sign-in."))}</p>${offered('browser-focus') ? '' : `<p>${esc(t('Bringing one to the front is done on the computer where Chiefmate runs.'))}</p>`}`, key: 'browsers' }, { esc })}
     ${table}`;
 }
 
@@ -5611,8 +5631,7 @@ function drawComputer() {
       </div>
       <div class="panel">
         <div class="label">${esc(t('How it works'))}</div>
-        <p class="hint">${esc(t("A project is running when a process's command line or program is in one of its folders: your clone, Documents/GitHub/<repository> or its working copy in workspaces. What that process started counts too. Read every 15 seconds while the app is open."))}</p>
-        <p class="hint">${esc(t('Stop ends the processes of a project after you confirm the list. Chiefmate and the crew at work are never stopped: to stop the crew, cancel the run.'))}</p>
+        ${helpHtml({ line: t('A project is running when a process runs in one of its folders.'), moreHtml: `<p>${esc(t("A process counts by its command line or program, in your clone, Documents/GitHub/<repository> or the project's working copy in workspaces. What that process started counts too. Read every 15 seconds while the app is open."))}</p><p>${esc(t('Stop ends the processes of a project after you confirm the list. Chiefmate and the crew at work are never stopped: to stop the crew, cancel the run.'))}</p>`, key: 'computer' }, { esc })}
       </div>
     </div>
     <table class="table" style="margin-top:20px"><thead><tr><th>${esc(t('Project'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Memory'))}</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>
@@ -6146,7 +6165,7 @@ function drawProjectSessions(id) {
   const profiles = s.profiles.filter(x => x.project === id);
   const html = `<h2 class="section-title">${esc(t('Live sessions'))}</h2>
     <div class="panel sessions">
-      <p class="hint">${esc(t("Claude Code or Codex in your clone of the project, starting with the project's block of the prompt builder and the environment. The conversation is in the Live tab."))}</p>
+      ${hintHelp(t('Claude Code or Codex in your clone of the project; the conversation is in the Live tab.'), t("Each session starts with the project's block of the prompt builder and the environment."), { key: 'project-sessions' })}
       ${sessionTable(open)}
       ${profiles.length ? `<div class="session-profiles">${profileCards(profiles)}</div>` : ''}
     </div>`;
@@ -6384,13 +6403,13 @@ function contextFormHtml(d) {
   }).join('');
   return `<form id="context-form" class="panel form context-form">
       <div class="label">${esc(t('Change the context'))}</div>
-      <p class="hint">${esc(t('Preview first, then save: the changes go to the settings, and the next steps and live sessions of this project get them. Every saving is kept in the history below.'))}</p>
+      ${hintHelp(t('Preview first, then save.'), t('The changes go to the settings, and the next steps and live sessions of this project get them. Every saving is kept in the history below.'), { key: 'context-form' })}
       ${blocks}
       <label><span>${esc(t('Notes for the project'))} <code>projects.${esc(d.project.id)}.notes</code></span><textarea name="notes" rows="4">${esc(d.settings.notes)}</textarea></label>
       ${b.used ? `<p class="hint">${esc(t("The prompt builder is used for this project, so these notes don't go to the crew; each member's notes below do."))}</p>` : ''}
       <fieldset><legend>${esc(t('Main branch to GitHub'))}</legend>
         <label class="option"><input type="checkbox" name="mainPush"${d.settings.mainPush ? ' checked' : ''}> ${esc(t('Through a card: the manager or a "Work now" session sends it once you allow it in Needs you'))} <code>projects.${esc(d.project.id)}.main_push</code></label>
-        <p class="hint">${esc(t('For a project without pull requests. A plain push of the main branch becomes a card with what goes (commits, files, migrations); your click lets that push go once, within 30 minutes. Off, they never send it. A forced push or a deleted branch is always refused.'))}</p>
+        ${hintHelp(t('For a project without pull requests: a push of the main branch waits for your click.'), t('A plain push of the main branch becomes a card with what goes (commits, files, migrations); your click lets that push go once, within 30 minutes. Off, they never send it. A forced push or a deleted branch is always refused.'), { key: 'main-push' })}
       </fieldset>
       <div class="label" style="margin-top:12px">${esc(t('Each member'))}</div>
       ${members}
@@ -6419,7 +6438,7 @@ function drawProjectContext() {
   // The instructions' changes are in their own history, below; the tab's log keeps the rest (the main branch's setting).
   const others = (d.history ?? []).map(h => ({ ...h, changes: h.changes.filter(x => /\.main_push$/.test(x.field)) })).filter(h => h.changes.length);
   const skeleton = `<div class="section-head context-top">
-      <p class="hint">${esc(t("Everything each member of the crew gets when it works on this project, put together the way the runs do it, in order and with the source of each part. Sizes are estimates (about 4 characters per token); Claude Code's own system prompt and tool definitions are not counted."))}</p>
+      ${hintHelp(t('Everything each member of the crew gets when it works on this project.'), t("Put together the way the runs do it, in order and with the source of each part. Sizes are estimates (about 4 characters per token); Claude Code's own system prompt and tool definitions are not counted."), { key: 'context' })}
       <button type="button" class="button secondary small" data-context-refresh>${esc(t('Refresh'))}</button>
     </div>
     <div class="context-builder">${contextBuilderLine(d.builder)}</div>
@@ -7155,7 +7174,7 @@ function readerPanel(reader) {
       <p>${esc(line)}</p>
       ${read.map(r => `<p class="hint">${esc(r)}</p>`).join('')}
       ${status.excerpt?.length ? `<details><summary class="hint">${esc(t('What was read'))}</summary><pre>${esc(status.excerpt.join('\n'))}</pre></details>` : ''}
-      <p class="hint">${esc(t("When on, Chiefmate itself (never an agent) opens your account's usage page every few hours, with no window, in a browser profile of its own, and reads it. It updates the free resets when the page shows them. The one thing it may click is a window reset: when you or the manager ask, or by itself with an account's automatic mode on; never the full reset, nor anything that costs money. See the risks in the README."))}</p>
+      ${hintHelp(t("When on, Chiefmate itself reads your account's usage page every few hours."), t("Never an agent: it opens the page with no window, in a browser profile of its own. It updates the free resets when the page shows them. The one thing it may click is a window reset: when you or the manager ask, or by itself with an account's automatic mode on; never the full reset, nor anything that costs money. See the risks in the README."), { key: 'reader' })}
       <div class="actions left">
         <button type="button" class="button secondary small" data-reader="${reader.enabled ? 'off' : 'on'}">${esc(reader.enabled ? t('Turn off') : t('Turn on'))}</button>
         ${reader.signedIn ? `<button type="button" class="button secondary small" data-reader="now"${reader.reading ? ' disabled' : ''}>${esc(t('Read now'))}</button>` : ''}
@@ -7180,7 +7199,7 @@ function drawPlan() {
         ${meter(t("The week's pace"), pace?.used, pace ? t('{used} used · {elapsed} of the week gone', { used: percent(pace.used), elapsed: percent(pace.elapsed) }) : '—')}
         <p class="hint">${esc(paceText(pace))}</p>
         ${resets.length ? `<table class="table"><thead><tr><th>#</th><th>${esc(t('Expires'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Note'))}</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : `<div class="empty">${esc(t('No free resets recorded.'))}</div>`}
-        <p class="hint">${esc(t("Claude Code doesn't report them: record them below or with node src/cli.mjs reset-grant. You get an alert when the week passes 90% with one available, and 3 days and 1 day before one expires unused."))}</p>
+        ${hintHelp(t("Claude Code doesn't report them: record them below."), t('The command line records them too: node src/cli.mjs reset-grant. You get an alert when the week passes 90% with one available, and 3 days and 1 day before one expires unused.'), { key: 'resets' })}
       </div>
       ${readerPanel(reader)}
     </div>`;
@@ -8854,6 +8873,7 @@ $('#limits-form').addEventListener('submit', async event => {
 document.addEventListener('click', event => {
   for (const menu of document.querySelectorAll('details.menu[open]')) if (!menu.contains(event.target) || event.target.closest('.menu-item')) menu.open = false;
 });
+document.addEventListener('keydown', menuKey, true); // Escape and the arrows in an open menu (ui/choose.js)
 
 document.addEventListener('click', async event => {
   const target = event.target.closest('[data-run],[data-assign],[data-select],[data-cancel],[data-resume],[data-merge],[data-suggestion],[data-stop],[data-expand],[data-reset-used],[data-reset-remove],[data-reader],[data-autopilot],[data-autopilot-mode],[data-session-mode],[data-session-boost],[data-spending-dismiss],[data-window-auto],[data-window-reset-use],[data-account-assist],[data-needs-done],[data-needs-session],[data-call-open],[data-call-answer],[data-call-more],[data-call-later],[data-calls-more],[data-attn-seen],[data-attn-more],[data-attn-archived],[data-context],[data-prompts-sync],[data-session-open],[data-session-end],[data-project-open],[data-project-dev],[data-project-planning],[data-project-task],[data-project-live],[data-charge-open],[data-work-now],[data-work-pick],[data-work-member],[data-task-talk],[data-call-engineering],[data-work-open],[data-work-release],[data-terminal-open],[data-terminal-release],[data-project-manager],[data-browser-focus],[data-browser-close]');
