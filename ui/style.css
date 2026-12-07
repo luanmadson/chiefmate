@@ -980,15 +980,10 @@ textarea { resize: vertical; min-height: 64px; }
 .bridge-name { font-size: 15px; font-weight: 600; color: var(--strong); }
 .bridge-head .hint { margin: 2px 0 6px; }
 .bridge-head .state { white-space: normal; }
-.roster { list-style: none; margin: 0 0 12px; padding: 0; }
-.roster li { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 10px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); }
-.roster li:last-child { border-bottom: 0; }
-.roster-name { display: flex; justify-content: space-between; gap: 8px; color: var(--strong); }
-.roster .hint { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The manager's context: at the top of the Conversation; in this block only on a phone (its Conversation header is one line) */
+.bridge-context { display: none; margin: 0 0 10px; }
+@media (max-width: 600px) { .bridge-context { display: block; } }
 .connection { padding-top: 10px; border-top: 1px solid var(--line); }
-.situation .block { padding: 10px 0; border-bottom: 1px solid var(--line); }
-.situation .block:last-child { border-bottom: 0; }
-.situation .value { color: var(--strong); }
 
 /* Operations */
 .operations-grid { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 20px; }
@@ -1108,6 +1103,7 @@ textarea { resize: vertical; min-height: 64px; }
 
 /* Missions */
 .mission { margin-bottom: 16px; }
+.mission-next { margin: 0 0 14px; color: var(--strong); }
 .mission-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .mission h2 { margin: 0 0 4px; font-size: 15px; font-weight: 600; color: var(--strong); }
 .facts { display: grid; grid-template-columns: 150px 1fr; gap: 6px 16px; margin: 14px 0 4px; font-size: 13px; }
@@ -1209,7 +1205,7 @@ textarea { resize: vertical; min-height: 64px; }
 .speech-meta .state::before, .speech-who .state::before { width: 6px; height: 6px; }
 .speech-meta time, .speech-who time { font-family: var(--mono); }
 .speech-auto { border: 1px solid var(--line-strong); padding: 0 5px; font-size: 11px; color: var(--muted); }
-.roster li:has(.speech), .team-member:has(.speech), .project-run:has(.speech) { align-items: start; }
+.team-member:has(.speech), .project-run:has(.speech) { align-items: start; }
 .live-speech { grid-column: 2 / -1; min-width: 0; }
 .live-speech:empty { display: none; }
 .live-speech .speech { margin-top: 0; }
@@ -1234,7 +1230,6 @@ textarea { resize: vertical; min-height: 64px; }
 .lead-tasks li { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 8px; align-items: start; padding: 5px 0; border-bottom: 1px solid var(--line); }
 .lead-tasks .name { color: var(--strong); margin-right: 6px; }
 .lead-opinion { white-space: pre-wrap; max-height: 160px; overflow-y: auto; margin-top: 4px; }
-#prompt-builder .panel { margin-top: 16px; }
 
 /* Log */
 .log-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 20px; align-items: start; }
@@ -1442,9 +1437,6 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .brief > p:first-child { margin-top: 0; }
 .brief .label { margin-bottom: 4px; }
 .decision .brief { margin-top: 8px; }
-.project-deliveries { margin-bottom: 20px; }
-.project-deliveries .deliveries { margin-bottom: 12px; }
-.project-deliveries .deliveries-line { margin-bottom: 10px; font-weight: 400; color: var(--text); }
 /* Deliveries' two tabs (#deliveries, #instructions): the section's own switch, above the project filter */
 .section-tabs { margin-bottom: 16px; }
 .section-tabs .tab { padding: 10px 18px; font-size: 14px; font-weight: 600; letter-spacing: 0.02em; }
@@ -1998,9 +1990,10 @@ button.live-card { appearance: none; font: inherit; text-align: left; cursor: po
 .charge-request-state { display: flex; align-items: center; gap: 8px; }
 .charge-earlier { margin-bottom: 10px; }
 .charge-earlier > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-.open-matters { padding: 12px 16px; margin-bottom: 20px; background: var(--panel); border: 1px solid var(--line); }
-.open-matters-line { margin: 4px 0 8px; color: var(--strong); }
-.open-matters .charge-earlier { margin-bottom: 0; }
+/* At a glance's one fold under the cards: the open matters' lists */
+.charge-earlier.open-matters { padding: 12px 16px; margin-bottom: 20px; background: var(--panel); border: 1px solid var(--line); }
+.charge-earlier.open-matters > summary { font-size: 13px; }
+.charge-earlier.open-matters[open] > summary { margin-bottom: 8px; }
 @media (max-width: 600px) {
   .charge-request { grid-template-columns: minmax(0, 1fr); }
 }
@@ -2129,7 +2122,6 @@ button.live-card { appearance: none; font: inherit; text-align: left; cursor: po
 .summary-card .label { margin-bottom: 4px; }
 .summary-card .primary { color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-card .hint { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#project-computer .section-title { margin-top: 24px; }
 .browser-badge { display: inline-block; min-width: 26px; margin-right: 8px; padding: 2px 4px; background: var(--project); color: #fff; font-size: 11px; font-weight: 700; letter-spacing: 0.04em; text-align: center; }
 tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .project-facts { grid-template-columns: 190px minmax(0, 1fr); margin: 0; }
@@ -2140,10 +2132,6 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .project-run .name { color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-run[data-agent-run]:hover { background: var(--hover); }
 .section-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-.computer-line, .dev-line { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 10px; }
-.dev-line { padding-top: 10px; border-top: 1px solid var(--line); }
-.dev-line .label { margin: 0; }
-#project-computer .table.inner { margin-top: 6px; }
 
 /* The prompt builder: the sections and their blocks on the left, the final prompt and where it goes on the right */
 .builder-project { font-size: 12px; color: var(--muted); min-width: 220px; }
@@ -3175,7 +3163,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   #view-log:not(.run-open) #log-detail, #view-log.run-open #log-list { display: none; }
   #view-log.run-open .log-back { display: inline-flex; align-items: center; min-height: 44px; margin-bottom: 4px; }
   .log-back::before { content: "‹"; margin-right: 8px; }
-  #view-log.run-open .view-header { display: none; }
+  #view-log.run-open .view-header, #view-log.run-open .section-tabs { display: none; }
   /* A strip that scrolls sideways fades where there is more */
   [data-more="right"] { -webkit-mask-image: linear-gradient(to left, transparent, #000 32px); mask-image: linear-gradient(to left, transparent, #000 32px); }
   [data-more="left"] { -webkit-mask-image: linear-gradient(to right, transparent, #000 32px); mask-image: linear-gradient(to right, transparent, #000 32px); }

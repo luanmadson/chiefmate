@@ -1,16 +1,14 @@
 // The deliveries in the app (src/deliveries.mjs, GET /api/deliveries): the studies, documents and results the crew
 // delivered, newest first, the new ones marked until the owner opens them. The Deliveries view (#deliveries, or
-// #deliveries/<project> filtered on a project), its counter in the side nav, and a small panel on each project's page.
-// Each one draws in a container of its own (#deliveries-view, #counter-deliveries, #project-deliveries), so moving the
-// panel elsewhere is moving its container. Opening one shows it in the file viewer with the files that came with it.
+// #deliveries/<project> filtered on a project), its counter in the side nav, and a card on each project's At a glance.
+// The view and the counter draw in containers of their own (#deliveries-view, #counter-deliveries); the card is drawn by
+// ui/app.js with the page's other cards (cardHtml). Opening one shows it in the file viewer with the files that came with it.
 // ui/app.js passes what it needs (Deliveries' ui); the list's rules are pure functions, tested in scripts/unit.mjs.
 // A hibernated or retired project's deliveries (ui.archived, ui/archive.js) leave the list, its counts and "Show all"
 // for the folded section at the view's end, unless that project is the one filtered.
 
 import { archiveFold } from './archive.js';
 
-/** The panel's rows on a project's page (each with its brief and buttons). */
-export const PANEL_ROWS = 3;
 /** The list read again after this long while it is on screen (the server builds it again after 30 seconds). */
 const FRESH_MS = 60_000;
 
@@ -154,7 +152,7 @@ export class Deliveries {
   /** Reads the list when it is on screen and missing, older than a minute, or rebuilt on the server since. */
   ensure(counts) {
     const { ui } = this;
-    const shown = ui.view() === 'deliveries' || (ui.view() === 'project' && !document.querySelector('#project-deliveries')?.closest('[hidden]'));
+    const shown = ui.view() === 'deliveries' || (ui.view() === 'project' && !!ui.project());
     if (!shown || this.loading) return;
     const stale = !this.data || Date.now() - this.readAt > FRESH_MS || (counts?.at && this.data.at && counts.at !== this.data.at);
     if (stale && !(this.error && Date.now() - this.readAt < FRESH_MS)) this.load();
@@ -174,13 +172,13 @@ export class Deliveries {
     this.draw(this.counts);
   }
 
-  /** Everything at once, from the app's state (its deliveries' counts): the counter, the view and the panel. */
+  /** Everything at once, from the app's state (its deliveries' counts): the counter, the view and the project's card. */
   draw(counts) {
     this.counts = counts;
     this.ensure(counts);
     this.drawCounter(counts);
     if (this.ui.view() === 'deliveries') this.drawView();
-    if (this.ui.view() === 'project' && this.ui.project()) this.drawPanel(this.ui.project());
+    if (this.ui.view() === 'project' && this.ui.project()) this.ui.cardChanged?.();
   }
 
   /** The new ones on the side nav (never the ones set aside): the state's count, less what was opened here since. */
@@ -326,31 +324,25 @@ export class Deliveries {
     this.ui.draw('#deliveries-view', html, html);
   }
 
-  /** A project's panel: its count line, its newest few (new ones marked) and "See all deliveries". */
-  drawPanel(id) {
+  /**
+   * A project's card on its At a glance (drawn there by ui/app.js, with the others): how many deliveries wait for you,
+   * the newest one's title, and the way to all of them (Deliveries, filtered by the project).
+   */
+  cardHtml(id) {
     const { t, esc } = this.ui;
-    if (!document.querySelector('#project-deliveries')) return;
-    let body;
-    if (!this.data) body = this.statusHtml();
+    let main;
+    let hint = '';
+    if (!this.data) main = this.error ? this.error : t('Loading…');
     else {
       const every = deliveriesOf(this.data.entries, { project: id, read: this.read });
       // only what is the owner's to read or decide; the rest stays one tap away in Deliveries ("Show all")
       const list = forOwner(every);
       const c = listCounts(list);
       const aside = every.length - list.length;
-      const more = `<a class="button secondary small" href="#deliveries/${encodeURIComponent(id)}">${esc(t('See all deliveries'))}</a>`;
-      body = c.total
-        ? `<p class="deliveries-line">${esc(this.countLine(c))}</p>
-           <ul class="deliveries in-panel">${list.slice(0, PANEL_ROWS).map(e => this.rowHtml(e, { project: false })).join('')}</ul>
-           ${more}`
-        : aside
-          ? `<div class="empty">${esc(this.ui.archived?.(id)
-            ? t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count: aside })
-            : t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents and older routine results.', { count: aside }))}</div>${more}`
-          : `<div class="empty">${esc(t('No deliveries yet: the studies, documents and results the crew delivers in this project show here.'))}</div>`;
+      main = c.total ? this.countLine(c) : every.length ? t('Nothing waiting for you') : t('No deliveries yet');
+      hint = c.total ? list[0]?.title ?? '' : aside ? t('{count} set aside', { count: aside }) : '';
     }
-    const html = `<div class="panel project-deliveries"><div class="label">${esc(t('Deliveries'))}</div>${body}</div>`;
-    this.ui.draw('#project-deliveries', html, html);
+    return `<a class="summary-card" href="#deliveries/${encodeURIComponent(id)}"><span class="label">${esc(t('Deliveries'))}</span><span class="primary">${esc(main)}</span>${hint ? `<span class="hint">${esc(hint)}</span>` : ''}</a>`;
   }
 
   /** Opens a delivery in the viewer, with its companions, and marks it read. */

@@ -60,7 +60,6 @@
       <a href="#missions" data-view="missions" class="nav-extra"><span data-t="Missions">Missions</span></a>
       <a href="#crew" data-view="crew" class="nav-extra"><span data-t="Crew">Crew</span></a>
       <a href="#builder" data-view="builder" class="nav-extra"><span data-t="Builder">Builder</span></a>
-      <a href="#log" data-view="log" class="nav-extra"><span data-t="Log">Log</span></a>
       <a href="#usage" data-view="usage" class="nav-extra"><span data-t="Usage">Usage</span></a>
       <button type="button" class="nav-more" id="nav-more" aria-expanded="false"><span data-t="More">More</span><span class="nav-attn" id="nav-more-attn"></span></button>
       <div class="nav-footer" id="version">Chiefmate</div>
@@ -74,6 +73,8 @@
           <div>
             <h1 data-t="Conversation">Conversation</h1>
             <p data-t="Talk to Chiefmate. It answers you, hands work to the crew and reports back.">Talk to Chiefmate. It answers you, hands work to the crew and reports back.</p>
+            <!-- The manager's context (drawChatContext in app.js); on a phone, in In progress's block instead -->
+            <p id="chat-context" class="progress-usage chat-context"></p>
           </div>
           <div class="view-header-actions">
             <button type="button" class="button secondary" id="focus-mode" aria-pressed="false"><span class="long" data-t="Focus on the conversation">Focus on the conversation</span><span class="short" data-t="Focus">Focus</span></button>
@@ -124,13 +125,17 @@
             <p id="progress-usage" class="progress-usage"></p>
           </div>
         </div>
+        <!-- In progress's two tabs: what runs now (#operations) and every run with its reports (#log, #log/<run>) -->
+        <nav class="tabs section-tabs" aria-label="In progress" data-t-label="In progress">
+          <a class="tab" href="#operations" data-progress-tab="now"><span data-t="Now">Now</span></a>
+          <a class="tab" href="#log" data-progress-tab="history"><span data-t="History">History</span></a>
+        </nav>
         <!-- The owner's focus (src/steer.mjs): which projects may work, each project's state and control -->
         <section id="steer" class="panel steer" aria-live="polite"></section>
         <div class="operations-layout">
           <div id="operations"></div>
           <aside class="side">
             <div id="bridge" class="panel bridge"></div>
-            <div id="situation" class="panel situation"></div>
           </aside>
         </div>
       </section>
@@ -200,17 +205,6 @@
         <h2 class="section-title" data-t="The manager and the base agents">The manager and the base agents</h2>
         <div id="crew"></div>
         <div id="calls-settings"></div>
-        <div id="prompt-builder"></div>
-        <form id="task-form" class="panel form">
-          <div class="label" data-t="Assign a task">Assign a task</div>
-          <div class="fields">
-            <label><span data-t="Agent">Agent</span><select name="agent" id="task-agent"></select></label>
-            <label><span data-t="Project">Project</span><select name="project" id="task-project"></select></label>
-          </div>
-          <label><span data-t="Instruction">Instruction</span><textarea name="instruction" rows="4" placeholder="Describe what to do, where and why, as you would ask a person." data-t-placeholder="Describe what to do, where and why, as you would ask a person."></textarea></label>
-          <label class="option"><input type="checkbox" name="review" checked> <span data-t="The manager reviews the work before the pull request (recommended)">The manager reviews the work before the pull request (recommended)</span></label>
-          <div class="actions"><button type="submit" class="button" data-t="Queue it">Queue it</button></div>
-        </form>
       </section>
 
       <section class="view" id="view-projects">
@@ -255,9 +249,7 @@
         <div id="project-overview" class="project-tab">
           <div id="project-summary"></div>
           <div id="project-open"></div>
-          <div id="project-deliveries"></div>
           <div id="project-facts"></div>
-          <div id="project-computer"></div>
         </div>
         <div id="project-tasks" class="project-tab" hidden>
           <div class="project-grid">
@@ -363,10 +355,15 @@
       <section class="view" id="view-log">
         <div class="view-header">
           <div>
-            <h1 data-t="Log">Log</h1>
+            <h1 data-t="In progress">In progress</h1>
             <p data-t="Every mission and task, with each step's report.">Every mission and task, with each step's report.</p>
           </div>
         </div>
+        <!-- In progress's two tabs: what runs now (#operations) and every run with its reports (#log, #log/<run>) -->
+        <nav class="tabs section-tabs" aria-label="In progress" data-t-label="In progress">
+          <a class="tab" href="#operations" data-progress-tab="now"><span data-t="Now">Now</span></a>
+          <a class="tab" href="#log" data-progress-tab="history"><span data-t="History">History</span></a>
+        </nav>
         <a href="#log" class="log-back" data-t="All runs">All runs</a>
         <div class="log-grid">
           <div id="log-list"></div>
@@ -578,6 +575,18 @@
       <div class="actions">
         <button value="" class="button secondary" data-t="Cancel">Cancel</button>
         <button value="separate" class="button secondary" data-t="Open a separate session">Open a separate session</button>
+      </div>
+    </form>
+  </dialog>
+  <!-- "Give a task" on a base agent's card (Crew): in which of its projects, then that project's Tasks form (askTaskProject). -->
+  <dialog id="give-dialog" class="confirm" aria-labelledby="give-dialog-title">
+    <form method="dialog">
+      <div class="label" id="give-dialog-title"></div>
+      <p data-t="In which project? The task goes to its form in Tasks and history, with this agent chosen.">In which project? The task goes to its form in Tasks and history, with this agent chosen.</p>
+      <label><span data-t="Project">Project</span><select id="give-project"></select></label>
+      <div class="actions">
+        <button value="" class="button secondary" data-t="Cancel">Cancel</button>
+        <button value="go" class="button" data-t="Continue">Continue</button>
       </div>
     </form>
   </dialog>

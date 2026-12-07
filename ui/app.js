@@ -679,12 +679,28 @@ function contextMeter(label, c, more = []) {
   return meter(label, measured ? c.used / c.window : 0, measured ? percent(c.used / c.window) : '—', esc(hint.join(' · ')));
 }
 
-function managerContextMeter() {
-  const c = state.manager.context ?? {};
-  let renewal = t('renews above {percent}', { percent: percent(c.renewAt) });
-  if (c.renewing) renewal = t('writing the summary to renew it…');
-  else if (c.renewed && !c.used) renewal = t('renewed {when}, with a summary', { when: relative(c.renewed) });
-  return contextMeter(t('Context: Chiefmate'), c, [renewal]);
+/** When the manager's conversation renews (a summary in a new session), in words. */
+function managerRenewal(c) {
+  if (c.renewing) return t('writing the summary to renew it…');
+  if (c.renewed && !c.used) return t('renewed {when}, with a summary', { when: relative(c.renewed) });
+  return t('renews above {percent}', { percent: percent(c.renewAt) });
+}
+
+/**
+ * The manager's context in one line: at the top of the Conversation on a computer, and in In progress's block on a
+ * phone (whose Conversation header is one thin line); the tokens and compactions on its tip.
+ */
+function managerContextLine() {
+  const c = online ? state?.manager.context ?? {} : null;
+  if (!c) return '';
+  const measured = c.used > 0 && c.window > 0;
+  const tokens = n => Number(n ?? 0).toLocaleString(locale());
+  const tip = [measured ? t('{used} of {window} tokens', { used: tokens(c.used), window: tokens(c.window) }) : t('not measured yet'), t('{count} {count:compaction|compactions}', { count: c.compactions ?? 0 })].join(' · ');
+  return `<span title="${esc(tip)}">${esc(t('Context: Chiefmate'))} <span class="num">${measured ? percent(c.used / c.window) : '—'}</span> · ${esc(managerRenewal(c))}</span>`;
+}
+function drawChatContext() {
+  const html = managerContextLine();
+  draw('#chat-context', html, html);
 }
 
 const agentContextMeter = a => contextMeter(t('Context: {agent}', { agent: agentName(a.agent, a.project) }), a.context, [projectName(a.project)]);
@@ -865,7 +881,7 @@ function drawSpeechDialog() {
       + `<div class="speech-who"><strong>${esc(memberLabel(x.agent, run.project))}</strong>${x.at ? `<time>${clockTime(x.at)}</time>` : ''}${shown ? stateHtml([label, level]) : ''}${auto ? `<span class="speech-auto">${esc(x.current ? t('automatic, now') : t('automatic'))}</span>` : ''}</div>`
       + `<div class="speech-said">${esc(speechText(x, run.project))}</div></div></li>`;
   };
-  $('#speech-run').textContent = run ? `${run.title} · ${projectName(run.project)}` : t('This run has ended: its reports are in the Log.');
+  $('#speech-run').textContent = run ? `${run.title} · ${projectName(run.project)}` : t('This run has ended: its reports are in In progress, under History.');
   const empty = run ? `<li class="hint">${esc(t('Nothing said yet.'))}</li>` : '';
   draw('#speech-list', JSON.stringify([speechRun, !!run, lines.map(x => [x.id, x.at, x.text, x.state])]), lines.map(item).join('') || empty);
 }
@@ -925,6 +941,8 @@ const builderProjectOf = () => (location.hash.startsWith('#builder/') ? decodeUR
 // The project the prompt builder is shown for (null: hidden).
 const builderTarget = () => (builderHash() ? builderProjectOf() : null);
 const crewProject = () => (location.hash.startsWith('#crew/') ? decodeURIComponent(location.hash.slice('#crew/'.length)) : null);
+// "#projects/<id>": the Projects section with that project's row opened on its processes (from its page's status line).
+const computerProject = () => (location.hash.startsWith('#projects/') ? decodeURIComponent(location.hash.slice('#projects/'.length)) : null);
 
 /**
  * The project's tabs that went (part 2 of the simpler app) keep their addresses, each opening the place its content
@@ -964,13 +982,14 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 // The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
-const currentView = () => (pageProject() ? 'project' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
+const currentView = () => (pageProject() ? 'project' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
   : audienceAddress(location.hash) ? 'audience' : VIEWS.includes(hashView()) ? hashView() : 'manager');
-// The deliveries' view, its counter and the panel on a project's At a glance (ui/deliveries.js); its list stays out of
+// The deliveries' view, its counter and the card on a project's At a glance (ui/deliveries.js); its list stays out of
 // the way while the section shows its Instructions tab.
 const deliveries = new Deliveries({
   api, t, esc, locale, draw, toast, openFile, view: () => (instructionsAddress(location.hash) ? 'instructions' : currentView()), faceChip: (id, project) => faceChip(id, project),
   project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+  cardChanged: () => state && currentView() === 'project' && pageTab() === 'overview' && drawProjectPage(),
   archived: id => archived(id), projectBadge: (id, plain) => projectBadge(id, plain),
 });
 // The instructions' history (ui/instructions.js): Deliveries' Instructions tab, and a project's in its Context tab.
@@ -1154,10 +1173,18 @@ function showView() {
     else a.removeAttribute('aria-current');
   }
   drawInstructions();
+  // In progress's two tabs: Now (#operations) and History (#log, the Log as it was, a run's page too)
+  const progress = view === 'log' ? 'history' : 'now';
+  for (const a of document.querySelectorAll('[data-progress-tab]')) {
+    a.classList.toggle('active', a.dataset.progressTab === progress);
+    if (a.dataset.progressTab === progress) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
+  }
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
   audience.draw();
-  // A project's page lights Projects; a session's page, Operations (where the sessions are listed); the manager's, Conversation.
-  const section = { project: 'projects', session: 'operations', 'manager-page': 'manager' }[view] ?? view;
+  // A project's page lights Projects; a session's page and the Log, In progress (where the sessions are listed, and the
+  // Log is its History tab); the manager's, Conversation.
+  const section = navHome(view);
   for (const a of document.querySelectorAll('.nav a')) a.classList.toggle('active', a.dataset.view === section);
   $('#nav-more').classList.toggle('active', !!document.querySelector('.nav a.nav-extra.active'));
   setNavMore(false);
@@ -1179,6 +1206,8 @@ function showView() {
   drawChatAbout();
   if (view === 'crew' && state) showCrewOf(crewProject());
   else if (view !== 'crew') crewShown = null;
+  if (view === 'projects' && state) showProcessesOf(computerProject());
+  else if (view !== 'projects') processesShown = null;
   if (view === 'project' && state) {
     if (projectPage.data?.id !== pageProject()) projectPage.data = null;
     drawProjectPage();
@@ -2516,7 +2545,10 @@ const boardWait = i => i.view === 'planning' && i.kind !== 'decision';
 /** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
 
-/** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others. */
+/** The section of the menu a view is under: a project's page Projects, a session's page and the Log In progress, the manager's page the Conversation. */
+const navHome = view => ({ project: 'projects', session: 'operations', log: 'operations', 'manager-page': 'manager' })[view] ?? view;
+
+/** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others (a failed run's, of the Log, in In progress). */
 function navSections() {
   const carded = cardedIds();
   const list = attnItems().filter(i => !carded.has(i.id));
@@ -2526,7 +2558,7 @@ function navSections() {
     // Needs you counts everything that waits for you, as the projects' tabs do (the pulse's needs, src/pulse.mjs): the
     // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls
     // and a live session's requests, discreet or not. The board's items waiting for your action count in Planning.
-    const items = view === 'decisions' ? needsItems() : list.filter(i => i.view === view && !ownerNeed(i));
+    const items = view === 'decisions' ? needsItems() : list.filter(i => (i.view === 'log' ? 'operations' : i.view) === view && !ownerNeed(i));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
   });
 }
@@ -3490,20 +3522,19 @@ function drawSuggestions() {
   $('#suggestions').innerHTML = list.map(([label, text]) => `<button type="button" class="suggestion" data-suggestion="${esc(text)}">${esc(label)}</button>`).join('');
 }
 
+/**
+ * Beside In progress, one block: the manager, Claude Code's state and Chiefmate's version, with "Update now" when an
+ * update waits. The rest is elsewhere: the usage in the bottom bar and Usage, the contexts on each run's block and the
+ * Conversation's header, the next mission in Missions, each agent's state in Crew.
+ */
 function drawBridge() {
   const manager = member('manager');
-  const others = (state?.crew ?? []).filter(a => a.id !== 'manager');
   const status = agentStatus(manager);
   const claude = state?.ai.claude ?? {};
-  const account = state?.ai.account ?? {};
   let claudeLine = t('Claude Code not found');
   if (!online) claudeLine = t('No connection to Chiefmate');
   else if (claude.found === null) claudeLine = t('Checking Claude Code…');
   else if (claude.found) claudeLine = t('Claude Code {version}, ready', { version: claude.version ?? '' });
-  let accountLine = t('Account: limit reached');
-  if (!account.status) accountLine = t('Account: not measured yet');
-  else if (account.status === 'allowed') accountLine = t('Account: OK');
-  else if (account.status === 'allowed_warning') accountLine = t('Account: close to the limit');
   const update = state?.update ?? {};
   let updateLine = online ? t('Chiefmate {version}, up to date', { version: state.version }) : '';
   // Out of the main branch: the approved updates don't come in until it goes back (src/update.mjs).
@@ -3529,33 +3560,14 @@ function drawBridge() {
   let updateButton = '';
   if (job?.stage === 'manager' && !job.interruptManager) updateButton = `<button type="button" class="button secondary small" data-update-now="interrupt" title="${esc(t('The manager stops its answer now, so the update can go in. The conversation goes on in the same session after the restart, and your next message tells it the answer was interrupted.'))}">${esc(t("Interrupt the manager's answer"))}</button>`;
   else if (online && !job && update.waiting && !['changes', 'merge'].includes(update.blocked)) updateButton = `<button type="button" class="button small" data-update-now="now">${esc(t('Update now'))}</button>`;
-  const roster = others.map(a => {
-    const s = agentStatus(a);
-    return `<li>${face(a, faceState(a), 44, `${t(a.name)}: ${s[0]}`)}<div><div class="roster-name"><span>${esc(t(a.name))}</span>${stateHtml(s)}</div><div class="hint">${esc(agentDetail(a))} · ${esc(TOOL_LABELS[a.tool] && a.tool !== 'claude' ? `${TOOL_LABELS[a.tool]} · ` : '')}${esc(modelLabel(a))}</div>${speechBubble(speechFor(a.id))}</div></li>`;
-  });
   const html = `
     <div class="bridge-head">${face(manager, faceState(manager), 72, `${t(manager.name)}: ${status[0]}`)}
       <div><div class="bridge-name">${esc(t(manager.name))}</div>
         <div class="hint">${esc(t(manager.title ?? 'Manager'))} · <span class="model">${esc(shortModel(manager.model))}</span></div>
         ${stateHtml(status)}</div></div>
-    <div class="label">${esc(t('Crew on board'))}</div>
-    <ul class="roster">${roster.join('')}</ul>
-    <div class="connection hint">${esc(claudeLine)}<br>${esc(accountLine)}${online && account.updated ? ` · ${esc(t('measured {when}', { when: relative(account.updated) }))}` : ''}${updateLine ? `<br>${esc(updateLine)}` : ''}${updateButton ? `<div class="actions left update-actions">${updateButton}</div>` : ''}</div>`;
-  const signature = JSON.stringify([online, (state?.crew ?? []).map(a => [a.id, a.status, a.run, a.last?.at, a.model, a.tool]), roster, claude, account, update, Math.floor(Date.now() / 60000)]);
-  draw('#bridge', signature, html);
-}
-
-/** Beside Operations: what its list doesn't show (the next mission, the account's usage, the contexts' fill). */
-function drawSituation() {
-  const runs = going();
-  const { account } = state.usage;
-  const next = nextMission();
-  const html = `
-    <div class="label">${esc(t('Situation'))}</div>
-    <div class="block"><div class="hint">${esc(t('Next scheduled mission'))}</div><div class="value">${next ? `${esc(next.name)}<br><span class="num hint">${shortDate(next.next)} (${esc(relative(next.next))})</span>` : esc(t('None'))}</div></div>
-    <div class="block">${meter(t('Account, 5-hour window'), account.five_hour?.used, percent(account.five_hour?.used))}${meter(t("Plan's week"), account.seven_day?.used, percent(account.seven_day?.used))}</div>
-    <div class="block">${managerContextMeter()}${runs.filter(a => a.agent).map(agentContextMeter).join('')}</div>`;
-  draw('#situation', JSON.stringify([runs.map(a => [a.id, a.title, a.step, a.agent, a.context, a.doing]), state.manager.context, state.queue.length, next?.next, account.updated, Math.floor(Date.now() / 60000)]), html);
+    ${online ? `<p class="bridge-context hint">${managerContextLine()}</p>` : ''}
+    <div class="connection hint">${esc(claudeLine)}${updateLine ? `<br>${esc(updateLine)}` : ''}${updateButton ? `<div class="actions left update-actions">${updateButton}</div>` : ''}</div>`;
+  draw('#bridge', html, html);
 }
 
 // ---------- Operations ----------
@@ -3845,7 +3857,7 @@ document.addEventListener('click', async event => {
       if (!ok) return;
       await changeQueue({ action: 'no-wait', id }, t('“{title}” no longer waits for other work.', { title: r.title }));
     } else if (action === 'cancel' && r) {
-      const ok = await confirmDialog(t('Cancel run'), t('“{title}” leaves the queue without running. You can resume it later from its page in the Log.', { title: r.title }) + (r.shelved ? ` ${shelfLoss()}` : ''), t('Cancel run'));
+      const ok = await confirmDialog(t('Cancel run'), t('“{title}” leaves the queue without running. You can resume it later from its page in In progress, under History.', { title: r.title }) + (r.shelved ? ` ${shelfLoss()}` : ''), t('Cancel run'));
       if (!ok) return;
       await changeQueue({ action: 'cancel', id }, t('Canceled.'));
     }
@@ -4732,7 +4744,10 @@ function drawMissions() {
         <dt>${esc(t('Last run'))}</dt><dd>${m.last ? `${stateHtml(runState(m.last.status))} <span class="num hint">${shortDate(m.last.created)}</span>${m.last.pullRequest ? ` · <a href="${esc(m.last.pullRequest)}" target="_blank" rel="noopener">${esc(t('pull request'))}</a>` : ''}` : '—'}</dd>
       </dl>
     </div>`;
-  const html = (active.map(card).join('') || (aside.length ? '' : `<div class="empty">${esc(t('No missions yet. Add one in config/chiefmate.json, or ask the manager.'))}</div>`))
+  // first, the next scheduled one (each card says its own next run too)
+  const next = nextMission();
+  const nextLine = next ? `<p class="mission-next">${esc(t('Next scheduled mission: {name}, {when} ({relative}).', { name: next.name, when: shortDate(next.next), relative: relative(next.next) }))}</p>` : '';
+  const html = nextLine + (active.map(card).join('') || (aside.length ? '' : `<div class="empty">${esc(t('No missions yet. Add one in config/chiefmate.json, or ask the manager.'))}</div>`))
     + asideFold('missions', aside.length, aside.map(card).join(''));
   draw('#missions', html, html);
 }
@@ -4762,7 +4777,7 @@ function drawCrew() {
           <dt>${esc(a.id === 'manager' ? t('Effort (reviews)') : t('Effort'))}</dt><dd>${effortPick(a)}</dd>
           ${a.id === 'manager' ? `<dt>${esc(t('Effort (conversation)'))}</dt><dd>${effortPick(a, { chat: true })}</dd>` : ''}
         </dl>
-        <div class="actions left">${a.id === 'manager' ? `<a href="#manager" class="button secondary small">${esc(t('Talk'))}</a>` : a.inactive ? `<button type="button" class="button secondary small" data-agent-status="${esc(a.id)}" data-to="active">${esc(t('Reactivate'))}</button>` : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}">${esc(t('Assign a task'))}</button>`}</div>
+        <div class="actions left">${a.id === 'manager' ? `<a href="#manager" class="button secondary small">${esc(t('Talk'))}</a>` : a.inactive ? `<button type="button" class="button secondary small" data-agent-status="${esc(a.id)}" data-to="active">${esc(t('Reactivate'))}</button>` : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}">${esc(t('Give a task'))}</button>`}</div>
       </div>
     </article>`;
   });
@@ -4774,26 +4789,6 @@ function drawCrew() {
   drawTeams();
   if (currentView() === 'crew') showCrewOf(crewProject()); // "#crew/<id>" read before the first state
   drawCallsSettings();
-  drawPromptBuilder();
-  // drawn again when a project is set aside or comes back (the archived ones last, under "Archived"), the choice kept
-  const taskProjects = state.projects.map(p => `${p.id}:${optionSection(p.id)?.name ?? ''}`).join('|');
-  if ($('#task-project').dataset.list !== taskProjects) {
-    const chosen = $('#task-project').value;
-    $('#task-project').innerHTML = optionGroups(state.projects.map(p => [p.id, `<option value="${esc(p.id)}">${esc(p.name)}</option>`]), optionSection, { esc });
-    $('#task-project').dataset.list = taskProjects;
-    if (chosen && state.projects.some(p => p.id === chosen)) $('#task-project').value = chosen;
-    fillTaskAgents();
-  }
-}
-
-/** The task form's agents: the crew of the project chosen (its own, or the general crew). */
-function fillTaskAgents() {
-  const select = $('#task-agent');
-  const kept = select.value;
-  const team = state.teams?.find(x => x.project === $('#task-project').value);
-  const members = team?.members ?? state.crew.filter(a => a.id !== 'manager');
-  select.innerHTML = members.map(a => `<option value="${esc(a.id)}">${esc(t(a.name))}: ${esc(t(a.title ?? ''))}</option>`).join('');
-  if (members.some(a => a.id === kept)) select.value = kept;
 }
 
 /** A project's team lead, above its crew: its base agent, its memory and what it is doing. */
@@ -4917,7 +4912,7 @@ function agentCard(a, m, project) {
   const actions = [
     work,
     online && m?.runs?.[0] ? `<button type="button" class="button secondary small" data-agent-run="${esc(m.runs[0])}">${esc(t('Watch live'))}</button>` : '',
-    inactive ? '' : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}" data-assign-project="${esc(project)}">${esc(t('Assign a task'))}</button>`,
+    inactive ? '' : `<button type="button" class="button secondary small" data-assign="${esc(a.id)}" data-assign-project="${esc(project)}">${esc(t('Give a task'))}</button>`,
     `<button type="button" class="button secondary small" data-agent-adjust="${esc(a.key)}">${esc(t('Adjust'))}</button>`,
     // what was changed in what it is told, wherever it was (ui/instructions.js)
     `<a class="button secondary small" href="${esc(instructionsHash({ agent: a.id }))}">${esc(t('Changes to the instructions'))}</a>`,
@@ -5268,25 +5263,6 @@ document.addEventListener('click', async event => {
   }
   drawCallsSettings();
 });
-
-function drawPromptBuilder() {
-  const p = state.prompts ?? {};
-  let html = '';
-  if (p.configured) {
-    const google = p.origin === 'google';
-    const button = p.origin === 'library'
-      ? `<button type="button" class="button secondary small" data-prompts-sync ${p.syncing ? 'disabled' : ''}>${esc(p.syncing ? t('Updating…') : t('Update from the library'))}</button>`
-      : google ? `<button type="button" class="button secondary small" data-prompts-sync ${p.syncing || !p.cdp ? 'disabled' : ''}>${esc(p.syncing ? t('Copying…') : t('Copy from Google Docs'))}</button>
-        ${!p.cdp ? `<span class="hint">${esc(t('Needs "prompt_builder.doc_id" and "browser_cdp" in the settings.'))}</span>` : ''}` : '';
-    html = `<div class="panel">
-      <div class="label">${esc(t('Prompt builder'))}</div>
-      <p>${builderSourceLines(p).map(esc).join(' ')}${p.exists ? '' : ` ${esc(t("The steps use the projects' notes."))}`}${p.environment ? ` ${esc(t('Environment: {name}.', { name: p.environment }))}` : ''}</p>
-      ${p.sync?.ok === false ? `<p>${stateHtml([p.sync.error, 'error'])}</p>` : ''}
-      ${button ? `<div class="actions left">${button}</div>` : ''}
-    </div>`;
-  }
-  draw('#prompt-builder', html, html);
-}
 
 // ---------- Log ----------
 
@@ -5962,6 +5938,16 @@ function browsersHtml() {
     ${table}`;
 }
 
+/** "#projects/<id>": that project's row opened on its processes and brought into view, once per visit. */
+let processesShown = null;
+function showProcessesOf(id) {
+  if (!id || processesShown === location.hash) return;
+  processesShown = location.hash;
+  expanded.add(id);
+  drawComputer();
+  requestAnimationFrame(() => [...document.querySelectorAll('#computer [data-expand]')].find(x => x.dataset.expand === id)?.scrollIntoView({ block: 'center', behavior: calm() ? 'auto' : 'smooth' }));
+}
+
 function drawComputer() {
   const c = state.computer;
   const notes = [
@@ -6026,7 +6012,7 @@ async function refreshProjectPage() {
   if (pageProject() === id && state) drawProjectPage();
 }
 
-const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-computer', '#project-live-list'];
+const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
 // Each tab and the part of the page it shows.
 const TAB_PARTS = { overview: '#project-overview', live: '#project-live', tasks: '#project-tasks', files: '#project-files', context: '#project-context' };
 
@@ -6107,7 +6093,6 @@ function drawProjectPage() {
     drawProjectSummary(id, p, info);
     drawProjectOpen(id, info);
     drawProjectFacts(info);
-    drawProjectComputer(id, info);
   }
 }
 
@@ -6138,7 +6123,10 @@ function drawProjectStatus(id, info) {
   const html = [
     ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${work.phase === 'working' ? liveDot() : ''} ${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
     ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
-    `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
+    // its processes are listed in Projects, on its row opened (#projects/<id>)
+    c?.processes.length
+      ? `<a href="#projects/${encodeURIComponent(id)}" title="${esc(t('See its processes in Projects'))}">${esc(t('Memory'))} <span class="num">${c.ram ? bytes(c.ram) : '—'}</span></a>`
+      : `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
     `<span>${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
   ].join('<span class="sep" aria-hidden="true">·</span>');
   draw('#project-status', html, html);
@@ -6255,8 +6243,8 @@ function requestRow(r) {
 }
 
 /**
- * The secondary actions, in the "More" menu: Work now with Codex, the prompt builder, the development environment, the
- * folder, VS Code and the manager's conversation about the project. The live sessions start in the Live tab's New session.
+ * The secondary actions, in the "More" menu: Work now with Codex, the prompt builder, the development environment, Stop
+ * processes, the folder, VS Code and the manager's conversation about the project. The live sessions start in the Live tab's New session.
  */
 function drawProjectMore(id, info) {
   // Kept while open, so a refresh doesn't close it under the pointer.
@@ -6268,10 +6256,13 @@ function drawProjectMore(id, info) {
     : dev?.status === 'running' ? item('data-project-dev="stop"', t('Stop environment ({size})', { size: bytes(dev.ram) }))
       : ['starting', 'failed'].includes(dev?.status) ? item('data-project-dev="stop"', t('Stop environment'))
         : item(`data-project-dev="start"${noClone}`, t('Start environment'));
+  // the processes themselves are listed in Projects (#projects/<id>); Stop ends them after you confirm the list
+  const canStop = state.computer?.projects.find(x => x.id === id)?.processes.some(x => !x.crew && !x.guarded);
   const items = [
     state.charge?.[id] && !workSession(id) ? item(`data-work-now="codex"${noClone}`, t('Work now with Codex')) : '',
     state.prompts?.configured ? item('data-project-live', t('Prompt builder, then a live session')) : '',
     devItem,
+    canStop ? item(`data-stop="${esc(id)}"`, t('Stop processes')) : '',
     offered('project-open') ? item(`data-project-open="folder"${noClone}`, t('Open folder')) : '',
     info?.vscode && offered('project-vscode') ? item(`data-project-open="vscode"${noClone}`, t('Open in VS Code')) : '',
     // From another device, the project's files open in the app instead.
@@ -6295,7 +6286,10 @@ function drawProjectNeeds(id, p) {
   draw('#project-needs', html, html);
 }
 
-/** At a glance: the crew now (the Crew section, on the project), the last run (its tab) and the board (Planning, filtered by the project). */
+/**
+ * At a glance, its summary in cards: the crew now (the Crew section, on the project), the last run (its tab), the board
+ * (Planning, filtered by the project) and the deliveries waiting for you (Deliveries, filtered by it).
+ */
 function drawProjectSummary(id, p, info) {
   const runs = going().filter(a => a.project === id);
   const queued = online ? queueOrder().filter(r => r.project === id).length : 0;
@@ -6316,7 +6310,7 @@ function drawProjectSummary(id, p, info) {
   const note = state.charge?.[id]?.work?.notes?.[0];
   const cut = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n - 1)}…` : String(s ?? ''));
   const lastWork = note ? card('live', t('Your last session'), `<span class="primary">${esc(cut(note.done, 140))}</span><span class="hint">${esc(note.open ? t('Left open: {open}', { open: cut(note.open, 140) }) : relative(note.at))}</span>`) : '';
-  const html = `<div class="project-summary">${card('', t('Crew now'), crewNow, `#crew/${encodeURIComponent(id)}`)}${card('tasks', t('Last run'), result)}${card('', t('Planning'), board, '#planning', ` data-project-planning="${esc(id)}"`)}${lastWork}${audience.card(id)}</div>`;
+  const html = `<div class="project-summary">${card('', t('Crew now'), crewNow, `#crew/${encodeURIComponent(id)}`)}${card('tasks', t('Last run'), result)}${card('', t('Planning'), board, '#planning', ` data-project-planning="${esc(id)}"`)}${deliveries.cardHtml(id)}${lastWork}${audience.card(id)}</div>`;
   draw('#project-summary', html, html);
 }
 
@@ -6327,8 +6321,8 @@ const nextStep = status => ({
 })[status] ?? '';
 
 /**
- * The project's open matters, the same the agent in charge reads: a summary line first, the detail folded (the board's
- * open items, the deliveries waiting for you, the runs of the week and the live sessions).
+ * Under the cards, one fold: the project's open matters as the agent in charge reads them (the deliveries waiting for
+ * you, the board's open items, the runs of the week and the live sessions), its summary naming what there is.
  */
 function drawProjectOpen(id, info) {
   const m = info && !info.error ? info.open : null;
@@ -6352,13 +6346,9 @@ function drawProjectOpen(id, info) {
     stateHtml(r.merged ? [t('Merged'), 'ok'] : r.discarded ? [t('Discarded'), 'neutral'] : runState(r.status))));
   const sessions = m.sessions.map(s => row(esc(s.name), [esc(`${toolName(s.tool)} · ${s.mode === 'app' ? t('in the app') : t('in a window')} · ${relative(s.started)}`)]));
   const empty = !deliveries.length && !plan.length && !recent.length && !sessions.length;
-  const html = `<div class="open-matters">
-      <div class="label">${esc(t('Open matters'))}</div>
-      <p class="open-matters-line">${esc(empty ? t('Nothing open: no delivery waiting, no open item, no recent run, no live session.') : parts.join(' · '))}</p>
-      ${empty ? '' : `<details class="charge-earlier" data-keep-open="open-matters-${esc(id)}"><summary>${esc(t('Details'))}</summary>
-        ${group(t('Deliveries waiting for you'), deliveries)}${group(t('Open items on the board'), plan)}${group(t('Runs of the last 7 days'), recent)}${group(t('Live sessions'), sessions)}
-        <p class="hint">${esc(t('The agent in charge reads the same summary at every message.'))}</p></details>`}
-    </div>`;
+  const html = empty ? '' : `<details class="charge-earlier open-matters" data-keep-open="open-matters-${esc(id)}"><summary>${esc(t('Details'))} <span class="hint">· ${esc(parts.join(' · '))}</span></summary>
+      ${group(t('Deliveries waiting for you'), deliveries)}${group(t('Open items on the board'), plan)}${group(t('Runs of the last 7 days'), recent)}${group(t('Live sessions'), sessions)}
+      <p class="hint">${esc(t('The agent in charge reads the same summary at every message.'))}</p></details>`;
   // Drawn again only when what it shows changes; opened, it stays open.
   draw('#project-open', html, html);
 }
@@ -6422,25 +6412,6 @@ function drawProjectHistory(info) {
       : `<div class="empty">${esc(t('No runs of this project yet.'))}</div>`}`
     : '';
   draw('#project-history', JSON.stringify([list.map(r => [r.id, r.status, r.ended, r.pullRequest, r.needsYou, r.result, r.reviewedBy]), !!info && !info.error, language()]), html);
-}
-
-/** The project on this computer: its state, its memory, its processes and its development environment. */
-function drawProjectComputer(id, info) {
-  const c = state.computer.projects.find(x => x.id === id);
-  if (!c) return draw('#project-computer', '', '');
-  const canStop = c.processes.some(x => !x.crew && !x.guarded);
-  const dev = info?.dev;
-  const devLine = !info?.devStart ? ''
-    : `<div class="dev-line"><span class="label">${esc(t('Development environment'))}</span>${stateHtml(dev?.status === 'running' ? [t('Running'), 'ok'] : dev?.status === 'starting' ? [t('Starting…'), 'info'] : dev?.status === 'failed' ? [t('Failed'), 'error'] : [t('Stopped'), 'neutral'])}${dev?.status === 'running' ? `<span class="num">${bytes(dev.ram)}</span>` : ''}${dev && dev.status !== 'stopped' ? `<button type="button" class="button danger small" data-project-dev="stop">${esc(t('Stop'))}</button>` : `<button type="button" class="button secondary small" data-project-dev="start"${info.clone ? '' : ' disabled'}>${esc(t('Start'))}</button>`}</div>`;
-  const notes = [state.computer.supported ? '' : t("The projects' processes are read on Windows only."), state.computer.error ? t("Couldn't read the processes: {error}", { error: state.computer.error }) : ''].filter(Boolean);
-  const html = `<h2 class="section-title">${esc(t('On this computer'))}</h2>
-    <div class="panel">
-      <div class="computer-line">${stateHtml(projectState(c))}<span class="num">${c.ram ? bytes(c.ram) : '—'}</span><span class="hint">${esc(t('{count} {count:process|processes}', { count: c.processes.length }))}</span>${canStop ? `<button type="button" class="button danger small" data-stop="${esc(id)}">${esc(t('Stop processes'))}</button>` : ''}</div>
-      ${devLine}
-      ${notes.map(n => `<div class="hint">${esc(n)}</div>`).join('')}
-      ${c.processes.length ? processTable(c) : ''}
-    </div>`;
-  draw('#project-computer', html, html);
 }
 
 // ---------- A project's Context tab ----------
@@ -6859,6 +6830,38 @@ function fillProjectTask(id) {
   select.dataset.list = key;
 }
 
+/**
+ * "Give a task" on a crew member (Crew section): the project's Tasks and history tab, its form with the member chosen
+ * and the field ready to write. The one task form of the app for a crew member (the Builder's "Send as a task" sends
+ * a prompt).
+ */
+function giveTask(project, agent) {
+  location.hash = projectHash(project, 'tasks');
+  drawProjectPage();
+  const form = $('#project-task-form');
+  if ([...form.agent.options].some(o => o.value === agent)) form.agent.value = agent;
+  form.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'nearest' });
+  form.instruction.focus();
+}
+
+/** The projects a base agent works in (those of the general crew it is in), and the owner's choice of one; null: none. */
+async function askTaskProject(agent) {
+  const ids = (state.teams ?? []).filter(x => x.members.some(a => a.id === agent)).map(x => x.project);
+  const list = state.projects.filter(p => ids.includes(p.id));
+  const name = t(member(agent)?.name ?? agent);
+  if (!list.length) {
+    toast(t('{name} is in no project now.', { name }));
+    return null;
+  }
+  if (list.length === 1) return list[0].id;
+  const dialog = $('#give-dialog');
+  $('#give-dialog-title').textContent = t('Give a task to {name}', { name });
+  $('#give-project').innerHTML = optionGroups(list.map(p => [p.id, `<option value="${esc(p.id)}">${esc(p.name)}</option>`]), optionSection, { esc });
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'go' ? $('#give-project').value : null), { once: true }));
+}
+
 $('#project-task-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
@@ -7231,7 +7234,7 @@ function drawBuilderTop() {
     const library = s.origin === 'library';
     const title = library ? t("Updates the library's copy (git), then reads it.") : s.origin === 'google' && d.cdp ? t('Copies the document from Google Docs again, then reads it.') : t('Reads the copy on this computer again.');
     const stale = library ? t("The library's copy was last updated more than {days} days ago: reload it.", { days: s.staleDays }) : t('The copy is more than {days} days old: reload it to get your latest changes.', { days: s.staleDays });
-    status = `<div class="builder-status"><p>${builderSourceLines(s).map(esc).join(' ')}</p>
+    status = `<div class="builder-status"><p>${builderSourceLines(s).map(esc).join(' ')}${s.exists === false ? ` ${esc(t("The steps use the projects' notes."))}` : ''}${p.environment ? ` ${esc(t('Environment: {name}.', { name: p.environment }))}` : ''}</p>
       ${s.stale ? stateHtml([stale, 'warn']) : ''}
       ${sync.ok === false ? stateHtml([sync.error, 'error']) : ''}
       <button type="button" class="button secondary small" data-builder-reload title="${esc(title)}"${syncing ? ' disabled' : ''}>${esc(syncing ? (library ? t('Updating…') : t('Copying…')) : t('Reload document'))}</button></div>`;
@@ -8802,11 +8805,11 @@ async function refresh() {
   drawTitle();
   drawStatusbar();
   drawChat();
+  drawChatContext();
   drawChatAbout();
   drawAttachButtons();
   drawDecisions();
   drawBridge();
-  drawSituation();
   drawOperations();
   drawMissions();
   drawCrew();
@@ -8816,6 +8819,7 @@ async function refresh() {
   drawSpending();
   drawAutopilot();
   drawComputer();
+  if (currentView() === 'projects') showProcessesOf(computerProject()); // "#projects/<id>" read before the first state
   drawPlan();
   drawPlanning();
   drawRadar();
@@ -9088,22 +9092,6 @@ $('#new-conversation').addEventListener('click', async () => {
   refresh();
 });
 
-$('#task-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const form = event.target;
-  try {
-    await api('/api/task', { agent: form.agent.value, project: form.project.value, instruction: form.instruction.value, review: form.review.checked });
-    form.instruction.value = '';
-    toast(t('Task queued.'));
-    location.hash = '#operations';
-    refresh();
-  } catch (error) {
-    toast(error.message);
-  }
-});
-
-$('#task-project').addEventListener('change', fillTaskAgents);
-
 $('#reset-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target;
@@ -9276,23 +9264,9 @@ document.addEventListener('click', async event => {
       toast(t('Mission queued.'));
       location.hash = '#operations';
     } else if (target.dataset.assign) {
-      // From a project's org chart: that project's member (the task form is in the Crew section).
-      if (target.dataset.assignProject && $('#task-project').value !== target.dataset.assignProject) {
-        $('#task-project').value = target.dataset.assignProject;
-        fillTaskAgents();
-      }
-      if (location.hash !== '#crew') {
-        location.hash = '#crew';
-        await new Promise(resolve => setTimeout(resolve, 60));
-      }
-      if (![...$('#task-agent').options].some(o => o.value === target.dataset.assign)) {
-        const home = state.teams?.find(x => x.members.some(a => a.id === target.dataset.assign));
-        if (home) $('#task-project').value = home.project;
-        fillTaskAgents();
-      }
-      $('#task-agent').value = target.dataset.assign;
-      $('#task-form').scrollIntoView({ behavior: 'smooth' });
-      $('#task-form').instruction.focus();
+      // "Give a task": the project's Tasks form with the member chosen; a base agent's card asks the project first
+      const project = target.dataset.assignProject || (await askTaskProject(target.dataset.assign));
+      if (project) giveTask(project, target.dataset.assign);
     } else if (target.dataset.select) {
       selectedRun = target.dataset.select;
       // On a phone, the run's page has its own address, so going back leads to the list.
@@ -9429,12 +9403,6 @@ document.addEventListener('click', async event => {
       $('#context-text').textContent = text;
       $('#context-dialog').showModal();
       return;
-    } else if (target.hasAttribute('data-prompts-sync')) {
-      target.disabled = true;
-      const library = state.prompts?.origin === 'library';
-      toast(library ? t("Updating the library's copy…") : t('Copying the prompt builder…'));
-      const status = await api('/api/prompts-sync', {});
-      toast(status.ok ? (library ? t('Document updated from the library.') : t('Prompt builder copied.')) : status.error);
     } else if (target.dataset.autopilot) {
       const on = target.dataset.autopilot === 'on';
       doneUndo(await api('/api/autopilot', { enabled: on }), on ? t('Autopilot on') : t('Autopilot off'), on ? t('Autopilot turned on.') : t('Autopilot turned off.'));
