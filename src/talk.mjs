@@ -2,7 +2,8 @@
 // step going on; the message reaches the agent without losing its work:
 // - when the agent is waiting for the owner (needs-you --wait), the message answers that request and the waiting
 //   command hands it over;
-// - otherwise the agent's turn ends at a safe point (once the actions under way finish) and the message is its next
+// - otherwise the agent's turn ends at a safe point (once the actions under way finish, however long they take: a
+//   command waiting for the owner or for the Windows administrator is never cut) and the message is its next
 //   turn, in the same Claude Code process: the browser it opened and its commands in the background go on
 //   (runClaude's deliver and nextTurn). A message that comes once the step's process is ending resumes the same
 //   session (--resume) in a new process instead, on the same branch and working copy.
@@ -49,7 +50,8 @@ export function talkTo(runId, text, { by = 'owner', resume = resumeRun, replyTo 
     // in a live conversation, the agent waits for this message: it goes in at once
     l.wake();
   } else if (!l.process?.deliver?.()) {
-    l.process?.interrupt?.();
+    // Codex and Grok keep no process between turns: the step stops once its actions finish, and resumes with the message
+    l.process?.interrupt?.({ patient: true });
   }
   saveRun(run);
   return entry;

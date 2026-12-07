@@ -729,7 +729,8 @@ export function grokEvents(event) {
  * interrupt, pid, args }. The agent's instructions go at the top of the first prompt (neither tool takes a system
  * prompt to add to its own). The step's log (.jsonl) gets the agent's text and actions in Claude Code's shape, so the
  * agent's panel and the logbook read every tool alike; the tool's own output goes to <log>.raw.jsonl.
- * interrupt() waits for the actions under way, then stops the tool: the same session goes on with session.resume.
+ * interrupt() waits for the actions under way (at most 2 minutes; with { patient: true }, however long they take), then
+ * stops the tool: the same session goes on with session.resume.
  */
 export function runTool(tool, options) {
   const { dir, prompt, system, model, effort, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0, session = {} } = options;
@@ -778,9 +779,10 @@ export function runTool(tool, options) {
   }
   const inFlight = new Map();
   let interrupting = null;
-  function interrupt() {
+  function interrupt(options = {}) {
     if (cancelReason || interrupting || child.exitCode !== null) return false;
-    interrupting = setTimeout(() => stop(child), 120_000);
+    // patient (a message to hand over, not a pause): no cap, the actions under way always finish
+    interrupting = options.patient ? true : setTimeout(() => stop(child), 120_000);
     if (!inFlight.size) stop(child);
     return true;
   }
