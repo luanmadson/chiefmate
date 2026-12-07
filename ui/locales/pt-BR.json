@@ -3790,8 +3790,7 @@
   "Traffic sources": "Origens",
   "Last day read": "Último dia lido",
   "{date}: partial, up to the last good read": "{date}: parcial, até a última leitura boa",
-  "Last day read, partial": "Último dia lido, parcial"
-,
+  "Last day read, partial": "Último dia lido, parcial",
   "Any": "Qualquer",
   "Highest potential": "Maior potencial",
   "Best bet": "Melhor aposta",
@@ -3846,5 +3845,13 @@
   "This run already works in a copy of its own: it stays a parallel front until it ends.": "Esta execução já trabalha numa cópia própria: continua frente paralela até terminar.",
   "This run works in a copy of its own (parallel front): {path}": "Esta execução trabalha numa cópia própria (frente paralela): {path}",
   "Its own copy (parallel front) was made again from its branch.": "A cópia própria (frente paralela) foi refeita a partir do branch.",
-  "Its own copy (parallel front) was removed: its branch {branch} stays.": "A cópia própria (frente paralela) foi removida: o branch {branch} continua."
+  "Its own copy (parallel front) was removed: its branch {branch} stays.": "A cópia própria (frente paralela) foi removida: o branch {branch} continua.",
+  "Answering": "Respondendo",
+  "Online": "No ar",
+  "Account limit": "Limite da conta",
+  "Decided by itself": "Decidiu sozinho",
+  "Accounts and usage": "Contas e uso",
+  "{name} talks with you, hands the work out across the projects and reports back.": "{name} conversa com você, distribui o trabalho entre os projetos e presta contas.",
+  "What was settled without you in the last day, by the manager, the autopilot or Chiefmate itself, newest first. What has had no effect yet can still be undone.": "O que foi decidido sem você no último dia, pelo gerente, pelo piloto automático ou pelo próprio Chiefmate, do mais recente ao mais antigo. O que ainda não teve efeito pode ser desfeito.",
+  "Nothing was settled without you in the last day.": "Nada foi decidido sem você no último dia."
 }

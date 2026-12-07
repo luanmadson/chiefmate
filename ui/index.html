@@ -27,6 +27,8 @@
       </div>
       <!-- The projects in focus, each a tab with its pulse (src/pulse.mjs), then the queued ones; the others in "More" (drawProjectStrip in ui/app.js) -->
       <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden>
+        <!-- The manager's own page, first and set apart from the projects (drawStripManager in ui/app.js) -->
+        <a id="pstrip-manager" class="pstrip-manager" href="#manager-page"></a>
         <div id="pstrip-tabs" class="pstrip-tabs"></div>
         <div id="pstrip-more" class="pstrip-more" hidden>
           <button type="button" id="pstrip-more-button" class="pstrip-more-button" aria-expanded="false" aria-controls="pstrip-list"></button>
@@ -309,6 +311,21 @@
             </div>
           </div>
         </div>
+      </section>
+
+      <!-- The manager's page, as a project's: its conversation and what it does across the projects. The Needs you cards and
+           the accounts' usage are borrowed from their sections (lend in ui/app.js), the queue drawn again here. -->
+      <section class="view" id="view-manager-page">
+        <div class="project-head">
+          <div id="mpage-title" class="mpage-title"></div>
+          <div id="mpage-status" class="project-status"></div>
+        </div>
+        <div id="mpage-tabs" class="tabs"></div>
+        <div id="mpage-talk" class="project-tab"></div>
+        <div id="mpage-decided" class="project-tab" hidden></div>
+        <div id="mpage-needs" class="project-tab" hidden></div>
+        <div id="mpage-queue" class="project-tab" hidden></div>
+        <div id="mpage-usage" class="project-tab" hidden></div>
       </section>
 
       <section class="view" id="view-session">
