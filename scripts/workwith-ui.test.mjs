@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickHint, pickListHtml, pickWho, switchTexts, taskOf } from '../ui/workwith.js';
+import { callableAgent, callableOf, cardActionHtml, pickArrowHtml, pickHint, pickListHtml, pickWho, switchTexts, taskOf } from '../ui/workwith.js';
 
 const readUi = file => readFileSync(new URL(`../ui/${file}`, import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const app = readUi('app.js');
@@ -57,15 +57,14 @@ test('who an agent is: a short specialty, else its title; what choosing it does'
   assert.equal(pickHint(curator, { t }), 'Trabalha com você no seu clone, com a própria memória e as próprias instruções aqui');
 });
 
-test('the project page offers the choice only when there is someone besides the agent in charge', () => {
-  assert.equal(pickButtonHtml(crew().slice(0, 1), { t, esc }), '');
-  const button = pickButtonHtml(crew(), { t, esc });
+test("the project page's Work now has its arrow only when there is someone besides the agent in charge", () => {
+  assert.equal(pickArrowHtml(crew().slice(0, 1), { t, esc }), '');
+  const button = pickArrowHtml(crew(), { t, esc });
   assert.match(button, /data-work-pick/);
-  assert.match(button, />Trabalhar com outro agente</);
-  // the names are the others', by first name
-  assert.match(button, />Marina, Davi, Lia</);
+  // the names are the others', by first name, in its label
+  assert.match(button, /aria-label="Trabalhar agora com outro agente: Marina, Davi, Lia"/);
   const many = [...crew(), { key: 'x', member: 'x', name: 'Caio', inCharge: false }];
-  assert.match(pickButtonHtml(many, { t, esc }), />Marina, Davi, Lia e mais 1</);
+  assert.match(pickArrowHtml(many, { t, esc }), /: Marina, Davi, Lia e mais 1"/);
 });
 
 test("the agent card's button: Talk with on a task, back to its session, else Work now with it", () => {

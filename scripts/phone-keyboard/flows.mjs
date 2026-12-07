@@ -281,8 +281,9 @@ const KEYBOARD_STATES = {
   'everything open, the manager answering': { work: true, folds: OPEN },
   'header folded': { calls: false, folds: { top: true } },
   'focus mode': { calls: false, focus: true },
-  "a project's Manager tab": { calls: false, hash: '#project/loja/manager' },
-  "a project's Manager tab, the call bar open": { folds: { calls: false }, hash: '#project/loja/manager' },
+  // a project's old Manager tab: the Conversation with its tag "About: <project>" above the field
+  'the Conversation about a project': { calls: false, hash: '#project/loja/manager' },
+  'the Conversation about a project, the call bar open': { folds: { calls: false }, hash: '#project/loja/manager' },
   "the manager's page": { calls: false, hash: '#manager-page' },
   "the manager's page, the call bar open": { folds: { calls: false }, hash: '#manager-page' },
   'zoom 1.02': { calls: false, zoom: 1.02 },
@@ -814,8 +815,8 @@ export const FLOWS = {
       return { ...found, leaks: [...leaks] };
     },
   },
-  // "Work with another agent" (ui/workwith.js) on the shop's page, made up in the page (workWith): the page with its
-  // button, the list (the default, one at work on a task, one with its session open), the question before ending
+  // Work now's arrow (ui/workwith.js) on the shop's page, made up in the page (workWith): the page with its
+  // arrow, the list (the default, one at work on a task, one with its session open), the question before ending
   // another agent's session and going back to it, the page and the Live tab saying whose the session is, then the Crew
   // view's agent card with its own button. Local folders shown as D:/loja; leaks lists any capture with a personal path.
   'work-with': {
@@ -846,7 +847,7 @@ export const FLOWS = {
       };
       // the page as it opens: Work now with the agent in charge, and the choice beside it
       await at('#project/loja', {});
-      found.button = await page.eval("document.querySelector('[data-work-pick]')?.innerText.replace(/\\s+/g, ' ') ?? null");
+      found.button = await page.eval("(() => { const b = document.querySelector('[data-work-pick]'); return b ? (b.getAttribute('aria-label') || b.innerText).replace(/\\s+/g, ' ') : null; })()");
       found.project = await faults(ctx);
       await shoot('work-with-project', ['#project-actions .action-big[data-work-now], #project-actions .action-big[data-work-open]', '[data-work-pick]']);
       // an older app (--app-from) has no choice: its page with a session open, its Live tab and Crew, for the captures before
@@ -1699,7 +1700,7 @@ export const FLOWS = {
       return { small: [...new Set([...top, ...power])] };
     },
   },
-  // The deliveries (the deliveries scene): a project's panel, the list, the gains-and-savings study opened as a
+  // The deliveries (the deliveries scene): a project's Deliveries card, the list, the gains-and-savings study opened as a
   // document, its CSV as a chart and as a table. On an app without them (--app-from an older copy), the same files
   // through the project's Files tab. No keyboard: whether the page scrolls sideways.
   deliveries: {
@@ -1727,8 +1728,9 @@ export const FLOWS = {
       await open('#project/loja');
       const has = await page.eval("!!document.querySelector('#view-deliveries')");
       if (has) {
-        await wait('#project-deliveries .delivery');
-        await page.eval("document.querySelector('#project-deliveries').scrollIntoView({ block: 'start' })");
+        // its Deliveries card among the summary's (an older app: its Deliveries panel)
+        await wait('#project-summary a.summary-card[href^="#deliveries/"], #project-deliveries .delivery');
+        await page.eval("document.querySelector('#project-deliveries:not([hidden]), #project-summary').scrollIntoView({ block: 'start' })");
       }
       await sleep(600);
       // The made-up clone sits in this copy's scratch folder, under the user's own folder: its path and branch are
@@ -1936,12 +1938,12 @@ export const FLOWS = {
       await sleep(400);
       await capture('context-end');
       // one agent's changes, from its card in the shop's crew
-      await open('#project/loja/crew');
-      await wait('#project-team .agent-row');
-      await page.eval("(() => { const row = [...document.querySelectorAll('#project-team .agent-row')].find(d => d.querySelector('a[href$=\"#instructions?agent=designer\"]')); if (row) { row.open = true; row.scrollIntoView({ block: 'start' }); } })()");
+      await open('#project/loja/crew'); // its old address: the Crew section, the shop's team open
+      await wait('#teams [data-team="loja"] .agent-row');
+      await page.eval("(() => { const row = [...document.querySelectorAll('#teams [data-team=loja] .agent-row')].find(d => d.querySelector('a[href$=\"#instructions?agent=designer\"]')); if (row) { row.open = true; row.scrollIntoView({ block: 'start' }); } })()");
       await sleep(400);
       await capture('agent-card');
-      result.agentLink = await page.eval("document.querySelector('#project-team details[open] a[href*=\"#instructions?agent=\"]')?.getAttribute('href') ?? null");
+      result.agentLink = await page.eval("document.querySelector('#teams [data-team=loja] details[open] a[href*=\"#instructions?agent=\"]')?.getAttribute('href') ?? null");
       if (result.agentLink) {
         await open(result.agentLink);
         await wait('#instructions-view .instr-row');
@@ -2189,7 +2191,7 @@ export const FLOWS = {
       return { viewer, chips, small: [...new Set([...compose, ...live])] };
     },
   },
-  // A project's conversation with the agent in charge (its In charge tab).
+  // A project's conversation with the agent in charge, pinned at the top of its Live tab (the old In charge tab's address).
   'project-charge': {
     scene: 'none',
     async run(ctx) {

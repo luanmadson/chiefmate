@@ -4,20 +4,26 @@
 // the arrows move between its items and Escape closes it (menuKey). Pure: ui/app.js draws it, scripts/unit.mjs tests it.
 
 /**
- * The control. label: the button's words; items: [{ attrs, name, detail, title }], attrs being the item's own
- * attributes (data-*), already escaped; one: the button's words when there is one item only (else label). key: the
- * menu stays open when its place is drawn again (draw's data-keep-open in ui/app.js). cls: classes of the place's own.
- * off: why none can be chosen now (the button shows, disabled, with it as its tip).
+ * The control. label: the button's words; items: [{ attrs, name, detail, title, ways }], attrs being the item's own
+ * attributes (data-*), already escaped; ways: [{ attrs, name }], the item's ways to be chosen (in the app, in a
+ * window), each a button of its own on the item's row, which then always shows in the menu. one: the button's words
+ * when there is one item only (else label). key: the menu stays open when its place is drawn again (draw's
+ * data-keep-open in ui/app.js). cls: classes of the place's own. off: why none can be chosen now (the button shows,
+ * disabled, with it as its tip).
  */
 export function choiceHtml({ label, one = label, items, key = '', cls = '', off = '' }, { esc }) {
   if (!items.length) return '';
   const extra = cls ? ` ${esc(cls)}` : '';
   if (off) return `<button type="button" class="button secondary${extra}" disabled title="${esc(off)}">${esc(items.length === 1 ? one : label)}</button>`;
-  if (items.length === 1) {
+  const ways = items.some(x => x.ways?.length);
+  if (items.length === 1 && !ways) {
     const [x] = items;
     return `<button type="button" class="button secondary${extra}" ${x.attrs} title="${esc(x.title ?? x.name)}">${esc(one)}</button>`;
   }
-  const rows = items.map(x => `<button type="button" class="menu-item menu-choice" ${x.attrs}${x.title ? ` title="${esc(x.title)}"` : ''}><span class="menu-choice-name">${esc(x.name)}</span>${x.detail ? `<span class="menu-choice-detail">${esc(x.detail)}</span>` : ''}</button>`);
+  const head = x => `<span class="menu-choice-name">${esc(x.name)}</span>${x.detail ? `<span class="menu-choice-detail">${esc(x.detail)}</span>` : ''}`;
+  const rows = items.map(x => (x.ways?.length
+    ? `<div class="menu-choice menu-ways"${x.title ? ` title="${esc(x.title)}"` : ''}>${head(x)}<span class="menu-ways-row">${x.ways.map(w => `<button type="button" class="menu-item menu-way" ${w.attrs}>${esc(w.name)}</button>`).join('')}</span></div>`
+    : `<button type="button" class="menu-item menu-choice" ${x.attrs}${x.title ? ` title="${esc(x.title)}"` : ''}>${head(x)}</button>`));
   return `<details class="menu choose${extra}"${key ? ` data-keep-open="${esc(key)}"` : ''}><summary class="button secondary">${esc(label)}</summary><div class="menu-list">${rows.join('')}</div></details>`;
 }
 
