@@ -1519,7 +1519,6 @@ export const FLOWS = {
       return { marks, small: [...new Set(small)] };
     },
   },
-  // The top bar on every page, then the power dialog opened from it. No keyboard: what a finger can tap under 44 px.
   // The archive scenes (seedArchive in seed.mjs): a project hibernated with its mission, a stalled delivery, a run in
   // the queue and board items; one retired; a mission suspended in an active project. "archive-legacy": the same data
   // with the manager's old marks, not migrated (the before): each section where they show, from the top.
@@ -1590,6 +1589,9 @@ export const FLOWS = {
         for (const name of [...NAMES, ...wanted]) if (got.out.includes(name)) problems.push(`${view}: "${name}" in the default view, in ${got.where[name]}`);
         must(got.folds === 1, `${view}: ${got.folds} archive sections (one per screen)`);
         for (const name of wanted) must(got.inside.includes(name), `${view}: "${name}" not in the archive's section`);
+        // the default view's end: the last of the active ones, then the section folded
+        await page.eval(`document.querySelector(${JSON.stringify(`${box} .archive-fold`)})?.scrollIntoView({ block: 'end' })`);
+        await sleep(300);
         await capture(`archive-${view}`);
         // "Show archived": the section open, what is in it in sight, nothing sideways
         await page.eval(`(() => { const d = document.querySelector(${JSON.stringify(`${box} .archive-fold`)}); if (d && !d.open) d.querySelector('summary').click(); d?.scrollIntoView({ block: 'start' }); })()`);
@@ -1629,6 +1631,16 @@ export const FLOWS = {
       must(shown, "More's archive open: its first project is not in sight");
       await capture('archive-strip-open');
       seen.strip = strip;
+      // the newspaper's own page: its badge beside its name, since when and why on a tap
+      await open('#project/jornal');
+      await afterReading();
+      await sleep(500);
+      const badge = await page.eval(`(() => { const b = document.querySelector('#project-title .standing-badge'); if (!b) return null; b.querySelector('summary')?.click(); return { word: b.querySelector('.standing-word')?.textContent ?? '', more: b.querySelector('.standing-more')?.textContent ?? '' }; })()`);
+      must(badge?.word === 'Hibernado', `the project's page: its badge says ${JSON.stringify(badge?.word)}`);
+      must(/^Desde /.test(badge?.more ?? ''), `the project's page: its badge tells ${JSON.stringify(badge?.more)}`);
+      await sleep(300);
+      await capture('archive-project');
+      seen.page = badge;
       // the newspaper back: its mission, its board items and its delivery in the default view again
       try {
         cli('project-reactivate', 'jornal');
@@ -1647,11 +1659,16 @@ export const FLOWS = {
         }
         must(got?.out.includes(name), `reactivated, ${view}: "${name}" not back in the default view`);
         must(!got?.inside.includes('Jornal do bairro'), `reactivated, ${view}: still in the archive`);
+        if (view !== 'missions') continue;
+        // its mission back among the active ones, in color, its time kept
+        await page.eval(`[...document.querySelectorAll('#missions > .mission')].find(m => m.textContent.includes(${JSON.stringify(name)}))?.scrollIntoView({ block: 'center' })`);
+        await sleep(300);
+        await capture('archive-reactivated');
       }
-      await capture('archive-reactivated');
       return { seen, problems };
     },
   },
+  // The top bar on every page, then the power dialog opened from it. No keyboard: what a finger can tap under 44 px.
   'top-power': {
     scene: 'none',
     desktop: true,

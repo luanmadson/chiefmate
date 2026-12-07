@@ -40,11 +40,11 @@ test('archive: the badge says the state, and since when and why on a tap', () =>
   assert.equal(standingMore(projects[1].standing, { t, date }), 'Desde 2026-11-01. Pausa de fim de ano.');
   assert.equal(standingMore({ state: 'retired' }, { t, date }), '');
   const badge = standingBadge(projects[1].standing, { t, esc, date });
-  assert.match(badge, /^<details class="standing-badge" data-standing="hibernated"><summary>Hibernado<\/summary>/);
+  assert.match(badge, /^<details class="standing-badge" data-standing="hibernated"><summary><span class="standing-word">Hibernado<\/span><\/summary>/);
   assert.match(badge, /Desde 2026-11-01\. Pausa de fim de ano\./);
   const plain = standingBadge(projects[1].standing, { t, esc, date, plain: true });
-  assert.match(plain, /^<span class="standing-badge"[^>]* title="Hibernado\. Desde 2026-11-01\. Pausa de fim de ano\.">Hibernado<\/span>$/);
-  assert.match(standingBadge({ state: 'retired' }, { t, esc, date }), /^<span class="standing-badge" data-standing="retired">Desativado<\/span>$/);
+  assert.match(plain, /^<span class="standing-badge"[^>]* title="Hibernado\. Desde 2026-11-01\. Pausa de fim de ano\."><span class="standing-word">Hibernado<\/span><\/span>$/);
+  assert.match(standingBadge({ state: 'retired' }, { t, esc, date }), /^<span class="standing-badge" data-standing="retired"><span class="standing-word">Desativado<\/span><\/span>$/);
   assert.equal(standingBadge({ state: 'active' }, { t, esc, date }), '');
   assert.equal(standingBadge(null, { t, esc, date }), '');
 });

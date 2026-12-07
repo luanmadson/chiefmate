@@ -30,16 +30,18 @@ export function standingMore(s, { t, date }) {
 }
 
 /**
- * A state's badge (s: { state, since, reason }; state "hibernated", "retired" or "suspended"). Its word always shows;
- * since when and why open on a tap (a <details>, as the app's help). "plain": a <span> with all of it in its title, for
- * a place a tap can't take (inside a link or a button). Empty for an active one.
+ * A state's badge (s: { state, since, reason }; state "hibernated", "retired" or "suspended"). Its word always shows, in
+ * a tag of its own (.standing-word: on a phone the line around it is a finger's height, the tag stays small); since
+ * when and why open on a tap (a <details>, as the app's help). "plain": a <span> with all of it in its title, for a
+ * place a tap can't take (inside a link or a button). Empty for an active one.
  */
 export function standingBadge(s, { t, esc, date, plain = false }) {
   const word = standingWord(s?.state, t);
   if (!word) return '';
   const more = standingMore(s, { t, date });
-  if (plain || !more) return `<span class="standing-badge" data-standing="${esc(s.state)}"${more ? ` title="${esc(`${word}. ${more}`)}"` : ''}>${esc(word)}</span>`;
-  return `<details class="standing-badge" data-standing="${esc(s.state)}"><summary>${esc(word)}</summary><span class="standing-more">${esc(more)}</span></details>`;
+  const tag = `<span class="standing-word">${esc(word)}</span>`;
+  if (plain || !more) return `<span class="standing-badge" data-standing="${esc(s.state)}"${more ? ` title="${esc(`${word}. ${more}`)}"` : ''}>${tag}</span>`;
+  return `<details class="standing-badge" data-standing="${esc(s.state)}"><summary>${tag}</summary><span class="standing-more">${esc(more)}</span></details>`;
 }
 
 /**

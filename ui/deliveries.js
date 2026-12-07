@@ -246,13 +246,17 @@ export class Deliveries {
     }[reason] ?? reason;
   }
 
-  /** The line under the count: what the list leaves out by default, or that it shows everything. */
-  asideLine(count) {
+  /**
+   * The line under the count: what the list leaves out by default, or that it shows everything. "resting": an archived
+   * project's deliveries may be among them (that project filtered; elsewhere they are in the archive's own section).
+   */
+  asideLine(count, resting = false) {
     const { t } = this.ui;
     if (!count) return '';
-    return this.all
-      ? t('Showing everything, with the {count} {count:delivery|deliveries} set aside marked.', { count })
-      : t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count });
+    if (this.all) return t('Showing everything, with the {count} {count:delivery|deliveries} set aside marked.', { count });
+    return resting
+      ? t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count })
+      : t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents and older routine results.', { count });
   }
 
   /** How many are new of how many, in words (one and many apart). */
@@ -312,7 +316,7 @@ export class Deliveries {
     const shown = this.all ? c.total : c.total + asideCount;
     const toggle = asideCount ? `<button type="button" class="kind-chip deliveries-all${this.all ? ' active' : ''}" aria-pressed="${this.all}" data-deliveries-all>${esc(t('Show all'))} <span class="num">${shown}</span></button>` : '';
     const read = c.new ? `<button type="button" class="button secondary small" data-deliveries-read="${esc(project ?? '')}">${esc(t('Mark all as read'))}</button>` : '';
-    const note = this.asideLine(asideCount);
+    const note = this.asideLine(asideCount, !!project && archived(project));
     const head = c.total || asideCount
       ? `<div class="deliveries-head"><p class="deliveries-line">${esc(line)}</p><div class="deliveries-actions">${toggle}${read}</div></div>${note ? `<p class="deliveries-aside-line">${esc(note)}</p>` : ''}`
       : '';
@@ -340,7 +344,9 @@ export class Deliveries {
            <ul class="deliveries in-panel">${list.slice(0, PANEL_ROWS).map(e => this.rowHtml(e, { project: false })).join('')}</ul>
            ${more}`
         : aside
-          ? `<div class="empty">${esc(t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count: aside }))}</div>${more}`
+          ? `<div class="empty">${esc(this.ui.archived?.(id)
+            ? t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count: aside })
+            : t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents and older routine results.', { count: aside }))}</div>${more}`
           : `<div class="empty">${esc(t('No deliveries yet: the studies, documents and results the crew delivers in this project show here.'))}</div>`;
     }
     const html = `<div class="panel project-deliveries"><div class="label">${esc(t('Deliveries'))}</div>${body}</div>`;

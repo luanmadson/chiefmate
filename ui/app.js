@@ -7651,9 +7651,11 @@ function drawPlanning(force = false) {
   // the board's own "Archived" filter; all of them in view when that project is the one filtered
   const [list, aside] = planFilter.project ? [visibleItems(), []] : splitAside(visibleItems());
   const empty = items.length ? t('No item matches these filters.') : t('The board is empty. Add the first item below, or ask the manager.');
-  const table = rows => `<table class="table plan-table"><thead><tr><th>#</th><th>${esc(t('Item'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Run or PR'))}</th><th></th></tr></thead><tbody>${rows.map(planRow).join('')}</tbody></table>`;
-  const html = (list.length ? table(list) : `<div class="empty">${esc(empty)}</div>`)
-    + asideFold('planning', aside.length, aside.length ? table(aside) : '', t('From archived projects ({count})', { count: aside.length }));
+  const table = body => `<table class="table plan-table"><thead><tr><th>#</th><th>${esc(t('Item'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Run or PR'))}</th><th></th></tr></thead><tbody>${body}</tbody></table>`;
+  // in the archive, each project's items under a row of its name and badge: its state said once
+  const byProject = rows => [...new Set(rows.map(i => i.project))].map(id => `<tr class="area-row archive-row"><th colspan="7" scope="colgroup">${projectLink(id)}${projectBadge(id)}</th></tr>${rows.filter(i => i.project === id).map(planRow).join('')}`).join('');
+  const html = (list.length ? table(list.map(planRow).join('')) : `<div class="empty">${esc(empty)}</div>`)
+    + asideFold('planning', aside.length, aside.length ? table(byProject(aside)) : '', t('From archived projects ({count})', { count: aside.length }));
   if (force) delete signatures['#planning-list'];
   draw('#planning-list', html, html);
 }
@@ -7792,7 +7794,7 @@ function radarCard(i) {
     ? `<div class="radar-actions"><button type="button" class="button" data-radar="choose">${esc(t('I want this'))}</button>${i.status === 'new' ? `<button type="button" class="button secondary" data-radar="later">${esc(t('Later'))}</button>` : ''}<button type="button" class="button danger" data-radar="discard">${esc(t('Discard'))}</button></div>`
     : i.status === 'chosen'
       ? `<p class="radar-note">${esc(t('Chosen: on the planning board as #{n}, for the manager to turn into a project.', { n: i.plan ?? '?' }))} <a href="#planning">${esc(t('Open the planning'))}</a></p>`
-      : `<p class="radar-note">${esc(t('It became a project.'))} ${i.project ? projectLink(i.project) : ''}</p>`;
+      : `<p class="radar-note">${esc(t('It became a project.'))} ${i.project ? projectLink(i.project) + projectBadge(i.project, true) : ''}</p>`;
   return `<article class="panel radar-card" id="radar-idea-${i.id}" data-idea="${i.id}">
     <div class="radar-head"><span class="num">#${i.id}</span><h3>${esc(i.title)}</h3>${stateHtml(radarState(i.status))}</div>
     <p class="radar-summary">${esc(i.summary)}</p>
