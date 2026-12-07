@@ -2,7 +2,7 @@
 
 Part 1 of the owner's request for a simpler app is applied in this change (notices that age and show one at a time, state said once, one New session control, short texts with the rest on a tap; see [before-after.html](before-after.html)). Part 2 is whole tabs, menu items and panels that could go or merge. **Nothing of part 2 is applied**: each item below waits for the owner's answer and stands alone.
 
-[proposal.html](proposal.html) has the full inventory of every screen, each proposal with before and after on the computer and the phone (today's captures beside static mockups with made-up data), and the merges not proposed.
+[proposal.html](proposal.html) has the full inventory of every screen, each proposal with before and after on the computer and the phone (today's captures beside static mockups with made-up data), and the merges not proposed. [before-after-part2.html](before-after-part2.html) (and [its PDF](before-after-part2.pdf)) shows each of the twelve on the app's own screens instead: the real screen today beside the same screen changed in the page for the capture, numbered as below.
 
 Rules every proposal follows: each thing gets one home (what spans projects lives in the side menu, what belongs to one project in its tabs; a tab that only copies a section becomes a link to it), nothing is lost without saying so, and every address keeps opening the place its content moved to.
 
