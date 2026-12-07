@@ -291,7 +291,7 @@ export function finishRequest(runId, id, by = 'owner', answer = null, note = nul
       ...(late ? { status: 'pending' } : { status: 'delivered', delivered: now() }),
     });
     // as a message (src/talk.mjs): the next turn of the same process, so the agent's browser keeps the sign-in just made
-    if (late && !l.process?.deliver?.()) l.process?.interrupt?.();
+    if (late && !l.process?.deliver?.()) l.process?.interrupt?.({ patient: true });
   }
   if (ownerSaid) noteLive(run.id, t('The manager marked "{what}" done on your word in the conversation: "{words}"', { what: clip(request.what, 120), words: ownerSaid }));
   if (settled) noteLive(run.id, t('The manager settled "{what}" itself: {how}', { what: clip(request.what, 120), how: settled.what }));

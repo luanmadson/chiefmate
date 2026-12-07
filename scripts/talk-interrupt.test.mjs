@@ -1,13 +1,14 @@
 // Tests of Interrupt in the conversation with a step's agent (src/talk.mjs, interruptTalk): the turn stops now, not at
 // the next safe point; the step survives in the same process and session, the live conversation stays open and the
 // agent waits for the owner, its clock stopped; the next message tells it it was interrupted; the route is the owner's
-// only. A stand-in Claude Code plays the agent. Everything is made up, in its own data folder: CHIEFMATE_DATA when given
+// only. And the manager's guidance never cuts a command under way, however long it takes: it goes in once the command
+// ends. A stand-in Claude Code plays the agent. Everything is made up, in its own data folder: CHIEFMATE_DATA when given
 // (run twice on the same one, they pass again), else a temporary one.
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { after, test } from 'node:test';
+import { after, mock, test } from 'node:test';
 
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-interrupt-'));
@@ -194,6 +195,86 @@ process.stdin.on('end', () => process.exit(0));
     assert.equal(result.text, 'told');
     assert.ok(result.ok && !result.canceled);
   } finally {
+    if (was === undefined) delete process.env.CHIEFMATE_CLAUDE;
+    else process.env.CHIEFMATE_CLAUDE = was;
+  }
+});
+
+test("the manager's guidance waits for the command under way, past the 2 minutes, and goes in the same process", async () => {
+  const fake = path.join(scratch, 'fake-patient.mjs');
+  const pids = path.join(scratch, 'pids-patient.txt');
+  writeFileSync(fake, `import { appendFileSync } from 'node:fs';
+const say = e => process.stdout.write(JSON.stringify(e) + '\\n');
+appendFileSync(${JSON.stringify(pids)}, process.pid + '\\n');
+let raw = '';
+let turn = 0;
+let finished = false;
+let alone = null;
+const onLine = line => {
+  const e = JSON.parse(line);
+  if (e.type === 'control_request' && e.request.subtype === 'interrupt') {
+    clearTimeout(alone);
+    say({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'net', num_turns: 1 });
+    return;
+  }
+  const text = e.message.content.map(b => b.text).join('');
+  turn++;
+  if (turn === 1) {
+    say({ type: 'system', subtype: 'init', session_id: 'net', model: 'm' });
+    // the agent waits for the owner (needs-you --wait): its result comes later, the command never cut
+    say({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'w1', name: 'Bash', input: { command: 'node src/cli.mjs needs-you "Approve the administrator prompt" --wait' } }] } });
+    setTimeout(() => {
+      finished = true;
+      say({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'w1', content: 'The owner did it.' }] } });
+      alone = setTimeout(() => say({ type: 'result', subtype: 'success', result: 'never guided', session_id: 'net', num_turns: 1 }), 5000);
+    }, 1500);
+  } else {
+    const guided = text.includes("Chiefmate's manager") && text.includes('Check the network first');
+    say({ type: 'result', subtype: 'success', result: guided && finished ? 'guided after the command' : 'wrong turn', session_id: 'net', num_turns: 1 });
+  }
+};
+process.stdin.on('data', d => {
+  raw += d;
+  for (let i = raw.indexOf('\\n'); i >= 0; i = raw.indexOf('\\n')) {
+    const line = raw.slice(0, i);
+    raw = raw.slice(i + 1);
+    if (line.trim()) onLine(line);
+  }
+});
+process.stdin.on('end', () => process.exit(0));
+`);
+  const was = process.env.CHIEFMATE_CLAUDE;
+  process.env.CHIEFMATE_CLAUDE = fake;
+  const later = setTimeout; // the real one, for the test's own limit
+  // only setTimeout is mocked: the 2-minute caps pass in a tick, the step's clock (setInterval) runs as it is
+  mock.timers.enable({ apis: ['setTimeout'] });
+  try {
+    const run = newRun('guide-patient');
+    saveRun(run);
+    const l = stepOf(run);
+    live.set(run.id, l);
+    let entry = null;
+    const proc = runClaude({
+      dir: scratch, prompt: 'Diagnose the network', model: 'm', session: { id: 'net' }, log: path.join(scratch, 'patient.jsonl'), spend: false,
+      nextTurn: ended => liveTurn(run, 1, l, ended, { config, save: () => {} }),
+      onEvent: e => {
+        if (e.type !== 'action' || entry) return;
+        entry = talk.talkTo(run.id, 'Check the network first', { by: 'manager' });
+        mock.timers.tick(130_000); // well past the old 2-minute cap, the command still under way
+      },
+    });
+    l.process = { cancel: proc.cancel, interrupt: proc.interrupt, deliver: proc.deliver, halt: proc.halt };
+    const result = await Promise.race([proc.promise, new Promise(resolve => later(() => resolve('timed out'), 20000).unref())]);
+    if (result === 'timed out') proc.cancel();
+    live.delete(run.id);
+    assert.notEqual(result, 'timed out');
+    assert.equal(readFileSync(pids, 'utf8').trim().split('\n').length, 1, 'the process was cut and another one started');
+    assert.equal(result.text, 'guided after the command');
+    assert.ok(result.ok && !result.canceled && !result.interrupted);
+    assert.equal(entry.who, 'manager');
+    assert.equal(run.talk.find(m => m.id === entry.id).status, 'delivered');
+  } finally {
+    mock.timers.reset();
     if (was === undefined) delete process.env.CHIEFMATE_CLAUDE;
     else process.env.CHIEFMATE_CLAUDE = was;
   }

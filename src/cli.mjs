@@ -258,7 +258,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 start while another run of its project goes on, in a copy of its own
                                                 when the project's is busy; --no-parallel takes the mark off
   node src/cli.mjs guide <run> "<message>"      the manager's guidance to the agent at work on a run: it reaches the
-                                                agent at a safe point, recorded as the manager's (the app shows it)
+                                                agent at a safe point, once the command under way ends (never cut),
+                                                recorded as the manager's (the app shows it)
   node src/cli.mjs retry <run> [--step n] [--agent <member>] [--tool claude|codex|grok|""] [--model ..] [--effort ..]
                                                 redoes one step of a run that failed, was canceled or paused (by
                                                 default the first one not done), with another agent, tool, model or effort if given;
@@ -1659,7 +1660,7 @@ async function guideCommand() {
   const [id, message] = words();
   if (!id || !message) throw new Error('Use: node src/cli.mjs guide <run> "<message>"');
   const m = await api('/api/run/talk', { run: id, text: message, by: 'manager' });
-  console.log(`Sent to ${m.agent} (step ${m.step}) as the manager's guidance: it reaches the agent at a safe point, and its answer shows in the run.`);
+  console.log(`Sent to ${m.agent} (step ${m.step}) as the manager's guidance: it reaches the agent at a safe point, once the command under way ends (a long one, or a wait for the owner, is never cut for it), and its answer shows in the run.`);
 }
 
 async function retryCommand() {

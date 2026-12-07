@@ -540,14 +540,16 @@ export function claudeArgs({ model, effort, tools = [], disallowed = [], addDirs
  * spentMs: the time the step already worked before this call (a step resumed for the owner's message keeps its clock).
  * Returns { promise, cancel, interrupt, pid, args }. interrupt() stops the agent at a safe point, as soon as the
  * actions under way finish (at most 2 minutes later), so the same session can be resumed with --resume: the result
- * then has "interrupted" and no error. Once the agent's final result is in, there is nothing left to interrupt:
+ * then has "interrupted" and no error. interrupt({ patient: true }) sets no 2-minute cap: the actions under way always
+ * finish first. Once the agent's final result is in, there is nothing left to interrupt:
  * interrupt() returns false, and a result that came before the stop is the call's, with no "interrupted".
  * nextTurn(ended): with it, the process stays alive between turns (--input-format stream-json), so the programs the agent
  * started (the browser of its MCP server, commands in the background) live on. At the end of each turn it gives the
  * text of the next one, or null to let the process end ("ended": { error, limit, stopped } of the turn that ended;
  * stopped: deliver ended it). deliver()
- * then ends the turn going on at a safe point (once the actions under way finish) with Claude Code's own interrupt,
- * keeping the process, so nextTurn hands over a message at once; false when there is no turn to end. The result sums
+ * then ends the turn going on at a safe point (once the actions under way finish, however long they take: a
+ * needs-you --wait or a long command is never cut for it) with Claude Code's own interrupt, keeping the process, so
+ * nextTurn hands over a message at once; false when there is no turn to end. The result sums
  * the tokens and turns of every turn and carries the last one's text; "turns" counts the agent's turns in all of them.
  * nextTurn may give a promise of that text: the process then waits between turns, its input open, until it settles
  * (the agent waiting for the owner's next message in a live conversation, src/talk.mjs); interrupt() meanwhile stops it
@@ -652,31 +654,40 @@ export function runClaude(options) {
       return true;
     }
     if (cancelReason || interrupting || child.exitCode !== null || final) return false;
-    interrupting = setTimeout(() => stop(child), 120_000);
+    // patient (a message to hand over, not a pause): no cap, the actions under way always finish
+    interrupting = options.patient ? true : setTimeout(() => stop(child), 120_000);
     cutWaits = !!options.cutWaits;
     if (begun && settled()) stop(child);
     return true;
   }
 
-  // A turn to end with the process kept (deliver): Claude Code's interrupt goes once the actions under way finish; with
-  // no end of the turn 2 minutes later, the process stops as interrupt() does (the step resumes the session then).
+  // A turn to end with the process kept (deliver): Claude Code's interrupt goes once the actions under way finish, however
+  // long they take (a needs-you --wait, a build, a request to the Windows administrator): none is ever cut for it. Only
+  // once the interrupt is asked, with no end of the turn 2 minutes later, the process stops as interrupt() does (the
+  // step resumes the session then).
   let inputOpen = streaming;
-  let delivering = null;
+  let delivering = false;
+  let cap = null; // the interrupt asked: the process stops if the turn has not ended by then
   let stopAsked = false;
   let cut = false; // the process stopped for a turn that did not end at the interrupt
   const userLine = text => `${JSON.stringify({ type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
+  const capStop = ms => {
+    clearTimeout(cap);
+    cap = setTimeout(() => {
+      cut = true;
+      stop(child);
+    }, ms);
+  };
   const askStop = () => {
     if (stopAsked || !inputOpen) return;
     stopAsked = true;
     child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: `chiefmate-${Date.now()}`, request: { subtype: 'interrupt' } })}\n`);
+    if (!cap) capStop(120_000);
   };
   function deliver() {
     if (!inputOpen || cancelReason || interrupting || child.exitCode !== null) return false;
     if (delivering) return true;
-    delivering = setTimeout(() => {
-      cut = true;
-      stop(child);
-    }, 120_000);
+    delivering = true;
     if (begun && !inFlight.size) askStop();
     return true;
   }
@@ -685,11 +696,8 @@ export function runClaude(options) {
   // stops as interrupt() does. False when there is no turn going on (between turns, or no input to send to).
   function halt() {
     if (!inputOpen || idle || cancelReason || interrupting || child.exitCode !== null) return false;
-    clearTimeout(delivering);
-    delivering = setTimeout(() => {
-      cut = true;
-      stop(child);
-    }, 30_000);
+    delivering = true;
+    capStop(30_000);
     askStop();
     return true;
   }
@@ -807,8 +815,9 @@ export function runClaude(options) {
   // At the end of a turn with the process kept: the next turn's text goes in at once, or the input ends (the process
   // then ends by itself, once the commands it runs in the background finish, as without nextTurn).
   function nextOrEnd(event) {
-    clearTimeout(delivering);
-    delivering = null;
+    clearTimeout(cap);
+    cap = null;
+    delivering = false;
     inFlight.clear(); // the turn is over: a call cut by an interrupt never gets its result
     let next = null;
     if (!cancelReason && !interrupting) {
@@ -845,13 +854,13 @@ export function runClaude(options) {
     child.on('error', error => {
       clearInterval(timer);
       clearTimeout(interrupting);
-      clearTimeout(delivering);
+      clearTimeout(cap);
       resolve({ ok: false, error: t("Couldn't start Claude Code: {error}", { error: error.message }) });
     });
     child.on('close', code => {
       clearInterval(timer);
       clearTimeout(interrupting);
-      clearTimeout(delivering);
+      clearTimeout(cap);
       logStream?.end();
       const interrupted = !cancelReason && (idleCut || ((!!interrupting || cut) && !final) || !!final?.ourStop);
       const result = {
