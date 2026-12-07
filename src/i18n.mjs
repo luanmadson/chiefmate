@@ -24,10 +24,13 @@ function dictionary(code) {
 // server run with no ui/ folder (the smoke test's).
 const CHOICE = /\{(\w+):((?:[^{}|]|\{\w+\})*)\|((?:[^{}|]|\{\w+\})*)\}/g;
 
+// One only when it is the number 1 or the text "1": a formatted "1.000" reads as 1 to Number(), so text is not converted.
+const isOne = value => (typeof value === 'string' ? value.trim() === '1' : value === 1);
+
 /** Fills a text: {name} takes values.name, {name:one|other} the first form when values.name is 1, the second otherwise. */
 export function fill(template, values = {}) {
   return template
-    .replace(CHOICE, (match, key, one, other) => (key in values ? (Number(values[key]) === 1 ? one : other) : match))
+    .replace(CHOICE, (match, key, one, other) => (key in values ? (isOne(values[key]) ? one : other) : match))
     .replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
 }
 

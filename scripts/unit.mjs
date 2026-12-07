@@ -156,6 +156,10 @@ test("the smoke test's temporary folders: old ones swept, a busy one left withou
 test('a count says its word in the singular or the plural, never with "(s)"', () => {
   const files = n => fill('{count} {count:file|files} in {where}', { count: n, where: 'docs' });
   assert.deepEqual([0, 1, 2, '1', 12].map(files), ['0 files in docs', '1 file in docs', '2 files in docs', '1 file in docs', '12 files in docs']);
+  // A number already formatted (pt-BR "1.000") is read as text, not as 1: plural.
+  assert.equal(files('1.000'), '1.000 files in docs');
+  assert.equal(serverT('{count} {count:process|processes}', { count: '1.000' }, 'pt-BR'), '1.000 processos');
+  assert.equal(serverT('{count} agent {count:turn|turns}', { count: 1 }, 'pt-BR'), '1 turno');
   // A choice may hold its value, each name picks on its own, and a name with no value stays as it is.
   assert.equal(fill('{count:This process|These {count} processes} will end', { count: 3 }), 'These 3 processes will end');
   assert.equal(fill('{count:This process|These {count} processes} will end', { count: 1 }), 'This process will end');

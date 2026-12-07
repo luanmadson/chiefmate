@@ -230,7 +230,7 @@
   "pull request opened": "pull request aberto",
   "Date": "Data",
   "No runs yet.": "Ainda não há execuções.",
-  "{count} turns": "{count} turnos",
+  "{count} agent {count:turn|turns}": "{count} {count:turno|turnos}",
   "{count} {count:subagent|subagents}": "{count} {count:subagente|subagentes}",
   "Not started yet.": "Ainda não começou.",
   "Working…": "Trabalhando…",
