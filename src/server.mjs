@@ -757,7 +757,8 @@ function buildState() {
     // The project radar (data/radar.json): ideas for new projects, highest potential first.
     radar: { ideas: radarIdeas(), statuses: RADAR_STATUSES },
     manager: {
-      messages: conversation.slice(-80), responding: chat.responding, interrupting: chat.interrupting, since: chat.since, partial: chat.partial,
+      // quiet: the manager doing its own part (src/manager.mjs, quietItems); what it writes then is not shown.
+      messages: conversation.slice(-80), responding: chat.responding, interrupting: chat.interrupting, since: chat.since, partial: chat.quiet ? '' : chat.partial, quiet: !!chat.quiet,
       actions: chat.actions.slice(-12), lastAction: chat.actions.at(-1) ?? null, pending: readPending(), context: managerContext(),
       // An answer cut off by the plan's usage limit, while it waits for the renewal: { at, until, window, items }, else null.
       cut: limitWait(),

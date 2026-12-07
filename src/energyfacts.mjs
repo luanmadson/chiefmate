@@ -102,9 +102,10 @@ export function gatherFacts(at = Date.now()) {
   const cut = limitWait(state);
   const retry = retryWait();
   for (const until of [cut?.until, retry]) if (until) work.push({ at: Math.max(at, time(until)), what: t('messages to the manager') });
-  const news = newsWaiting(config);
-  // routine news go in a digest at its time; the rest are on their way now
-  if (news.due != null && news.due > at + 60_000) work.push({ at: news.due, what: t('news for the manager') });
+  const news = newsWaiting(config, at);
+  // what waits for the manager's summary goes at its time (with the owner away, it waits for their return); the rest
+  // is on its way now
+  if (news.summary.at != null && !state.away) work.push({ at: news.summary.at, what: t('news for the manager') });
   return {
     power: powerInfo().mode,
     updating: updating(),

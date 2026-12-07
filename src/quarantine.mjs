@@ -199,7 +199,7 @@ export function checkQuarantine({ force = false } = {}) {
       delete holds[project];
       released.push(project);
       notify(t('The file is back'), t('{path} can be read again: the queue of {project} goes on.', { path: hold.file, project }));
-      reportEvent('quarantine', `The file ${hold.file} of project ${project} can be read again: its queue goes on by itself.`);
+      reportEvent('quarantine', `The file ${hold.file} of project ${project} can be read again: its queue goes on by itself.`, { routine: true });
     } else hold.checked = now();
   }
   if (Object.keys(holds).length || released.length) saveHolds(holds);
@@ -213,6 +213,6 @@ export function releaseQuarantine(project, by = 'owner') {
   if (!hold) throw new Error(t('{project} is not waiting for a quarantined file.', { project }));
   delete holds[project];
   saveHolds(holds);
-  reportEvent('quarantine', `The hold of project ${project} for ${hold.file} was lifted by the ${by}: its queue goes on without waiting for the file.`);
+  reportEvent('quarantine', `The hold of project ${project} for ${hold.file} was lifted by the ${by}: its queue goes on without waiting for the file.`, { routine: true });
   return { ...hold, released: now(), by };
 }

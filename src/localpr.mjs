@@ -168,7 +168,8 @@ async function attempt(run, p, { by, gh, config }) {
     const who = by === 'owner' ? "on the owner's click in the app" : "by your open-pr, with the owner's OK recorded";
     const next = third ? "Someone else reviews and merges it (merge_by_owner false): nothing for the owner to approve, don't ask them to."
       : "It now waits for the owner's approval like any pull request.";
-    reportEvent('pr_ready', `The local delivery of ${about(run)} was sent ${who}: branch ${p.branch} pushed to ${p.repo} (never forced) and pull request ${url} ${reused ? 'already open, taken' : 'opened'} into ${p.base}. ${next}`, { config });
+    // the owner's own click, or the manager's command: nothing new for the owner, so it is the manager's quiet news
+    reportEvent('pr_ready', `The local delivery of ${about(run)} was sent ${who}: branch ${p.branch} pushed to ${p.repo} (never forced) and pull request ${url} ${reused ? 'already open, taken' : 'opened'} into ${p.base}. ${next}`, { config, routine: true });
     return { done: 'pr_opened', url, reused };
   } catch (error) {
     const fresh = readRun(run.id);

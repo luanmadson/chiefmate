@@ -2112,7 +2112,7 @@ export async function execute(run, { front = false } = {}) {
         ? t('{note}. I will resume on my own at {when}.', { note, when: formatDateTime(waitUntil) })
         : t('{note}. Open the app to decide.', { note }),
     );
-    reportEvent('run_paused', `${aboutRun(run)} paused: ${note}. ${waitUntil ? `It resumes on its own at ${formatDateTime(waitUntil)}.` : 'It waits for the owner to decide (resume or cancel).'}`);
+    reportEvent('run_paused', `${aboutRun(run)} paused: ${note}. ${waitUntil ? `It resumes on its own at ${formatDateTime(waitUntil)}.` : 'It waits for the owner to decide (resume or cancel).'}`, { routine: !!waitUntil });
   };
 
   try {

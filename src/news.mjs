@@ -4,11 +4,12 @@
 // finds a project's queue empty or sends its daily report, the watchdog finds Chiefmate stuck, the owner decides a card
 // in the app, the agent in charge of a project sends a request from its talk with the owner, an agent reports a defect of Chiefmate
 // (src/defects.mjs), the session would renew with much of it unused (src/spending.mjs), a window reset of claude.ai
-// (src/windowreset.mjs)), Chiefmate tells the manager in a short system message, and
-// the manager writes the owner a notice in the conversation (and triages the proposals). Events close together (within
-// WINDOW_MS) go as one message, and the routine ones wait for a digest (ROUTINE_EVENTS); while the manager answers,
-// they wait in the conversation's queue. The setting
-// "manager_updates" turns this off or picks the events.
+// (src/windowreset.mjs)), Chiefmate tells the manager in a short system message. Each event has a class
+// (NEWS_CLASSES): what depends on the owner or is urgent becomes the manager's notice in the conversation at once; what
+// is the manager's to act on reaches it at once, and it acts quietly; what asks nothing of anyone waits for the
+// summaries of the day ("manager_summary_times", 08:00 and 18:00 by default), where the manager also tells what it did
+// quietly. Events close together (within WINDOW_MS) go as one message; while the manager answers, they wait in the
+// conversation's queue. The setting "manager_updates" turns this off or picks the events.
 //
 // Away mode: the owner tells the manager from the app that they are away ("away"), or turns on energy saving
 // (src/energy.mjs), which turns it on too. Turning it on is the owner's alone: in away mode the manager's restart of the
@@ -32,6 +33,7 @@ export const NEWS_EVENTS = [
   'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
   'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
   'conflict', 'question_closed', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
+  'summary',
 ];
 
 // The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
@@ -56,30 +58,97 @@ export const HELD_WHILE_AWAY = [
 export const WINDOW_MS = 60_000;
 
 /**
- * Routine news that asks nothing of the manager now: always these kinds, and the ones whose reporter says so (a run
- * ended with nothing pending, a pull request its team lead reviewed at level 1, a low-priority proposal). They wait
- * for a digest every "manager_digest_minutes" (DIGEST_MINUTES; 0 or "off": at once, as the rest), or go earlier with
- * an event that can't wait or a message of the owner's.
+ * What each event is for the owner, in three classes:
+ * - "now": it depends on the owner or is urgent. It reaches the manager within its minute, and its notice shows in the
+ *   conversation at once.
+ * - "quiet": the manager has its part to do (merge a level 1 pull request, triage proposals, the autopilot's next
+ *   item, a command the owner allowed). It reaches the manager within its minute and the manager acts, but its answer
+ *   stays out of the conversation: it is kept for the next summary (src/manager.mjs, answer). Only an answer that
+ *   begins with [alarm], [failure] or [needs-you] shows at once.
+ * - "summary": it asks nothing of anyone (a merge, an update installed, the app's own usage alert). It doesn't wake the
+ *   manager: it waits for the next summary (see summaryTimes).
+ * Each kind: its class as reported, and, when its reporter marks it "routine" (a run ended with nothing pending, a pull
+ * request its team lead reviewed at level 1) or "urgent", the class it takes then.
  */
-export const ROUTINE_EVENTS = ['update_installed', 'session_ended', 'merged'];
-export const DIGEST_MINUTES = 30;
-export const isRoutine = (kind, routine = false) => ROUTINE_EVENTS.includes(kind) || routine === true;
+export const NEWS_CLASSES = {
+  run_finished: { class: 'now', routine: 'summary' },
+  run_failed: { class: 'now' },
+  run_paused: { class: 'now', routine: 'summary' },
+  pr_ready: { class: 'now', routine: 'quiet' },
+  merged: { class: 'summary' },
+  merge_failed: { class: 'now' },
+  needs_you: { class: 'now' },
+  update_installed: { class: 'summary' },
+  update_blocked: { class: 'now' },
+  memory_alert: { class: 'now' },
+  usage_alert: { class: 'summary' },
+  session_ended: { class: 'summary' },
+  plan_proposed: { class: 'quiet' },
+  idle: { class: 'quiet' },
+  autopilot_report: { class: 'summary' },
+  watchdog: { class: 'now' },
+  away: { class: 'now' },
+  back: { class: 'now' },
+  owner_decided: { class: 'quiet', routine: 'summary' },
+  push_allowed: { class: 'quiet' },
+  cleanup_allowed: { class: 'quiet' },
+  owner_request: { class: 'now' },
+  power: { class: 'quiet', routine: 'summary', urgent: 'now' },
+  owner_working: { class: 'quiet' },
+  defect: { class: 'quiet' },
+  focus: { class: 'quiet' },
+  run_parked: { class: 'quiet' },
+  quarantine: { class: 'now', routine: 'summary' },
+  session_spare: { class: 'summary' },
+  conflict: { class: 'quiet' },
+  question_closed: { class: 'summary' },
+  lead_forward: { class: 'quiet' },
+  window_reset: { class: 'quiet' },
+  account_identity: { class: 'now' },
+  login_ending: { class: 'now' },
+  account_signin: { class: 'quiet', urgent: 'now' },
+  account_twins: { class: 'now' },
+  summary: { class: 'now' },
+};
 
-/** How long routine news waits for its digest, in ms (5 to 240 minutes), or 0 when it goes at once. */
-export function digestMs(config = {}) {
-  const v = config?.manager_digest_minutes;
-  if (v === 0 || v === false || String(v).trim().toLowerCase() === 'off') return 0;
-  const n = Number(v);
-  return (v != null && v !== '' && Number.isFinite(n) ? Math.min(240, Math.max(5, n)) : DIGEST_MINUTES) * 60_000;
+/** An event's class ("now", "quiet" or "summary") by its kind and what its reporter says. */
+export function newsClass(kind, { routine = false, urgent = false } = {}) {
+  const c = NEWS_CLASSES[kind] ?? { class: 'now' };
+  return (urgent && c.urgent) || (routine === true && c.routine) || c.class;
 }
 
-/** When the gathered news goes (ms): a minute after the first event that can't wait, or the digest's time after the first routine one. */
-export function newsDue(events, digest) {
-  const due = events.map(e => Date.parse(e.at) + (e.digest ? digest : WINDOW_MS));
+/** The class of an event already kept; one kept before the classes (an old "digest") waits for the summary. */
+export const eventClass = e => e?.class ?? (e?.digest ? 'summary' : 'now');
+
+/** When the gathered news goes (ms): a minute after the first event. */
+export function newsDue(events) {
+  const due = events.map(e => Date.parse(e.at) + WINDOW_MS);
   return due.length ? Math.min(...due) : null;
 }
 
 const MAX_EVENTS = 30;
+
+/**
+ * Keeps the latest events of a list within max: the older ones are folded into one "older" event at its start, with
+ * how many of each kind, so none is lost without a word. It counts as "now" when it folded one of those.
+ */
+export function foldOlder(list, max = MAX_EVENTS) {
+  if (list.length <= max) return list;
+  const cut = list.length - max + 1;
+  const gone = list.slice(0, cut);
+  const kinds = {};
+  let count = 0;
+  let now = false;
+  for (const e of gone) {
+    const each = e.kind === 'older' ? Object.entries(e.kinds ?? {}) : [[e.kind, 1]];
+    for (const [k, n] of each) kinds[k] = (kinds[k] ?? 0) + n;
+    count += e.kind === 'older' ? e.count ?? 0 : 1;
+    now ||= eventClass(e) === 'now';
+  }
+  const named = Object.entries(kinds).map(([k, n]) => `${k} ${n}`).join(', ');
+  const older = { kind: 'older', at: gone[0].at, count, kinds, class: now ? 'now' : 'quiet', text: `${count} earlier event(s) left out for room (${named}): the records (runs, board, decisions) have them.` };
+  return [older, ...list.slice(cut)];
+}
 // Kept on disk: an update is installed right before Chiefmate restarts, and the news must survive it.
 const newsFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'news.json');
 const readNews = () => readJson(newsFile(), []);
@@ -103,8 +172,8 @@ export function newsSettings(config = loadConfig()) {
 let timer = null;
 let timerDue = null;
 // Sets the flush for the earliest due event; a later timer gives way to an earlier one.
-function schedule(events, config) {
-  const due = newsDue(events, digestMs(config ?? loadConfig()));
+function schedule(events) {
+  const due = newsDue(events);
   if (due == null || (timer && timerDue <= due)) return;
   clearTimeout(timer);
   timerDue = due;
@@ -118,7 +187,7 @@ function schedule(events, config) {
  * (CHIEFMATE_TEST) never tell the manager.
  * later: only kept on disk, for the next Chiefmate to start (the watchdog, when Chiefmate doesn't answer).
  * urgent: handed over at once, without waiting for the minute (an owner's merge that failed).
- * routine: it asks nothing now, so it waits for the digest (see ROUTINE_EVENTS).
+ * routine: it asks nothing of the owner now (see NEWS_CLASSES): quiet, or kept for the summary.
  */
 export function reportEvent(kind, text, { config, later = false, urgent = false, ref = null, routine = false } = {}) {
   if (process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST || !NEWS_EVENTS.includes(kind)) return null;
@@ -126,19 +195,24 @@ export function reportEvent(kind, text, { config, later = false, urgent = false,
     config ??= loadConfig();
     const settings = newsSettings(config);
     if (!OWNER_EVENTS.includes(kind) && (!settings.enabled || !settings.events.has(kind))) return null;
+    // With the summaries off, what would wait for one goes at once, as a notice.
+    const found = newsClass(kind, { routine, urgent });
+    const cls = found === 'summary' && !summaryTimes(config).length ? 'now' : found;
     // ref: lets an owner's decision undone take its news back before the manager reads it (withdrawNews).
-    const digest = !urgent && isRoutine(kind, routine) && digestMs(config) > 0;
-    const event = { kind, text: String(text ?? '').trim(), at: now(), ...(ref ? { ref } : {}), ...(digest ? { digest: true } : {}) };
+    const event = { kind, text: String(text ?? '').trim(), at: now(), class: cls, ...(ref ? { ref } : {}) };
     const state = readState();
     if (state.away && HELD_WHILE_AWAY.includes(kind)) {
-      saveState({ ...state, away: { ...state.away, held: [...(state.away.held ?? []), event].slice(-MAX_EVENTS) } });
+      saveState({ ...state, away: { ...state.away, held: foldOlder([...(state.away.held ?? []), event]) } });
       return event;
     }
-    const list = readNews();
-    list.push(event);
-    writeJson(newsFile(), list.slice(-MAX_EVENTS));
+    if (cls === 'summary') {
+      keepForSummary([event]);
+      return event;
+    }
+    const list = foldOlder([...readNews(), event]);
+    writeJson(newsFile(), list);
     if (urgent && !later) flushNews().catch(error => console.error('News:', error.message));
-    else if (!later) schedule(list.slice(-MAX_EVENTS), config);
+    else if (!later) schedule(list);
     return event;
   } catch (error) {
     console.error('News:', error.message); // the news never gets in the way of what happened
@@ -146,20 +220,33 @@ export function reportEvent(kind, text, { config, later = false, urgent = false,
   }
 }
 
-/** The events gathered and not handed to the manager yet (not the ones away mode holds): { count, due (ms, or null) }. */
-export function newsWaiting(config = loadConfig()) {
+/**
+ * The events gathered and not handed to the manager yet (not the ones away mode holds): { count, due (ms, or null) },
+ * and what waits for the next summary: { summary: { count, at (ms of its time, or null) } }.
+ */
+export function newsWaiting(config = loadConfig(), at = Date.now()) {
   const events = readNews();
-  return { count: events.length, due: newsDue(events, digestMs(config)) };
+  const s = readSummary();
+  const times = summaryTimes(config);
+  const count = s.events.length + s.notes.length;
+  return { count: events.length, due: newsDue(events), summary: { count, at: count && times.length ? nextSlot(times, at) : null } };
 }
 
-/** Takes the events gathered so far out of the news (the digest's too), for a message that goes now. */
-export function takeNews() {
-  clearTimeout(timer);
-  timer = null;
-  timerDue = null;
+/**
+ * Takes the events gathered so far out of the news, for a message that goes now. only: which ones (the rest stay,
+ * with their minute), such as the "now" ones that go with a message of the owner's.
+ */
+export function takeNews({ only = null } = {}) {
   const events = readNews();
-  if (events.length) writeJson(newsFile(), []);
-  return events;
+  const taken = only ? events.filter(only) : events;
+  const kept = only ? events.filter(e => !only(e)) : [];
+  if (!kept.length) {
+    clearTimeout(timer);
+    timer = null;
+    timerDue = null;
+  }
+  if (taken.length) writeJson(newsFile(), kept);
+  return taken;
 }
 
 /** Hands the events gathered so far to the manager (as one message, or into its queue). Returns the queued item. */
@@ -170,10 +257,10 @@ export async function flushNews() {
   return deliverNews(events);
 }
 
-/** Whether the news with this ref still waits, not handed to the manager yet (in its minute or held while away). */
+/** Whether the news with this ref still waits, not handed to the manager yet (in its minute, for the summary or held while away). */
 export function newsPending(ref) {
   if (!ref) return false;
-  return readNews().some(e => e.ref === ref) || (readState().away?.held ?? []).some(e => e.ref === ref);
+  return readNews().some(e => e.ref === ref) || readSummary().events.some(e => e.ref === ref) || (readState().away?.held ?? []).some(e => e.ref === ref);
 }
 
 /** Takes back the news with this ref before the manager reads it. True when it was still waiting. */
@@ -185,6 +272,11 @@ export function withdrawNews(ref) {
     writeJson(newsFile(), kept);
     return true;
   }
+  const s = readSummary();
+  if (s.events.some(e => e.ref === ref)) {
+    writeSummary({ ...s, events: s.events.filter(e => e.ref !== ref) });
+    return true;
+  }
   const state = readState();
   const held = state.away?.held ?? [];
   if (!held.some(e => e.ref === ref)) return false;
@@ -192,14 +284,173 @@ export function withdrawNews(ref) {
   return true;
 }
 
-/** At start: the news left when Chiefmate stopped (such as "update installed") goes once its minute is up. */
+/**
+ * At start, the news left when Chiefmate stopped: what is within an hour goes once its minute is up (such as "update
+ * installed" right before the restart); older (Chiefmate was off for long) waits for the next summary instead of being
+ * dropped, and so does what waited for a summary before the classes (an old "digest").
+ */
+export function restartNews(events, at = Date.now()) {
+  const late = e => e.digest || eventClass(e) === 'summary' || at - Date.parse(e.at) >= 3600_000;
+  return { keep: events.filter(e => !late(e)), summary: events.filter(late).map(({ digest, ...e }) => ({ ...e, class: 'summary' })) };
+}
+
 export function startNews() {
-  // Older than an hour past its time (Chiefmate was off for long): no longer news.
   const all = readNews();
-  const digest = digestMs(loadConfig());
-  const events = all.filter(e => Date.now() - Date.parse(e.at) < 3600_000 + (e.digest ? digest : 0));
-  if (events.length !== all.length) writeJson(newsFile(), events);
-  if (events.length) schedule(events);
+  const { keep, summary } = restartNews(all);
+  if (summary.length) keepForSummary(summary);
+  if (keep.length !== all.length) writeJson(newsFile(), keep);
+  if (keep.length) schedule(keep);
+  startSummary();
+}
+
+// ---------- The summaries of the day ----------
+
+/** The summaries' times by default: the morning and the late afternoon. */
+export const SUMMARY_TIMES = ['08:00', '18:00'];
+// The most a summary holds: the older events and notes are counted, not listed.
+const MAX_SUMMARY_EVENTS = 50;
+const MAX_NOTES = 30;
+
+/** "08:00" as minutes of the day, or null when it is not a time. */
+export const minutesOf = text => {
+  const m = String(text ?? '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? Number(m[1]) * 60 + Number(m[2]) : null;
+};
+
+/**
+ * The times of the manager's summaries ("manager_summary_times"), as minutes of the day, in order: a list of "HH:MM"
+ * (or one text, "08:00, 18:00"); SUMMARY_TIMES when unset or when none is a time; [] when false, "off" or an empty list
+ * (then what waits for a summary goes at once, as a notice).
+ */
+export function summaryTimes(config = {}) {
+  const v = config?.manager_summary_times;
+  if (v === false || (Array.isArray(v) && !v.length) || String(v ?? '').trim().toLowerCase() === 'off') return [];
+  const list = Array.isArray(v) ? v : typeof v === 'string' ? v.split(',') : SUMMARY_TIMES;
+  const found = [...new Set(list.map(minutesOf).filter(n => n != null))].sort((a, b) => a - b);
+  return found.length ? found : SUMMARY_TIMES.map(minutesOf);
+}
+
+// The time (ms) of a summary on the day "offset" days from "at", at "minutes" past midnight, in local time.
+function slotAt(at, offset, minutes) {
+  const d = new Date(at);
+  d.setDate(d.getDate() + offset);
+  d.setHours(0, minutes, 0, 0);
+  return d.getTime();
+}
+
+/** The latest summary time at or before "at" (ms), or null with none. */
+export function lastSlot(times, at = Date.now()) {
+  for (const offset of [0, -1]) for (const m of [...times].reverse()) if (slotAt(at, offset, m) <= at) return slotAt(at, offset, m);
+  return null;
+}
+
+/** The next summary time after "at" (ms), or null with none. */
+export function nextSlot(times, at = Date.now()) {
+  for (const offset of [0, 1]) for (const m of times) if (slotAt(at, offset, m) > at) return slotAt(at, offset, m);
+  return null;
+}
+
+/**
+ * Whether a summary is due now: a time passed since the last one handled ("last", ISO), once, even when several passed
+ * while the computer was off or asleep. Returns that time (ms) or null.
+ */
+export function summaryDue(times, last, at = Date.now()) {
+  const slot = lastSlot(times, at);
+  return slot != null && last && slot > Date.parse(last) ? slot : null;
+}
+
+// Kept on disk, so a restart loses nothing: { last (the last summary time handled), events, notes }.
+const summaryFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'summary.json');
+function readSummary() {
+  const s = readJson(summaryFile(), null);
+  const ok = s && typeof s === 'object' && !Array.isArray(s);
+  return { last: ok && typeof s.last === 'string' ? s.last : null, events: ok && Array.isArray(s.events) ? s.events : [], notes: ok && Array.isArray(s.notes) ? s.notes : [], olderNotes: ok ? Number(s.olderNotes) || 0 : 0 };
+}
+const writeSummary = s => writeJson(summaryFile(), s);
+
+/** Keeps events for the next summary. */
+export function keepForSummary(events) {
+  if (!events.length) return;
+  const s = readSummary();
+  writeSummary({ ...s, last: s.last ?? now(), events: foldOlder([...s.events, ...events.map(e => ({ ...e, class: 'summary' }))], MAX_SUMMARY_EVENTS) });
+}
+
+/**
+ * Keeps, for the next summary, what the manager did quietly (src/manager.mjs): the events it acted on ({ kind, text })
+ * and its answer, kept out of the conversation (null when it answered in the conversation, with the owner's message).
+ */
+export function noteQuiet(events, answer = null, at = now()) {
+  if (!events.length && !answer) return;
+  const s = readSummary();
+  const note = { at, events: events.map(e => ({ kind: e.kind, text: clip(String(e.text ?? ''), 200) })), ...(answer ? { answer: clip(String(answer), 600) } : {}) };
+  const notes = [...s.notes, note];
+  const over = Math.max(0, notes.length - MAX_NOTES);
+  writeSummary({ ...s, last: s.last ?? now(), notes: notes.slice(over), olderNotes: s.olderNotes + over });
+}
+
+/** Takes what waits for the summary out of its file: { events, notes, olderNotes }; marks "at" as the last time handled. */
+export function takeSummary(at = Date.now()) {
+  const s = readSummary();
+  writeSummary({ last: new Date(at).toISOString(), events: [], notes: [], olderNotes: 0 });
+  return s;
+}
+
+/** The manager's lines for what it did quietly, or '' with none. */
+export function notesText(notes, olderNotes = 0) {
+  if (!notes.length && !olderNotes) return '';
+  const line = n => `- [${formatDateTime(n.at)}] ${n.events.map(e => `${e.kind}: ${e.text}`).join('; ') || 'a message'}${n.answer ? `\n  What you did: ${n.answer}` : ' (handled in a message of the conversation)'}`;
+  return `What you did quietly, your answers kept out of the conversation, oldest first:\n${notes.map(line).join('\n')}${olderNotes ? `\n- ${olderNotes} earlier note(s) left out for room.` : ''}`;
+}
+
+/** The summary's event: what waited for it, as one text for the manager. */
+export function summaryEvent({ events, notes, olderNotes }, { since = null, at = Date.now() } = {}) {
+  const lines = events.map(e => `- [${formatDateTime(e.at)}] ${e.kind}: ${clip(String(e.text ?? ''), 400)}`);
+  const parts = [
+    `The summary is due${since ? ` (since ${formatDateTime(since)})` : ''}: ${events.length ? `${events.length} event(s) that waited for it` : 'no events'} and ${notes.length + olderNotes} note(s) of what you did quietly.`,
+    lines.length ? `The events, oldest first:\n${lines.join('\n')}` : '',
+    notesText(notes, olderNotes),
+  ];
+  return { kind: 'summary', text: parts.filter(Boolean).join('\n\n'), at: new Date(at).toISOString(), class: 'now' };
+}
+
+/**
+ * The summary, at its time: what waited goes to the manager as one "summary" event, which it turns into one message.
+ * Nothing waiting, no summary (the time is marked handled). In away mode it waits: "back" takes it.
+ */
+export async function flushSummary({ at = Date.now() } = {}) {
+  const s = readSummary();
+  if (!s.events.length && !s.notes.length) {
+    writeSummary({ ...s, last: new Date(at).toISOString() });
+    return null;
+  }
+  takeSummary(at);
+  const event = summaryEvent(s, { since: s.last, at });
+  const { deliverNews } = await import('./manager.mjs'); // here, not at the top: manager.mjs imports runs.mjs
+  return deliverNews([event]);
+}
+
+/** Looks whether a summary is due (each minute, and at start): its time passed since the last one, the owner not away. */
+export async function checkSummary(config = loadConfig(), at = Date.now()) {
+  const s = readSummary();
+  const times = summaryTimes(config);
+  // Turned off with something waiting: it goes now, once.
+  if (!times.length) return s.events.length || s.notes.length ? flushSummary({ at }) : null;
+  if (!s.last) {
+    writeSummary({ ...s, last: new Date(at).toISOString() });
+    return null;
+  }
+  if (summaryDue(times, s.last, at) == null || readState().away) return null;
+  return flushSummary({ at });
+}
+
+let summaryTimer = null;
+// Checked every minute rather than set for its time: a computer asleep or a time changed in the settings is caught.
+function startSummary() {
+  if (summaryTimer || process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST) return;
+  const check = () => checkSummary().catch(error => console.error('Summary:', error.message));
+  check();
+  summaryTimer = setInterval(check, 60_000);
+  summaryTimer.unref?.();
 }
 
 // ---------- Away mode ----------
@@ -225,7 +476,7 @@ export function awayLine(owner = 'the owner', away = awayInfo()) {
   if (!away) return null;
   const how = away.by === 'energy' ? ` It came on with energy saving: it ends when ${owner} uses the app again or turns energy saving off.`
     : away.by === 'manager' ? ` You turned it on, on ${owner}'s words: it ends when ${owner} clicks the app's button or tells you they are back.` : '';
-  return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}.${how} The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${events(away.held)} so far). Do your own part (the triage, the autopilot) and ask ${owner} nothing in the conversation: what depends on them waits as a card in "${t('Needs you')}". If ${owner} writes to you meanwhile, answer as usual. "node src/cli.mjs away off" when ${owner} tells you they are back.`;
+  return `Away mode: ${owner} has been away since ${formatDateTime(away.since)}.${how} The work goes on alone; the news that only informs waits for your summary when ${owner} is back (${events(away.held)} so far), and so does the summary of the day. Do your own part (the triage, the autopilot) and ask ${owner} nothing in the conversation: what depends on them waits as a card in "${t('Needs you')}". If ${owner} writes to you meanwhile, answer as usual. "node src/cli.mjs away off" when ${owner} tells you they are back.`;
 }
 
 /**
@@ -266,12 +517,15 @@ export function setAway(on, config = loadConfig(), { by = 'owner', who = null, w
   } else {
     const { away, ...rest } = state;
     saveState(rest);
-    const held = away.held ?? [];
+    // What waited for a summary meanwhile goes with "back": one summary, not two.
+    const kept = process.env.CHIEFMATE_SMOKE ? { events: [], notes: [], olderNotes: 0 } : takeSummary();
+    const held = [...(away.held ?? []), ...kept.events].sort((a, b) => String(a.at).localeCompare(String(b.at)));
     // The held events go first, then "back", all in one message: the summary.
-    if (held.length && !process.env.CHIEFMATE_SMOKE) writeJson(newsFile(), [...readNews(), ...held].slice(-MAX_EVENTS));
+    if (held.length && !process.env.CHIEFMATE_SMOKE) writeJson(newsFile(), foldOlder([...readNews(), ...held]));
     const gone = formatDuration(Date.now() - Date.parse(away.since));
     const how = { use: ` (they used the app again)`, energy: ' (they turned energy saving off)', manager: ' (you turned it off on their word)' }[why] ?? '';
-    reportEvent('back', `${owner} is back: away mode off${how}, after ${gone} away (since ${formatDateTime(away.since)}), ${events(held.length)} held meanwhile.${waitingLine()}`, { config });
+    const quietly = notesText(kept.notes, kept.olderNotes);
+    reportEvent('back', `${owner} is back: away mode off${how}, after ${gone} away (since ${formatDateTime(away.since)}), ${events(held.length)} held meanwhile.${waitingLine()}${quietly ? `\n\n${quietly}` : ''}`, { config });
   }
   // The smoke test's server never wakes the manager.
   if (!process.env.CHIEFMATE_SMOKE) flushNews().catch(error => console.error('News:', error.message));
