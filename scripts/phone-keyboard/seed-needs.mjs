@@ -1,5 +1,7 @@
 // The "needs-*" scenes: the Needs you section with made-up matters of every kind and in every state. Nothing of the
-// owner's. A scene is the parts it shows (SCENES), each a function here.
+// owner's. A scene is the parts it shows (SCENES), each a function here. The four kinds the owner decides (a question,
+// a proposal, a delivery and a pull request, an action to do) each carry attachments (src/cardlinks.mjs: an address, a
+// report, a board item, a file the viewer can't open, shown as text with why) and a recommendation with its reason.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -74,9 +76,17 @@ export function seedNeeds(data, parts) {
 
   const ask = (id, project, question, extra = {}) => ({ id, question, context: '', options: ['Sim', 'Não'], recommend: null, project, level: 2, at: ago(3 * HOUR), status: 'open', answer: null, answered_at: null, rev: 1, ...extra });
   write(path.join(data, 'manager', 'questions.json'), [
-    on('question') && ask(41, 'blog', 'Para os e-mails do blog, uso Resend ou SES?', { context: 'Os dois atendem ao volume atual. O Resend é mais simples de configurar; o SES custa menos a partir de 50 mil e-mails por mês.', options: ['Resend', 'SES', 'Nenhum dos dois'], recommend: 'Resend' }),
+    on('question') && ask(41, 'blog', 'Para os e-mails do blog, uso Resend ou SES?', {
+      context: 'Os dois atendem ao volume atual. O Resend é mais simples de configurar; o SES custa menos a partir de 50 mil e-mails por mês.', options: ['Resend', 'SES', 'Nenhum dos dois'], recommend: 'Resend',
+      why: 'Configura em uma tarde e o volume do blog está longe dos 50 mil e-mails.',
+      effects: ['Os e-mails saem pelo Resend a partir de amanhã; custo zero até 3 mil por mês.', 'Dois dias de configuração; fica mais barato só acima de 50 mil por mês.', 'Os e-mails continuam como hoje, sem confirmação de inscrição.'],
+      links: [{ kind: 'url', label: 'Comparação de preços', href: 'https://example.com/precos-de-email' }, { kind: 'report', label: 'Relatório da pesquisa', run: '2026-12-02-1400-generalist' }, { kind: 'file', label: 'Rascunho do e-mail', path: 'emails/rascunho-boas-vindas.md' }],
+    }),
     on('edited') && ask(42, 'shop', 'Frete grátis a partir de que valor?', { options: ['R$ 199', 'R$ 249', 'Não ter'], recommend: 'R$ 249', at: ago(DAY + 5 * HOUR), rev: 3, changes: [{ at: ago(6 * HOUR), what: 'recommend', from: 'R$ 199', to: 'R$ 249' }, { at: ago(5 * HOUR), what: 'options', from: ['R$ 199', 'R$ 299', 'Não ter'], to: ['R$ 199', 'R$ 249', 'Não ter'] }] }),
-    on('todo') && ask(43, 'manual', 'Assine o contrato novo da transportadora no site dela.', { todo: true, options: ['Fiz isso'], context: 'O acesso chega por e-mail em seu nome. Sem a assinatura, a tabela de preços nova não vale.', at: ago(2 * HOUR) }),
+    on('todo') && ask(43, 'manual', 'Assine o contrato novo da transportadora no site dela.', {
+      todo: true, options: ['Fiz isso'], context: 'O acesso chega por e-mail em seu nome. Sem a assinatura, a tabela de preços nova não vale.', at: ago(2 * HOUR),
+      links: [{ kind: 'url', label: 'Site da transportadora', href: 'https://example.com/transportadora/contrato' }, { kind: 'item', label: '', item: 11 }],
+    }),
     on('left') && ask(44, 'manual', 'Publicar o manual em PDF também?', { at: ago(2 * DAY) }),
   ].filter(Boolean));
 
@@ -84,7 +94,7 @@ export function seedNeeds(data, parts) {
   write(path.join(data, 'plan.json'), {
     next: 30,
     items: [
-      on('proposal') && item(7, 'blog', 'Busca por ingrediente', 'triaged', { description: 'Uma caixa de busca no topo: o leitor digita o que tem em casa e vê as receitas.', level: 2, recommend: 'now', recommend_note: 'é o pedido mais comum dos leitores', recommend_risk: 'A busca pode ficar lenta com muitas receitas.', triaged_at: ago(DAY) }),
+      on('proposal') && item(7, 'blog', 'Busca por ingrediente', 'triaged', { description: 'Uma caixa de busca no topo: o leitor digita o que tem em casa e vê as receitas.', level: 2, recommend: 'now', recommend_note: 'é o pedido mais comum dos leitores', recommend_risk: 'A busca pode ficar lenta com muitas receitas.', triaged_at: ago(DAY), proposed_by: 'promoter', proposed_run: '2026-12-01-1000-promoter' }),
       on('proposals') && item(8, 'shop', 'Aviso quando um produto volta ao estoque', 'triaged', { level: 2, recommend: 'later', recommend_note: 'depois da liquidação', triaged_at: ago(2 * DAY) }),
       on('proposals') && item(9, 'manual', 'Vídeo curto de como trocar um produto', 'triaged', { level: 2, recommend: 'discard', recommend_note: 'o texto já resolve', triaged_at: ago(4 * DAY) }),
       on('managers') && item(10, 'manual', 'Corrigir dois links quebrados', 'triaged', { level: 1, recommend: 'now', triaged_at: ago(40) }),
@@ -116,7 +126,11 @@ export function seedNeedsRuns(data, parts) {
   if (on('calls')) {
     const call = (id, project, agent, title, request) => run(id, project, agent, title, 'running', { requests: [request] });
     call('2026-12-03-0905-designer', 'shop', 'designer', 'Frete no checkout', { id: 'frete01', step: 1, agent: 'designer', what: 'Confirme no painel da transportadora para quais regiões vale o frete grátis e me diga o valor fixo para as outras.', url: 'https://example.com/painel', wait: true, check: null, status: 'open', at: ago(6) });
-    call('2026-12-03-0840-generalist', 'blog', 'generalist', 'E-mails de confirmação', { id: 'email01', step: 1, agent: 'generalist', what: 'O assunto do e-mail leva o nome do leitor?', url: null, wait: true, check: null, status: 'open', at: ago(3), options: ['Leva', 'Não leva'], recommend: 'Leva', why: 'Mais gente abre o e-mail.' });
+    call('2026-12-03-0840-generalist', 'blog', 'generalist', 'E-mails de confirmação', {
+      id: 'email01', step: 1, agent: 'generalist', what: 'O assunto do e-mail leva o nome do leitor?', url: null, wait: true, check: null, status: 'open', at: ago(3), options: ['Leva', 'Não leva'], recommend: 'Leva', why: 'Mais gente abre o e-mail.',
+      effects: ['"Ana, sua receita de domingo chegou"', '"Sua receita de domingo chegou"'],
+      links: [{ kind: 'url', label: 'Modelo do e-mail', href: 'https://example.com/modelo-email' }, { kind: 'file', label: 'Texto do assunto', path: 'emails/assunto.md' }],
+    });
   }
   if (on('paused')) run('2026-12-03-0700-writer', 'manual', 'writer', 'Perguntas frequentes de trocas', 'paused', { pausedAt: ago(70), note: 'A semana do plano está em 92%.', pause: { by: 'limit' } });
   if (on('delivery')) done('2026-12-03-0500-generalist', 'shop', 'generalist', 'Frete por região no checkout', 31);

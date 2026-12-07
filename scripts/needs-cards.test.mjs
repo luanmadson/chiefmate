@@ -1,9 +1,10 @@
 // Tests of the cards of "Needs you" (src/openprs.mjs, src/decisions.mjs): the owner's open pull requests that are no
-// run's, with a made-up GitHub, and the manager's questions listed, edited, closed and closed by themselves. Nothing
+// run's, with a made-up GitHub, the manager's questions listed, edited, closed and closed by themselves, and the cards'
+// attachments and reasons (src/cardlinks.mjs, ui/cardlinks.js). Nothing
 // reaches GitHub. They keep their own data folder: CHIEFMATE_DATA when given (run twice on the same one, they pass
 // again), else a temporary one removed at the end.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { after, test } from 'node:test';
@@ -618,4 +619,150 @@ test("a proposal's Later sends it back to Planning as Future; Not now only leave
   assert.equal(decisions.verdictRecommendation('Recommendation: wait for the designer.').act, null);
   assert.equal(ownerOnly('/api/decide', { card: c.id, action: 'postpone' }), true, 'the click stays the owner\'s');
   for (const i of planItems().filter(x => x.title.startsWith('Faster cart') && !x.archived)) archiveItem(i.id);
+});
+
+// ---------- The cards' attachments and reasons (src/cardlinks.mjs, ui/cardlinks.js, ui/outcomes.js) ----------
+// What "--link" takes and refuses, the files offered only where the viewer may open them, the questions' reason and
+// what each option changes, the automatic cards' attachments, and how the app draws them. The viewer's one folder here
+// is its extra root (CHIEFMATE_VIEWER, read at each check): a document, a page, a protected file; one more outside it.
+const shared = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cardlinks-root-'));
+const outside = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-cardlinks-out-'));
+mkdirSync(path.join(shared, 'docs'));
+writeFileSync(path.join(shared, 'docs', 'plan.md'), '# Plan');
+writeFileSync(path.join(shared, 'docs', 'before-after.html'), '<p>made up</p>');
+writeFileSync(path.join(shared, '.env'), 'TOKEN=made-up');
+writeFileSync(path.join(outside, 'notes.md'), 'made up');
+process.env.CHIEFMATE_VIEWER = JSON.stringify({ extra_roots: [shared] });
+after(() => {
+  for (const dir of [shared, outside]) rmSync(dir, { recursive: true, force: true });
+});
+const links = await import('../src/cardlinks.mjs');
+const { linksHtml } = await import('../ui/cardlinks.js');
+const { callOutcomes, cardOutcomes } = await import('../ui/outcomes.js');
+const linkConfig = { owner: 'Ana', projects: { shop: { name: 'Shop', repository: 'https://github.com/acme/site.git' } } };
+const same = s => s;
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+test('--link: "Label=target" or the target alone, each kind recognized, other schemes refused', () => {
+  const { parseLink, parseLinks, LINKS_MAX } = links;
+  assert.deepEqual(parseLink('Painel=https://example.com/panel'), { kind: 'url', label: 'Painel', href: 'https://example.com/panel' });
+  // An "=" inside an address is never a label.
+  assert.deepEqual(parseLink('https://example.com/?a=b'), { kind: 'url', label: '', href: 'https://example.com/?a=b' });
+  assert.equal(parseLink('https://github.com/acme/site/pull/12').kind, 'pr');
+  assert.deepEqual(parseLink('PR=acme/site#12'), { kind: 'pr', label: 'PR', href: 'https://github.com/acme/site/pull/12' });
+  assert.deepEqual(parseLink('run:2026-01-02-0300-generalist'), { kind: 'report', label: '', run: '2026-01-02-0300-generalist' });
+  assert.deepEqual(parseLink('#log/2026-01-02-0300-generalist'), { kind: 'report', label: '', run: '2026-01-02-0300-generalist' });
+  assert.deepEqual(parseLink('Item=item:7'), { kind: 'item', label: 'Item', item: 7 });
+  assert.deepEqual(parseLink('Plano=C:\\projetos\\loja\\plano.md'), { kind: 'file', label: 'Plano', path: 'C:\\projetos\\loja\\plano.md' });
+  assert.deepEqual(parseLink('docs/plan.md'), { kind: 'file', label: '', path: 'docs/plan.md' });
+  for (const bad of ['javascript:alert(1)', 'Ver=javascript:alert(1)', 'file:///C:/x.md', 'data:text/html,hi', 'https://ana:pw@example.com/', 'run:../x', 'Ver=', 'A\u0007=https://example.com']) {
+    assert.throws(() => parseLink(bad), Error, bad);
+  }
+  assert.throws(() => parseLink(`https://example.com/${'a'.repeat(links.TARGET_MAX)}`), /more than/);
+  // A label is capped; the same target twice is one attachment; more than LINKS_MAX are refused.
+  assert.equal(parseLink(`${'L'.repeat(200)}=https://example.com`).label.length, links.LABEL_MAX);
+  assert.equal(parseLinks(['A=https://example.com/x', 'B=https://example.com/x']).length, 1);
+  assert.equal(parseLinks(null).length, 0);
+  assert.throws(() => parseLinks(Array.from({ length: LINKS_MAX + 1 }, (_, i) => `https://example.com/${i}`)), /At most 8/);
+});
+
+test("a file is offered only where the viewer may open it, else shown as text with why", () => {
+  const ctx = links.linkContext(linkConfig);
+  const [doc, page, secret, away, relative, missing] = links.resolveLinks(links.parseLinks([
+    `Plano=${path.join(shared, 'docs', 'plan.md')}`, path.join(shared, 'docs', 'before-after.html'), path.join(shared, '.env'), path.join(outside, 'notes.md'), 'docs/plan.md', 'docs/none.md',
+  ]), { project: null, ctx });
+  assert.equal(doc.kind, 'file');
+  assert.equal(doc.label, 'Plano');
+  assert.equal(page.page, 'html', 'a before and after page opens in its own tab');
+  assert.equal(secret.kind, 'text');
+  assert.match(secret.why, /protected/);
+  assert.equal(away.kind, 'text');
+  assert.match(away.why, /outside/);
+  assert.equal(relative.kind, 'file', 'a relative path is looked for in the folders');
+  assert.equal(missing.kind, 'text');
+  // The defaults: an address's host, a report's and an item's words.
+  const [web, report, item] = links.resolveLinks(links.parseLinks(['https://www.example.com/panel', 'run:abc-1', 'item:7']), { ctx });
+  assert.equal(web.label, 'example.com/panel');
+  assert.equal(report.label, 'Full report');
+  assert.equal(item.label, 'Item #7 of the board');
+});
+
+test('ask-owner: --why with its recommendation, --effects one per option, --link kept; edit changes and clears them', () => {
+  assert.throws(() => decisions.addQuestion({ question: 'Which?', options: 'A|B', why: 'Because.' }, linkConfig), /--recommend/);
+  assert.throws(() => decisions.addQuestion({ question: 'Which?', options: 'A|B', effects: 'only one' }, linkConfig), /one per option/);
+  assert.throws(() => decisions.addQuestion({ question: 'Do it', todo: true, effects: 'x' }, linkConfig), /--todo/);
+  assert.throws(() => decisions.addQuestion({ question: 'Which?', links: ['javascript:alert(1)'] }, linkConfig), /http/);
+  const q = decisions.addQuestion({
+    question: 'Resend or SES?', options: 'Resend|SES', recommend: 'Resend', why: 'Simpler to set up.', effects: 'Sends from today|Cheaper past 50k e-mails',
+    links: ['Comparação=https://example.com/compare', 'item:3'], project: 'shop', level: 2,
+  }, linkConfig);
+  assert.equal(q.why, 'Simpler to set up.');
+  assert.deepEqual(q.effects, ['Sends from today', 'Cheaper past 50k e-mails']);
+  assert.equal(q.links.length, 2);
+  // New options with the old effects: said, not silently misaligned.
+  assert.throws(() => decisions.editQuestion(q.id, { options: 'Resend|SES|Neither' }, linkConfig), /--effects/);
+  const { question: edited, changed } = decisions.editQuestion(q.id, { why: 'none', effects: 'none', links: ['none'] }, linkConfig);
+  assert.deepEqual(changed.sort(), ['effects', 'links', 'why']);
+  assert.ok(!edited.why && !edited.effects && !edited.links);
+  const again = decisions.editQuestion(q.id, { links: ['https://example.com/a', 'https://example.com/b'], why: 'Faster.' }, linkConfig).question;
+  assert.equal(again.links.length, 2);
+  assert.equal(again.why, 'Faster.');
+  assert.ok(decisions.questionChanges(again, { config: linkConfig, items: [], runs: [] }).some(line => /why it recommends/.test(line)));
+  decisions.editQuestion(q.id, { recommend: 'none' }, linkConfig);
+});
+
+test('the cards carry their attachments and the reason for their recommendation', () => {
+  const q = decisions.addQuestion({
+    question: 'Publish the new menu?', options: 'Publish|Wait', recommend: 'Publish', why: 'The photos are ready.', effects: 'Goes live today|Nothing changes',
+    links: [`Cardápio=${path.join(shared, 'docs', 'plan.md')}`, path.join(outside, 'notes.md')], project: 'shop', level: 2,
+  }, linkConfig);
+  // A board proposal the manager triaged, proposed by a run's step (made up: the cards read only this list).
+  const item = { id: 7, project: 'shop', title: 'Search by ingredient', description: 'A search box.', status: 'triaged', agent: 'generalist', recommend: 'now', recommend_note: 'readers ask for it most', level: 2, proposed_run: '2026-01-01-0100-generalist' };
+  const items = [item];
+  const cards = decisions.decisionCards({
+    config: linkConfig, items, questions: [q], pushes: [], cleanups: [], runs: [],
+    attention: [{ id: `question:${q.id}`, kind: 'question', level: 'important', at: q.at }, { id: `decide:${item.id}`, kind: 'decision', level: 'important', at: q.at }],
+  });
+  const asked = cards.find(c => c.question === q.id);
+  assert.equal(asked.why, 'The photos are ready.');
+  assert.deepEqual(asked.effects, ['Goes live today', 'Nothing changes']);
+  assert.deepEqual(asked.links.map(l => l.kind), ['file', 'text']);
+  assert.equal(asked.links[0].label, 'Cardápio');
+  const proposal = cards.find(c => c.kind === 'decision');
+  assert.equal(proposal.why, 'readers ask for it most');
+  assert.deepEqual(proposal.links.map(l => l.kind), ['item', 'report']);
+  // A delivery's: its pull request, the files it changed, its before and after, its report; its review's reason.
+  const delivery = links.cardLinks({ kind: 'merge', project: 'shop', url: 'https://github.com/acme/site/pull/31', run: 'r1', item: null, compare: [{ kind: 'pdf', ref: { run: 'r1', file: 'docs/antes-depois.pdf' } }] }, [], { ctx: links.linkContext(linkConfig) });
+  assert.deepEqual(delivery.map(l => l.kind), ['pr', 'diff', 'file', 'report']);
+  assert.equal(delivery[1].href, 'https://github.com/acme/site/pull/31/files');
+  assert.equal(delivery[2].page, 'pdf');
+  assert.equal(links.recommendWhy({ kind: 'merge', recommend: 'Aprovar com ressalvas. O prazo do Nordeste ainda é estimado.' }), 'O prazo do Nordeste ainda é estimado.');
+  assert.equal(links.recommendWhy({ kind: 'merge', recommend: 'Approve' }), '');
+  assert.equal(links.recommendWhy({ kind: 'merge', thirdParty: true, recommend: 'Approve: x' }), '');
+});
+
+test('the app draws the attachments escaped, http(s) only, and each option with what it changes', () => {
+  const html = linksHtml([
+    { kind: 'url', label: '<b>Painel</b>', href: 'https://example.com/?a=1&b=2' },
+    { kind: 'url', label: 'Bad', href: 'javascript:alert(1)' },
+    { kind: 'file', label: 'Plano', path: 'C:\\x\\plano.md' },
+    { kind: 'file', label: 'Antes e depois', run: 'r1', file: 'docs/antes-depois.pdf', page: 'pdf' },
+    { kind: 'report', label: 'Relatório', run: 'r 1' },
+    { kind: 'text', label: 'Segredo', text: 'C:\\x\\.env', why: 'protected <file>' },
+  ], { t: same, esc });
+  assert.ok(html.includes('&lt;b&gt;Painel&lt;/b&gt;') && !html.includes('<b>'));
+  assert.ok(!html.includes('javascript:'));
+  assert.ok(html.includes('data-file="C:\\x\\plano.md"'));
+  assert.ok(html.includes('href="/api/files/raw?run=r1&amp;file=docs%2Fantes-depois.pdf"'));
+  assert.ok(html.includes('href="#log/r%201"'));
+  assert.ok(html.includes('protected &lt;file&gt;') && !html.includes('data-file="C:\\x\\.env"'));
+  assert.equal(linksHtml([], { t: same, esc }), '');
+  // A question with what each option changes: one row per option, each with its line, the recommended one marked.
+  const rows = cardOutcomes({ kind: 'question', options: ['Resend', 'SES'], recommend: 'Resend', effects: ['Sends today', ''] }, same);
+  assert.deepEqual(rows.filter(r => r.option).map(r => [r.option, r.recommended, !!r.line]), [['Resend', true, true], ['SES', false, true]]);
+  assert.equal(rows.find(r => r.option === 'Resend').line, 'Sends today');
+  assert.ok(rows.some(r => r.action === 'discard'), 'Close unanswered stays');
+  assert.ok(rows.filter(r => r.option).every(r => r.action === 'answer'), 'each option still answers the question');
+  const call = callOutcomes({ options: ['Leva', 'Não leva'], recommend: 'Leva', effects: ['Mais gente abre', 'Fica como está'] }, same);
+  assert.deepEqual(call.filter(r => r.option).map(r => [r.option, r.style, r.line]), [['Leva', 'primary', 'Mais gente abre'], ['Não leva', 'secondary', 'Fica como está']]);
 });

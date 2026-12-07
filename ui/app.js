@@ -17,6 +17,7 @@ import { discreet, heldGroups, moreRow, moreRows, REACH_MS, stripTabs, TAB_MARKS
 import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
+import { linksHtml } from './cardlinks.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
 import { helpHtml } from './help.js';
@@ -553,10 +554,12 @@ const compareButtons = (items, cls = 'button secondary') => compareLinks(items, 
 
 /**
  * A delivery's card in Needs you, under its title: its brief first (src/deliveries.mjs runBrief), then what opens it,
- * in words: its pull request, its before and after, its run's full report.
+ * in words: its attachments (src/cardlinks.mjs: its pull request and files changed, its before and after, its run's
+ * full report, its board item), or, on a card drawn before them, its pull request, before and after and report.
  */
 function deliveredHtml(c) {
   const brief = c.brief?.lines?.length ? briefHtml({ brief: c.brief }, { t, esc }) : '';
+  if (Array.isArray(c.links)) return `${brief}${linksHtml(c.links, { t, esc })}`;
   const links = [
     c.url && /^https?:\/\//i.test(c.url) ? `<a class="button secondary small" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('See the PR'))}<span class="out" aria-hidden="true">↗</span></a>` : '',
     compareButtons(c.compare, 'button secondary small'),
@@ -2751,7 +2754,7 @@ function callCardHtml(c) {
   const key = callKey(c);
   const question = !!c.options?.length;
   const who = c.agent ? memberLabel(c.agent, c.project) : t('A step');
-  const address = c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  const address = c.url && /^https?:\/\//i.test(c.url) ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
   // One row per outcome, with what it does: the agent's options (its recommended one tagged) or I did it, and Not now.
   const on = `data-request="${esc(c.id)}"`;
   const outcomes = outcomesHtml(callOutcomes(c, t), (r, kind) => (r.option != null
@@ -2763,6 +2766,7 @@ function callCardHtml(c) {
       ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 36), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
       <div class="decision-title call-text">${longText(`call:${key}`, linked(c.what))}</div>
       ${question ? requestWhy(c) : ''}
+      ${linksHtml(c.links, { t, esc })}
       <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>
@@ -2835,9 +2839,10 @@ function decisionCardHtml(c) {
     [t('Watch out'), c.risk],
     [t('The manager recommends'), c.recommend],
   ].filter(([, text]) => text);
-  // A delivery's own links are under its brief (deliveredHtml); Details keeps the board item's.
+  // A delivery's own links are under its brief (deliveredHtml); Details keeps the board item's. A card with its
+  // attachments (src/cardlinks.mjs) shows them under its title instead.
   const merge = c.kind === 'merge';
-  const links = [
+  const links = Array.isArray(c.links) ? [] : [
     c.url && !merge ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
     c.run && !merge ? `<a href="#log" data-select="${esc(c.run)}">${esc(t('See the run'))}</a>` : '',
     c.item ? `<a href="#planning">${esc(t('See on the board'))}</a>` : '',
@@ -2883,13 +2888,13 @@ function decisionCardHtml(c) {
       ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 36, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
       ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
-      ${merge ? deliveredHtml(c) : ''}
+      ${merge ? deliveredHtml(c) : linksHtml(c.links, { t, esc })}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
       ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
+      ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}${c.why ? ` <span class="decision-why">${esc(t('Why: {why}', { why: c.why }))}</span>` : ''}</div>` : ''}
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>
       ${reply}

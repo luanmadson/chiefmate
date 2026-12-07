@@ -31,6 +31,7 @@ import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
 import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
+import { linkContext, resolveLinks } from './cardlinks.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
 import { engineeringBrief, findProblems, readWatch } from './watch.mjs';
@@ -605,6 +606,18 @@ function engineeringNow() {
   return engineeringBrief({ owner: config.owner || 'the owner', state, problems, manager: managerIncident() });
 }
 
+/** The calls' attachments (needs-you --link) as the app shows them: each file checked now (src/cardlinks.mjs). */
+function callsWithLinks(list, config) {
+  if (!list.some(r => r.links?.length)) return list;
+  const ctx = linkContext(config);
+  return list.map(r => (r.links?.length ? { ...r, links: resolveLinks(r.links, { project: r.project, ctx }) } : r));
+}
+
+/** The attachments the owner would see as plain text (a file the viewer can't open), for the agent's command to say. */
+const unopenedLinks = (links, project, config = loadConfig()) => resolveLinks(links ?? [], { project, ctx: linkContext(config) })
+  .filter(l => l.kind === 'text').map(l => ({ label: l.label, text: l.text, why: l.why }));
+const withUnopened = r => ({ ...r, unopened: unopenedLinks(r.question?.links, r.question?.project) });
+
 function buildState() {
   const config = loadConfig();
   const sections = sectionsState(config);
@@ -640,7 +653,7 @@ function buildState() {
   const usage = readUsage();
   const machine = computer(config, queue);
   // a call of a project hibernated or retired carries "standing": kept and answerable, but no need of the owner's (src/pulse.mjs)
-  const needs = markArchived([...openRequests(runs), ...sessionRequests()], config).sort((a, b) => b.at.localeCompare(a.at));
+  const needs = markArchived([...callsWithLinks(openRequests(runs), config), ...sessionRequests()], config).sort((a, b) => b.at.localeCompare(a.at));
   const items = planItems();
   // The owner's open pull requests that are no run's, from their last reading (src/openprs.mjs).
   const prs = openPrs({ config, runs, items });
@@ -1216,8 +1229,10 @@ export function startServer() {
           nudgeQueue();
           return reply(res, 200, await withOverlap(run));
         }
-        case '/api/needs-you':
-          return reply(res, 200, await askOwner(body));
+        case '/api/needs-you': {
+          const asked = await askOwner(body);
+          return reply(res, 200, { ...asked, unopened: unopenedLinks(asked.links, asked.project) });
+        }
         case '/api/needs-you/poll':
           return reply(res, 200, pollRequest(body.run, body.id));
         case '/api/needs-you/done':
@@ -1272,16 +1287,17 @@ export function startServer() {
           // The manager's question for the owner, shown as a card with one button per option and a field to write (or, with
           // "todo", what it asks the owner to do, with "I did it"); its
           // open ones listed, edited or closed (cli.mjs ask-owner list, edit, close).
-          const { question, context, options, recommend, project, level } = body;
+          // "why", "effects" and "links" (its attachments, src/cardlinks.mjs) are checked and capped there.
+          const { question, context, options, recommend, why, effects, links, project, level } = body;
           switch (body.action ?? 'ask') {
             case 'ask':
-              return reply(res, 200, { question: addQuestion({ question, context, options, recommend, project, level, plan: body.plan, run: body.run, pr: body.pr, todo: body.todo === true }) });
+              return reply(res, 200, withUnopened({ question: addQuestion({ question, context, options, recommend, why, effects, links, project, level, plan: body.plan, run: body.run, pr: body.pr, todo: body.todo === true }) }));
             case 'list': {
               const [items, runs] = [planItems(), listRuns()];
               return reply(res, 200, { questions: openQuestions().map(q => ({ ...q, changed: questionChanges(q, { items, runs }) })) });
             }
             case 'edit':
-              return reply(res, 200, editQuestion(body.id, { question, context, options, recommend, project, level }));
+              return reply(res, 200, withUnopened(editQuestion(body.id, { question, context, options, recommend, why, effects, links, project, level })));
             case 'close':
               return reply(res, 200, await closeOwnQuestion(body.id, { reason: body.reason }));
             default:

@@ -787,6 +787,7 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-title { margin-top: 4px; font-size: 14.5px; font-weight: 600; color: var(--strong); overflow-wrap: anywhere; }
 .decision-title.call-text { white-space: pre-line; }
 .decision-verdict { margin-top: 2px; font-size: 13px; color: var(--accent); }
+.decision-why { color: var(--text); }
 .decision-what { margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere; }
 .decision-what.cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* What changed since: a pull request after it was shown, a question after it was asked; and a pull request's size (Details). */
@@ -1421,6 +1422,8 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .delivery-brief p.quiet, .brief p.quiet { color: var(--muted); }
 .delivery-links, .brief-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .delivery-links .out, .brief-links .out, .run-actions .out { margin-left: 5px; color: var(--muted); }
+/* a card's attachment the viewer may not open: its path as text, with why (src/cardlinks.mjs) */
+.card-link-off { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
 .run-actions .button { white-space: nowrap; }
 .brief.run-brief { margin: 10px 0 0; max-width: 80ch; }
 .run-brief + .run-actions { margin: 12px 0 10px; }

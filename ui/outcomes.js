@@ -79,6 +79,10 @@ export function cardOutcomes(c, t) {
           : null;
     if (known) {
       options.forEach((o, i) => add({ action: 'answer', option: o, label: o, line: known[i] ?? known.at(-1), recommended: o === c.recommend }));
+    } else if (c.effects?.some(Boolean)) {
+      // What the manager says each option changes (ask-owner --effects): one row each, beside its button.
+      options.forEach((o, i) => add({ action: 'answer', option: o, label: o, line: c.effects[i] || t('Your answer goes to the manager; you can change it until the manager reads it.'), recommended: o === c.recommend }));
+      add({ action: 'discard', label: t('Close unanswered'), line: t('Closes the question with no answer; the manager is told.'), danger: true });
     } else {
       rows.push({ options: options.map(o => ({ option: o, recommended: o === c.recommend })), line: t('Your answer goes to the manager; you can change it until the manager reads it.') });
       add({ action: 'discard', label: t('Close unanswered'), line: t('Closes the question with no answer; the manager is told.'), danger: true });
@@ -110,9 +114,13 @@ export function cardOutcomes(c, t) {
 
 /** The outcomes of a step's call (src/needs.mjs): its options or "I did it", and Not now, which never says "Later". */
 export function callOutcomes(c, t) {
-  const rows = c.options?.length
-    ? [{ options: c.options.map(o => ({ option: o, recommended: o === c.recommend })), line: t('Your answer goes to the agent, and the call closes.') }]
-    : [{ act: 'done', label: t('I did it'), line: t('Tells the agent it is done, and the call closes.'), style: 'primary', recommended: false }];
+  const sent = t('Your answer goes to the agent, and the call closes.');
+  // With what each option changes (needs-you --effects): one row each, beside its button.
+  const rows = c.options?.length && c.effects?.some(Boolean)
+    ? c.options.map((o, i) => ({ option: o, label: o, line: c.effects[i] || sent, style: o === c.recommend ? 'primary' : 'secondary', recommended: o === c.recommend }))
+    : c.options?.length
+      ? [{ options: c.options.map(o => ({ option: o, recommended: o === c.recommend })), line: sent }]
+      : [{ act: 'done', label: t('I did it'), line: t('Tells the agent it is done, and the call closes.'), style: 'primary', recommended: false }];
   rows.push({ act: 'call-later', label: t('Not now'), line: t('The agent stops waiting and goes on with what it can; the call stays here, under Left for later.'), style: 'secondary', recommended: false });
   return rows;
 }

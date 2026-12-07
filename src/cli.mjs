@@ -19,8 +19,10 @@ const option = name => {
   return i >= 0 ? rest[i + 1] : undefined;
 };
 const has = name => rest.includes(name);
+/** Every value of an option given more than once ("--link A --link B"), in order. */
+const optionAll = name => rest.flatMap((x, i) => (x === name && i + 1 < rest.length ? [rest[i + 1]] : []));
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since'];
+const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since', '--why', '--effects', '--link'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -267,20 +269,32 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs gap "<what was missing>" [--example "<command>"]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
                                                 it becomes a proposal on the planning board. gap list; gap close <n>
-  node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
-                            [--level 1|2|3] [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
+  node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>]
+                            [--why "<one sentence>"] [--effects "<what A changes>|<what B changes>|..."]
+                            [--link "<label>=<target>"]... [--project <id>] [--level 1|2|3] [--plan <n>] [--run <id>]
+                            [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
                                                 per option and a field to write; the answer (the option, what the owner
-                                                wrote, or both) comes back as "owner_decided" news. --plan, --run, --pr:
-                                                what it is about; once that is settled, it closes by itself
-  node src/cli.mjs ask-owner "<what to do>" --todo [--context "..."] [--project <id>] [--plan <n>] [--run <id>] [--pr <...>]
+                                                wrote, or both) comes back as "owner_decided" news. --why: why you
+                                                recommend it, shown with the recommendation; --effects: what each option
+                                                changes, in the options' order; --link (repeated, at most 8): what the
+                                                owner opens to decide, the label optional: an http(s) address,
+                                                <account>/<repository>#<n>, run:<id> (its report), item:<n>, or a file
+                                                of the project (absolute, or relative to the project; opened in the app's
+                                                viewer only where the viewer may open it, else shown as text with why).
+                                                --plan, --run, --pr: what it is about; once that is settled, it closes
+                                                by itself
+  node src/cli.mjs ask-owner "<what to do>" --todo [--context "..."] [--link "..."]... [--project <id>] [--plan <n>]
+                            [--run <id>] [--pr <...>]
                                                 something only the owner can do, outside the app: a card with "I did it"
                                                 and a field to write; linked, it closes by itself as a question does
   node src/cli.mjs ask-owner list               the questions still open, with what changed since each was asked
   node src/cli.mjs ask-owner edit <id> [--question "..."] [--context "..."] [--options "A|B"] [--recommend <option>|none]
-                            [--level 1|2|3] [--project <id>|none]
-                                                for the manager: changes an open question; a click on the card as it was
-                                                is refused, and the card shows what changed
+                            [--why "..."|none] [--effects "...|..."|none] [--link "..."]...|[--link none] [--level 1|2|3]
+                            [--project <id>|none]
+                                                for the manager: changes an open question (--link gives its attachments
+                                                whole again); a click on the card as it was is refused, and the card
+                                                shows what changed
   node src/cli.mjs ask-owner close <id> --reason "<why>"
                                                 for the manager: closes an open question that no longer needs the owner,
                                                 on record in the recent decisions
@@ -455,16 +469,18 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs audience refresh [<project>] fetches the numbers now (a project once a minute at most)
   node src/cli.mjs audience export [--json|--csv] [--days n] [--project <id>]
                                                 the per-day rows (project, date, visits, pages) of every project
-  node src/cli.mjs needs-you "<what to do>" [--url <address>] [--wait] [--check "<command>"] [--id <request>]
+  node src/cli.mjs needs-you "<what to do>" [--url <address>] [--link "<label>=<target>"]... [--wait] [--check "<command>"] [--id <request>]
                                                 for a step of a run: asks the owner to act and, with --wait, waits
                                                 until they click "I did it" (or the check command succeeds), at most
                                                 needs_you.max_wait_minutes (30 by default), not at all in away mode or
                                                 once the owner clicks "Not now". The owner reads the text whole, its
                                                 lines kept, up to 4000 characters
-  node src/cli.mjs needs-you "<question>" --options "A|B" [--recommend A] [--why "<one sentence>"]
+  node src/cli.mjs needs-you "<question>" --options "A|B" [--recommend A] [--why "<one sentence>"] [--effects "<A changes>|<B changes>"]
+                            [--link "<label>=<target>"]...
                                                 for a step of a run: asks the owner to choose, one button per option
-                                                (the recommended one marked) and a field to write, and waits for the
-                                                answer: the option, what the owner wrote, or both
+                                                (the recommended one marked, each with what it changes) and a field to
+                                                write, and waits for the answer: the option, what the owner wrote, or
+                                                both. --link (repeated, at most 8) as in ask-owner
   node src/cli.mjs say "<one short line>"       for a step of a run: what the agent is doing and why, in the first
                                                 person, shown in its speech bubble in the app
   node src/cli.mjs prompts-sync                 brings the prompt builder's document up to date: the library's copy
@@ -537,20 +553,26 @@ async function apiOr(route, body, local) {
  * the request. With --wait it waits in rounds of at most 9 minutes (the Bash tool stops a command at 10): exit code 0
  * when it is done, 3 when the round ended and it is still waiting, 2 when the wait runs out or the run ends.
  */
+/** The attachments the owner sees as plain text (a file the viewer can't open, src/cardlinks.mjs): the agent is told why. */
+function unopenedSay(list) {
+  for (const l of list ?? []) console.log(`Attachment "${l.label}" is shown to the owner as text, not as a link: ${l.why} Give a file the app's viewer can open (in the project's folders), or an address.`);
+}
+
 async function needsYou() {
   const run = process.env.CHIEFMATE_RUN;
   if (!run) throw new Error('needs-you is for a step of a Chiefmate run (CHIEFMATE_RUN is not set).');
   const check = option('--check');
   let id = option('--id');
   if (!id) {
-    const what = rest.find((x, i) => !x.startsWith('--') && !['--url', '--check', '--id', '--options', '--recommend', '--why'].includes(rest[i - 1]));
+    const what = rest.find((x, i) => !x.startsWith('--') && !['--url', '--check', '--id', '--options', '--recommend', '--why', '--effects', '--link'].includes(rest[i - 1]));
     const request = await api('/api/needs-you', {
       run, step: process.env.CHIEFMATE_STEP, what, url: option('--url'), wait: has('--wait'), check,
-      options: option('--options'), recommend: option('--recommend'), why: option('--why'),
+      options: option('--options'), recommend: option('--recommend'), why: option('--why'), effects: option('--effects'), links: optionAll('--link'),
     });
     id = request.id;
     const opened = { browser_cdp: "in a new tab of the owner's browser", playwright: 'in a browser window for the owner', browser: 'in a browser window for the owner' }[request.opened];
     console.log(`${request.options ? 'Question' : 'Request'} ${id} sent to the owner${opened ? `; the address opened ${opened}` : ''}.${request.openError ? ` The address did not open: ${request.openError}` : ''}`);
+    unopenedSay(request.unopened);
     // Cut past the limit (src/needs.mjs): the agent knows what the owner doesn't see.
     if (request.clipped) console.log(`Your text had more than ${request.clipped} characters: the owner sees only its first ${request.clipped}. Keep a request short and put the details in a file or in your report.`);
     // A question always waits for its answer.
@@ -2004,13 +2026,17 @@ async function main() {
       // The manager's (or the owner's) question; a step of a run asks with needs-you instead.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step of a run asks the owner with needs-you.');
       const choices = q => (q.todo ? '[to do: "I did it"]' : `[${q.options.join(' | ')}]${q.recommend ? ` (recommended: ${q.recommend})` : ''}`);
-      const told = { context: option('--context'), options: option('--options'), recommend: option('--recommend'), project: option('--project'), level: option('--level') };
+      const told = {
+        context: option('--context'), options: option('--options'), recommend: option('--recommend'), why: option('--why'), effects: option('--effects'),
+        links: optionAll('--link'), project: option('--project'), level: option('--level'),
+      };
       if (rest[0] === 'list') {
         const { questions } = await api('/api/ask-owner', { action: 'list' });
         if (!questions.length) console.log('No question waits for the owner.');
         for (const q of questions) {
           const link = q.link ? [q.link.plan ? `item #${q.link.plan}` : '', q.link.run ? `run ${q.link.run}` : '', q.link.pr ?? ''].filter(Boolean).join(', ') : '';
-          console.log(`#${q.id}  ${q.at.slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}: ${q.question} ${choices(q)}${link ? `; about ${link}` : ''}`);
+          const attached = q.links?.length ? `; attachments: ${q.links.map(l => l.label || l.href || l.path || (l.run ? `run:${l.run}` : `item:${l.item}`)).join(', ')}` : '';
+          console.log(`#${q.id}  ${q.at.slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}: ${q.question} ${choices(q)}${link ? `; about ${link}` : ''}${attached}`);
           for (const line of q.changed) console.log(`    since it was asked: ${line}`);
         }
         return;
@@ -2026,14 +2052,16 @@ async function main() {
           if (done.request) console.log(`Request #${done.request.id} waits for your answer again (node src/cli.mjs request ${done.request.id} hold|ask-owner|forward|in-progress|reject): only the owner's answer approves it.`);
           return;
         }
-        const { question: q, changed } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, by: 'manager' });
+        const { question: q, changed, unopened } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, by: 'manager' });
         console.log(`Question #${q.id} changed (${changed.join(', ')}): ${q.question} ${choices(q)}`);
+        unopenedSay(unopened);
         return;
       }
       const question = words()[0];
       if (!question) throw new Error('Which question? node src/cli.mjs ask-owner "<question>" --context "<explanation>" --options "Yes|No|Wait"');
-      const q = (await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr'), todo: has('--todo') })).question;
+      const { question: q, unopened } = await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr'), todo: has('--todo') });
       console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} ${choices(q)}`);
+      unopenedSay(unopened);
       console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation: one line pointing to the card.');
       return;
     }

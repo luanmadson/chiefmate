@@ -29,6 +29,7 @@ import path from 'node:path';
 import { actionCard, isAction } from './actions.mjs';
 import { settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, pullRequestReview, unmarkSeen } from './attention.mjs';
+import { cardLinks, linkContext, parseLinks, recommendWhy } from './cardlinks.mjs';
 import { ownerAnswered, requestBack } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
 import { loadConfig } from './config.mjs';
@@ -61,16 +62,21 @@ export const mergedByOwner = (config, project) => config?.projects?.[project]?.m
 
 /**
  * A question for the owner, with the options they answer with: { question, context, options ("A|B|C" or a list),
- * recommend (one of the options), project, level (the approval level, 1 to 3), plan, run, pr (what it is about: once any
- * of them is settled, it closes by itself), todo (an action of the owner's, outside the app: no options, only "I did
- * it") }. It waits as a card until answered, discarded or closed.
+ * recommend (one of the options), why (the reason for the recommendation, shown with it), effects (what each option
+ * changes: "A does x|B does y", in the options' order), links (its attachments, src/cardlinks.mjs: "Label=target", one
+ * or a list), project, level (the approval level, 1 to 3), plan, run, pr (what it is about: once any of them is
+ * settled, it closes by itself), todo (an action of the owner's, outside the app: no options, only "I did it") }. It
+ * waits as a card until answered, discarded or closed.
  */
-export function addQuestion({ question, context, options, recommend, project, level, request = null, reboot = null, rank = null, plan = null, run = null, pr = null, todo = false } = {}, config = loadConfig()) {
+export function addQuestion({ question, context, options, recommend, why = null, effects = null, links = null, project, level, request = null, reboot = null, rank = null, plan = null, run = null, pr = null, todo = false } = {}, config = loadConfig()) {
   const text = clip(question, 300);
   if (!text) throw new Error('The question is missing.');
-  if (todo && (given(options) || given(recommend))) throw new Error('With --todo there is nothing to choose: its card has "I did it" and a field to write. Leave --options and --recommend out.');
+  if (todo && (given(options) || given(recommend) || given(effects))) throw new Error('With --todo there is nothing to choose: its card has "I did it" and a field to write. Leave --options, --recommend and --effects out.');
   const choices = todo ? [t('I did it')] : choicesOf(options);
   const recommended = recommend ? recommendedOf(recommend, choices) : null;
+  const reason = whyOf(why, recommended);
+  const changes = todo ? null : effectsOf(effects, choices);
+  const attached = parseLinks(links);
   const approval = parseLevel(level);
   const link = linkOf({ plan, run, pr });
   const id = projectOf(project, config) ?? linkProject(link, config);
@@ -78,6 +84,7 @@ export function addQuestion({ question, context, options, recommend, project, le
   const q = {
     id: Math.max(0, ...questions.map(x => x.id)) + 1, question: text, context: String(context ?? '').trim().slice(0, 2000),
     options: choices, recommend: recommended, project: id, level: approval, at: now(), status: 'open', answer: null, answered_at: null, rev: 1,
+    ...(reason ? { why: reason } : {}), ...(changes ? { effects: changes } : {}), ...(attached.length ? { links: attached } : {}),
     ...(link ? { link } : {}),
     ...(todo ? { todo: true } : {}),
     // A request of a project's agent in charge, taken to the owner (src/charge.mjs): the answer decides it.
@@ -104,6 +111,24 @@ function recommendedOf(recommend, choices) {
   const found = choices.find(o => same(o, recommend));
   if (!found) throw new Error(`The recommendation must be one of the options: ${choices.join(', ')}.`);
   return found;
+}
+
+/** The recommendation's reason (one or two sentences), only with a recommendation. */
+function whyOf(why, recommended) {
+  if (!given(why)) return null;
+  if (!recommended) throw new Error('--why says why you recommend an option: give --recommend <option> too.');
+  return clip(why, 300);
+}
+
+/**
+ * What each option changes, in the options' order ("A does x|B does y", or a list; an empty one for an option with
+ * nothing to say), or null for none. As many as the options.
+ */
+function effectsOf(effects, choices) {
+  if (!given(effects) || (Array.isArray(effects) && !effects.length)) return null;
+  const list = (Array.isArray(effects) ? effects : String(effects).split('|')).map(e => clip(e, 200));
+  if (list.length !== choices.length) throw new Error(`Give what each option changes, one per option and in their order (${choices.length}: ${choices.join(' | ')}), separated by "|"; leave one empty for an option with nothing to say.`);
+  return list.some(Boolean) ? list : null;
 }
 
 function projectOf(project, config) {
@@ -262,6 +287,9 @@ export function questionChanges(q, { config = loadConfig(), items = planItems(),
     ['options', e => t('The options went from {from} to {to}.', { from: (e.from ?? []).join(' / '), to: (e.to ?? []).join(' / ') })],
     ['question', () => t('The manager rewrote the question.')],
     ['context', () => t("The manager rewrote the question's details.")],
+    ['why', () => t('The manager rewrote why it recommends.')],
+    ['effects', () => t('The manager rewrote what each option changes.')],
+    ['links', () => t("The manager changed the question's attachments.")],
   ].filter(([what]) => edits.has(what) && JSON.stringify(edits.get(what).from) !== JSON.stringify(edits.get(what).to))
     .map(([what, words]) => words(edits.get(what))).slice(0, 2);
   const linked = (q.link ? linkStands(q.link, { items, runs }) : []).map(x => {
@@ -331,7 +359,7 @@ export async function closeOwnQuestion(id, { reason } = {}, config = loadConfig(
  */
 export function editQuestion(id, fields = {}, config = loadConfig()) {
   const q = openOne(id);
-  if (q.todo && (given(fields.options) || given(fields.recommend))) throw new Error(`Question ${q.id} asks the owner to do something (--todo): it has no options. Change its words, context, level or project, or close it.`);
+  if (q.todo && (given(fields.options) || given(fields.recommend) || given(fields.why) || given(fields.effects))) throw new Error(`Question ${q.id} asks the owner to do something (--todo): it has no options. Change its words, context, attachments, level or project, or close it.`);
   const starts = q.reboot ? 'restarts the computer' : q.request ? `answers request #${q.request}` : q.rank ? "applies an agent's rank" : null;
   if (starts && (given(fields.question) || given(fields.options))) {
     throw new Error(`An option of question ${q.id} ${starts}, so its words and options stay as they are: the owner must answer exactly what would happen. Close it (ask-owner close ${q.id} --reason "...") and ask again instead.`);
@@ -346,10 +374,21 @@ export function editQuestion(id, fields = {}, config = loadConfig()) {
     next.recommend = next.options.find(o => same(o, q.recommend)) ?? null;
     if (!next.recommend) throw new Error(`Your recommendation "${q.recommend}" is no longer among the options: give the new one with --recommend <option>, or --recommend none.`);
   }
+  // The reason goes with the recommendation; what each option changes, with the options ("none" takes either away).
+  if (given(fields.why)) next.why = same(fields.why, 'none') ? null : whyOf(fields.why, next.recommend);
+  else if (!next.recommend) next.why = null;
+  if (given(fields.effects)) next.effects = same(fields.effects, 'none') ? null : effectsOf(fields.effects, next.options);
+  else if (q.effects && JSON.stringify(next.options) !== JSON.stringify(q.options)) {
+    throw new Error(`What each option changes (--effects) was given for the old options: give it again for ${next.options.join(' | ')}, or --effects none.`);
+  }
+  // The attachments are given whole again ("--link" repeated), or taken away with --link none.
+  const linked = [fields.links].flat().filter(given);
+  if (linked.length) next.links = linked.length === 1 && same(linked[0], 'none') ? null : parseLinks(linked);
+  for (const k of ['why', 'effects', 'links']) if (next[k] == null || (Array.isArray(next[k]) && !next[k].length)) delete next[k];
   if (given(fields.level)) next.level = parseLevel(fields.level);
   if (given(fields.project)) next.project = same(fields.project, 'none') ? null : projectOf(fields.project, config);
-  const changed = ['question', 'context', 'options', 'recommend', 'level', 'project'].filter(k => JSON.stringify(next[k] ?? null) !== JSON.stringify(q[k] ?? null));
-  if (!changed.length) throw new Error(`Nothing to change in question ${q.id}: give --question, --context, --options, --recommend <option>|none, --level or --project.`);
+  const changed = ['question', 'context', 'options', 'recommend', 'why', 'effects', 'links', 'level', 'project'].filter(k => JSON.stringify(next[k] ?? null) !== JSON.stringify(q[k] ?? null));
+  if (!changed.length) throw new Error(`Nothing to change in question ${q.id}: give --question, --context, --options, --recommend <option>|none, --why, --effects, --link, --level or --project.`);
   const at = now();
   const short = v => (typeof v === 'string' ? clip(v, 120) : v ?? null);
   next.rev = (q.rev ?? 1) + 1;
@@ -878,7 +917,9 @@ function questionCard(notice, q, config, known) {
     rev: q.rev ?? 1, created: q.at, changed: questionChanges(q, { config, ...known }),
     item: q.link?.plan ?? null, url: q.link?.pr ?? null, run: q.link?.run ?? null,
     title: q.question, what: q.context, change: q.rank ? t('"{option}" changes the rank in the settings at once; any other answer keeps it.', { option: q.options[0] }) : '', risk: '',
-    recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', detail: '',
+    recommend: q.recommend ?? '', recommendShort: q.recommend ?? '', why: q.recommend ? q.why ?? '' : '', detail: '',
+    // What each option changes, in the options' order (ui/outcomes.js shows each beside its button).
+    effects: q.effects ?? null,
     question: q.id, options: q.options, approve: false, approval: q.todo ? null : q.level ?? null,
     // A restart's question: its yes takes a strong confirmation in the app, as shutting down does.
     restartYes: q.reboot?.yes ?? null,
@@ -957,6 +998,24 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
     // a project hibernated or retired (src/standing.mjs): its card stays, with its buttons, for the app's archive, and
     // counts for nothing (countedCard in src/pulse.mjs)
     if (n.standing) for (const c of cards.slice(from)) c.standing = n.standing;
+  }
+  return withAttachments(cards, { config, items, questions });
+}
+
+/**
+ * Each card's attachments ("links", src/cardlinks.mjs: a question's own, then what the card already has) and the reason
+ * for its recommendation ("why"), added once the cards are built: { kind, label, href | run | item | path | file, page }.
+ */
+function withAttachments(cards, { config, items, questions }) {
+  const ctx = linkContext(config);
+  for (const c of cards) {
+    try {
+      const own = c.question != null ? questions.find(q => q.id === c.question)?.links ?? [] : [];
+      c.links = cardLinks(c, own, { items, ctx });
+      c.why = recommendWhy(c, { items });
+    } catch (error) {
+      console.error(`Decisions: attachments of ${c.id}:`, error.message);
+    }
   }
   return cards;
 }

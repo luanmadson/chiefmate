@@ -3,8 +3,9 @@
 // the request in the run, shows it in the app (a band at the top, the window's icon and title) and in a Windows
 // notification, and opens the address in the owner's browser. With --wait, the command returns when the owner clicks
 // "I did it" (or a check the agent gave succeeds), or answers it from the agent's panel (the command hands the answer
-// over). A question (--options "A|B", --recommend, --why) always waits, with one button per option and a field where
-// the owner writes an explanation with the option, or an answer of their own instead. While it waits,
+// over). A question (--options "A|B", --recommend, --why, --effects: what each option changes) always waits, with one
+// button per option and a field where the owner writes an explanation with the option, or an answer of their own
+// instead. Its attachments (--link, repeated: src/cardlinks.mjs) are checked and capped as a card's. While it waits,
 // the step's time limit stands still. The wait ends without an answer (endWait) past the longest wait, at once in away
 // mode, or when the owner says "Not now" (deferRequest): the command returns, the step goes on with what it can and
 // the request stays open. Any open request closes when the run ends. The owner's click to a step waiting on it reaches
@@ -24,6 +25,7 @@ import { notify } from './notify.mjs';
 import { activeRun, liveOf, liveRuns, noteLive, pauseLive } from './runs.mjs';
 import { listRuns, readRun, readState, recordDecision, runEnded, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { addSpeech } from './speech.mjs';
+import { parseLinks } from './cardlinks.mjs';
 import { agentSays } from './talk.mjs';
 import { openOwnerPage } from './usagepage.mjs';
 import { clip, clipLines, now } from './util.mjs';
@@ -80,22 +82,29 @@ const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').
  * A question's options ("A|B" or a list), each once, and the recommended one among them. Without options, the request
  * is an action the owner takes outside the app (answered with "I did it").
  */
-function questionOf(options, recommend) {
+function questionOf(options, recommend, effects = null) {
   const list = (Array.isArray(options) ? options : String(options ?? '').split('|')).map(o => clip(o, 60)).filter(Boolean);
   const choices = list.filter((o, i) => list.findIndex(x => same(x, o)) === i);
-  if (!choices.length) return null;
+  if (!choices.length) {
+    if (effects != null && String(effects).trim()) throw new Error('--effects says what each option changes: give --options too.');
+    return null;
+  }
   if (choices.length < 2 || choices.length > OPTIONS_MAX) throw new Error(`Give 2 to ${OPTIONS_MAX} options, separated by "|".`);
   const recommended = recommend ? choices.find(o => same(o, recommend)) : null;
   if (recommend && !recommended) throw new Error(`The recommendation must be one of the options: ${choices.join(', ')}.`);
-  return { options: choices, recommend: recommended ?? null };
+  // What each option changes, in their order: as many as the options, an empty one for an option with nothing to say.
+  const lines = effects == null || !String(effects).trim() ? null : (Array.isArray(effects) ? effects : String(effects).split('|')).map(e => clip(e, 200));
+  if (lines && lines.length !== choices.length) throw new Error(`Give what each option changes, one per option and in their order (${choices.length}), separated by "|".`);
+  return { options: choices, recommend: recommended ?? null, ...(lines?.some(Boolean) ? { effects: lines } : {}) };
 }
 
 /** Records a request from a step and lets the owner know. Returns the request, with the longest wait. */
-export async function askOwner({ run: runId, step, what, url, wait = false, check = null, options = null, recommend = null, why = null }) {
+export async function askOwner({ run: runId, step, what, url, wait = false, check = null, options = null, recommend = null, why = null, effects = null, links = null }) {
   const text = String(what ?? '').trim();
   if (!text) throw new Error(t('Say what the owner should do.'));
   if (url && !/^https?:\/\//i.test(String(url))) throw new Error(t('The address must start with http:// or https://.'));
-  const question = questionOf(options, recommend);
+  const question = questionOf(options, recommend, effects);
+  const attached = parseLinks(links);
   const run = runId ? runFor(String(runId)) : null;
   if (!run) throw new Error(t('Only a step of a run can ask for you: no run was given.'));
   if (runEnded(run)) throw new Error(t('This run has already ended.'));
@@ -106,6 +115,7 @@ export async function askOwner({ run: runId, step, what, url, wait = false, chec
     // A question always waits: its answer is what the step needs.
     url: url ? String(url) : null, wait: !!wait || !!question, check: check ? clip(check, 300) : null, status: 'open', at: now(),
     ...(question ? { ...question, why: why ? clip(String(why).trim(), 300) : null } : {}),
+    ...(attached.length ? { links: attached } : {}),
   };
   // In away mode, nothing waits: the request stays open and the step goes on with what it can.
   const away = !!awayNow();
@@ -135,7 +145,7 @@ export async function askOwner({ run: runId, step, what, url, wait = false, chec
       saveRun(current);
     }
   }
-  return { ...request, run: run.id, maxWaitMinutes: needsSettings().maxWaitMinutes, away, ...(cut ? { clipped: WHAT_MAX } : {}) };
+  return { ...request, run: run.id, project: run.project ?? null, maxWaitMinutes: needsSettings().maxWaitMinutes, away, ...(cut ? { clipped: WHAT_MAX } : {}) };
 }
 
 const findRequest = (runId, id) => {

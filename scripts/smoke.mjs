@@ -462,6 +462,21 @@ try {
     expect(whole.what === paragraphs && !whole.clipped && tooLong.clipped === 4000 && tooLong.what.length === 4000 && tooLong.what.endsWith('…')
       && talked.some(m => m.request === whole.id && m.text === paragraphs),
     `a long request was cut or flattened, or one past the limit went without telling the agent: ${JSON.stringify([whole.what?.length, whole.clipped, tooLong.what?.length, tooLong.clipped])}`);
+    // A call's attachments (needs-you --link, src/cardlinks.mjs): a file the viewer may open is a link to it; a protected
+    // one or one outside its folders is plain text with why, and the agent is told; any scheme but http(s) is refused.
+    const attached = await (await post('/api/needs-you', {
+      run: waitingRun.id, what: 'Which table?', options: 'Sales|Budget', recommend: 'Sales', why: 'It is up to date.', effects: 'Uses the sales|Uses the budget',
+      links: [`Sales=${path.join(files, 'sales.csv')}`, path.join(files, '.env'), path.join(os.tmpdir(), 'outside.md'), 'Panel=https://example.com/panel?a=b'],
+    })).json();
+    expect(attached.links?.length === 4 && attached.effects?.length === 2 && attached.unopened?.length === 2 && attached.unopened.every(u => u.why),
+      `a call's attachments were not kept, or the agent was not told which ones the owner sees as text: ${JSON.stringify([attached.links?.length, attached.unopened])}`);
+    expect((await post('/api/needs-you', { run: waitingRun.id, what: 'Open it', links: ['javascript:alert(1)'] })).status === 400
+      && (await post('/api/needs-you', { run: waitingRun.id, what: 'Open it', links: Array.from({ length: 9 }, (_, i) => `https://example.com/${i}`) })).status === 400,
+    'an attachment with another scheme, or more than 8 of them, was not refused');
+    const call = (await (await fetch(`${base}/api/state`)).json()).needs.find(n => n.id === attached.id);
+    const shown = Object.fromEntries((call?.links ?? []).map(l => [l.label, l]));
+    expect(shown.Sales?.kind === 'file' && shown.Sales.path && shown['.env']?.kind === 'text' && shown['outside.md']?.kind === 'text' && shown.Panel?.href === 'https://example.com/panel?a=b',
+      `a call's attachments were not shown as the viewer allows: ${JSON.stringify(call?.links)}`);
     // "Not now" (the owner's only): the call stays open, as important, out of the call bar; the calls' settings in the state.
     const toAct = await (await post('/api/needs-you', { run: waitingRun.id, what: 'Sign in to the bank', wait: true })).json();
     expect((await keyless('/api/needs-you/later', { run: waitingRun.id, id: toAct.id })).status === 403, '"Not now" went without the owner\'s key');
