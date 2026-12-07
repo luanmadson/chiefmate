@@ -1702,7 +1702,7 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .pick-dialog { width: min(520px, calc(100vw - 32px)); }
 .pick-dialog .task-choices { max-height: min(56vh, 520px); overflow-y: auto; overscroll-behavior: contain; }
 .work-pick { width: 100%; }
-.work-pick .action-title { display: flex; align-items: center; gap: 0; min-width: 0; max-width: 100%; }
+.work-pick .action-title { display: flex; align-items: center; gap: 0; min-width: 0; max-width: 100%; align-self: stretch; } /* the whole row, so the mark sits at its right, off the name */
 .work-pick .face-chip { margin-right: 10px; flex: none; }
 .work-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .work-pick .tag { margin: 0 0 0 auto; padding-left: 6px; flex: none; }
@@ -1896,7 +1896,7 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .project-head { margin-bottom: 16px; padding-bottom: 16px; border-bottom: 1px solid var(--line); }
 .project-head-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
 .project-head h1 { margin: 0; font-size: 19px; font-weight: 600; color: var(--strong); }
-.project-head-top p { margin: 3px 0 0; color: var(--muted); }
+#project-title p { margin: 3px 0 0; color: var(--muted); }
 #project-system:empty { display: none; }
 .project-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
 .project-status .sep { color: var(--faint); }
@@ -2690,7 +2690,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   /* A project's page: "More" beside the name, the description in two lines */
   .project-head-top { flex-wrap: nowrap; }
   .project-head-top > :first-child { min-width: 0; }
-  .project-head-top p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+  #project-title p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; } /* not the note in More, below it */
   .mpage-title { gap: 12px; }
   .mpage-title .face { width: 56px; height: 56px; }
   .mpage-title p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
