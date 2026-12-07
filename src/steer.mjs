@@ -243,10 +243,14 @@ export function steerManagerLine(config = loadConfig(), s = readSteer()) {
 
 /**
  * What the app's Focus panel shows: the mode, its line, the latest changes and each project's control and hold.
- * The activity (who works, the queue, the memory) the app reads from the rest of the state.
+ * The activity (who works, the queue, the memory) the app reads from the rest of the state. A project set aside
+ * (hibernated or retired) is held anyway: its old pause is left out of the line and of "paused" (the top's mark
+ * counts them), as everything of it leaves the app's default view; the changes, a record, stay as they were.
  */
 export function steerView(config = loadConfig(), at = new Date()) {
-  const s = readSteer(at.getTime());
+  const kept = readSteer(at.getTime());
+  const aside = archivedProjects(config);
+  const s = { ...kept, paused: kept.paused.filter(id => !aside[id]) };
   const name = id => config.projects?.[id]?.name ?? id;
   return {
     mode: s.mode, only: s.only, paused: s.paused, since: s.since, by: s.by, until: s.until,

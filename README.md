@@ -1050,8 +1050,19 @@ A project you set aside is **hibernated** (paused, it may come back) or **retire
 
 - It is held whatever the focus: **No restriction**, **Pause all** and **Resume** never wake it. Its queued runs and approved board items wait where they are (their statuses unchanged); the autopilot leaves it alone.
 - Its missions are suspended, their schedules kept as they were. The schedule passes their times over and never catches up: once back, a mission waits for its next time, with no late run for the times missed.
-- Its notices, cards and calls raise no alert, no reminder and count for nothing: not in **Needs you**'s counts, the title, the icon nor the notifications. Its stalled deliveries are no alert either (the alert comes back with the project). The app's state marks each of them `standing` (`hibernated` or `retired`), for an archive view.
+- Its notices, cards and calls raise no alert, no reminder and count for nothing: not in **Needs you**'s counts, the title, the icon nor the notifications. Its stalled deliveries are no alert either (the alert comes back with the project). The app's state marks each of them `standing` (`hibernated` or `retired`).
 - The manager sees one line: the projects set aside, with since when, and the missions suspended in active projects; never their items.
+
+**In the app, everything of a project set aside leaves each screen's default view** and waits in one folded section at the screen's end, **Archived (N)**, with **Show archived** to open it (it stays open while you look; closed, its things count for nothing). It holds the same things, whole: a delivery or a card keeps **Approve** and **Discard**, a mission its **Run now**. Each thing carries its project's badge, **Hibernated** or **Retired**; a tap on the badge says since when and why. Where the screen already has an "Archived" of its own (the board's archived items in **Planning**, the notices' archive in **In progress**), the section is called **From archived projects (N)**. Screen by screen:
+
+- **The project strip**: no tab of its own; the projects set aside are at the end of **More**'s list, folded (only them: the button says **Archived (N)**). The **Focus** cards and its line ("Paused: ...") leave them out; **Latest changes** keeps what was done.
+- **In progress**: one section for their projects, their notices and their queued runs. The queue's counts, the menu's marks, the title and the status bar leave them out.
+- **Needs you**: their cards, calls and requests, under each project's name, with their buttons.
+- **Deliveries**, **Missions**, **Planning**, **Projects**, **Crew**, **Radar** (an idea whose track names the project) and the costs: each with its section (in **Projects**, one with a program still running on the computer stays in sight until it stops). A project's own filter in **Planning** or **Deliveries** shows it all, nothing folded.
+- **A mission suspended on its own** in an active project stays in its place, with a **Suspended** badge.
+- **The project's page** still opens (from **More** or **Projects**), its badge beside the name; the task and board forms list it last, under "Archived".
+
+Reactivated, a project's things come back to every screen. The section is drawn by ui/archive.js.
 
 A mission may also be suspended on its own, in an active project: same thing, for that mission only. Reactivating a project brings back the missions its standing suspended, each on its original time, and takes the project out of an old pause with no end in the focus; a mission suspended on its own stays so until resumed.
 

@@ -16,14 +16,14 @@ process.env.CHIEFMATE_SMOKE = '1'; // no notification on the screen, no news to 
 const temp = process.env.CHIEFMATE_DATA;
 const standing = await import('../src/standing.mjs');
 const { archivedLine, archivedProjects, changeStanding, markArchived, migrateHibernation, missionStanding, parseSince, resumeMission, standingLines, standingOf, suspendMission, REASON_MAX } = standing;
-const { holdReason } = await import('../src/steer.mjs');
+const { holdReason, steerView } = await import('../src/steer.mjs');
 const { scheduleStep } = await import('../src/schedule.mjs');
 const { attentionItems, attentionSummary, staleLine } = await import('../src/attention.mjs');
 const decisions = await import('../src/decisions.mjs');
 const { countedCard, projectPulse } = await import('../src/pulse.mjs');
 const { redactConfig } = await import('../src/config.mjs');
 const { restingProjects } = await import('../src/deliveries.mjs');
-const { saveRun } = await import('../src/store.mjs');
+const { readState, saveRun, saveState } = await import('../src/store.mjs');
 const { archiveConfig, archiveLegacy } = await import('./phone-keyboard/seed.mjs');
 
 after(() => {
@@ -119,6 +119,21 @@ test('the focus never wakes a project hibernated or retired', () => {
   // Reactivated: free again.
   const back = changeStanding(config, 'shop', 'active').config;
   assert.equal(holdReason('shop', steerOf(back)), null);
+});
+
+test("the Focus panel leaves out a set-aside project's old pause; reactivated, it shows again", () => {
+  const config = changeStanding(base(), 'shop', 'hibernated').config;
+  const before = readState().steer;
+  saveState({ ...readState(), steer: { mode: 'free', only: [], paused: ['shop', 'blog'], since: hoursAgo(2), by: 'owner', until: null, previous: null, changes: [] } });
+  try {
+    const view = steerView(config);
+    assert.deepEqual(view.paused, ['blog']);
+    assert.match(view.line, /Blog/);
+    assert.doesNotMatch(view.line, /Shop/);
+    assert.deepEqual(steerView(changeStanding(config, 'shop', 'active').config).paused, ['shop', 'blog']);
+  } finally {
+    saveState({ ...readState(), steer: before });
+  }
 });
 
 test('the schedule skips a mission off, never catches up once it is back, and waits for the focus', () => {

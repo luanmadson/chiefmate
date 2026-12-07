@@ -1559,27 +1559,35 @@ export const FLOWS = {
         ['deliveries', '#deliveries-view', ['Seção de classificados']],
         ['crew', '#teams', NAMES],
       ];
-      // the text of a box without its archive's section, and its sections' text
-      const texts = box => page.eval(`(() => {
+      // what a box shows without its archive's section (a folded block shows its summary alone, as on the screen),
+      // its sections' text, and where a name shows outside them: the innermost block saying it
+      const texts = (box, names = []) => page.eval(`(() => {
         const b = document.querySelector(${JSON.stringify(box)});
         if (!b) return null;
         const c = b.cloneNode(true);
         const folds = [...c.querySelectorAll('.archive-fold')];
         const inside = folds.map(f => f.textContent).join(' ');
         for (const f of folds) f.remove();
-        return { out: c.textContent, inside, folds: folds.length };
+        for (const d of c.querySelectorAll('details:not([open])')) for (const x of [...d.children]) if (x.tagName !== 'SUMMARY') x.remove();
+        const where = {};
+        for (const name of ${JSON.stringify(names)}) {
+          const all = [...c.querySelectorAll('*')].filter(x => x.textContent.includes(name));
+          const x = all.filter(x => ![...x.children].some(y => all.includes(y))).at(-1);
+          if (x) where[name] = x.tagName.toLowerCase() + (typeof x.className === 'string' && x.className ? '.' + x.className.trim().split(' ').join('.') : '') + ' "' + x.textContent.trim().split(String.fromCharCode(10)).join(' ').slice(0, 100) + '"';
+        }
+        return { out: c.textContent, inside, folds: folds.length, where };
       })()`);
       const seen = {};
       for (const [view, box, wanted] of SCREENS) {
         await open(`#${view}`);
         await afterReading();
         await sleep(500);
-        const got = await texts(box);
+        const got = await texts(box, [...NAMES, ...wanted]);
         if (!got) {
           problems.push(`${view}: no ${box}`);
           continue;
         }
-        for (const name of [...NAMES, ...wanted]) must(!got.out.includes(name), `${view}: "${name}" in the default view`);
+        for (const name of [...NAMES, ...wanted]) if (got.out.includes(name)) problems.push(`${view}: "${name}" in the default view, in ${got.where[name]}`);
         must(got.folds === 1, `${view}: ${got.folds} archive sections (one per screen)`);
         for (const name of wanted) must(got.inside.includes(name), `${view}: "${name}" not in the archive's section`);
         await capture(`archive-${view}`);
@@ -1626,11 +1634,14 @@ export const FLOWS = {
       }
       const back = [['missions', '#missions', 'Pauta da semana'], ['planning', '#planning-list', 'Seção de classificados'], ['deliveries', '#deliveries-view', 'Seção de classificados']];
       for (const [view, box, name] of back) {
-        await open(`#${view}`);
-        await afterReading();
-        await afterReading();
-        await sleep(500);
-        const got = await texts(box);
+        let got = null;
+        // the server's next state may take a moment (its deliveries are read again on a change of the settings)
+        for (let i = 0; i < 8 && !got?.out.includes(name); i++) {
+          await open(`#${view}`);
+          await afterReading();
+          await sleep(500 + i * 250);
+          got = await texts(box);
+        }
         must(got?.out.includes(name), `reactivated, ${view}: "${name}" not back in the default view`);
         must(!got?.inside.includes('Jornal do bairro'), `reactivated, ${view}: still in the archive`);
       }
