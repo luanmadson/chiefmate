@@ -2737,6 +2737,18 @@ function outcomesHtml(rows, button, top = '') {
   return html || top ? `<div class="need-choices">${top}${html}</div>` : '';
 }
 
+/**
+ * A card's foot, under its choices: Talk about this (a call: the agent's panel), then its quiet outcomes (quietOutcome),
+ * the same buttons drawn as plain words, each with its line of what happens in its tooltip.
+ */
+function needFoot(c, rows, button, lead) {
+  const quiet = rows.filter(r => quietOutcome(c, r)).map(r => {
+    const made = button(r, r.style === 'danger' ? ' quiet danger' : ' quiet');
+    return made && r.line ? made.replace(/^<(button|a)\b/, `<$1 title="${esc(r.line)}"`) : made;
+  }).join('');
+  return `<div class="need-foot">${lead}${quiet}</div>`;
+}
+
 /** When a card came, brought up to date without drawing it again (agesNow). */
 const ageHtml = (at, asked = false) => (at ? `<time data-age="${esc(at)}"${asked ? ' data-asked' : ''} title="${esc(shortDate(at))}">${esc(asked ? t('asked {when}', { when: relative(at) }) : relative(at))}</time>` : '');
 function agesNow(box) {
@@ -2746,8 +2758,27 @@ function agesNow(box) {
   }
 }
 
-/** A card's head: its kind at a glance (icon and word), whose it is, its project and what it is about, when it came. */
-const needHead = ({ kind, word, hold = false, face: chip = '', about = [], age = '', badge = '', tag = '' }) => `<div class="decision-head">${kindIcon(kind, hold)}${chip}<span class="decision-kind">${esc(word)}</span>${badge}${tag}<span class="decision-about">${[...about.filter(Boolean).map((x, i) => (i ? esc(x) : `<strong>${esc(x)}</strong>`)), age].filter(Boolean).join(' · ')}</span></div>`;
+/**
+ * A card's head, its first line: the project it is about, in the project's own color (projectColor) and name, and its
+ * number (with no project, what the server calls it); then its kind at a glance (icon and word), its level, who asks
+ * and when it came. With no word (work someone else reviews), the project alone.
+ */
+const needHead = ({ kind, word = '', hold = false, face: chip = '', project = null, where = '', ref = '', also = '', age = '', badge = '', tag = '' }) => {
+  const color = project ? ` style="--project:${projectColor(project)}"` : '';
+  const sort = word ? `<span class="need-sort">${kindIcon(kind, hold)}<span class="decision-kind">${esc(word)}</span>${also ? `<span class="need-also">${esc(also)}</span>` : ''}${badge}${tag}${chip}${age}</span>` : '';
+  return `<div class="decision-head"><span class="need-where"><i class="need-mark"${color} aria-hidden="true"></i><strong class="need-project">${esc(project ? projectName(project) : where)}</strong>${ref ? `<span class="need-ref">${esc(ref)}</span>` : ''}</span>${sort}</div>`;
+};
+
+/** The manager's recommendation and its reason, once and set apart ("Recommends: Resend", then "Why: …"). */
+const adviceHtml = (verdict, why = '') => `<div class="need-advice"><p class="need-advice-verdict">${esc(verdict)}</p>${why ? `<p class="need-advice-why">${esc(t('Why: {why}', { why }))}</p>` : ''}</div>`;
+
+/**
+ * An outcome told apart from the choices (ui/outcomes.js rows): leaving it for later, closing a question unanswered,
+ * declining what the manager asks you to do. It keeps its button, quiet, at the card's foot, its line in its tooltip;
+ * never the recommended one.
+ */
+const quietOutcome = (c, r) => !r.recommended && !r.options && (r.action === 'later' || ['call-later', 'spare-later'].includes(r.act)
+  || (r.action === 'discard' && (c.kind === 'question' || (c.kind === 'action' && c.question != null))));
 
 /** A crew's call in Needs you, with the call bar's buttons and the field to answer. */
 function callCardHtml(c) {
@@ -2755,22 +2786,26 @@ function callCardHtml(c) {
   const question = !!c.options?.length;
   const who = c.agent ? memberLabel(c.agent, c.project) : t('A step');
   const address = c.url && /^https?:\/\//i.test(c.url) ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
-  // One row per outcome, with what it does: the agent's options (its recommended one tagged) or I did it, and Not now.
+  // One row per outcome, with what it does: the agent's options (its recommended one tagged) or I did it; Not now, quiet, at the foot.
   const on = `data-request="${esc(c.id)}"`;
-  const outcomes = outcomesHtml(callOutcomes(c, t), (r, kind) => (r.option != null
+  const rows = callOutcomes(c, t);
+  const button = (r, kind) => (r.option != null
     ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on} data-answer="${esc(r.option)}"${r.recommended ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : ''}>${esc(r.option)}</button>`
     : r.act === 'done' ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on}>${esc(r.label)}</button>`
-      : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`));
-  const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
+      : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`);
+  const outcomes = outcomesHtml(rows.filter(r => !quietOutcome(c, r)), button);
+  const open = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
+  // The agent's recommendation with its reason, set apart as the manager's are; a reason alone, in its line.
+  const advice = question && c.recommend ? adviceHtml(t('Recommends: {what}', { what: c.recommend }), c.why) : question ? requestWhy(c) : '';
   return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
-      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 36), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
+      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 28), project: c.project ?? null, where: who, age: ageHtml(c.at) })}
       <div class="decision-title call-text">${longText(`call:${key}`, linked(c.what))}</div>
-      ${question ? requestWhy(c) : ''}
+      <div class="need-meta">${esc([c.project ? who : '', c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
       ${linksHtml(c.links, { t, esc })}
-      <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
+      ${advice}
       ${outcomes}
-      <div class="decision-buttons">${buttons}</div>
       ${replyField(`req:${c.id}`, `data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}"`, '', question ? undefined : t('Your answer to the agent'))}
+      ${needFoot(c, rows, button, open)}
     </article>`;
 }
 
@@ -2781,7 +2816,7 @@ function requestCardHtml(i) {
   const word = permission ? t('Permission') : t('To do');
   const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
   return `<article class="decision" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}">
-      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 36), about: [i.project ? projectName(i.project) : t('Live session')], age: ageHtml(i.at) })}
+      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 28), project: i.project ?? null, where: t('Live session'), age: ageHtml(i.at) })}
       <div class="decision-title">${esc(i.text)}</div>
       ${permissionFacts(r.explain, r.id)}
       ${address || r.openError ? `<div class="need-meta">${[address, esc(r.openError ?? '')].filter(Boolean).join(' · ')}</div>` : ''}
@@ -2821,7 +2856,7 @@ function followCardHtml(c, { outcomes, buttons, links }) {
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
   return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${words[state] ?? t('Not read from GitHub yet')}: ${c.title}`)}">
-      <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c) ? ` · ${esc(refOf(c))}` : ''}</span></div>
+      ${needHead({ project: c.project ?? null, where: c.label, ref: refOf(c) })}
       <div class="decision-title">${esc(c.title)}</div>
       <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
       <p class="follow-facts">${facts}</p>
@@ -2833,11 +2868,17 @@ function followCardHtml(c, { outcomes, buttons, links }) {
     </article>`;
 }
 
+/**
+ * A card of Needs you, read in one order: its project first (needHead), what it is (its title and one line, its
+ * attachments), the recommendation with its reason (once), the risk of a proposal, a push or a cleanup, its choices
+ * with what each one changes, then at its foot Talk about this and its quiet outcomes; the rest folded under Details.
+ */
 function decisionCardHtml(c) {
+  // The risk said where it is decided (not "No risk noted."); a delivery's, a pull request's, under Details beside its signs.
+  const risk = ['decision', 'push', 'cleanup'].includes(c.kind) && c.risk && c.risk !== t('No risk noted.') ? c.risk : '';
   const facts = [
     [t('If you approve'), c.change],
-    [t('Watch out'), c.risk],
-    [t('The manager recommends'), c.recommend],
+    [t('Watch out'), risk ? '' : c.risk],
   ].filter(([, text]) => text);
   // A delivery's own links are under its brief (deliveredHtml); Details keeps the board item's. A card with its
   // attachments (src/cardlinks.mjs) shows them under its title instead.
@@ -2853,25 +2894,25 @@ function decisionCardHtml(c) {
   const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
   const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
   // One row per outcome (ui/outcomes.js), each with its line of what happens; the recommended one in brass, tagged.
-  // A merge card with no Approve shows where its fix stands first, in the place of the button.
-  const outcomes = outcomesHtml(cardOutcomes(c, t), (r, kind) => {
+  // A merge card with no Approve shows where its fix stands first, in the place of the button. Not now, Close
+  // unanswered and Won't do it go quiet to the foot (quietOutcome).
+  const rows = cardOutcomes(c, t);
+  const draw = (r, kind) => {
     if (r.act) return actButton(c, r.act, kind);
     const option = r.option != null ? ` data-option="${esc(r.option)}"` : '';
     const marked = r.recommended && r.option != null ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : '';
     return button(r.action ?? 'answer', esc(r.label), kind, option + marked);
-  }, c.hold ? `<div class="need-choice">${fixProgress(c.hold)}</div>` : '');
+  };
+  const outcomes = outcomesHtml(rows.filter(r => !quietOutcome(c, r)), draw, c.hold ? `<div class="need-choice">${fixProgress(c.hold)}</div>` : '');
   const buttons = button('talk', label(t('Talk about this'), t('Talk')), ' secondary');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
-  // Where: the project and the number (with neither, what the server calls it), and when it came.
-  const ref = refOf(c);
-  const about = c.project && (ref || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ref] : [c.label];
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // What it is in one sentence, under the title; a long one is cut there and whole under Details.
   // A delivery with a brief shows the brief instead.
   const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) && !(merge && c.brief?.lines?.length) ? c.what : '';
-  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
-  // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
+  // The recommendation's verdict ("Approve with caveats", src/decisions.mjs) with its reason ("why", src/cardlinks.mjs),
+  // once. With no Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
   const verdict = c.recommendShort || c.recommend;
   // Work someone else reviews: an entry of its own follow-up fold, with the opinion for its reviewer.
   if (c.thirdParty) return followCardHtml(c, { outcomes, buttons, links });
@@ -2884,8 +2925,9 @@ function decisionCardHtml(c) {
   ].join('');
   // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
   const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
+  const said = c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict });
   return `<article class="decision" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kindOf(c))}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}">
-      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 36, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
+      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, also: c.hold ? decisionKind(c) : '', face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 28, { named: true }), project: c.project ?? null, where: c.label, ref: refOf(c), age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
       ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
       ${merge ? deliveredHtml(c) : linksHtml(c.links, { t, esc })}
@@ -2894,10 +2936,11 @@ function decisionCardHtml(c) {
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}${c.why ? ` <span class="decision-why">${esc(t('Why: {why}', { why: c.why }))}</span>` : ''}</div>` : ''}
+      ${verdict ? adviceHtml(said, c.why) : ''}
+      ${risk ? `<p class="need-risk"><strong>${esc(t('Watch out'))}:</strong> ${esc(risk)}</p>` : ''}
       ${outcomes}
-      <div class="decision-buttons">${buttons}</div>
       ${reply}
+      ${needFoot(c, rows, draw, buttons)}
       ${detail ? `<details class="decision-detail" data-detail="${esc(c.id)}"><summary>${esc(t('Details'))}</summary>${detail}</details>` : ''}
     </article>`;
 }

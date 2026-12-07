@@ -748,7 +748,7 @@ textarea { resize: vertical; min-height: 64px; }
 .needs-line strong { color: var(--strong); font-size: 15px; font-weight: 600; }
 .needs-urgent { color: var(--urgent); font-weight: 700; }
 .needs-kinds { overflow-wrap: anywhere; }
-.needs-held { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 12px; font-weight: 400; }
+.needs-held { margin: 6px 0 0; padding: 0; color: var(--muted); font-size: 12px; font-weight: 400; letter-spacing: 0.04em; text-transform: uppercase; }
 .need-icon { display: inline-flex; flex: none; width: 24px; height: 24px; border: 1px solid var(--attn); color: var(--attn); }
 .need-icon svg { width: 16px; height: 16px; margin: auto; }
 .decision[data-level="urgent"]:not([data-seen]) .need-icon { background: var(--urgent); border-color: var(--urgent); color: var(--on-accent); }
@@ -768,26 +768,54 @@ textarea { resize: vertical; min-height: 64px; }
 .need-signs [data-state="warn"]::before { content: "!" / ""; }
 .need-signs [data-state="bad"] { --state: var(--error); color: var(--error); font-weight: 600; }
 .need-signs [data-state="bad"]::before { content: "×" / ""; }
-.decisions { max-width: 980px; border: 1px solid var(--line); border-bottom: 0; background: var(--bg); }
-.decisions > .empty { border: 0; border-bottom: 1px solid var(--line); }
-.decision { scroll-margin-top: 8px; padding: 12px 18px; background: var(--attn-bg); border-left: 4px solid var(--attn); border-bottom: 1px solid var(--line); }
-.decision[data-seen] { background: transparent; border-left-color: var(--line-strong); }
-.decision-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 12px; color: var(--muted); }
+/* Each card a block of its own, apart from the next: its level in the left edge and in its head's band, the rest on the
+   panel; the folds (left for later, the manager's, someone else's review) and the history, boxes of their own */
+.decisions { display: flex; flex-direction: column; gap: 12px; max-width: 980px; }
+.decision { scroll-margin-top: 8px; padding: 0 18px 12px; background: var(--panel); border: 1px solid var(--line-strong); border-left: 4px solid var(--attn); }
+.decision[data-seen] { border-left-color: var(--line-strong); }
+:is(.decisions-later, .decision-history) { border: 1px solid var(--line); background: var(--bg); }
+.decisions-later > .decision { margin: 10px 12px; }
+.decisions-later > .decision + .decision { margin-top: 0; }
+/* The head: the project first, its color in a square beside its name (projectColor), its number; then the kind (icon
+   and word), the level, who asks and when, at the right (under it, on a phone) */
+.decision-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin: 0 -18px 10px; padding: 8px 18px; background: var(--attn-bg); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.decision[data-seen] .decision-head, .decision.follow .decision-head { background: var(--raised); }
+.need-where { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
+.need-mark { --project: transparent; flex: none; align-self: center; width: 11px; height: 11px; background: var(--project); border: 1px solid var(--line-strong); }
+.need-mark[style] { border-color: var(--project); }
+.need-project { color: var(--strong); font-size: 14.5px; font-weight: 600; letter-spacing: 0.01em; overflow-wrap: anywhere; }
+.need-ref { color: var(--muted); font: 12px var(--mono); white-space: nowrap; }
+.need-sort { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.need-sort time { white-space: nowrap; }
+.need-also { color: var(--text); }
 .decision-head :is(.tag, .face-chip) { margin: 0; }
 .decision-kind { color: var(--attn); font-weight: 700; font-size: 11px; letter-spacing: 0.05em; text-transform: uppercase; }
 .decision[data-seen] .decision-kind { color: var(--muted); }
+/* The recommendation with its reason, once, set apart in brass */
+.need-advice { margin-top: 10px; padding: 7px 12px 8px; border-left: 2px solid var(--accent); background: var(--accent-bg); }
+.need-advice p { margin: 0; overflow-wrap: anywhere; }
+.need-advice-verdict { color: var(--accent); font-size: 13.5px; font-weight: 600; }
+.need-advice-why { margin-top: 2px !important; color: var(--text); font-size: 13px; line-height: 1.45; }
+/* A proposal's, a push's or a cleanup's risk, where it is decided: its mark and its word too, not only its color */
+.need-risk { position: relative; margin: 8px 0 0; padding-left: 16px; color: var(--text); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+.need-risk::before { content: "!" / ""; position: absolute; left: 2px; top: 0; color: var(--important); font: 700 1em/1.45 var(--mono); }
+.need-risk strong { color: var(--important); font-weight: 600; }
+/* The foot: Talk about this, then the quiet outcomes as plain words (Not now, Close unanswered), apart from the choices */
+.need-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 4px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.need-foot .button { display: inline-flex; align-items: center; justify-content: center; min-height: 32px; padding: 0 12px; font-size: 12.5px; }
+.need-foot .button.secondary { margin-right: 8px; }
+.need-foot .short { display: none; }
+.button.quiet { background: transparent; border-color: transparent; color: var(--muted); font-weight: 500; padding: 0 8px; text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.button.quiet:hover { background: var(--hover); color: var(--text); filter: none; }
+.button.quiet.danger { color: var(--error); text-decoration-color: rgba(224, 112, 106, 0.4); }
 /* The approval level the manager gave the card: 2 and 3 stand out (yours), 1 is quiet (the manager's), none neutral. */
 .decision-approval { padding: 1px 7px; border: 1px solid var(--line-strong); color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: 0.03em; white-space: nowrap; }
 .decision-approval[data-approval="2"] { border-color: var(--important); color: var(--important); }
 .decision-approval[data-approval="1"][data-yours] { border-color: var(--important); color: var(--important); font-weight: 700; }
 .decision-approval[data-approval="3"] { background: var(--urgent); border-color: var(--urgent); color: var(--on-accent); }
 .decision-approval[data-approval="1"] { border-color: var(--line); color: var(--muted); font-weight: 400; }
-.decision-about { min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
-.decision-about strong { color: var(--text); font-weight: 600; }
 .decision-title { margin-top: 4px; font-size: 14.5px; font-weight: 600; color: var(--strong); overflow-wrap: anywhere; }
 .decision-title.call-text { white-space: pre-line; }
-.decision-verdict { margin-top: 2px; font-size: 13px; color: var(--accent); }
-.decision-why { color: var(--text); }
 .decision-what { margin: 4px 0 0; color: var(--text); overflow-wrap: anywhere; }
 .decision-what.cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 /* What changed since: a pull request after it was shown, a question after it was asked; and a pull request's size (Details). */
@@ -857,9 +885,11 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-progress[data-state="merged"] { --state: var(--ok); }
 .decision-progress[data-state="manager"], .decision-progress[data-state="stopped"] { --state: var(--warn); }
 .decision-progress a { color: var(--accent); }
-.decisions-later > summary { padding: 10px 18px; color: var(--muted); font-size: 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.decisions-later > summary { padding: 10px 18px; color: var(--muted); font-size: 12px; background: var(--panel); }
+.decisions-later[open] > summary { border-bottom: 1px solid var(--line); }
 /* Your recent decisions (decisionHistoryHtml in ui/app.js): time, what, from → to, who and where; Undo while it can */
-.decision-history > summary { padding: 10px 18px; color: var(--muted); font-size: 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.decision-history > summary { padding: 10px 18px; color: var(--muted); font-size: 12px; background: var(--panel); }
+.decision-history[open] > summary { border-bottom: 1px solid var(--line); }
 .decision-history > .hint { margin: 0; padding: 8px 18px; border-bottom: 1px solid var(--line); line-height: 1.5; }
 .decision-history ol { list-style: none; margin: 0; padding: 0; }
 .history-row { display: grid; grid-template-columns: 82px minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; padding: 8px 18px; border-bottom: 1px solid var(--line); font-size: 12.5px; }
@@ -2370,7 +2400,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 
 /* Touch screens: buttons, tabs and fields of 44 px or more */
 @media (pointer: coarse) {
-  .button, .button.small, .decision-buttons .button, .decision-progress, .tab, .kind-chip, .away, .energy, .power-chip, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
+  .button, .button.small, .decision-buttons .button, .need-foot .button, .decision-progress, .tab, .kind-chip, .away, .energy, .power-chip, .suggestion, select, input:not([type=checkbox], [type=radio], [type=range]) { min-height: 44px; }
   .button, .button.small { display: inline-flex; align-items: center; justify-content: center; }
   /* A card's outcomes: drawn 38 px, 44 to tap; the 6 px between rows keeps one button's tap area off its neighbor's */
   .need-choice > .button, .need-choice-pick > .button { position: relative; min-height: 38px; }
@@ -2515,12 +2545,17 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .msg { padding: 10px 12px; }
   .msg-head { margin-bottom: 4px; }
 
-  /* Decisions: the same compact cards, the buttons with their short labels ("Later", "Talk") */
-  .decisions { border-left: 0; border-right: 0; margin: 0 -12px; }
-  .decision { padding: 10px 12px 12px; border-left-width: 3px; }
-  .decision-head .decision-about { flex: 1 1 100%; }
+  /* Decisions: the same cards edge to edge, apart; the project alone on the head's first line, the kind under it; the
+     buttons with their short labels ("Talk", "Open") */
+  .decisions { gap: 10px; margin: 0 -12px; }
+  .decision { padding: 0 12px 12px; border-left-width: 3px; border-right: 0; }
+  .decision-head { margin: 0 -12px 8px; padding: 8px 12px; }
+  .need-where { flex: 1 1 100%; }
+  .decisions-later > .decision { margin: 10px 0; }
+  .decisions-later > .decision + .decision { margin-top: 0; }
+  :is(.decisions-later, .decision-history) { border-left: 0; border-right: 0; }
   .decision-what.cut { -webkit-line-clamp: 3; }
-  .needs-held { padding: 12px; }
+  .needs-held { padding: 0 12px; }
   .decision:has(> .decision-detail:not([open])) { padding-bottom: 0; }
   .decision-detail { margin-top: 2px; }
   .needs-line { margin-bottom: 10px; }
@@ -2530,8 +2565,11 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .decision-facts dd { display: inline; }
   .decision-progress { flex: 1 1 100%; min-height: 44px; padding: 8px 12px; line-height: 1.35; }
   .decision-buttons { gap: 8px 6px; }
-  /* Under the outcomes, Talk and Open stay as wide as their label: quieter than the choices above them */
-  .need-choices + .decision-buttons .button { flex: none; min-width: 96px; }
+  /* The foot's buttons drawn 36 px, 44 to tap */
+  .need-foot .button { position: relative; min-height: 36px; }
+  .need-foot .button::after { content: ""; position: absolute; inset: -4px 0; }
+  .need-foot .long { display: none; }
+  .need-foot .short { display: inline; }
   .decision-buttons .button { position: relative; flex: 1 1 auto; min-height: 36px; padding: 0 8px; } /* drawn 36 px, 44 to tap */
   .decision-buttons .button::after { content: ""; position: absolute; inset: -5px 0; }
   .decision-buttons .long { display: none; }
@@ -2613,7 +2651,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .state, .live-summary, .radar-score, .radar-trend, .report-full > summary { font-size: 13px; }
   .label, .table th, .msg-author, .attn-level, .context-heading { font-size: 11px; }
   .button { font-size: 14px; }
-  .button.small, .suggestion, .tab, .plan-quick .tab, .menu-item, .decision-verdict, .decision-what, .autopilot-today li, .facts, .crew-card .facts { font-size: 14px; }
+  .button.small, .suggestion, .tab, .plan-quick .tab, .menu-item, .need-advice-verdict, .decision-what, .autopilot-today li, .facts, .crew-card .facts { font-size: 14px; }
   .nav > a, .nav-more { font-size: 12px; }
   .live-title, .mission h2, .crew-card h2, .radar-head h3, .detail h2 { font-size: 16px; }
 
@@ -3412,6 +3450,7 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .archive-fold:not([open]) .when-open, .archive-fold[open] .when-closed { display: none; }
 .archive-body { --text: var(--muted); color: var(--text); filter: grayscale(1); padding: 12px 14px 14px; min-width: 0; overflow-wrap: anywhere; }
 .archive-body > :first-child { margin-top: 0; }
+.archive-body > .decision + .decision { margin-top: 10px; }
 .archive-body .table { margin-top: 0; }
 .archive-body :is(.face, img) { opacity: 0.6; }
 .archive-body .button:not(.secondary, .danger) { background: transparent; color: var(--strong); border-color: var(--line-strong); }
