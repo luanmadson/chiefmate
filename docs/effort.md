@@ -104,7 +104,7 @@ The scale the team leads follow, a trial to compare after a week:
   ```
 
 - **When it counts.** From the next step on: a run going on keeps the step at work as it is, and its next steps (the final review included) use the new level.
-- **Where it shows.** Each step of a run records the level it ran with: the run's page in the Log, `node src/cli.mjs report <id>` and the pull request's table show it, with the changes made while the run went on.
+- **Where it shows.** Each step of a run records the level it ran with: the run's page (In progress, History), `node src/cli.mjs report <id>` and the pull request's table show it, with the changes made while the run went on.
 
 ## Where a level comes from
 
