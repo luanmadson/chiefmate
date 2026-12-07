@@ -2817,7 +2817,7 @@ function requestCardHtml(i) {
   const r = i.request;
   const permission = r.kind === 'permission';
   const word = permission ? t('Permission') : t('To do');
-  const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  const address = r.url && /^https?:\/\//i.test(r.url) ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
   return `<article class="decision" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}">
       ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 28), project: i.project ?? null, where: t('Live session'), age: ageHtml(i.at) })}
       <div class="decision-title">${esc(i.text)}</div>
