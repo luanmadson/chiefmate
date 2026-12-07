@@ -20,12 +20,13 @@ import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
 import { helpHtml } from './help.js';
+import { archiveFold, archivedName, archivedProjects, splitArchived, standingBadge } from './archive.js';
 import { choiceHtml, menuKey, profileItems } from './choose.js';
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
 import { Audience, audienceAddress } from './audience.js';
-import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters } from './radar.js';
+import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters, trackOf } from './radar.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
 import { callableAgent, callableOf, cardActionHtml, pickButtonHtml, pickListHtml, switchTexts } from './workwith.js';
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
@@ -585,6 +586,27 @@ const projectName = id => state?.projects.find(p => p.id === id)?.name ?? id;
 /** A project's section in the owner's setting project_sections (ui/sections.js), or nothing. */
 const projectSection = id => state?.projects.find(p => p.id === id)?.section;
 
+// ---------- The archive: the projects set aside (hibernated or retired, src/standing.mjs; ui/archive.js) ----------
+// What is theirs leaves each screen's default view and its counts for one folded section at the screen's end.
+let archivedMemo = [undefined, new Map()];
+/** The projects set aside now: Map id -> { state, since, reason } (read once per state). */
+const archivedNow = () => {
+  const list = online ? state?.projects : null;
+  if (archivedMemo[0] !== list) archivedMemo = [list, archivedProjects(list ?? [])];
+  return archivedMemo[1];
+};
+/** Whether a project is set aside. */
+const archived = id => !!id && archivedNow().has(id);
+const dayDate = iso => new Date(iso).toLocaleDateString(locale(), { day: '2-digit', month: '2-digit', year: 'numeric' });
+/** A project's badge (Hibernated, Retired) with since when and why on a tap; "plain" inside a link. Empty when active. */
+const projectBadge = (id, plain = false) => standingBadge(archivedNow().get(id), { t, esc, date: dayDate, plain });
+/** [active, archived] of a list, "projectOf" telling each one's project. */
+const splitAside = (list, projectOf = x => x.project) => splitArchived(list, projectOf, archivedNow());
+/** The screen's one folded section of what is archived (ui/archive.js); "label" where "Archived" is taken. */
+const asideFold = (key, count, html, label = null) => archiveFold(key, count, html, { t, esc, label });
+/** A select's section of a project: an archived one goes to the end, under "Archived" (optionGroups in ui/sections.js). */
+const optionSection = id => (archived(id) ? { id: 'archived', name: t('Archived'), index: Number.MAX_SAFE_INTEGER, at: 0 } : projectSection(id));
+
 /**
  * Draws a place again when its content changed. An answer being written ([data-reply], its text kept in replyDrafts)
  * is never replaced while it has the focus (keepsAnswer in ui/calls.js): the drawing waits for a reading after the field
@@ -916,6 +938,7 @@ const currentView = () => (pageProject() ? 'project' : managerPage() ? 'manager-
 const deliveries = new Deliveries({
   api, t, esc, locale, draw, toast, openFile, view: () => (instructionsAddress(location.hash) ? 'instructions' : currentView()), faceChip: (id, project) => faceChip(id, project),
   project: () => (pageProject() && pageTab() === 'overview' ? pageProject() : null),
+  archived: id => archived(id), projectBadge: (id, plain) => projectBadge(id, plain),
 });
 // The instructions' history (ui/instructions.js): Deliveries' Instructions tab, and a project's in its Context tab.
 const narrowQuery = matchMedia('(max-width: 999px)'); // the list and a change open take turns on the screen
@@ -1237,7 +1260,7 @@ function drawManagerPage() {
     <p>${esc(t('{name} talks with you, hands the work out across the projects and reports back.', { name: t(manager.name) }))}</p></div>`;
   draw('#mpage-title', JSON.stringify([online, look, manager.name, manager.look, manager.color, language()]), title);
   const needs = needsItems().length;
-  const queued = online ? queueOrder().length : 0;
+  const queued = queuedCount();
   const runs = going().length;
   const status = [
     `<span class="project-status-run">${look === 'working' || look === 'thinking' ? liveDot() : ''} ${stateHtml([text, kind])}</span>`,
@@ -1350,7 +1373,10 @@ function drawProjectStrip() {
   drawStripManager();
   const here = pageProject();
   const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
-  const { focus, queued, current, more } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
+  const { focus, queued, current, more: rest } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
+  // the archived projects (always "rest": no tab unless on screen) at the end of More's list, folded: with no other
+  // project there, the button itself says "Archived (N)"
+  const [more, asleep] = splitAside(rest, p => p.id);
   const tab = p => tabHtml(p, tabLook(p), { current: p.id === here, esc });
   // the tabs drawn when the owner began to reach: a tab not among them stays after the blocks until it ends
   tabStrip.base = reaching ? tabStrip.base ?? placedIds(tabStrip.places) : null;
@@ -1358,24 +1384,28 @@ function drawProjectStrip() {
   const { html: tabs, order } = stripTabs({ focus, queued, current }, tab, { t, esc, held: reaching ? tabStrip.order : null, placed });
   const button = $('#pstrip-more-button');
   // the button first: its width is the tabs' room
-  const label = t('More ({count})', { count: more.length });
+  const label = more.length ? t('More ({count})', { count: more.length }) : t('Archived ({count})', { count: asleep.length });
   if (draw('#pstrip-more-button', label, `<span aria-hidden="true">${esc(label)}</span>`)) {
-    const said = `${label}: ${t('projects with nothing active now')}`;
+    const said = `${label}: ${more.length ? t('projects with nothing active now') : t('projects hibernated or retired')}`;
     button.setAttribute('aria-label', said);
     button.title = said;
   }
-  $('#pstrip-more').hidden = !more.length;
-  strip.classList.toggle('with-more', !!more.length);
+  const listed = more.length + asleep.length;
+  $('#pstrip-more').hidden = !listed;
+  strip.classList.toggle('with-more', !!listed);
   if (currentView() === 'projects') $('#pstrip-all').setAttribute('aria-current', 'page');
   else $('#pstrip-all').removeAttribute('aria-current');
   const moved = tabStrip.here !== here;
   const seen = moved || currentTabSeen();
   if (drawTabs('#pstrip-tabs', tabs, $('#pstrip-all')) && seen) showCurrentTab();
   const all = `<li class="pmore-all"><a class="pmore-row" href="#projects">${esc(t('All projects'))}</a></li>`;
-  drawTabs('#pstrip-list', moreRows(more, p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc }), { esc }) + all, more.length ? button : $('#pstrip-all'));
-  if (!more.length) setTabList(false);
+  const row = p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc }).replace('<li>', `<li data-standing="${esc(archivedNow().get(p.id)?.state ?? '')}">`);
+  const sleeping = asleep.map(row).join('');
+  const archivedRows = !asleep.length ? '' : more.length ? `<li class="pmore-archive">${asideFold('strip', asleep.length, `<ul class="pmore-archived">${sleeping}</ul>`)}</li>` : sleeping;
+  drawTabs('#pstrip-list', moreRows(more, p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc }), { esc }) + archivedRows + all, listed ? button : $('#pstrip-all'));
+  if (!listed) setTabList(false);
   const ids = list => list.map(p => p.id);
-  Object.assign(tabStrip, { here, order, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(more) } });
+  Object.assign(tabStrip, { here, order, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(rest) } });
 }
 
 const placedIds = places => (places ? new Set([...places.focus, ...places.queued, ...places.current]) : null);
@@ -1805,8 +1835,10 @@ function drawSteer() {
   ].map(([action, text, on]) => `<button type="button" class="steer-mode" data-steer-mode="${action}" aria-pressed="${on}"${action === 'focus' ? ` aria-expanded="${steerPick.open}"` : ''}>${esc(text)}</button>`).join('');
   const until = [['', t('No end')], ['1', t('For 1 hour')], ['2', t('For 2 hours')], ['4', t('For 4 hours')], ['at8', beforeEight() ? t('Until today at 8:00') : t('Until tomorrow at 8:00')]]
     .map(([value, text]) => `<option value="${value}"${value === steerUntil ? ' selected' : ''}>${esc(text)}</option>`).join('');
-  // the owner's sections (ui/sections.js): their projects together, under the section's name
-  const areas = groupBySection(s.projects, p => projectSection(p.id));
+  // the owner's sections (ui/sections.js): their projects together, under the section's name; an archived project (held
+  // whatever the focus) out of the cards and the choice: In progress lists it in its folded section (drawOperations)
+  const [awake] = splitAside(s.projects, p => p.id);
+  const areas = groupBySection(awake, p => projectSection(p.id));
   const pickItem = p => `<label class="steer-pick-item"><input type="checkbox" data-steer-pick="${esc(p.id)}"${steerPick.chosen.has(p.id) ? ' checked' : ''}> ${esc(projectName(p.id))}</label>`;
   const pick = steerPick.open
     ? `<div class="steer-pick"><span class="hint">${esc(t('Only these start new work; the others wait, their missions kept for after the focus.'))}</span>
@@ -1830,10 +1862,10 @@ function drawSteer() {
   // Phones: the projects in one line until opened, so what is running is not far down the page (ui/folds.js).
   const busy = new Set(going().map(a => a.project));
   const named = areas.filter(({ section }) => section).map(({ section, items }) => [section.name, items.length]);
-  const folded = projectsLine({ projects: s.projects.length, working: s.projects.filter(p => busy.has(p.id)).length, paused: s.projects.filter(p => p.control === 'paused').length, areas: named }, { t, esc });
+  const folded = projectsLine({ projects: awake.length, working: awake.filter(p => busy.has(p.id)).length, paused: awake.filter(p => p.control === 'paused').length, areas: named }, { t, esc });
   if (draw('#steer-line', folded, folded)) applyFolds();
   const cards = areas.map(({ section, items }) => (section ? areaHead(section, items.length, { t, esc }) : '') + items.map(steerCard).join('')).join('');
-  draw('#steer-cards', JSON.stringify([s.mode, s.projects, grouping, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count, p.needs.quiet, p.board]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
+  draw('#steer-cards', JSON.stringify([s.mode, [...archivedNow()], s.projects, grouping, state.pulse?.projects.map(p => [p.id, p.live, p.needs.count, p.needs.quiet, p.board]), going().map(a => [a.id, a.project, a.agent, a.title, faceChip(a.agent, a.project)]), (state.queue ?? []).map(r => r.project), state.computer?.projects.map(p => [p.id, Math.round((p.ram ?? 0) / 2 ** 20), p.session])]), cards);
   const foot = `<div class="hint steer-note">${esc(t('Your live sessions and the conversation with the manager are never held.'))}</div>${changes}`;
   draw('#steer-foot', JSON.stringify(s.changes), foot);
 }
@@ -1912,10 +1944,13 @@ function drawProgressUsage() {
   draw('#progress-usage', html, html);
 }
 
+/** The runs in the queue the counters, the title and the icon count: those of an archived project left out. */
+const queuedCount = () => (online ? (state?.queue ?? []).filter(r => !archived(r.project)).length : 0);
+
 function drawCounters() {
   drawProgressUsage();
   const runs = going().length;
-  const count = online ? state.queue.length : 0;
+  const count = queuedCount();
   const waiting = count ? t('{count} in the queue', { count }) : '';
   draw('#counter-operations', `${runs}-${count}`, runs ? `${liveDot()}${count ? `<span>${count}</span>` : ''}` : count ? String(count) : '');
   const link = $('#counter-operations').parentElement;
@@ -1984,7 +2019,7 @@ setInterval(() => {
 function drawTitle() {
   const runs = going();
   const a = runs[0];
-  const count = online ? state?.queue.length ?? 0 : 0;
+  const count = queuedCount();
   const waiting = count ? t('{count} in the queue', { count }) : '';
   let title = 'Chiefmate';
   if (runs.length > 1) title = `● ${[t('{count} running', { count: runs.length }), waiting, 'Chiefmate'].filter(Boolean).join(' · ')}`;
@@ -2085,7 +2120,10 @@ function permissionFacts(x, id = '') {
 const LEVELS = ['urgent', 'important', 'info'];
 const levelName = level => ({ urgent: t('Urgent'), important: t('Important'), info: t('For your information') })[level] ?? '';
 // A notice whose matter another one's card already shows ("covered", src/attention.mjs) is never shown besides it.
-const attnItems = () => (online ? (state?.attention?.items ?? []).filter(i => !i.covered) : []);
+// The notices of an archived project ("standing", src/attention.mjs) are left out of every list and count; In progress
+// shows them in its folded section (attnAside).
+const attnItems = () => (online ? (state?.attention?.items ?? []).filter(i => !i.covered && !i.standing) : []);
+const attnAside = () => (online ? (state?.attention?.items ?? []).filter(i => !i.covered && i.standing) : []);
 const unseen = list => list.filter(i => !i.seen);
 const topLevel = list => LEVELS.find(l => list.some(i => i.level === l && !i.seen)) ?? null;
 const ofProject = (id, name) => i => i.project === id || (name && i.project === name);
@@ -2207,7 +2245,10 @@ function archiveHtml(items) {
 let callsOpen = false; // every call shown, not only the first
 let callAnswer = null; // "<run>:<id>": the call whose answer is open in the bar (shown in full, even if not the first)
 const callsWhole = new Set(); // the calls whose text is shown whole ("See more")
-const callsNow = () => (online ? callsOf(state?.needs) : []);
+// a call of an archived project ("standing", src/standing.mjs) stays out of the bar, the sound and the notifications:
+// Needs you keeps it, answerable, in its folded section (callsAside)
+const callsNow = () => (online ? callsOf(state?.needs).filter(c => !c.standing) : []);
+const callsAside = () => (online ? callsOf(state?.needs).filter(c => c.standing) : []);
 const callerName = c => (c.agent ? agentName(c.agent, c.project) : t('A step'));
 
 /** A call in the bar: its mark, the agent, the project and task, what it needs, its step's wait and the buttons. */
@@ -2462,7 +2503,7 @@ function drawStatusbar() {
   const { account } = state.usage;
   let left;
   // The work going on, or nothing running, is said once, by the focus line at the top: here only the queue (ui/notices.js)
-  const work = barWork(runs.length > 0, state.queue);
+  const work = barWork(runs.length > 0, state.queue.filter(r => !archived(r.project)));
   if (work?.kind === 'waiting') left = stateHtml([t("Waiting for the account's limit to reset"), 'warn']);
   else if (work) left = stateHtml([t('{count} in the queue', { count: work.count }), 'info']);
   else left = '';
@@ -2809,8 +2850,19 @@ function tellClosed(cards) {
  * needsOrder in ui/needs.js), what waits for a fix, then the folds: left for later (the calls too), the level 1 ones,
  * the manager's to settle, and the board's items waiting for your action (not counted).
  */
+/**
+ * What of the archived projects waits in a screen's folded section: each project under its name and badge, its things
+ * ("htmlOf" draws one) in the list's order.
+ */
+function asideByProject(list, htmlOf) {
+  const ids = [...new Set(list.map(x => x.project))];
+  return ids.map(id => `<div class="archive-project"><span class="archive-project-name">${projectLink(id)}</span>${projectBadge(id)}</div>${list.filter(x => x.project === id).map(htmlOf).join('')}`).join('');
+}
+
 function drawDecisions() {
-  const cards = decisionsNow();
+  // a card of an archived project ("standing"): in the folded section at the end, with its buttons, never counted
+  const every = decisionsNow();
+  const cards = every.filter(c => !c.standing);
   const box = $('#decisions');
   // Work someone else reviews waits for that person: its own fold, after the rest, never counted (countedCard).
   // Changes asked or a week waiting first (a reminder may help), then the oldest.
@@ -2840,8 +2892,15 @@ function drawDecisions() {
   const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || elsewhere.length || board.length
     ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
   const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
+  // the archived projects' cards, calls, requests and board items, one section for all
+  const asideNotices = attnAside().filter(i => (ownerNeed(i) || boardWait(i)) && !carded.has(i.id) && !inCallBar(i));
+  const asideCalls = callsAside();
+  const asideCards = every.filter(c => c.standing);
+  const asideList = [...asideCalls.map(c => ({ project: c.project, html: () => callCardHtml(c) })), ...asideNotices.map(i => ({ project: i.project, html: () => (ownerNeed(i) && !callLater(i) ? requestCardHtml(i) : attnNotice(i)) })), ...asideCards.map(c => ({ project: c.project, html: () => decisionCardHtml(c) }))];
+  const aside = online ? asideFold('needs', asideList.length, asideByProject(asideList, x => x.html())) : '';
   const html = (online ? list + empty + waits : '') + rest
     + fold('board', esc(t('On the board, waiting for your action ({count})', { count: board.length })), [], board)
+    + aside
     + decisionHistoryHtml(log);
   // How many wait, above: read out when it changes.
   const line = needsLine(needsItems().map(n => {
@@ -2852,9 +2911,9 @@ function drawDecisions() {
   // What you opened stays open when the cards are drawn again.
   const opened = [...box.querySelectorAll('details[open]')].map(d => d.dataset.detail);
   const before = cardIds(box);
-  if (online) tellClosed(cards);
-  const chips = [...cards.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project)), ...calls.map(c => faceChip(c.agent ?? 'manager', c.project))];
-  if (draw('#decisions', JSON.stringify([online, cards, others, board, calls, laterCalls, log, language(), chips]), html)) {
+  if (online) tellClosed(every);
+  const chips = [...every.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project)), ...calls.map(c => faceChip(c.agent ?? 'manager', c.project))];
+  if (draw('#decisions', JSON.stringify([online, every, others, board, calls, laterCalls, asideNotices, asideCalls, log, language(), chips]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
     keepPlace(box, before);
   } else agesNow(box);
@@ -3579,12 +3638,17 @@ function drawQueue() {
   const startable = list.filter(r => !steerHold(r.project) && !r.hold && !r.waitsForCopy && !r.waitsAfter?.length && !r.accountHold);
   const soon = r => !r.notBefore || new Date(r.notBefore).getTime() <= Date.now() + skew;
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
-  const rows = list.map((r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
+  const row = (r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
       <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${crewChips(r)}${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.waitsForCopy ? `<span class="queue-why">${esc(copyWhy(r))}</span>` : ''}${r.waitsAfter?.length ? `<span class="queue-why">${esc(afterWhy(r))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}${frontLine(r, state.fronts, { t, esc, withTag: false })}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
-    </tr>`);
+    </tr>`;
+  // the runs of an archived project (held while it is set aside) in the folded section at the end, their places kept
+  const [mine, aside] = splitAside(list.map((r, i) => [r, i]), ([r]) => r.project);
+  const rows = mine.map(([r, i]) => row(r, i));
+  const table = trs => `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${trs.join('')}</tbody></table>`;
+  const asideRows = aside.length ? table(aside.map(([r, i]) => row(r, i))) : '';
   // a parallel front's mark, wait or files in common changed (ui/fronts.js): the queue is drawn again
   const fronts = frontsKey(list, state.fronts);
   if (fronts !== queueFronts) delete signatures['#op-queue'];
@@ -3595,12 +3659,13 @@ function drawQueue() {
     : '';
   const html = list.length || state.queueControl?.doNow || state.fronts?.kept?.length
     ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div>${doNowBand()}${keptHtml(state.fronts?.kept, { t, esc, projectName })}
-    ${list.length ? `<table class="table queue"><thead><tr><th>#</th><th>${esc(t('Run'))}</th><th>${esc(t('Expected start'))}</th><th><span class="visually-hidden">${esc(t('Actions'))}</span></th></tr></thead><tbody>${rows.join('')}</tbody></table>` : ''}${history}`
+    ${rows.length ? table(rows) : aside.length ? `<div class="hint">${esc(t('Nothing in the queue'))}</div>` : ''}${history}`
     : history ? `<div class="label" style="margin-top:24px">${esc(t('Queue'))}</div><div class="hint">${esc(t('Nothing in the queue'))}</div>${history}` : '';
-  const signature = [going().map(a => a.project), state.parallel, list.map(r => [r.id, r.title, crewChips(r), r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved, r.waitsAfter]), state.queueControl, Math.floor(Date.now() / 60000)];
+  const signature = [going().map(a => a.project), state.parallel, [...archivedNow().keys()], list.map(r => [r.id, r.title, crewChips(r), r.summary, r.status, r.notBefore, r.note, r.tools, r.due, r.needsYou, steerHold(r.project), r.hold, r.first, r.keepsCopy, r.doNow, r.pastLimits, r.accountHold, r.waitsForCopy, r.copyOf, r.shelved, r.waitsAfter]), state.queueControl, Math.floor(Date.now() / 60000)];
   if (draw('#op-queue', JSON.stringify(signature), html)) restoreQueueFocus();
-  // the same queue on the manager's page, when its tab is open
-  if (currentView() === 'manager-page' && managerTab() === 'queue' && draw('#mpage-queue', JSON.stringify(signature), html || `<div class="panel empty">${esc(t('Nothing in the queue'))}</div>`)) restoreQueueFocus();
+  // the same queue on the manager's page, when its tab is open, its archived runs in its own folded section
+  if (currentView() === 'manager-page' && managerTab() === 'queue' && draw('#mpage-queue', JSON.stringify(signature), (html || `<div class="panel empty">${esc(t('Nothing in the queue'))}</div>`) + asideFold('mpage-queue', aside.length, asideRows))) restoreQueueFocus();
+  return { rows: asideRows, count: aside.length, signature };
 }
 
 // After a move with ▲ or ▼, the focus stays on the same button of the run moved, so the keyboard can go on (for the
@@ -3910,7 +3975,7 @@ function drawOperations() {
     ? `<div class="hint run-count">${esc(runCountText(runs, parallel, { t }))}</div>`
     : '';
   // With several runs, each logbook is shorter, so every run fits in view one after another.
-  const skeleton = `<div id="op-attention"></div>${head}${runs.length ? `<div class="runs${runs.length > 1 ? ' several' : ''}">${runs.map(runBlock).join('')}</div>` : '<div class="panel" id="op-idle"></div>'}<div id="op-queue"></div><div id="op-sessions"></div>`;
+  const skeleton = `<div id="op-attention"></div>${head}${runs.length ? `<div class="runs${runs.length > 1 ? ' several' : ''}">${runs.map(runBlock).join('')}</div>` : '<div class="panel" id="op-idle"></div>'}<div id="op-queue"></div><div id="op-sessions"></div><div id="op-aside"></div>`;
   if (draw('#operations', JSON.stringify([runs.map(a => a.id), parallel]), skeleton)) {
     for (const key of Object.keys(signatures)) if (key.startsWith('#op-')) delete signatures[key];
   }
@@ -3919,8 +3984,19 @@ function drawOperations() {
   const carded = cardedIds();
   const notices = attnList(attnItems().filter(i => ['operations', 'log'].includes(i.view) && !carded.has(i.id) && !ownerNeed(i)), t('Notices'), { archived: true });
   draw('#op-attention', notices, notices);
-  drawQueue();
+  const queued = drawQueue();
   drawSessions();
+  // The archived projects (out of the Focus' cards), their notices and their runs in the queue: one folded section at
+  // the end, named apart from the notices' own archive ("Archived (N)" above).
+  const asideNotices = attnAside().filter(i => ['operations', 'log'].includes(i.view) && !carded.has(i.id) && !ownerNeed(i));
+  const asleep = (state.steer?.projects ?? []).filter(p => archived(p.id));
+  const asideCount = asleep.length + asideNotices.length + (queued?.count ?? 0);
+  const asideHtml = asideFold('operations', asideCount, [
+    asleep.length ? `<ul class="archive-projects">${asleep.map(p => `<li>${projectLink(p.id)}${projectBadge(p.id)}</li>`).join('')}</ul>` : '',
+    asideNotices.map(i => attnNotice(i)).join(''),
+    queued?.rows ?? '',
+  ].join(''), t('From archived projects ({count})', { count: asideCount }));
+  if (queued) draw('#op-aside', JSON.stringify([[...archivedNow()], asideNotices, queued?.signature]), asideHtml);
   if (!runs.length) {
     const next = nextMission();
     const crewLine = state.crew.map(x => `<span class="crew-chip">${face(x, faceState(x), 36, t(x.name))}<span class="hint">${esc(t(x.name))}</span></span>`).join('');
@@ -4525,11 +4601,17 @@ async function sendLive() {
 
 // ---------- Missions ----------
 
+/**
+ * The missions: those of an archived project (hibernated or retired) in the folded section at the end, with its
+ * project's badge; a mission suspended on its own in an active project stays in its place, with its "Suspended" badge.
+ */
 function drawMissions() {
-  const html = state.missions.map(m => `
-    <div class="panel mission">
+  const [active, aside] = splitAside(state.missions);
+  const badge = m => (archived(m.project) ? projectBadge(m.project) : m.standing === 'suspended' ? standingBadge({ state: 'suspended', since: m.suspended?.at, reason: m.suspended?.reason }, { t, esc, date: dayDate }) : '');
+  const card = m => `
+    <div class="panel mission"${m.standing && m.standing !== 'active' ? ` data-standing="${esc(m.standing)}"` : ''}>
       <div class="mission-top">
-        <div><h2>${m.late ? lateTag(m.late) : ''}${esc(m.name)}</h2><div class="hint">${esc(m.description ?? '')}</div></div>
+        <div><h2>${m.late ? lateTag(m.late) : ''}${esc(m.name)}</h2>${badge(m)}<div class="hint">${esc(m.description ?? '')}</div></div>
         <button type="button" class="button" data-run="${esc(m.id)}">${esc(t('Run now'))}</button>
       </div>
       <dl class="facts">
@@ -4539,7 +4621,9 @@ function drawMissions() {
         <dt>${esc(t('Next run'))}</dt><dd class="num">${m.next ? `${shortDate(m.next)} (${esc(relative(m.next))})` : '—'}</dd>
         <dt>${esc(t('Last run'))}</dt><dd>${m.last ? `${stateHtml(runState(m.last.status))} <span class="num hint">${shortDate(m.last.created)}</span>${m.last.pullRequest ? ` · <a href="${esc(m.last.pullRequest)}" target="_blank" rel="noopener">${esc(t('pull request'))}</a>` : ''}` : '—'}</dd>
       </dl>
-    </div>`).join('') || `<div class="empty">${esc(t('No missions yet. Add one in config/chiefmate.json, or ask the manager.'))}</div>`;
+    </div>`;
+  const html = (active.map(card).join('') || (aside.length ? '' : `<div class="empty">${esc(t('No missions yet. Add one in config/chiefmate.json, or ask the manager.'))}</div>`))
+    + asideFold('missions', aside.length, aside.map(card).join(''));
   draw('#missions', html, html);
 }
 
@@ -4580,8 +4664,13 @@ function drawCrew() {
   drawTeams();
   drawCallsSettings();
   drawPromptBuilder();
-  if (!$('#task-project').options.length) {
-    $('#task-project').innerHTML = optionGroups(state.projects.map(p => [p.id, `<option value="${esc(p.id)}">${esc(p.name)}</option>`]), projectSection, { esc });
+  // drawn again when a project is set aside or comes back (the archived ones last, under "Archived"), the choice kept
+  const taskProjects = state.projects.map(p => `${p.id}:${optionSection(p.id)?.name ?? ''}`).join('|');
+  if ($('#task-project').dataset.list !== taskProjects) {
+    const chosen = $('#task-project').value;
+    $('#task-project').innerHTML = optionGroups(state.projects.map(p => [p.id, `<option value="${esc(p.id)}">${esc(p.name)}</option>`]), optionSection, { esc });
+    $('#task-project').dataset.list = taskProjects;
+    if (chosen && state.projects.some(p => p.id === chosen)) $('#task-project').value = chosen;
     fillTaskAgents();
   }
 }
@@ -4975,14 +5064,16 @@ document.addEventListener('click', async event => {
 });
 
 function drawTeams() {
-  const teams = state.teams ?? [];
-  // the owner's sections (ui/sections.js): their crews together, under the section's name
-  const html = `<div class="teams">${groupBySection(teams, team => projectSection(team.project)).map(({ section, items }) => (section ? areaHead(section, items.length, { t, esc }) : '') + items.map(team => `
-    <div class="team">
+  // the owner's sections (ui/sections.js): their crews together, under the section's name; an archived project's crew
+  // in the folded section at the end
+  const [teams, aside] = splitAside(state.teams ?? []);
+  const teamHtml = team => `
+    <div class="team"${archived(team.project) ? ' data-standing' : ''}>
       ${crewLine({ project: team.project, name: team.name, agents: team.members.length + (team.lead ? 1 : 0), pulse: online ? state.pulse?.projects.find(p => p.id === team.project) : null, proposals: (state.agents?.list ?? []).filter(a => a.proposal && a.projects.includes(team.project)).length, nameOf: a => agentName(a, team.project) }, { t, esc })}
-      <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3><a class="team-open" href="${esc(projectHash(team.project))}">${esc(t("Open the project's page"))}</a><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
+      <div class="team-top"><h3>${projectLink(team.project, team.name)}</h3>${projectBadge(team.project)}<a class="team-open" href="${esc(projectHash(team.project))}">${esc(t("Open the project's page"))}</a><span class="hint">${esc(team.own ? t('Own crew') : t('General crew'))}</span></div>
       ${teamBody(team)}
-    </div>`).join('')).join('')}</div>`;
+    </div>`;
+  const html = `<div class="teams">${groupBySection(teams, team => projectSection(team.project)).map(({ section, items }) => (section ? areaHead(section, items.length, { t, esc }) : '') + items.map(teamHtml).join('')).join('')}</div>${asideFold('teams', aside.length, `<div class="teams">${aside.map(teamHtml).join('')}</div>`)}`;
   if (!pickingEffort('#teams') && draw('#teams', html, html)) applyFolds();
 }
 
@@ -5759,14 +5850,16 @@ function drawComputer() {
     const open = has && expanded.has(p.id);
     const canStop = p.processes.some(x => !x.crew && !x.guarded);
     return `<tr class="${has ? 'clickable' : ''}${open ? ' selected' : ''}"${has ? ` data-expand="${esc(p.id)}"` : ''}>
-      <td><span class="primary${has ? ' opens' : ''}">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span><span class="secondary">${esc(t('{count} {count:process|processes}', { count: p.processes.length }))}</span></td>
+      <td><span class="primary${has ? ' opens' : ''}">${has ? (open ? '▾ ' : '▸ ') : ''}${projectLink(p.id, p.name)}</span>${projectBadge(p.id)}<span class="secondary">${esc(t('{count} {count:process|processes}', { count: p.processes.length }))}</span></td>
       <td>${stateHtml(projectState(p))}</td>
       <td class="num${p.ram ? '' : ' nothing'}" data-th="${esc(t('Memory'))}">${p.ram ? bytes(p.ram) : '—'}</td>
       <td class="row-actions">${canStop ? `<button type="button" class="button danger small" data-stop="${esc(p.id)}">${esc(t('Stop'))}</button>` : ''}</td>
     </tr>${open ? processRows(p) : ''}`;
   };
   // the owner's sections (ui/sections.js): their projects together under a heading row, each part still the largest first
-  const rows = groupBySection(c.projects, p => projectSection(p.id), { within: 'list' })
+  // an archived project in the folded section at the end, unless a process of it runs (it takes memory: in view)
+  const [awake, aside] = splitArchived(c.projects, p => (p.processes.length ? null : p.id), archivedNow());
+  const rows = groupBySection(awake, p => projectSection(p.id), { within: 'list' })
     .map(({ section, items }) => (section ? `<tr class="area-row"><th colspan="4" scope="colgroup">${areaHead(section, items.length, { t, esc, tag: 'span' })}</th></tr>` : '') + items.map(row).join(''));
   const html = `<div class="usage-grid">
       <div class="panel">
@@ -5784,6 +5877,7 @@ function drawComputer() {
       </div>
     </div>
     <table class="table" style="margin-top:20px"><thead><tr><th>${esc(t('Project'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Memory'))}</th><th></th></tr></thead><tbody>${rows.join('')}</tbody></table>
+    ${asideFold('projects', aside.length, `<table class="table"><thead><tr><th>${esc(t('Project'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Memory'))}</th><th></th></tr></thead><tbody>${aside.map(row).join('')}</tbody></table>`)}
     ${c.supported ? browsersHtml() : ''}`;
   draw('#computer', html, html);
 }
@@ -5848,7 +5942,7 @@ function drawProjectPage() {
     return;
   }
   const info = projectPage.data?.id === id ? projectPage.data : null;
-  const title = `<h1>${esc(p.name ?? id)}</h1><p>${esc(info?.error ?? (info ? info.about || t('No sentence about this project in its settings ("about").') : t('Loading…')))}</p>`;
+  const title = `<h1>${esc(p.name ?? id)}</h1>${projectBadge(id)}<p>${esc(info?.error ?? (info ? info.about || t('No sentence about this project in its settings ("about").') : t('Loading…')))}</p>`;
   draw('#project-title', title, title);
   const system = openSystem(info ? info.dev?.url : p.devUrl);
   draw('#project-system', system, system);
@@ -6118,7 +6212,8 @@ function drawProjectMore(id, info) {
  */
 function drawProjectNeeds(id, p) {
   const carded = cardedIds();
-  const html = attnFold(attnItems().filter(i => ofProject(id, p.name)(i) && !carded.has(i.id) && !ownerNeed(i)), t('Waiting for you'), `needs-${id}`);
+  // an archived project's own page keeps its notices (left out of every other list)
+  const html = attnFold((archived(id) ? [...attnItems(), ...attnAside()] : attnItems()).filter(i => ofProject(id, p.name)(i) && !carded.has(i.id) && !ownerNeed(i)), t('Waiting for you'), `needs-${id}`);
   draw('#project-needs', html, html);
 }
 
@@ -7381,8 +7476,8 @@ const CLOSED_ITEMS = ['done', 'discarded'];
 const openItem = i => !i.archived && !CLOSED_ITEMS.includes(i.status);
 const byRank = (a, b) => (a.rank ?? 1e9) - (b.rank ?? 1e9) || a.id - b.id;
 // The manager's triaged proposals, in the owner's order: what the owner decides with "Do", "Later" or "Discard".
-const decisionItems = () => planItemsNow().filter(i => !i.archived && i.status === 'triaged').sort(byRank);
-const approvedItems = () => planItemsNow().filter(i => !i.archived && i.status === 'approved').sort(byRank);
+const decisionItems = () => planItemsNow().filter(i => !i.archived && !archived(i.project) && i.status === 'triaged').sort(byRank);
+const approvedItems = () => planItemsNow().filter(i => !i.archived && !archived(i.project) && i.status === 'approved').sort(byRank);
 const recommendLabel = r => ({ now: t('Do now'), later: t('Later'), discard: t('Discard') })[r] ?? r ?? '';
 const firstLine = text => String(text ?? '').split('\n').find(l => l.trim())?.trim() ?? '';
 let dragging = null; // the decision being dragged: the panel is not redrawn meanwhile
@@ -7395,7 +7490,7 @@ function planProjects() {
 }
 
 /** A select's projects (planProjects), the owner's sections each in a group of its name (ui/sections.js). */
-const projectOptions = (list, selected) => optionGroups(list.map(pair => [pair[0], planOptions([pair], selected)]), projectSection, { esc });
+const projectOptions = (list, selected) => optionGroups(list.map(pair => [pair[0], planOptions([pair], selected)]), optionSection, { esc });
 
 function prLink(pr) {
   if (!pr) return '';
@@ -7516,7 +7611,7 @@ function drawPlanning(force = false) {
   if (!$('#planning-waiting').contains(document.activeElement) && !dragging) draw('#planning-waiting', highlight, highlight);
 
   // Quick filters: the proposals, what waits for you and what was discarded, each with its count.
-  const count = status => items.filter(i => !i.archived && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) : i.status === status)).length;
+  const count = status => items.filter(i => !i.archived && !archived(i.project) && (status === 'waiting' ? ['triaged', 'waiting_owner'].includes(i.status) : i.status === status)).length;
   const quick = [['open', t('Open items')], ['proposed', t('Proposed items'), count('proposed')], ['discarded', t('Discarded items'), count('discarded')], ['all', t('All')]]
     .map(([key, label, n]) => `<button type="button" class="tab${planFilter.status === key ? ' active' : ''}" data-plan-quick="${key}">${esc(label)}${n ? `<span class="counter">${n}</span>` : ''}</button>`).join('');
   draw('#planning-quick', quick, quick);
@@ -7529,7 +7624,7 @@ function drawPlanning(force = false) {
   if (!$('#planning-filters').contains(document.activeElement)) draw('#planning-filters', filters, filters);
 
   // The form's lists: filled again only when the projects change, so what you chose stays.
-  const formProjects = projects.map(([id]) => `${id}:${projectSection(id)?.name ?? ''}`).join('|');
+  const formProjects = projects.map(([id]) => `${id}:${optionSection(id)?.name ?? ''}`).join('|');
   if ($('#plan-project').dataset.list !== formProjects) {
     const chosen = $('#plan-project').value;
     $('#plan-project').innerHTML = projectOptions(projects, chosen || projects[0]?.[0]);
@@ -7540,11 +7635,13 @@ function drawPlanning(force = false) {
 
   // Not while you edit an item or have one of its lists open.
   if (!force && (editingItem !== null || $('#planning-list').contains(document.activeElement))) return;
-  const list = visibleItems();
+  // the items of an archived project (hibernated or retired) in the folded section at the end, under another name than
+  // the board's own "Archived" filter; all of them in view when that project is the one filtered
+  const [list, aside] = planFilter.project ? [visibleItems(), []] : splitAside(visibleItems());
   const empty = items.length ? t('No item matches these filters.') : t('The board is empty. Add the first item below, or ask the manager.');
-  const html = list.length
-    ? `<table class="table plan-table"><thead><tr><th>#</th><th>${esc(t('Item'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Run or PR'))}</th><th></th></tr></thead><tbody>${list.map(planRow).join('')}</tbody></table>`
-    : `<div class="empty">${esc(empty)}</div>`;
+  const table = rows => `<table class="table plan-table"><thead><tr><th>#</th><th>${esc(t('Item'))}</th><th>${esc(t('Project'))}</th><th>${esc(t('Priority'))}</th><th>${esc(t('Status'))}</th><th>${esc(t('Run or PR'))}</th><th></th></tr></thead><tbody>${rows.map(planRow).join('')}</tbody></table>`;
+  const html = (list.length ? table(list) : `<div class="empty">${esc(empty)}</div>`)
+    + asideFold('planning', aside.length, aside.length ? table(aside) : '', t('From archived projects ({count})', { count: aside.length }));
   if (force) delete signatures['#planning-list'];
   draw('#planning-list', html, html);
 }
@@ -7758,9 +7855,13 @@ function markRadarInUse(inUse) {
   counter.textContent = String(inUse);
 }
 
+/** A radar idea of an archived project: the project it became, or its track ("Name: ...") naming one. */
+const ideaArchived = i => archived(i.project) || archivedName(trackOf(i.title), archivedNow(), projectName);
+
 function drawRadar() {
   if (!state?.radar) return;
-  const ideas = radarIdeasNow();
+  // an archived project's ideas leave the counts, the filters and the cards for the folded section at the end
+  const [ideas, asleep] = splitArchived(radarIdeasNow(), i => (ideaArchived(i) ? 'archived' : null), new Set(['archived']));
   const f = radarFilters;
   const view = radarView(ideas, f);
   const fresh = ideas.filter(i => i.status === 'new').length;
@@ -7802,7 +7903,7 @@ function drawRadar() {
     : '';
   const list = `${none}${view.cards.map(radarCard).join('')}${discarded.length
     ? `<details class="panel radar-discarded"${f.statuses.includes('discarded') ? ' open' : ''}><summary>${esc(t('Discarded ideas ({count})', { count: discarded.length }))}</summary><ul>${discarded.map(i => `<li data-idea="${i.id}"><span><span class="num">#${i.id}</span> ${esc(i.title)}${i.discard_reason ? ` <span class="hint">· ${esc(i.discard_reason)}</span>` : ''}</span><button type="button" class="button secondary small" data-radar="restore">${esc(t('Back to the radar'))}</button></li>`).join('')}</ul></details>`
-    : ''}`;
+    : ''}${asideFold('radar', asleep.length, asleep.map(radarCard).join(''))}`;
   draw('#radar-list', list, list);
 }
 $('#radar-summary').addEventListener('click', event => {
@@ -8372,7 +8473,7 @@ function costProject(row, max) {
   const [current] = row.weeks;
   const frequencies = { once: t('Once'), weekly: t('Weekly'), monthly: t('Monthly'), yearly: t('Yearly') };
   return `<article class="cost-project">
-    <h3>${esc(row.name)}</h3>
+    <h3>${esc(row.name)}</h3>${projectBadge(row.project)}
     ${costChart(row.weeks, max)}
     <p>${costWeek(current)}</p>
     <p>${esc(t('Scheduled this week: {total}', { total: costMoneyTotals(current.expenses) }))}</p>
@@ -8567,11 +8668,14 @@ async function drawProjectCosts(force = false) {
   if (!costsSignature) status.textContent = t('Loading project costs…');
   try {
     const { projects } = await api('/api/costs', {});
-    const signature = JSON.stringify(projects);
+    const signature = JSON.stringify([projects, [...archivedNow().keys()]]);
     if (signature !== costsSignature || force) {
-      const open = new Set([...document.querySelectorAll('[data-cost-project][open]')].map(el => el.dataset.costProject));
+      const open = new Set([...document.querySelectorAll('[data-cost-project][open], details[data-keep-open][open]')].map(el => el.dataset.costProject ?? el.dataset.keepOpen));
       const max = projects.reduce((highest, p) => p.weeks.reduce((n, w) => Math.max(n, w.agentHours + w.liveHours), highest), 1);
-      $('#costs-summary').innerHTML = projects.map(p => costProject(p, max)).join('');
+      // an archived project's costs in the folded section at the end (its expenses still listed, and removable)
+      const [awake, aside] = splitAside(projects, p => p.project);
+      $('#costs-summary').innerHTML = awake.map(p => costProject(p, max)).join('') + asideFold('costs', aside.length, aside.map(p => costProject(p, max)).join(''));
+      for (const el of document.querySelectorAll('#costs-summary details[data-keep-open]')) el.open = open.has(el.dataset.keepOpen);
       for (const el of document.querySelectorAll('[data-cost-project]')) el.open = open.has(el.dataset.costProject);
       const select = costsForm.elements.project;
       const selected = select.value;

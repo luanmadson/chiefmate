@@ -390,6 +390,10 @@ try {
         await afterReading(page);
       };
       ctx.capture = name => capture(page, path.join(out, `${prefix}-${name}-${names[model] ?? model}.png`));
+      // a command of the temporary Chiefmate's, as the manager runs it (the archive flow reactivates a project)
+      ctx.cli = (...args) => execFileSync(process.execPath, [path.join(APP, 'src', 'cli.mjs'), ...args], {
+        env: { ...process.env, CHIEFMATE_DATA: DATA, CHIEFMATE_PORT: String(server.port), CHIEFMATE_RUN: '', CHIEFMATE_STEP: '', CHIEFMATE_MANAGER: '', CHIEFMATE_SESSION: '' }, encoding: 'utf8', windowsHide: true,
+      });
       let result;
       try {
         result = await flow.run(ctx);

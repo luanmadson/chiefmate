@@ -1521,10 +1521,10 @@ export const FLOWS = {
   },
   // The top bar on every page, then the power dialog opened from it. No keyboard: what a finger can tap under 44 px.
   // The archive scenes (seedArchive in seed.mjs): a project hibernated with its mission, a stalled delivery, a run in
-  // the queue and board items; one retired; a mission suspended in an active project. Each section where they show,
-  // from the top. "archive-legacy": the same data with the manager's old marks, not migrated (the before).
-  ...Object.fromEntries(['archive', 'archive-legacy'].map(scene => [scene, {
-    scene,
+  // the queue and board items; one retired; a mission suspended in an active project. "archive-legacy": the same data
+  // with the manager's old marks, not migrated (the before): each section where they show, from the top.
+  'archive-legacy': {
+    scene: 'archive-legacy',
     desktop: true,
     async run({ open, capture, sleep, page, afterReading }) {
       const seen = {};
@@ -1533,11 +1533,111 @@ export const FLOWS = {
         await afterReading();
         await sleep(500);
         seen[view] = { sideways: await page.eval('document.documentElement.scrollWidth - innerWidth') };
-        await capture(`${scene}-${view}`);
+        await capture(`archive-legacy-${view}`);
       }
       return seen;
     },
-  }])),
+  },
+  // "archive" (ui/archive.js): on each screen nothing of the two archived projects in the default view, all of it in
+  // the screen's one folded section ("Show archived"), opened; the strip's archived ones in More's list, folded; the
+  // mission suspended in an active project in its place with its badge; then the newspaper reactivated (the manager's
+  // command) and back in the default view. Captures of each screen, folded and open.
+  archive: {
+    scene: 'archive',
+    desktop: true,
+    async run({ open, capture, sleep, page, afterReading, cli }) {
+      const problems = [];
+      const must = (ok, what) => ok || problems.push(what);
+      const NAMES = ['Jornal do bairro', 'Feira de trocas'];
+      // where each screen lists them, and what of the archived projects must be in its section
+      const SCREENS = [
+        ['operations', '#view-operations', ['Jornal do bairro', 'Feira de trocas', 'Entrevista com a padaria']],
+        ['decisions', '#decisions', ['Jornal do bairro']],
+        ['projects', '#computer', NAMES],
+        ['missions', '#missions', ['Pauta da semana', 'Divulgação da feira']],
+        ['planning', '#planning-list', ['Seção de classificados', 'Fotos da feira']],
+        ['deliveries', '#deliveries-view', ['Seção de classificados']],
+        ['crew', '#teams', NAMES],
+      ];
+      // the text of a box without its archive's section, and its sections' text
+      const texts = box => page.eval(`(() => {
+        const b = document.querySelector(${JSON.stringify(box)});
+        if (!b) return null;
+        const c = b.cloneNode(true);
+        const folds = [...c.querySelectorAll('.archive-fold')];
+        const inside = folds.map(f => f.textContent).join(' ');
+        for (const f of folds) f.remove();
+        return { out: c.textContent, inside, folds: folds.length };
+      })()`);
+      const seen = {};
+      for (const [view, box, wanted] of SCREENS) {
+        await open(`#${view}`);
+        await afterReading();
+        await sleep(500);
+        const got = await texts(box);
+        if (!got) {
+          problems.push(`${view}: no ${box}`);
+          continue;
+        }
+        for (const name of [...NAMES, ...wanted]) must(!got.out.includes(name), `${view}: "${name}" in the default view`);
+        must(got.folds === 1, `${view}: ${got.folds} archive sections (one per screen)`);
+        for (const name of wanted) must(got.inside.includes(name), `${view}: "${name}" not in the archive's section`);
+        await capture(`archive-${view}`);
+        // "Show archived": the section open, what is in it in sight, nothing sideways
+        await page.eval(`(() => { const d = document.querySelector(${JSON.stringify(`${box} .archive-fold`)}); if (d && !d.open) d.querySelector('summary').click(); d?.scrollIntoView({ block: 'start' }); })()`);
+        await sleep(400);
+        const open_ = await page.eval(`!!document.querySelector(${JSON.stringify(`${box} .archive-fold[open] .archive-body`)})?.getClientRects().length`);
+        must(open_, `${view}: the section did not open`);
+        const side = await sideways(page);
+        must(!side.length, `${view}, its archive open: sideways ${JSON.stringify(side)}`);
+        seen[view] = { sideways: side.length };
+        await capture(`archive-${view}-open`);
+      }
+      // the counts: the menu's Needs you and the queue's counter never count them
+      await open('#operations');
+      await afterReading();
+      const counts = await page.eval(`(() => ({ queue: document.querySelector('#counter-operations')?.textContent ?? '', title: document.title }))()`);
+      must(!/Classificados|classificados/.test(counts.title), `the title names an archived project's notice: ${counts.title}`);
+      seen.counts = counts;
+      // the mission suspended in an active project: in its place, with its badge
+      await open('#missions');
+      await afterReading();
+      const lab = await page.eval(`(() => { const m = [...document.querySelectorAll('#missions > .mission')].find(x => x.textContent.includes('Relatório de vendas')); return m ? m.querySelector('.standing-badge')?.textContent.trim() ?? '' : null; })()`);
+      must(lab !== null, 'the suspended mission of an active project left the default view');
+      must(lab && /Suspens/.test(lab), `the suspended mission's badge: ${lab}`);
+      // the strip: no tab of theirs; More's list with them at its end, folded
+      const strip = await page.eval(`(() => ({ tabs: document.querySelector('#pstrip-tabs').textContent, button: document.querySelector('#pstrip-more-button').textContent.trim() }))()`);
+      for (const name of NAMES) must(!strip.tabs.includes(name), `the strip: a tab of "${name}"`);
+      await page.eval("document.querySelector('#pstrip-more-button').click()");
+      await sleep(300);
+      const more = await texts('#pstrip-list');
+      for (const name of NAMES) must(!more.out.includes(name) && more.inside.includes(name), `More's list: "${name}" not in its archive`);
+      await page.eval("(() => { const d = document.querySelector('#pstrip-list .archive-fold'); if (d && !d.open) d.querySelector('summary').click(); })()");
+      await sleep(300);
+      const side = await sideways(page);
+      must(!side.length, `More's archive open: sideways ${JSON.stringify(side)}`);
+      await capture('archive-strip-open');
+      seen.strip = strip;
+      // the newspaper back: its mission, its board items and its delivery in the default view again
+      try {
+        cli('project-reactivate', 'jornal');
+      } catch (error) {
+        problems.push(`project-reactivate: ${error.message}`);
+      }
+      const back = [['missions', '#missions', 'Pauta da semana'], ['planning', '#planning-list', 'Seção de classificados'], ['deliveries', '#deliveries-view', 'Seção de classificados']];
+      for (const [view, box, name] of back) {
+        await open(`#${view}`);
+        await afterReading();
+        await afterReading();
+        await sleep(500);
+        const got = await texts(box);
+        must(got?.out.includes(name), `reactivated, ${view}: "${name}" not back in the default view`);
+        must(!got?.inside.includes('Jornal do bairro'), `reactivated, ${view}: still in the archive`);
+      }
+      await capture('archive-reactivated');
+      return { seen, problems };
+    },
+  },
   'top-power': {
     scene: 'none',
     desktop: true,
