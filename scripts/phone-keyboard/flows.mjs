@@ -1624,6 +1624,9 @@ export const FLOWS = {
       await sleep(300);
       const side = await sideways(page);
       must(!side.length, `More's archive open: sideways ${JSON.stringify(side)}`);
+      // its projects in sight, not under the list's end
+      const shown = await page.eval(`(() => { const r = document.querySelector('#pstrip-list .archive-fold .pmore-row')?.getBoundingClientRect(); if (!r) return false; const x = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return !!x?.closest('.archive-fold .pmore-row'); })()`);
+      must(shown, "More's archive open: its first project is not in sight");
       await capture('archive-strip-open');
       seen.strip = strip;
       // the newspaper back: its mission, its board items and its delivery in the default view again

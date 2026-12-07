@@ -1421,6 +1421,18 @@ function setTabList(open, { back = false } = {}) {
 }
 $('#pstrip-more-button').addEventListener('click', () => setTabList($('#pstrip-list').hidden));
 $('#pstrip-list').addEventListener('click', event => event.target.closest('a') && setTabList(false));
+// More's archive opened: the list scrolls to it, its projects in sight (at the list's end, under the phone's sticky "All
+// projects"); once, not again when a drawing keeps it open
+let moreArchiveOpen = false;
+$('#pstrip-list').addEventListener('toggle', event => {
+  const fold = event.target;
+  if (!fold.matches?.('.archive-fold')) return;
+  const opened = fold.open && !moreArchiveOpen;
+  moreArchiveOpen = fold.open;
+  if (!opened) return;
+  const list = $('#pstrip-list');
+  list.scrollTop += fold.getBoundingClientRect().top - list.getBoundingClientRect().top;
+}, true);
 document.addEventListener('pointerdown', event => event.target.closest?.('#pstrip-more') || setTabList(false));
 $('#pstrip-more').addEventListener('focusout', event => event.relatedTarget && !$('#pstrip-more').contains(event.relatedTarget) && setTabList(false));
 // before the other Esc (focus mode, an agent's panel): it closes only the list
