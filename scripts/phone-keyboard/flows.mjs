@@ -1700,7 +1700,7 @@ export const FLOWS = {
       return { small: [...new Set([...top, ...power])] };
     },
   },
-  // The deliveries (the deliveries scene): a project's panel, the list, the gains-and-savings study opened as a
+  // The deliveries (the deliveries scene): a project's Deliveries card, the list, the gains-and-savings study opened as a
   // document, its CSV as a chart and as a table. On an app without them (--app-from an older copy), the same files
   // through the project's Files tab. No keyboard: whether the page scrolls sideways.
   deliveries: {
@@ -1728,8 +1728,9 @@ export const FLOWS = {
       await open('#project/loja');
       const has = await page.eval("!!document.querySelector('#view-deliveries')");
       if (has) {
-        await wait('#project-deliveries .delivery');
-        await page.eval("document.querySelector('#project-deliveries').scrollIntoView({ block: 'start' })");
+        // its Deliveries card among the summary's (an older app: its Deliveries panel)
+        await wait('#project-summary a.summary-card[href^="#deliveries/"], #project-deliveries .delivery');
+        await page.eval("document.querySelector('#project-deliveries:not([hidden]), #project-summary').scrollIntoView({ block: 'start' })");
       }
       await sleep(600);
       // The made-up clone sits in this copy's scratch folder, under the user's own folder: its path and branch are

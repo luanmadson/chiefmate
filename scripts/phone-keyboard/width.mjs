@@ -140,6 +140,8 @@ export const SCREENS = [
   { name: "manager's page, accounts and usage", hash: '#manager-page/usage', has: '#mpage-usage #usage .panel' },
   { name: 'in progress', hash: '#operations', has: '#op-queue .queue-place' },
   { name: 'projects', hash: '#projects', has: '#view-projects .view-header' },
+  // A project's processes (their old place: its At a glance), opened from its address or the Memory on its status line
+  { name: "projects, one project's processes", hash: '#projects/loja', has: '#computer tr.selected[data-expand="loja"]' },
   { name: 'deliveries', hash: '#deliveries', has: '#deliveries-view .delivery' },
   // the Instructions tab of Deliveries (ui/instructions.js): the list, a change open in marked lines, its reason written
   { name: 'instructions', hash: '#instructions', has: '#instructions-view .instr-row' },
@@ -158,11 +160,15 @@ export const SCREENS = [
   { name: 'crew, folded', hash: '#crew', phone: {}, has: '#teams .fold-line' },
   { name: 'crew, a project open', hash: '#crew', phone: { folds: { 'crew:loja': false } }, has: '#teams .fold-line[aria-expanded="true"] ~ .team-top' },
   { name: 'crew', hash: '#crew', has: '#view-crew .crew-card' },
+  // "Give a task" on a base agent: the project asked first when it works in several, else that project's Tasks form
+  { name: 'crew, giving a task to a base agent', hash: '#crew', act: CLICK_WHEN('#view-crew [data-assign]:not([data-assign-project])'), has: '#give-dialog[open], #view-project.active #project-task-form' },
   { name: 'audience', hash: '#audience', has: '#view-audience .aud-project .aud-chart' },
   { name: 'audience, a failed read with long names', hash: '#audience/atendimento', has: '#view-audience .aud-status[data-state="failed"]' },
   { name: 'audience, a project without the setting', hash: '#audience/manual', has: '#view-audience .aud-empty' },
   { name: 'usage', hash: '#usage', has: '#view-usage .account-card' },
   { name: 'log', hash: '#log', has: '#log-list tr' },
+  // The Log as In progress's History tab: reached from the Now tab
+  { name: 'in progress, its History tab', hash: '#operations', act: "document.querySelector('#view-operations [data-progress-tab=\"history\"]').click()", has: '#view-log.active [data-progress-tab="history"].active' },
   { name: 'a run opened from the log', hash: '#log', phone: {}, act: "document.querySelector('#log-list [data-select]').click()", has: '#view-log.run-open .log-back' },
   { name: 'builder', hash: '#builder', has: '#view-builder .builder-grid' },
   { name: "a run going on's page", hash: '#log/2026-12-03-0905-designer', has: '#log-detail .report' },

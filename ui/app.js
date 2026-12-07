@@ -6125,7 +6125,7 @@ function drawProjectStatus(id, info) {
     ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
     // its processes are listed in Projects, on its row opened (#projects/<id>)
     c?.processes.length
-      ? `<a href="#projects/${encodeURIComponent(id)}" title="${esc(t('See its processes in Projects'))}">${esc(t('Memory'))} <span class="num">${c.ram ? bytes(c.ram) : '—'}</span></a>`
+      ? `<a class="project-status-link" href="#projects/${encodeURIComponent(id)}" title="${esc(t('See its processes in Projects'))}">${esc(t('Memory'))} <span class="num">${c.ram ? bytes(c.ram) : '—'}</span></a>`
       : `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
     `<span>${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
   ].join('<span class="sep" aria-hidden="true">·</span>');
