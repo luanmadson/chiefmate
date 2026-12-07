@@ -99,7 +99,7 @@ import { areaHead, groupBySection, optionGroups } from '../ui/sections.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, frontWaitWords, isFront, joinsProject, keptHtml, overlapWords, runCountText } from '../ui/fronts.js';
 import { face, faceStates, keepFaces } from '../ui/faces.js';
 import { KINDS, lookOf } from '../ui/looks.js';
-import { briefHtml, briefLines, compareLinks, deliveriesOf, deliveriesProject, deliveryLinks, forOwner, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
+import { briefHtml, briefLines, compareLinks, Deliveries, deliveriesOf, deliveriesProject, deliveryLinks, forOwner, listCounts, ofType, projectChips, relatedOf, typeChips } from '../ui/deliveries.js';
 import { changeCounts, changesLine, changesOf, filterChoices, gapBetween, hunkRange, inFilter, instructionsAddress, instructionsHash, markedRows, NO_PROJECT, originLinks, splitRows, viaWord, whoOf } from '../ui/instructions.js';
 import {
   addDays, Audience, audienceAddress, audienceHash, countryName, dateIn, dayChartSvg, exitPages, hasGap, openDay, pageLink, share, rangeChoices, rangeDays, searchConsoleUrl, shownProject, trendBetween, trendShort, trendWords, weekWindows,
@@ -1216,6 +1216,27 @@ test('deliveries: the read route is the owner\'s, its keys and project checked',
   for (const body of [{ all: true, project: 'other' }, { keys: [] }, { keys: ['../x'] }, { keys: 'abc' }, {}, { keys: Array(501).fill('0123456789abcdef') }]) {
     assert.ok(deliveriesReadBody(body, projects).error, JSON.stringify(body).slice(0, 60));
   }
+});
+
+// A project's Deliveries card on its At a glance (cut 6 of the simpler app): how many wait for the owner, the newest
+// one's title, the set-aside ones only counted, the way to the project's deliveries.
+test("a project's Deliveries card: what waits for the owner, the newest first, the rest counted aside", () => {
+  const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+  const t = (s, v = {}) => s.replace(/\{(\w+)\}/g, (_, k) => v[k] ?? '');
+  const card = new Deliveries({ t, esc });
+  assert.match(card.cardHtml('demo9'), /Loading…/, 'not read yet');
+  card.data = { entries: [
+    { key: 'a', project: 'demo9', date: '2026-05-01T10:00:00Z', status: 'new', title: 'New <page>' },
+    { key: 'b', project: 'demo9', date: '2026-04-01T10:00:00Z', status: 'read', title: 'Older' },
+    { key: 'c', project: 'demo9', date: '2026-03-01T10:00:00Z', status: 'new', aside: true, title: 'Merged' },
+  ] };
+  const html = card.cardHtml('demo9');
+  assert.match(html, /^<a class="summary-card" href="#deliveries\/demo9">/);
+  assert.match(html, /1 new of 2 deliveries/);
+  assert.match(html, /<span class="hint">New &lt;page><\/span>/, 'the newest title, escaped');
+  card.data.entries = card.data.entries.filter(e => e.aside);
+  assert.match(card.cardHtml('demo9'), /Nothing waiting for you<\/span><span class="hint">1 set aside/);
+  assert.match(card.cardHtml('other'), /No deliveries yet<\/span><\/a>$/);
 });
 
 // The app's side (ui/deliveries.js): the list shown, newest first, with the ones opened here marked read.

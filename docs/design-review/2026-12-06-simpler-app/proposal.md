@@ -1,6 +1,8 @@
 # A simpler app, part 2: what to cut or merge (a proposal, not applied)
 
-Part 1 of the owner's request for a simpler app is applied in this change (notices that age and show one at a time, state said once, one New session control, short texts with the rest on a tap; see [before-after.html](before-after.html)). Part 2 is whole tabs, menu items and panels that could go or merge. **Nothing of part 2 is applied**: each item below waits for the owner's answer and stands alone.
+Part 1 of the owner's request for a simpler app is applied in this change (notices that age and show one at a time, state said once, one New session control, short texts with the rest on a tap; see [before-after.html](before-after.html)). Part 2 is whole tabs, menu items and panels that could go or merge; each item below stands alone.
+
+**Status:** the owner approved 1 to 7 and 9 to 12, now applied (the README describes each new place); 8 (Audience in the menu only once set up) is not applied.
 
 [proposal.html](proposal.html) has the full inventory of every screen, each proposal with before and after on the computer and the phone (today's captures beside static mockups with made-up data), and the merges not proposed. [before-after-part2.html](before-after-part2.html) (and [its PDF](before-after-part2.pdf)) shows each of the twelve on the app's own screens instead: the real screen today beside the same screen changed in the page for the capture, numbered as below.
 
@@ -33,4 +35,4 @@ Needs you inside the Conversation; Radar inside Planning; Deliveries and Log tog
 
 ## Checks
 
-`npm run check`. No app code changes in this part.
+`npm run check`. This proposal itself changed no app code; the cuts were applied afterwards, each with its tests.
