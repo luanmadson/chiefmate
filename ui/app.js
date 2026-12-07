@@ -1297,8 +1297,8 @@ function drawStripManager() {
 }
 
 /**
- * The manager's page, in a project page's shape: who it is and how it is, then its tabs. The conversation (borrowed as a
- * project's Manager tab does), what it decided by itself, what waits for the owner (the Needs you cards), the queue of
+ * The manager's page, in a project page's shape: who it is and how it is, then its tabs. The conversation (the
+ * Conversation's own, borrowed: placeChat), what it decided by itself, what waits for the owner (the Needs you cards), the queue of
  * every project and the accounts' usage.
  */
 function drawManagerPage() {

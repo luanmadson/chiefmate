@@ -90,7 +90,7 @@ The scale the team leads follow, a trial to compare after a week:
 
 ## Seeing and changing it
 
-- **In the app**, the Crew section shows each agent's model and effort as a colored mark, with a picker beside it: the manager has two, one for its reviews and one for the conversation. The crews by project, and the Crew tab of each project's page, have the same mark and picker for that project's crew: a change there counts for that project only. "Effort changes" at the bottom of the Crew section lists the latest: who, when, from and to.
+- **In the app**, the Crew section shows each agent's model and effort as a colored mark, with a picker beside it: the manager has two, one for its reviews and one for the conversation. The crews by project have the same mark and picker for that project's crew: a change there counts for that project only. "Effort changes" at the bottom of the Crew section lists the latest: who, when, from and to.
 - **On the command line**:
 
   ```
