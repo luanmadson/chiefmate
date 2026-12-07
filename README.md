@@ -983,6 +983,8 @@ Use **Away mode**, the clock at the top of the app, whenever you step away, for 
 - **What can wait, waits.** The news that only informs (a run finished, failed or paused, a pull request ready, an update, a memory or usage alert, a live session that ended, the autopilot's report, the session put in Spend all until its renewal) doesn't wake the manager; it is kept for later. The Windows notifications that aren't urgent don't show either (they stay in the records). A step that needs you, the watchdog, new proposals and the autopilot's empty queues still reach the manager, which does its own part (the triage, the next item) and asks you nothing that can wait.
 - **No step waits for you.** A call made while you are away (or one waiting when you step out) stops waiting at once: the step goes on with what it can, its bubble says so, and its call stays open, in the call bar and in the summary when you are back (see "The call bar").
 - **Back.** Click the button again: the manager gets everything kept meanwhile (`back`), with the requests still waiting for you, and writes you one summary, the most important first, with the questions it kept and one line on how many matters wait in Needs you. The app opens the conversation.
+- **With energy saving.** Turning on energy saving (see "Energy saving") turns on away mode too, with the same effect as the button; its tooltip says so. You are back when you turn energy saving off, or when you use the app again: a press or a key after 5 minutes without any on that page (a page left open reading by itself doesn't count), once its first minute is over. The "Done" band then says you are back, with **Undo** for a touch by mistake. The manager turning energy saving off leaves you away; the button's own away mode still ends only with its click.
+- **Through the manager.** Tell the manager you are back and it turns away mode off (`node src/cli.mjs away off`); `node src/cli.mjs away` shows it. Turning it on stays yours (the button, or energy saving): in away mode the manager's restart of the computer skips your card.
 
 `away` and `back` always reach the manager, whatever `manager_updates` says.
 
@@ -998,7 +1000,7 @@ Stopping and shutting down take a strong confirmation, so an accidental click do
 
 ### Energy saving
 
-Off by default, and yours to turn on. It is apart from away mode: away, the computer stays on as always. Off, the computer never sleeps because of Chiefmate.
+Off by default, and yours to turn on. Turning it on means you are out: away mode comes on with it (see "Away mode"), and turning it off brings you back. Away mode alone doesn't turn it on: away, the computer stays on as always. Off, the computer never sleeps because of Chiefmate.
 
 - **It sleeps** when nothing is going on and the next work is more than an hour away. Work is: a run waiting for a limit to renew or for its time, a mission, a timed focus that ends, the autopilot, and messages or news to hand to the manager. What waits for a person (a run on hold or parked, a project you paused, one waiting for a file or a sign-in) is not work, and neither is a run waiting for another run's work to be merged. With no work known, it sleeps 12 hours at most.
 - **It wakes** by a Windows alarm 5 minutes before that work. The alarm is a scheduled task of its own, `\Chiefmate\Wake from energy saving`, apart from the missions' one. Chiefmate reads it back first: without it, the computer does not sleep.
@@ -1006,7 +1008,7 @@ Off by default, and yours to turn on. It is apart from away mode: away, the comp
 - **It does not insist.** If the computer fails to sleep, or something wakes it within 30 minutes with no one there, three times in a row, it waits 12 hours before it tries again. The manager hears of the naps once a night.
 - **It waits** while the crew, a live session or the manager works, a step waits for you, an update is going in, the computer was used in the last 10 minutes (from another device, 15), another program keeps it awake, or it runs on battery. After the last work it waits 10 quiet minutes.
 - **One restart a night**, when its own alarm woke the computer and no one used it since. The night is inside your hours, or from 22:00 to 08:00. It needs Windows to sign in by itself. If the computer does not come back within 15 minutes, the restart turns itself off and tells you.
-- **In the app**, the moon beside the away button shows whether it is on, the next sleep or wake, or a problem (in red), and opens its panel: the state and what it waits for, the next and the last nap, the switch, the hours and the nightly restart. The panel works from your phone too, with a reminder that Chiefmate does not open there while the computer sleeps. The countdown shows over every section, with a large **Cancel**.
+- **In the app**, the moon beside the away button shows whether it is on, the next sleep or wake, or a problem (in red), and opens its panel: the state and what it waits for, the next and the last nap, the switch (with one line on away mode coming on with it), the hours and the nightly restart. The panel works from your phone too, with a reminder that Chiefmate does not open there while the computer sleeps. The countdown shows over every section, with a large **Cancel**.
 - **Hours** (such as 23:00-07:00), if you want: it sleeps only inside them, and wakes at their end at the latest.
 
 Example: at 01:00 the crew has finished, and Ana's next mission is at 06:00. At about 01:10 the computer sleeps. At 05:55 it wakes, restarts once, and the mission runs at its time, or a few minutes later if the restart takes longer.
@@ -1334,7 +1336,12 @@ node src/cli.mjs energy [status] | on | off | cancel [--hours 23:00-07:00|off] [
                                               work is over an hour away, and wakes 5 minutes before it. Without --yes,
                                               only shows what it would do now and what keeps it awake. Yours; the
                                               manager turns it off or cancels, and changes anything else only on your
-                                              words (--owner-said "..."); a step or a live session only reads it
+                                              words (--owner-said "..."); a step or a live session only reads it.
+                                              Turned on, away mode comes on too; your "off" brings you back
+node src/cli.mjs away [status] | on | off
+                                              away mode (see "Away mode"); off: back, with the manager's summary. Yours
+                                              to turn on (or energy saving's); the manager turns it off when you tell it
+                                              you are back; a step or a live session only reads it
 node src/cli.mjs reboot --reason "<why>" [--yes]
                                               restarts the computer at a safe point and resumes everything afterwards
                                               (see "Restarting the computer"); without --yes, only shows what would
@@ -1416,6 +1423,7 @@ English is the source. The app, the notifications and the reports follow `langua
   - `scripts/needs-cards.test.mjs`: the cards of your pull requests with no run and the manager's questions, with a made-up GitHub (nothing reaches the real one).
   - `scripts/actions.test.mjs`: the cards of what only you can do: each kind shows up, has its buttons, leaves when its cause ends and is never counted twice.
   - `scripts/follow-ui.test.mjs`: the conversations keep your place (`ui/follow.js`), in headless Edge or Chrome over made-up messages (skipped without one).
+  - `scripts/away.test.mjs`: away mode with energy saving: on with it, back when you turn it off or use the app again, and the manager's switch, off only.
 - `npm run smoke` starts a temporary Chiefmate on a spare port, with no queue, schedule or updates and with records of its own in a temporary folder (`CHIEFMATE_DATA`), and checks that the app and the API answer. It never starts a real answer of the manager.
   - It removes its temporary folders as it ends, and any left over a day ago by a test cut off midway.
 - [docs/playbook.md](docs/playbook.md) has the rules for changing Chiefmate, for the crew and for people alike.

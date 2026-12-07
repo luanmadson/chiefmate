@@ -2060,7 +2060,9 @@ export const FLOWS = {
           if (String(route) === '/api/energy') return new Response(JSON.stringify(get()), { status: 200, headers: { 'content-type': 'application/json' } });
           if (String(route).startsWith('/api/state')) {
             const r = await real(route, { ...options, headers: {} });
-            return r.ok ? new Response(JSON.stringify({ ...(await r.json()), energy: get() }), { status: 200, headers: { 'content-type': 'application/json' } }) : r;
+            // away: the away mode that comes on with energy saving (src/energy.mjs), made up with it
+            const e = get();
+            return r.ok ? new Response(JSON.stringify({ ...(await r.json()), energy: e, ...(e?.away ? { away: e.away } : {}) }), { status: 200, headers: { 'content-type': 'application/json' } }) : r;
           }
           return real(route, options);
         };
@@ -2076,7 +2078,7 @@ export const FLOWS = {
       const planned = { ...base, hours: '23:00-07:00', now: { ...base.now, blockers: [block('hours', 'Está fora do horário que você escolheu (23:00-07:00).')], napAt: atHour(0, 23, 0), wakeAt: atHour(1, 5, 55), willRestart: true } };
       const states = {
         off: { ...base, enabled: false, last: null, now: { ...base.now, next: null, blockers: [block('off', 'A economia de energia está desligada.')] } },
-        waiting: { ...base, now: { ...base.now, blockers: [block('run', 'A equipe está trabalhando.'), block('turn', 'Uma sessão ao vivo está respondendo.'), block('input', 'O teclado ou o mouse foi usado nos últimos 10 minutos.')] } },
+        waiting: { ...base, away: { since: iso(-40 * 60_000), held: 2, by: 'energy' }, now: { ...base.now, blockers: [block('run', 'A equipe está trabalhando.'), block('turn', 'Uma sessão ao vivo está respondendo.'), block('input', 'O teclado ou o mouse foi usado nos últimos 10 minutos.')] } },
         'next-nap': planned,
         countdown: { ...base, holding: true, countdownUntil: iso(3600_000), now: { ...planned.now, action: 'nap', blockers: [] } },
         problem: {
