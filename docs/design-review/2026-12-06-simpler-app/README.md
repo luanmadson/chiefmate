@@ -27,8 +27,8 @@ Two things weighed most:
 - `--screens project-tabs,live-session,keyboard-states --phones small` (the keyboard open, the pinch zoom): the same measurements on both branches.
 - Not done: a real phone; the menu read by a real screen reader.
 
-## Part 2: what to cut or merge (not applied)
+## Part 2: what to cut or merge
 
-[proposal.html](proposal.html) and [proposal.md](proposal.md): an inventory of every screen, tab and menu item, and twelve numbered proposals to cut or merge whole functions, each saying what goes, where it moves and what is lost, with before and after on the computer and the phone (today's captures, `today-*.png`, beside static mockups). Nothing of it is applied: each item waits for the owner's answer.
+[proposal.html](proposal.html) and [proposal.md](proposal.md): an inventory of every screen, tab and menu item, and twelve numbered proposals to cut or merge whole functions, each saying what goes, where it moves and what is lost, with before and after on the computer and the phone (today's captures, `today-*.png`, beside static mockups). The owner approved 1 to 7 and 9 to 12, now applied; 8 waits. The look of the applied cuts: [2026-12-07-simpler-app-part2](../2026-12-07-simpler-app-part2/README.md).
 
 [before-after-part2.html](before-after-part2.html) (also [before-after-part2.pdf](before-after-part2.pdf), A4 landscape, its first page a clickable index) shows the twelve proposals on the app's own screens: for each, the screen today beside the same screen changed in the page for the capture, on the computer (1366×768) and the phone (360×780), with the page as a whole first. Marks are numbered by proposal: red dashed for what goes, green for where it lands. Made-up data (a clothing shop project), the screens in Portuguese; a tall phone capture prints as two halves side by side. Captures: `p2-before-*.png`, `p2-after-*.png`. They were taken from a temporary copy of the app with the phone checks' tools (`scripts/phone-keyboard`: the seeded data, the stand-in for the remote access, headless Edge), changing the page in the browser before each "after"; the app's code is unchanged.
