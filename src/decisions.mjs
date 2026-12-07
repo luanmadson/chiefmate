@@ -914,7 +914,7 @@ function pushCard(notice, p, config) {
 /**
  * The cards, in the notices' order (not seen first, then by level and time): { id (the notice's), kind (merge,
  * decision, question, action, push, cleanup), level, approval, seen, label, title, what, change, risk, recommend, detail,
- * approve, ... }.
+ * approve, standing (only on a card of a project hibernated or retired: "hibernated" or "retired"), ... }.
  */
 export function decisionCards({ config = loadConfig(), attention = [], items = [], questions = openQuestions(), pushes = openPushes(), cleanups = openCleanups(), runs = null, prs = [] } = {}) {
   const cards = [];
@@ -926,6 +926,7 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
   for (const n of attention) {
     // Its matter is on another card (src/attention.mjs).
     if (n.covered) continue;
+    const from = cards.length;
     try {
       if (n.kind === 'cleanup') {
         const r = cleanups.find(x => n.id === `cleanup:${x.id}`);
@@ -953,6 +954,9 @@ export function decisionCards({ config = loadConfig(), attention = [], items = [
     } catch (error) {
       console.error(`Decisions: card ${n.id}:`, error.message);
     }
+    // a project hibernated or retired (src/standing.mjs): its card stays, with its buttons, for the app's archive, and
+    // counts for nothing (countedCard in src/pulse.mjs)
+    if (n.standing) for (const c of cards.slice(from)) c.standing = n.standing;
   }
   return cards;
 }

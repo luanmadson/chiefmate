@@ -64,6 +64,7 @@ import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, ne
 import { speechView } from './speech.mjs';
 import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
+import { markArchived, missionStanding, standingOf } from './standing.mjs';
 import { changeSteer, steerView } from './steer.mjs';
 import {
   answerPermission, endSession, finishSessionRequest, interruptSession, listSessions, openAccountLogin, openConsole, openSession, planSession, profileFor, projectClone, readSession, removeQueued, replyToSession, resumeSession, withManager,
@@ -638,7 +639,8 @@ function buildState() {
   for (const r of [...queue, ...runs.slice(0, 30)]) if (needsBrief(r)) describeLater(r.id, r);
   const usage = readUsage();
   const machine = computer(config, queue);
-  const needs = [...openRequests(runs), ...sessionRequests()].sort((a, b) => b.at.localeCompare(a.at));
+  // a call of a project hibernated or retired carries "standing": kept and answerable, but no need of the owner's (src/pulse.mjs)
+  const needs = markArchived([...openRequests(runs), ...sessionRequests()], config).sort((a, b) => b.at.localeCompare(a.at));
   const items = planItems();
   // The owner's open pull requests that are no run's, from their last reading (src/openprs.mjs).
   const prs = openPrs({ config, runs, items });
@@ -668,8 +670,10 @@ function buildState() {
     returns: returnsView(config),
     ai: { claude: { ...claudeInfo }, account: { status: usage.status ?? null, updated: usage.updated ?? null } },
     update: { ...updateInfo, mode: updateMode(config) },
-    // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it)
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), ...sectionOf(id) })),
+    // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it).
+    // standing: { state: "active" | "hibernated" | "retired", since, reason, by } (src/standing.mjs): not "active", the
+    // project is archived: held, its notices, cards and calls marked with "standing" and counted for nothing.
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), ...sectionOf(id) })),
     // The sections the owner listed projects in (src/sections.mjs); absent with no setting.
     ...(sections.state ? { sections: sections.state } : {}),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
@@ -677,10 +681,13 @@ function buildState() {
     // By project, the tasks whose agent the owner may talk with live ("Work now" then opens that conversation, src/talk.mjs),
     // and those only queued: projects with neither are left out.
     taskTalk,
+    // standing: "active", "suspended" (on its own), or its project's "hibernated" / "retired" (src/standing.mjs); only
+    // an active one has a next time. suspended: { at, by, reason, cause } while it is suspended, else null.
     missions: Object.entries(config.missions ?? {}).map(([id, m]) => ({
       id, name: m.name, description: m.description, project: m.project,
       crew: [...(m.steps ?? []).map(s => s.agent), ...(m.review ? [m.review.agent] : [])],
-      schedule: describeSchedule(m.schedule), next: nextRun(m.schedule)?.toISOString() ?? null,
+      standing: missionStanding(config, id), suspended: m.suspended ?? null,
+      schedule: describeSchedule(m.schedule), next: missionStanding(config, id) === 'active' ? nextRun(m.schedule)?.toISOString() ?? null : null,
       last: lastOf(id) ? summary(lastOf(id)) : null,
       // A run of it missed while Chiefmate was off or on standby, queued or going on now: the app marks it late.
       late: (r => (r ? { run: r.id, due: r.due, status: r.status } : null))(runs.find(r => r.mission === id && r.due && ['queued', 'waiting', 'running'].includes(r.status))),

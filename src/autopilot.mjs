@@ -445,7 +445,9 @@ export async function autopilotApprove(id, { config = loadConfig(), usage = unde
   const blocked = creditHold(account)?.note ?? blockReason(autopilotSettings(config, account), usage ?? readUsage(account));
   if (blocked) throw new Error(`The autopilot can't put an item on the queue now: ${blocked}.`);
   if (item.archived || item.status !== 'triaged' || item.recommend !== 'now') throw new Error(`Item #${item.id} is not triaged "now": the autopilot only starts those, the rest waits for the owner.`);
-  if (holdReason(item.project)) throw new Error(`${item.project} is held by the owner's focus (paused, or out of the focus): the autopilot starts nothing there until it is free.`);
+  const hold = holdReason(item.project);
+  if (['hibernated', 'retired'].includes(hold)) throw new Error(`${item.project} is ${hold}: the autopilot starts nothing there until it is reactivated.`);
+  if (hold) throw new Error(`${item.project} is held by the owner's focus (paused, or out of the focus): the autopilot starts nothing there until it is free.`);
   if (!idleProjects(config).has(item.project)) throw new Error(`${item.project} has work queued or going on: the autopilot waits for its queue to empty.`);
   const approved = await decideItem(item.id, 'approve', { by: 'autopilot', via: 'cli' });
   const state = readState();

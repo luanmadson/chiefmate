@@ -2738,7 +2738,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .live-card { flex: 1 1 100%; }
   .live-list > .button, .live-list > form, .live-list > button { flex: 1 1 40%; }
   /* The fields' lines that open something: a finger's height */
-  details > summary:not(.menu > summary, .context-part > summary, .agent-row > summary, .msg > summary, .attn-fold > summary, .chat-queue-head) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; box-sizing: border-box; }
+  details > summary:not(.menu > summary, .context-part > summary, .agent-row > summary, .msg > summary, .attn-fold > summary, .standing-badge > summary, .chat-queue-head) { min-height: 44px; padding-top: 10px; padding-bottom: 10px; box-sizing: border-box; }
   .form .option, label:has(> input[type="checkbox"]) { min-height: 44px; }
   .form .option input[type="checkbox"] { flex: none; width: 20px; height: 20px; }
   /* An agent's panel: its portrait beside its name, the field one line that grows, the live feed the rest */
@@ -3379,3 +3379,70 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .aud-meter > .num:not(.aud-meter-share) { grid-area: value; }
   .aud-meter-share { grid-area: share; }
 }
+/* The archive of the projects set aside (ui/archive.js): one folded section at a screen's end, and the badge of a state
+   (Hibernated, Retired; Suspended for a mission of an active project).
+   The section is drawn as the notices' fold, a label with its count and "Show archived" at the right, on the page's
+   own ground with a grey rule at its left (a card already seen): it sits behind the panels above, never calling for a
+   look. Opened, what is in it reads switched off yet whole and actionable: no color (brass and the states' colors turn
+   grey, their lightness kept), the titles a step down, the text in the hints' grey (6:1 on the panels, past AA), the
+   portraits dimmed, the brass buttons and the highlights of what waits for the owner plain (none of it counts). */
+.archive-fold { --strong: var(--text); margin: 24px 0 0; border: 1px solid var(--line); border-left: 3px solid var(--line-strong); background: transparent; }
+.archive-fold > summary { list-style: none; cursor: pointer; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; min-height: 44px; box-sizing: border-box; padding: 8px 14px; }
+.archive-fold > summary::-webkit-details-marker { display: none; }
+.archive-fold > summary:focus-visible { outline: 1px solid var(--accent); outline-offset: -3px; }
+.archive-fold[open] > summary { border-bottom: 1px solid var(--line); }
+.archive-name { min-width: 0; font-size: 10.5px; font-weight: 600; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); overflow-wrap: anywhere; }
+.archive-toggle { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.archive-fold > summary:hover .archive-toggle, .archive-fold > summary:focus-visible .archive-toggle { color: var(--accent); text-decoration: underline; }
+.archive-toggle::after { content: " ▾"; }
+.archive-fold[open] .archive-toggle::after { content: " ▴"; }
+.archive-fold:not([open]) .when-open, .archive-fold[open] .when-closed { display: none; }
+.archive-body { --text: var(--muted); color: var(--text); filter: grayscale(1); padding: 12px 14px 14px; min-width: 0; overflow-wrap: anywhere; }
+.archive-body > :first-child { margin-top: 0; }
+.archive-body .table { margin-top: 0; }
+.archive-body :is(.face, img) { opacity: 0.6; }
+.archive-body .button:not(.secondary, .danger) { background: transparent; color: var(--strong); border-color: var(--line-strong); }
+.archive-body .button:not(.secondary, .danger):hover { background: var(--hover); border-color: var(--muted); filter: none; }
+.archive-body [data-level] { --attn: var(--muted); --attn-bg: transparent; }
+.archive-body :is(.decision, .attn) { border-left-color: var(--line-strong); }
+.archive-body .plan-row td { background: transparent; }
+.archive-body .plan-row td:first-child { box-shadow: none; color: inherit; }
+.archive-project { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; margin: 16px 0 8px; font-weight: 600; }
+.archive-project:first-child { margin-top: 0; }
+.archive-project .standing-badge { margin: 0; }
+.archive-projects { margin: 0 0 12px; padding: 0; list-style: none; display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.archive-projects li { display: flex; align-items: center; gap: 8px; }
+.archive-projects .standing-badge { margin: 0; }
+/* the badge: the word in a tag as the app's (.tag), neutral; a mission suspended in an active project in the held
+   amber, the one color left, as it stays among the active ones */
+.standing-badge { display: inline-block; vertical-align: middle; margin: 0 0 0 8px; font-size: 12.5px; line-height: 1.5; color: var(--strong); }
+.standing-word { display: inline-block; padding: 0 6px; font: 10.5px/1.7 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; white-space: nowrap; border: 1px solid var(--muted); }
+.standing-badge[data-standing="suspended"] { color: var(--warn); }
+.standing-badge[data-standing="suspended"] .standing-word { border-color: var(--warn); }
+.standing-badge > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; }
+.standing-badge > summary::-webkit-details-marker { display: none; }
+.standing-badge > summary:hover .standing-word { background: var(--hover); }
+.standing-badge > summary:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.standing-badge[open] { display: block; flex-basis: 100%; margin: 6px 0; }
+/* a row of the badge and other things (a crew's header): opened, the badge takes a line of its own */
+.team-top:has(> .standing-badge) { flex-wrap: wrap; }
+.team-top > .standing-badge[open] { order: 1; }
+.standing-more { display: block; margin-top: 4px; padding-left: 10px; border-left: 1px solid var(--accent); color: var(--muted); max-width: 60ch; }
+@media (max-width: 600px), (pointer: coarse) { .standing-badge > summary { min-height: 44px; } } /* a finger's line, the tag inside it small */
+/* beside a title: on its line */
+.mission h2:has(+ .standing-badge), .project-head h1:has(+ .standing-badge) { display: inline-block; vertical-align: middle; margin-right: 0; }
+.cost-project h3:has(+ .standing-badge) { display: inline-block; vertical-align: middle; }
+.mission h2 + .standing-badge { margin-bottom: 4px; }
+/* a mission suspended in an active project: in its place, its name and facts a step down beside its badge */
+.mission[data-standing="suspended"] h2, .mission[data-standing="suspended"] .facts dd { color: var(--muted); }
+/* More's list: the archived ones in their own section, as an area's (.pmore-section); alone in it (the button then says
+   "Archived (N)"), their marks grey */
+.pmore-archive .archive-fold { margin: 0; border: 0; border-top: 1px solid var(--line-strong); }
+.pmore-archive .archive-fold > summary { background: var(--panel); }
+.pmore-archive .archive-name { color: var(--text); }
+.pmore-archived { margin: 0; padding: 0; list-style: none; }
+.archive-fold .archive-body:has(> .pmore-archived) { padding: 0; }
+.pstrip-list > li[data-standing] .ptab-mark { color: var(--muted); }
+/* Planning's archive: each project's items under a row of its name and badge */
+.table tr.archive-row > th { padding: 16px 10px 6px; font-size: 13px; font-weight: 600; color: var(--strong); white-space: normal; overflow-wrap: anywhere; }
+.table tbody tr.archive-row:first-child > th { padding-top: 6px; }

@@ -125,7 +125,7 @@ export function markBackupTold(told, file = BACKUP_PROBLEMS) {
 
 // Free text written by the owner (notes, instructions, descriptions): it is where personal data ends up, so the
 // redacted copy drops it whole, wherever it is (projects, their crews and leads, the crew, the agents, missions, libraries).
-const FREE_TEXT_KEYS = new Set(['about', 'notes', 'agent_notes', 'extra_instructions', 'instructions', 'description', 'part', 'note']);
+const FREE_TEXT_KEYS = new Set(['about', 'notes', 'agent_notes', 'extra_instructions', 'instructions', 'description', 'part', 'note', 'reason']);
 // What names a secret: a setting's key, a command's flag ("--api-key") or an address's parameter ("?token=").
 const SECRET = String.raw`token|secret|passw(?:or)?d|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?(?![a-z])|cookie|credential|(?<![a-z])pin(?![a-z])`;
 const SECRET_KEY = new RegExp(SECRET, 'i');

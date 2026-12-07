@@ -47,22 +47,26 @@ const PROJECTS = {
   atendimento: ['AtendimentoAoClienteIntegradoComMarketplaces', `O nome interno é ${WORD}.`],
   manual: ['Manual do cliente', `Ajuda ao cliente em ${LINK}`],
   campo: ['Notas de campo', 'Caderno de visitas.'],
-  parado: ['CadastroDeFornecedoresDeEmbalagensReciclaveisPorRegiao', 'Nada em andamento: só em "Mais".'],
+  parado: ['CadastroDeFornecedoresDeEmbalagensReciclaveisPorRegiao', 'Nada em andamento: só em "Mais".'],  // set aside (src/standing.mjs): its things in each screen's folded "Archived" section, with a long reason
+  arquivo: ['ArquivoDeCampanhasDePromocaoDasLojasDoInteriorEncerradas', 'Hibernado.'],
 };
+const ASIDE = { arquivo: { state: 'hibernated', since: '2026-11-20T12:00:00.000Z', reason: `Pausado até a próxima temporada ${WORD}`, by: 'owner' } };
 const AUDIENCE = { loja: 'https://example.com/loja', atendimento: 'https://example.com/atendimento-ao-cliente-integrado-com-marketplaces/central-de-ajuda' };
 export function wideConfig(clones, data) {
   return {
     projects: Object.fromEntries(Object.entries(PROJECTS).map(([id, [name, about]]) => [id, {
       name, about, repository: `https://example.com/equipe-de-desenvolvimento/${id}-repositorio-principal-da-aplicacao.git`, main_branch: 'main',
       local_clone: path.join(clones, id), deliveries: { folders: ['estudos'] }, prompt_block: 'Loja virtual',
+      ...(ASIDE[id] ? { standing: ASIDE[id] } : {}),
       // the audience of two of them (made-up endpoints, never fetched): the shop's, and the service's with long names
       ...(AUDIENCE[id] ? { audience: { url: `https://example.com/${id}/api/estatisticas`, token: 'a'.repeat(64), site: AUDIENCE[id] } } : {}),
     }])),
     missions: {
       conferencia: { name: `Conferência diária ${WORD}`, project: 'loja', description: SAID, steps: [{ agent: 'generalist', part: SAID }, { agent: 'writer', part: COMMAND }], review: { agent: 'manager', part: SAID }, schedule: { days: [], time: '09:00' }, level: 2 },
+      boletim: { name: `Boletim das campanhas ${WORD}`, project: 'arquivo', description: SAID, steps: [{ agent: 'writer', part: SAID }], schedule: { days: ['mon'], time: '08:00' }, level: 1, suspended: { at: '2026-11-20T12:00:00.000Z', by: 'owner', reason: ASIDE.arquivo.reason, cause: 'project' } },
     },
     // a section whose name is one long word (the setting keeps 60 characters), one project with a tab and one in More
-    project_sections: [{ id: 'campo', name: WORD, projects: ['campo', 'parado'] }],
+    project_sections: [{ id: 'campo', name: WORD, projects: ['campo', 'parado', 'arquivo'] }],
     default_account: 'principal',
     accounts: [{ id: 'principal', name: 'Conta principal da equipe de desenvolvimento' }, { id: 'reserva', name: WORD, config_dir: path.join(data, 'homes', '.claude-reserva') }],
     prompt_builder: { file: path.join(data, 'montador.md') },
@@ -130,7 +134,7 @@ export function seedWide(data, clones) {
   write(path.join(data, 'plan.json'), { next: 20, items: [
     item(1, 'loja', 'triaged', { level: 2, recommend: 'now', recommend_note: SAID, triaged_at: ago(40), risk: SAID }), item(2, 'atendimento', 'triaged', { level: 1, recommend: 'later', recommend_note: LINK, triaged_at: ago(40) }),
     item(3, 'loja', 'proposed'), item(4, 'loja', 'todo'), item(5, 'manual', 'todo', { due: ahead(40).slice(0, 10) }), item(6, 'loja', 'future'), item(7, 'loja', 'in_progress'), item(8, 'loja', 'waiting_owner', { note: SAID }),
-    item(9, 'loja', 'done', { closed: ago(100), result: SAID }), item(10, 'campo', 'discarded', { reason: SAID }), item(11, 'parado', 'waiting_owner'),
+    item(9, 'loja', 'done', { closed: ago(100), result: SAID }), item(10, 'campo', 'discarded', { reason: SAID }), item(11, 'parado', 'waiting_owner'), item(12, 'arquivo', 'triaged', { level: 2, recommend: 'later', recommend_note: LINK, triaged_at: ago(40) }),
   ] });
   write(path.join(data, 'radar.json'), { next: 4, ideas: [1, 2, 3].map(id => ({
     id, title: id === 1 ? WORD : `Ideia ${id} ${LINK}`, summary: SAID, problem: SAID, audience: SAID, fundamentals: { market: SAID, competitors: [{ name: WORD, url: LINK }, { name: 'Outro', url: LINK }], trend: SAID, revenue: SAID, advantage: SAID, risks: SAID },

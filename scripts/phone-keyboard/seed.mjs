@@ -7,6 +7,7 @@ import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import zlib, { deflateSync } from 'node:zlib';
 import { keepAnswer, normalizeAudience, writeStatus } from '../../src/audience.mjs';
+import { changeStanding, migrateHibernation } from '../../src/standing.mjs';
 import { sampleAudienceAnswer } from '../fixtures.mjs';
 import { needsConfig, needsParts } from './seed-needs.mjs';
 import { wideConfig } from './seed-wide.mjs';
@@ -37,15 +38,15 @@ export const config = (port, scene = null, homes = '') => ({
   language: 'pt-BR',
   port,
   default_model: 'claude-opus-5-5',
-  projects: scene === 'projects' ? PROJECTS : {
+  projects: isArchive(scene) ? archiveConfig(scene).projects : scene === 'projects' ? PROJECTS : {
     loja: { name: 'Loja virtual', repository: 'https://example.com/loja.git', main_branch: 'main', about: 'Loja de roupas.', audience: audienceSetting('loja'), ...(scene === 'accounts' ? { account: 'team' } : {}), ...clone(scene, homes, 'loja') },
     blog: { name: 'Blog de receitas', repository: 'https://example.com/blog.git', main_branch: 'main', about: 'Receitas da semana.', audience: audienceSetting('blog'), ...(scene === 'accounts' ? { account: 'max' } : {}), ...clone(scene, homes, 'blog') },
     manual: { name: 'Manual do cliente', repository: 'https://example.com/manual.git', main_branch: 'main', about: 'Ajuda ao cliente.', ...(scene === 'accounts' ? { account: 'consultoria' } : {}), ...clone(scene, homes, 'manual') },
   },
-  missions: [],
+  missions: isArchive(scene) ? archiveConfig(scene).missions : [],
   limits: {},
   // the projects scene: four of its projects listed together in a section (src/sections.mjs)
-  ...(scene === 'projects' ? { project_sections: SECTIONS } : {}),
+  ...(scene === 'projects' || isArchive(scene) ? { project_sections: SECTIONS } : {}),
   // two agents of the shop's crew, consulted in its live session "loja-consultas" (seedBase)
   ...(consultScene(scene) ? { agents: CONSULTED } : {}),
   ...(needsParts(scene) ? needsConfig(needsParts(scene)) : {}),
@@ -476,8 +477,85 @@ export function seedProjectRuns(data) {
   return { going, session: 'site-menu' };
 }
 
+// ---------- The archive scene: the projects scene with a project hibernated, one retired and a mission suspended ----------
+
+/** The archive scenes: "archive" (the old marks migrated and the projects set aside, src/standing.mjs) and "archive-legacy" (the manager's old way, as it was). */
+export const isArchive = scene => scene === 'archive' || scene === 'archive-legacy';
+
+const DAY_MS = 24 * 3600_000;
+const daysAgo = days => new Date(Date.now() - days * DAY_MS).toISOString();
+// The "(hibernado)" mark belongs to the name only: the description and the step read as the owner wrote them.
+const mission = (name, project, schedule, more = {}) => {
+  const plain = name.replace(/ \(hibernado\)$/, '');
+  return { name, project, description: `${plain}.`, schedule, steps: [{ agent: 'writer', instruction: `${plain}.` }], ...more };
+};
+
+/**
+ * The archive scene's settings as the manager left them with the old way to hibernate: the newspaper's and the fair's
+ * missions with no days, their schedules kept under schedule_hibernado (the name marked "(hibernado)"), the lab's report
+ * under schedule_desligado (no mark), the help center's mission with no days and no such key (run only when asked: never
+ * suspended) and the site's news on its days.
+ */
+export const archiveLegacy = () => ({
+  projects: {
+    ...PROJECTS,
+    jornal: project('Jornal do bairro', 'Notícias da vizinhança.'), // hibernated: a mission, a stalled delivery and board items
+    feira: project('Feira de trocas', 'Página da feira anual.'), // retired: a mission and a board item
+  },
+  missions: {
+    'site-noticias': mission('Notícias do site', 'site', { days: ['mon', 'thu'], time: '08:00' }),
+    'docs-faq': mission('Revisar as perguntas frequentes', 'docs', { days: [], time: '09:00' }),
+    'jornal-pauta': mission('Pauta da semana (hibernado)', 'jornal', { days: [], time: '07:30' }, { schedule_hibernado: { days: ['mon'], time: '07:30' } }),
+    'feira-divulgacao': mission('Divulgação da feira (hibernado)', 'feira', { days: [], time: '10:00' }, { schedule_hibernado: { days: ['sat'], time: '10:00' } }),
+    'lab-relatorio': mission('Relatório de vendas', 'lab', { days: [], time: '18:00' }, { schedule_desligado: { days: ['fri'], time: '18:00' } }),
+  },
+});
+
+/**
+ * The archive scene's settings: the old marks migrated (hibernation-migrate), then the newspaper hibernated and the fair
+ * retired, each dated back (--since), as the manager does after the update. "archive-legacy" keeps the old way.
+ */
+export function archiveConfig(scene = 'archive') {
+  const legacy = archiveLegacy();
+  if (scene === 'archive-legacy') return legacy;
+  const by = 'manager';
+  let c = migrateHibernation(legacy, { by }).config;
+  c = changeStanding(c, 'jornal', 'hibernated', { reason: 'Pausado até o fim do ano.', since: daysAgo(2), by }).config;
+  return changeStanding(c, 'feira', 'retired', { reason: 'A feira deste ano acabou.', since: daysAgo(10), by }).config;
+}
+
+/**
+ * The archive scene's data, after seedProjects: the newspaper's stalled delivery (a pull request finished 30 hours ago,
+ * neither merged nor discarded) with its board item waiting for the owner, a run of it in the queue (held), its items
+ * the old way moved to "future", the fair's item, and the old pause of the newspaper in the owner's focus.
+ */
+export function seedArchive(data) {
+  const runs = path.join(data, 'runs');
+  const id = '2026-12-04-1500-generalist';
+  write(path.join(runs, `${id}.json`), {
+    id, kind: 'task', project: 'jornal', title: 'Seção de classificados', summary: 'Uma seção de classificados no jornal.', created: daysAgo(1.4), started: daysAgo(1.4), ended: daysAgo(1.25),
+    status: 'done', origin: 'app', branch: 'chiefmate/jornal-classificados', pullRequest: 'https://example.com/jornal-do-bairro/pull/4',
+    steps: [{ agent: 'generalist', status: 'done', instruction: 'Seção de classificados' }], requests: [], talk: [],
+  });
+  write(path.join(runs, '2026-12-04-1600-writer.json'), {
+    id: '2026-12-04-1600-writer', kind: 'task', project: 'jornal', title: 'Entrevista com a padaria', summary: 'Entrevista com a padaria', created: daysAgo(2.5), status: 'queued', origin: 'app',
+    branch: 'chiefmate/2026-12-04-1600-writer', steps: [{ agent: 'writer', status: 'pending', instruction: 'Entrevista com a padaria' }], requests: [], talk: [],
+  });
+  const plan = JSON.parse(readFileSync(path.join(data, 'plan.json'), 'utf8'));
+  plan.items.push(
+    { id: 4, project: 'jornal', title: 'Seção de classificados', description: 'Anúncios dos moradores.', priority: 'medium', status: 'waiting_owner', agent: 'generalist', run: id, pr: 'https://example.com/jornal-do-bairro/pull/4', created: daysAgo(3), updated: daysAgo(1.25) },
+    { id: 5, project: 'jornal', title: 'Agenda cultural de janeiro', description: 'Eventos do mês.', priority: 'low', status: 'future', agent: 'writer', created: daysAgo(6), updated: daysAgo(2) },
+    { id: 6, project: 'feira', title: 'Fotos da feira', description: 'Galeria com as fotos do evento.', priority: 'low', status: 'future', agent: 'designer', created: daysAgo(20), updated: daysAgo(10) },
+  );
+  plan.next = 7;
+  write(path.join(data, 'plan.json'), plan);
+  const state = JSON.parse(readFileSync(path.join(data, 'state.json'), 'utf8'));
+  state.steer.paused = [...state.steer.paused, 'jornal']; // the old way: a pause with no end
+  write(path.join(data, 'state.json'), state);
+}
+
 /** The scenes on the base data (the runs' scenes), where the shop's live session consulted its crew. */
-export const consultScene = scene => !['projects', 'wide', 'accounts', 'deliveries', 'images'].includes(scene) && !needsParts(scene);
+export const consultScene = scene => !['projects', 'wide', 'accounts', 'deliveries', 'images'].includes(scene) && !isArchive(scene) && !needsParts(scene);
 
 /** The made-up agents of the shop's crew that its live session consults (config, in those scenes). */
 const CONSULTED = {

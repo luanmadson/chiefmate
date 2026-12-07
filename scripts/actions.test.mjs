@@ -376,7 +376,8 @@ test('a made-up full state: every matter once, one count for all', () => {
 });
 
 test('the app shows each matter once: the band, the pages and the section', () => {
-  assert.match(appJs, /const attnItems = \(\) => \(online \? \(state\?\.attention\?\.items \?\? \[\]\)\.filter\(i => !i\.covered\) : \[\]\);/);
+  // (an archived project's notices wait in each screen's archive section, ui/archive.js)
+  assert.match(appJs, /const attnItems = \(\) => \(online \? \(state\?\.attention\?\.items \?\? \[\]\)\.filter\(i => !i\.covered && !i\.standing\) : \[\]\);/);
   // The band leaves out what has a card, the calls, and the ones left for later.
   const band = /function bandItems[\s\S]+?\n\}\n/.exec(appJs)[0];
   assert.match(band, /!carded\.has\(i\.id\) && !inCallBar\(i\) && !callLater\(i\)/);

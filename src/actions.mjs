@@ -80,7 +80,7 @@ export function openCardsLine(owner = 'the owner', state = undefined) {
   }
   if (!now?.pulse) return '';
   const open = [...now.pulse.projects.flatMap(p => p.needs.items.map(i => ({ ...i, project: p.id }))), ...now.pulse.other.items];
-  const left = (now.decisions ?? []).filter(c => c.seen).length;
+  const left = (now.decisions ?? []).filter(c => c.seen && !c.standing).length;
   const later = left ? ` ${left} left for later: don't ask again today.` : '';
   if (!open.length) return `Open cards in "${t('Needs you')}": none waits for ${owner}.${later}`;
   const one = i => `${CALL_KINDS.includes(i.kind) ? `${i.kind} (already ${owner}'s to answer)` : i.kind} "${clipTitle(i.title)}"${i.project ? ` (${i.project})` : ''}`;

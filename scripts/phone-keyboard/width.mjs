@@ -150,6 +150,11 @@ export const SCREENS = [
   { name: 'planning, its help open', hash: '#planning', act: "const d = document.querySelector('#view-planning .view-header .help'); if (!d.open) d.querySelector('summary').click()", has: '#view-planning .view-header .help[open] .help-more' },
   { name: 'radar', hash: '#radar', has: '#view-radar .radar-card' },
   { name: 'missions', hash: '#missions', has: '#missions .mission' },
+  // The archive of the projects set aside (ui/archive.js): each screen's one folded section, open
+  { name: 'missions, archived open', hash: '#missions', act: "const d = document.querySelector('#missions .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#missions .archive-fold[open] .mission' },
+  { name: 'planning, archived open', hash: '#planning', act: "const d = document.querySelector('#planning-list .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#planning-list .archive-fold[open] .plan-row' },
+  { name: 'in progress, archived open', hash: '#operations', act: "const d = document.querySelector('#op-aside .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#op-aside .archive-fold[open] .archive-body > *' },
+  { name: "the other projects, archived open", hash: '#operations', phone: {}, act: "document.querySelector('#pstrip-more-button').click(); const d = document.querySelector('#pstrip-list .archive-fold'); if (d && !d.open) d.querySelector('summary').click()", has: '#pstrip-list .archive-fold[open] .pmore-row' },
   { name: 'crew, folded', hash: '#crew', phone: {}, has: '#teams .fold-line' },
   { name: 'crew, a project open', hash: '#crew', phone: { folds: { 'crew:loja': false } }, has: '#teams .fold-line[aria-expanded="true"] ~ .team-top' },
   { name: 'crew', hash: '#crew', has: '#view-crew .crew-card' },

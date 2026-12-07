@@ -1050,8 +1050,14 @@ test('deliveries: only what is the owner\'s to read or decide by default, the re
   const at = Date.parse('2026-06-10T12:00:00Z');
   const ago = d => new Date(at - d * day).toISOString();
   const config = {
-    projects: { app: { repository: 'https://github.com/example/chiefmate' }, shop: {}, old: {}, home: {} },
-    missions: { daily: { project: 'shop', schedule: { days: ['mon', 'thu'], time: '09:00' } }, sleepy: { project: 'old', schedule: { time: '09:00' } }, idle: { project: 'old', schedule: { days: [] } } },
+    projects: { app: { repository: 'https://github.com/example/chiefmate' }, shop: {}, old: {}, home: {}, gone: { standing: { state: 'retired', since: ago(3) } } },
+    // "old" still has the manager's old marks (days emptied, the schedule kept apart); "home" only a mission run when asked
+    missions: {
+      daily: { project: 'shop', schedule: { days: ['mon', 'thu'], time: '09:00' } },
+      sleepy: { project: 'old', schedule: { days: [], time: '09:00' }, schedule_hibernado: { days: ['mon'], time: '09:00' } },
+      idle: { project: 'old', schedule: { days: [] }, schedule_desligado: { days: ['fri'], time: '10:00' } },
+      asked: { project: 'home', schedule: { days: [] } },
+    },
   };
   const entries = [
     { key: 'study', project: 'shop', type: 'file', path: 'docs/pricing.md', state: 'merged', date: ago(20) },
@@ -1072,7 +1078,7 @@ test('deliveries: only what is the owner\'s to read or decide by default, the re
     { key: 'app-open', project: 'app', type: 'file', path: 'docs/design-review/x/README.md', state: 'waiting', date: ago(1) },
     { key: 'resting', project: 'old', type: 'file', path: 'docs/study.md', state: 'waiting', date: ago(1) },
   ];
-  assert.deepEqual([...restingProjects(config)], ['old']);
+  assert.deepEqual([...restingProjects(config)].sort(), ['gone', 'old']);
   const marked = setAside(entries, { config, at });
   assert.deepEqual(Object.fromEntries(marked.map(e => [e.key, e.aside])), {
     study: null, 'pr-open': null, 'pr-done': 'merged', 'branch-done': 'merged', 'daily-new': null, 'daily-old': 'older', 'daily-doc': null,

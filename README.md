@@ -1042,7 +1042,33 @@ The **Focus** panel, at the top of **In progress** (on a phone too), shows every
 
 Above the cards, the general modes: **No restriction** (the default), **Focus on…** (tick one or more projects: only they start new work, the others wait) and **Pause all**. **Until when** makes the next change last 1, 2 or 4 hours or until the next 8:00 (today's, after midnight), then the state before it comes back by itself; a timed change made over another still pending comes back to the state before both. One line says how it is now and since when, by whom ("Focus: only Webshop since 11:30, at the owner's request, until 13:30"), and **Latest changes** lists the changes, the automatic return included. While a project is held, the top bar shows a mark ("Only Webshop", "Everything paused", "1 paused") that opens the panel.
 
-A held project starts no run: its queued runs, its missions (a mission missed meanwhile runs once after, marked late), its approved board items and the autopilot wait. When a change would hold a project with work going on, you choose: **Let it finish** (the run goes to the end, then the project waits) or **Pause it now** (it stops at a safe point and resumes by itself when the project is free). Your live sessions, the agents in charge and the conversation with the manager are never held. The manager sees the mode in its situation and hears of each change of yours (the `focus` news); it changes the focus only at your request, with `node src/cli.mjs focus <project...>`, `focus off`, `focus pause-all`, `project-pause <id>` and `project-resume <id>` (`--for 2h` or `--until 08:00` for a timed change, `--pause-running` to pause the work going on). Kept in `data/state.json` (`steer`).
+A held project starts no run: its queued runs, its missions (a mission missed meanwhile runs once after, marked late; not one suspended, see below), its approved board items and the autopilot wait. When a change would hold a project with work going on, you choose: **Let it finish** (the run goes to the end, then the project waits) or **Pause it now** (it stops at a safe point and resumes by itself when the project is free). Your live sessions, the agents in charge and the conversation with the manager are never held. The manager sees the mode in its situation and hears of each change of yours (the `focus` news); it changes the focus only at your request, with `node src/cli.mjs focus <project...>`, `focus off`, `focus pause-all`, `project-pause <id>` and `project-resume <id>` (`--for 2h` or `--until 08:00` for a timed change, `--pause-running` to pause the work going on). Kept in `data/state.json` (`steer`).
+
+### Hibernating and retiring projects
+
+A project you set aside is **hibernated** (paused, it may come back) or **retired** (closed). Nothing of it is deleted: its runs, pull requests, branches, board items and missions stay, and you may still approve or discard its deliveries. While set aside:
+
+- It is held whatever the focus: **No restriction**, **Pause all** and **Resume** never wake it. Its queued runs and approved board items wait where they are (their statuses unchanged); the autopilot leaves it alone.
+- Its missions are suspended, their schedules kept as they were. The schedule passes their times over and never catches up: once back, a mission waits for its next time, with no late run for the times missed.
+- Its notices, cards and calls raise no alert, no reminder and count for nothing: not in **Needs you**'s counts, the title, the icon nor the notifications. Its stalled deliveries are no alert either (the alert comes back with the project). The app's state marks each of them `standing` (`hibernated` or `retired`).
+- The manager sees one line: the projects set aside, with since when, and the missions suspended in active projects; never their items.
+
+**In the app, everything of a project set aside leaves each screen's default view** and waits in one folded section at the screen's end, **Archived (N)**, with **Show archived** to open it (it stays open while you look; closed, its things count for nothing). Folded, it is one quiet line with a grey rule on its left, below the screen's own blocks. Opened, it holds the same things, whole: a delivery or a card keeps **Approve** and **Discard**, a mission its **Run now**. They are drawn switched off, so they never pass for active work: in grey, the text a step dimmer (still easy to read), the main buttons outlined instead of brass, no alert color. Each thing carries its project's badge, **Hibernated** or **Retired**, in the app's tag style; a tap on the badge says since when and why ("Since 05/12/2026. Paused until the end of the year."). Where the screen already has an "Archived" of its own (the board's archived items in **Planning**, the notices' archive in **In progress**), the section is called **From archived projects (N)**. Screen by screen:
+
+- **The project strip**: no tab of its own; the projects set aside are at the end of **More**'s list, folded (only them: the button says **Archived (N)**). The **Focus** cards and its line ("Paused: ...") leave them out; **Latest changes** keeps what was done.
+- **In progress**: one section for their projects, their notices and their queued runs. The queue's counts, the menu's marks, the title and the status bar leave them out.
+- **Needs you**: their cards, calls and requests, under each project's name, with their buttons.
+- **Deliveries**, **Missions**, **Planning**, **Projects**, **Crew**, **Radar** (an idea whose track names the project, or one that became a project set aside) and the costs: each with its section (in **Projects**, one with a program still running on the computer stays in sight until it stops). In **Planning**, the section's items are grouped under each project's name and badge. A project's own filter in **Planning** or **Deliveries** shows it all, nothing folded.
+- **A mission suspended on its own** in an active project stays in its place, its name and facts dimmed, with a **Suspended** badge in amber: the one badge in color, since it sits among active work.
+- **The project's page** still opens (from **More** or **Projects**), its badge beside the name; the task and board forms list it last, under "Archived".
+
+**To bring a project back**, ask the manager to reactivate it, or run `node src/cli.mjs project-reactivate <id>` in a terminal. Its things leave the section and come back to every screen's default view, its missions on their own times. The section is drawn by ui/archive.js, its look by the archive block at the end of ui/style.css.
+
+A mission may also be suspended on its own, in an active project: same thing, for that mission only. Reactivating a project brings back the missions its standing suspended, each on its original time, and takes the project out of an old pause with no end in the focus; a mission suspended on its own stays so until resumed.
+
+Only the manager (at your request) or you in a terminal change these, with `project-hibernate`, `project-retire`, `project-reactivate`, `mission-suspend` and `mission-resume` (see the commands below; each has `--dry-run`, and the same command again changes nothing). Kept in the settings: `projects.<id>.standing` = `{ state, since, reason, by }` (none: active) and `missions.<id>.suspended` = `{ at, by, reason, cause, from }`, then `resumed` = `{ at, by }` once back (src/standing.mjs). The reason is free text, left out of the redacted copy of the settings.
+
+The old way, before this: a mission with its days emptied and its schedule kept under `schedule_hibernado` or `schedule_desligado` (its name sometimes marked "(hibernado)"). `node src/cli.mjs hibernation-migrate` turns each into a suspended mission with its schedule back, the key and the mark gone; a mission with no days and neither key only runs when asked and is left alone. Board items already moved to **Future** stay there.
 
 ### Ordering the queue
 
@@ -1359,6 +1385,19 @@ node src/cli.mjs focus <project...>|off|pause-all [--for 2h | --until 08:00] [--
                                               Refused inside a step
 node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
 node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
+node src/cli.mjs project-hibernate <project> [--reason "<why>"] [--since <date>] [--dry-run]
+node src/cli.mjs project-retire <project> [--reason "<why>"] [--since <date>] [--dry-run]
+node src/cli.mjs project-reactivate <project> [--dry-run]
+                                              sets a project aside (hibernated: may come back; retired: closed) or
+                                              brings it back, with its missions (see "Hibernating and retiring
+                                              projects"). --since dates a past one (2026-12-05 or 05/12/2026). Refused
+                                              inside a step
+node src/cli.mjs mission-suspend <mission> [--reason "<why>"] [--dry-run]
+node src/cli.mjs mission-resume <mission> [--dry-run]
+                                              one mission off, its schedule kept; or back on it, with no catching up
+node src/cli.mjs hibernation-migrate [--since <date>] [--dry-run]
+                                              the old marks (schedule_hibernado, schedule_desligado) become
+                                              suspended missions
 node src/cli.mjs history                      the latest runs
 node src/cli.mjs deliveries [--project <id>] [--new]
                                               the studies, documents and results the crew delivered (see "Deliveries")

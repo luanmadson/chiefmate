@@ -20,7 +20,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit'];
+const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -395,6 +395,28 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 point (else they finish). For the manager, only at the owner's request
   node src/cli.mjs project-pause <project> [--for 2h | --until 08:00] [--pause-running]
   node src/cli.mjs project-resume <project>     pauses one project (no new run starts there), or frees it
+  node src/cli.mjs project-hibernate <project> [--reason "<why>"] [--since <date>] [--dry-run]
+  node src/cli.mjs project-retire <project> [--reason "<why>"] [--since <date>] [--dry-run]
+  node src/cli.mjs project-reactivate <project> [--dry-run]
+                                                archives a project, hibernated (paused, may come back) or retired
+                                                (closed), or brings it back. Archived, it is held whatever the focus,
+                                                its missions are suspended (their schedules kept) and its notices,
+                                                cards and calls count for nothing; its runs, pull requests, branches
+                                                and board items stay as they are, nothing deleted. Back, its missions
+                                                go on at their own times (no catching up) and an old focus pause with
+                                                no end goes too. --since dates an archiving done before (2026-12-05 or
+                                                05/12/2026); --dry-run shows what would change. The same again changes
+                                                nothing. For the manager, only at the owner's request
+  node src/cli.mjs mission-suspend <mission> [--reason "<why>"] [--dry-run]
+  node src/cli.mjs mission-resume <mission> [--dry-run]
+                                                suspends one mission (the schedule skips it, kept as it is), or brings
+                                                it back at its own times, with no catching up on the times missed
+  node src/cli.mjs hibernation-migrate [--since <date>] [--dry-run]
+                                                the old way to hibernate (a mission with no days and its schedule kept
+                                                in schedule_hibernado or schedule_desligado) becomes a suspension: the
+                                                schedule back, the key and the "(hibernado)" mark in the name gone. A
+                                                mission with no days and no such key (run only when asked) is left as
+                                                it is. Run it twice: the second changes nothing
   node src/cli.mjs history [n]                  the latest runs
   node src/cli.mjs deliveries [--project <id>] [--new]
                                                 the studies, documents, pull requests, branches and routines' results
@@ -1424,6 +1446,59 @@ async function steerCommand(which) {
   if (r.steer.back) console.log(`Then back to: ${r.steer.back}.`);
 }
 
+/**
+ * "project-hibernate", "project-retire", "project-reactivate", "mission-suspend", "mission-resume" and
+ * "hibernation-migrate": what the owner set aside (src/standing.mjs), changed in the settings at once; the same command
+ * again changes nothing. --dry-run only shows what would change. Refused inside a step.
+ */
+async function standingCommand(which) {
+  if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error("A step doesn't archive or bring back projects and missions: propose it for the planning board.");
+  const s = await import('./standing.mjs');
+  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : process.env.CHIEFMATE_SESSION ? 'session' : 'owner';
+  const dryRun = has('--dry-run');
+  const args = words();
+  const at = new Date();
+  const since = option('--since') !== undefined ? s.parseSince(option('--since'), at) : null;
+  const config = loadConfig();
+  const days = schedule => `${(schedule?.days ?? []).join(', ') || 'no day'} at ${schedule?.time ?? '09:00'}`;
+  const use = `Use: node src/cli.mjs ${which}${which === 'hibernation-migrate' ? '' : which.startsWith('mission-') ? ' <mission>' : ' <project>'}${['project-hibernate', 'project-retire', 'mission-suspend'].includes(which) ? ' [--reason "<why>"]' : ''}${['project-hibernate', 'project-retire', 'hibernation-migrate'].includes(which) ? ' [--since <date>]' : ''} [--dry-run]`;
+  if (args.length !== (which === 'hibernation-migrate' ? 0 : 1)) throw new Error(use);
+  const [id] = args;
+  let r;
+  let lines;
+  if (which === 'hibernation-migrate') {
+    r = s.migrateHibernation(config, { by, at, since });
+    lines = [
+      ...r.missions.map(m => `${m.id}: ${dryRun ? 'would get' : 'got'} its schedule back (${days(m.schedule)}) and ${dryRun ? 'be' : 'is'} suspended${m.cause === 'project' ? ' with its project' : ' on its own'}${m.renamed ? `; name now "${m.name}"` : ''}.`),
+      ...r.skipped.map(m => `${m.id}: left as it is (${m.why}).`),
+    ];
+    if (!lines.length) lines.push('No old mark to migrate: nothing to change.');
+    else if (r.missions.some(m => m.cause === 'mission')) lines.push('One suspended on its own whose project is set aside comes back with that project once it is hibernated or retired (project-hibernate <project>, project-retire <project>).');
+  } else if (which.startsWith('mission-')) {
+    r = which === 'mission-suspend' ? s.suspendMission(config, id, { reason: option('--reason'), by, at }) : s.resumeMission(config, id, { by, at });
+    const held = r.standing === 'hibernated' || r.standing === 'retired' ? ` Its project is ${r.standing}: it stays off until node src/cli.mjs project-reactivate ${config.missions[id].project}.` : '';
+    lines = [r.changed
+      ? `${id}: ${dryRun ? 'would be' : 'now'} ${which === 'mission-suspend' ? 'suspended, its schedule kept' : `back on its schedule (${days(config.missions[id].schedule)}), with no catching up on the times missed`}.${held}`
+      : `${id}: nothing to change (${which === 'mission-suspend' ? 'already suspended' : 'not suspended'}).${held}`];
+  } else {
+    const to = { 'project-hibernate': 'hibernated', 'project-retire': 'retired', 'project-reactivate': 'active' }[which];
+    r = s.changeStanding(config, id, to, { reason: option('--reason'), since, by, at });
+    lines = s.standingLines(id, r, dryRun);
+  }
+  if (r.changed && !dryRun) saveConfig(r.config);
+  for (const line of lines) console.log(dryRun && r.changed ? `[dry run] ${line}` : line);
+  if (which !== 'project-reactivate') return;
+  // Back: the old pause with no end of the focus goes too (the manager's old way to hibernate), else it would still hold it.
+  const { changeSteer, readSteer } = await import('./steer.mjs');
+  const steer = readSteer();
+  if (!steer.paused.includes(id)) return;
+  if (steer.until) return console.log(`It is also paused in the focus, with a timed change pending until ${formatDateTime(steer.until)}: free it with node src/cli.mjs project-resume ${id} (that drops the pending return).`);
+  if (dryRun) return console.log(`[dry run] Would also take it out of the focus's pause.`);
+  const body = { action: 'project', project: id, to: 'active', by: by === 'manager' ? 'manager' : 'cli' };
+  await apiOr('/api/steer', body, () => changeSteer(body, { by: body.by })); // Chiefmate not running: the state is changed here
+  console.log("Also taken out of the focus's pause.");
+}
+
 /** "power": the power modes (src/power.mjs). Only the owner's: refused inside a step and the manager's answer. */
 async function powerCommand() {
   const action = rest.find(x => !x.startsWith('--')) ?? 'status';
@@ -2373,6 +2448,14 @@ async function main() {
     case 'project-pause':
     case 'project-resume':
       await steerCommand(command);
+      return;
+    case 'project-hibernate':
+    case 'project-retire':
+    case 'project-reactivate':
+    case 'mission-suspend':
+    case 'mission-resume':
+    case 'hibernation-migrate':
+      await standingCommand(command);
       return;
     case 'effort':
       await effortCommand();

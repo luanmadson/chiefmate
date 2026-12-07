@@ -20,6 +20,7 @@ import { chiefmateProject } from './gaps.mjs';
 import { t } from './i18n.mjs';
 import { decodeText, parseCsv, readXlsx } from './sheets.mjs';
 import { listRuns, readRun } from './store.mjs';
+import { archivedProjects, LEGACY_KEYS } from './standing.mjs';
 import { clip, DATA, now, readJson, WORKSPACES, writeJson } from './util.mjs';
 
 export const KINDS = ['markdown', 'table', 'pdf'];
@@ -848,14 +849,18 @@ const NOTES_DIR = /^(tarefas|tasks)$/i;
 const REVIEW_DIR = /^(design-review|antes-depois|before-after)$/i;
 const scheduled = mission => (Array.isArray(mission?.schedule?.days) ? mission.schedule.days : []).some(d => /^(sun|mon|tue|wed|thu|fri|sat)/i.test(String(d)));
 
-/** The hibernating projects: those with missions, none of them on a day of the week (all only when the owner asks). */
+/**
+ * The hibernating projects: those hibernated or retired (src/standing.mjs) and, until the manager migrates the old
+ * marks (hibernation-migrate), those whose missions all had their days emptied with the schedule kept under an old
+ * key. A mission with no days and no such key only runs when asked: its project is not resting for it.
+ */
 export function restingProjects(config = {}) {
   const by = new Map();
   for (const m of Object.values(config.missions ?? {})) {
     if (!m?.project) continue;
-    by.set(m.project, (by.get(m.project) ?? false) || scheduled(m));
+    by.set(m.project, (by.get(m.project) ?? false) || scheduled(m) || !LEGACY_KEYS.some(k => m[k]));
   }
-  return new Set([...by].filter(([, any]) => !any).map(([id]) => id));
+  return new Set([...Object.keys(archivedProjects(config)), ...[...by].filter(([, any]) => !any).map(([id]) => id)]);
 }
 
 /** Why an entry is left out of the list shown by default ("aside"); the app's "Show all" brings them back. */

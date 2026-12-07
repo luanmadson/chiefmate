@@ -4,6 +4,10 @@
 // Each one draws in a container of its own (#deliveries-view, #counter-deliveries, #project-deliveries), so moving the
 // panel elsewhere is moving its container. Opening one shows it in the file viewer with the files that came with it.
 // ui/app.js passes what it needs (Deliveries' ui); the list's rules are pure functions, tested in scripts/unit.mjs.
+// A hibernated or retired project's deliveries (ui.archived, ui/archive.js) leave the list, its counts and "Show all"
+// for the folded section at the view's end, unless that project is the one filtered.
+
+import { archiveFold } from './archive.js';
 
 /** The panel's rows on a project's page (each with its brief and buttons). */
 export const PANEL_ROWS = 3;
@@ -194,19 +198,20 @@ export class Deliveries {
    * its title; its brief (2 to 4 short lines: what it is, the result, whether it needs the owner); then, only after
    * it, the buttons to go deeper (the file, the pull request, the branch, the before and after, the full report).
    */
-  rowHtml(e, { project = true } = {}) {
+  rowHtml(e, { project = true, archive = false } = {}) {
     const { t, esc } = this.ui;
     // A run with no file (a pull request, a local branch, a mission's result) says what it is instead.
     const kind = { markdown: t('Document'), table: t('Table'), pdf: 'PDF' }[e.kind] ?? { pr: t('Pull request'), branch: t('Local branch'), routine: t('Routine') }[e.type] ?? e.kind ?? '';
     const fresh = isFresh(e);
     const state = { waiting: [t('Waiting for the merge'), 'warn'], merged: [t('Merged'), 'ok'] }[e.state];
     const who = (this.ui.faceChip ? (e.agents ?? []).map(id => this.ui.faceChip(id, e.project)).join('') : '') + esc(e.by?.length ? e.by.join(', ') : e.source === 'folder' ? t('Study folder') : '');
-    const meta = [project ? esc(e.projectName ?? e.project) : '', who ? `<span class="delivery-who">${who}</span>` : '', this.dateHtml(e.date)]
+    const meta = [project ? esc(e.projectName ?? e.project) + (archive ? this.ui.projectBadge?.(e.project, true) ?? '' : '') : '', who ? `<span class="delivery-who">${who}</span>` : '', this.dateHtml(e.date)]
       .filter(Boolean).join('<span aria-hidden="true"> · </span>');
     const more = e.companions?.length ? `<span class="delivery-more">${esc(t('+{count} {count:file|files} with it', { count: e.companions.length }))}</span>` : '';
     const key = esc(e.key);
     // Shown with "Show all": why it is out of the list by default ("merged" already says it in its state).
-    const aside = e.aside ? this.asideWord(e.aside) : '';
+    // in the archive's section, its project's badge says why it is there
+    const aside = e.aside && !(archive && e.aside === 'resting') ? this.asideWord(e.aside) : '';
     const buttons = deliveryLinks(e, t).map(l => {
       const title = l.title ? ` title="${esc(l.title)}"` : '';
       // the file opens in the viewer, a README's before and after too; the rest are addresses (a new tab when outside)
@@ -241,13 +246,17 @@ export class Deliveries {
     }[reason] ?? reason;
   }
 
-  /** The line under the count: what the list leaves out by default, or that it shows everything. */
-  asideLine(count) {
+  /**
+   * The line under the count: what the list leaves out by default, or that it shows everything. "resting": an archived
+   * project's deliveries may be among them (that project filtered; elsewhere they are in the archive's own section).
+   */
+  asideLine(count, resting = false) {
     const { t } = this.ui;
     if (!count) return '';
-    return this.all
-      ? t('Showing everything, with the {count} {count:delivery|deliveries} set aside marked.', { count })
-      : t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count });
+    if (this.all) return t('Showing everything, with the {count} {count:delivery|deliveries} set aside marked.', { count });
+    return resting
+      ? t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count })
+      : t('Only what is yours to read or decide. {count} set aside: merged work, task notes, internal documents and older routine results.', { count });
   }
 
   /** How many are new of how many, in words (one and many apart). */
@@ -270,7 +279,11 @@ export class Deliveries {
     const { t, esc } = this.ui;
     const project = deliveriesProject(location.hash);
     if (!this.data) return this.ui.draw('#deliveries-view', `wait-${this.error}`, this.statusHtml());
-    const every = deliveriesOf(this.data.entries, { read: this.read });
+    const archived = this.ui.archived ?? (() => false);
+    const entries = deliveriesOf(this.data.entries, { read: this.read });
+    // an archived project's: in the section at the end, out of everything else (but when that project is the one filtered)
+    const asleep = project && archived(project) ? [] : entries.filter(e => archived(e.project));
+    const every = asleep.length ? entries.filter(e => !archived(e.project)) : entries;
     // by default, only what is the owner's to read or decide; "Show all" brings back what was set aside
     const all = forOwner(every, this.all);
     const mine = deliveriesOf(all, { project });
@@ -286,7 +299,7 @@ export class Deliveries {
       : '';
     const chips = projectChips(this.data.projects, all);
     // the project open keeps its chip when all of its deliveries are set aside
-    if (project && !chips.some(p => p.id === project) && every.some(e => e.project === project)) chips.push({ id: project, name, total: 0, new: 0 });
+    if (project && !chips.some(p => p.id === project) && entries.some(e => e.project === project)) chips.push({ id: project, name, total: 0, new: 0 });
     const chip = (id, label, n) => `<a class="tab${(id ?? null) === project ? ' active' : ''}"${(id ?? null) === project ? ' aria-current="page"' : ''} href="#deliveries${id ? `/${encodeURIComponent(id)}` : ''}">${esc(label)}${n ? ` <span class="counter">${n}</span>` : ''}</a>`;
     const filter = chips.length > 1 || project ? `<nav class="tabs deliveries-filter" aria-label="${esc(t('Filter by project'))}">${chip(null, t('All deliveries'), listCounts(all).new)}${chips.map(p => chip(p.id, p.name, p.new)).join('')}</nav>` : '';
     const typeWord = { file: t('Files'), pr: t('Pull requests'), branch: t('Local branches'), routine: t('Routines') };
@@ -303,11 +316,13 @@ export class Deliveries {
     const shown = this.all ? c.total : c.total + asideCount;
     const toggle = asideCount ? `<button type="button" class="kind-chip deliveries-all${this.all ? ' active' : ''}" aria-pressed="${this.all}" data-deliveries-all>${esc(t('Show all'))} <span class="num">${shown}</span></button>` : '';
     const read = c.new ? `<button type="button" class="button secondary small" data-deliveries-read="${esc(project ?? '')}">${esc(t('Mark all as read'))}</button>` : '';
-    const note = this.asideLine(asideCount);
+    const note = this.asideLine(asideCount, !!project && archived(project));
     const head = c.total || asideCount
       ? `<div class="deliveries-head"><p class="deliveries-line">${esc(line)}</p><div class="deliveries-actions">${toggle}${read}</div></div>${note ? `<p class="deliveries-aside-line">${esc(note)}</p>` : ''}`
       : '';
-    const html = `${filter}${kinds}${head}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : `<div class="empty">${esc(empty)}</div>`}`;
+    const shelf = asleep.filter(e => !project || e.project === project);
+    const archive = archiveFold('deliveries', shelf.length, `<ul class="deliveries">${shelf.map(e => this.rowHtml(e, { project: true, archive: true })).join('')}</ul>`, { t, esc });
+    const html = `${filter}${kinds}${head}${c.total ? `<ul class="deliveries">${list.map(e => this.rowHtml(e, { project: !project })).join('')}</ul>` : shelf.length && !every.length ? '' : `<div class="empty">${esc(empty)}</div>`}${archive}`;
     this.ui.draw('#deliveries-view', html, html);
   }
 
@@ -329,7 +344,9 @@ export class Deliveries {
            <ul class="deliveries in-panel">${list.slice(0, PANEL_ROWS).map(e => this.rowHtml(e, { project: false })).join('')}</ul>
            ${more}`
         : aside
-          ? `<div class="empty">${esc(t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count: aside }))}</div>${more}`
+          ? `<div class="empty">${esc(this.ui.archived?.(id)
+            ? t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents, older routine results and hibernating projects.', { count: aside })
+            : t('Nothing here waits for you to read or decide. {count} set aside: merged work, task notes, internal documents and older routine results.', { count: aside }))}</div>${more}`
           : `<div class="empty">${esc(t('No deliveries yet: the studies, documents and results the crew delivers in this project show here.'))}</div>`;
     }
     const html = `<div class="panel project-deliveries"><div class="label">${esc(t('Deliveries'))}</div>${body}</div>`;

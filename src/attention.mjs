@@ -14,6 +14,7 @@ import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
 import { identityNotices, twinNotices } from './identity.mjs';
+import { archivedProjects } from './standing.mjs';
 import { switchNotices } from './switch.mjs';
 import { RAM_BACK, RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
 import { settleWaitingItems } from './planning.mjs';
@@ -308,6 +309,20 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     add({ id: `updated:${installed.at}`, level: 'info', kind: 'updated', title: t('Update installed'), text: installed.changes?.length ? installed.changes.join('; ') : t('The improvements you approved are installed.'), view: 'manager', at: installed.at });
   }
 
+  // A project hibernated or retired (src/standing.mjs): its notices stay, for the app's archive, marked "standing" and
+  // with no reminder, and count for nothing (attentionSummary); its stalled alert goes (an alert only: the delivery
+  // keeps its own notice and card, Approve and Discard included, and the alert comes back with the project).
+  const asleep = archivedProjects(config);
+  for (let k = list.length - 1; k >= 0; k--) {
+    const s = list[k].project && asleep[list[k].project];
+    if (!s) continue;
+    if (list[k].kind === 'stale') list.splice(k, 1);
+    else {
+      list[k].standing = s;
+      delete list[k].remind;
+    }
+  }
+
   // The archive: what no longer needs the owner leaves the list. A seen notice fades; the marks of notices gone are forgotten.
   // A notice with "remind" (ms) counts as seen only for that long after it was marked.
   const seen = state.attention_seen ?? {};
@@ -447,11 +462,12 @@ export const deliveryPlace = r => (r.pullRequest ? `pull request ${r.pullRequest
 
 /**
  * For the manager's situation: the stalled deliveries the owner has to settle, or '' when none; "config" leaves out the
- * ones someone else reviews (they wait for that person, not for the owner), "items" (the board's) tells the ones the
- * owner left for later.
+ * ones someone else reviews (they wait for that person, not for the owner) and those of a project hibernated or
+ * retired, "items" (the board's) tells the ones the owner left for later.
  */
 export function staleLine(runs, owner = 'the owner', config = null, items = []) {
-  const stale = pendingDeliveries(runs).filter(d => d.stale && config?.projects?.[d.run.project]?.merge_by_owner !== false);
+  const asleep = archivedProjects(config);
+  const stale = pendingDeliveries(runs).filter(d => d.stale && config?.projects?.[d.run.project]?.merge_by_owner !== false && !asleep[d.run.project]);
   if (!stale.length) return '';
   const hours = ms => `${Math.floor(ms / HOUR)} h`;
   const state = readState();
@@ -607,9 +623,12 @@ export async function checkPullRequests(targets, config, ask = { pr: ghState, br
   }
 }
 
-/** The summary the app draws first: how many of each level are not seen yet, and the highest of them. */
+/**
+ * The summary the app draws first: how many of each level are not seen yet, and the highest of them. A notice of a
+ * project set aside ("standing") never counts.
+ */
 export function attentionSummary(items) {
-  const counts = Object.fromEntries(LEVELS.map(l => [l, items.filter(i => i.level === l && !i.seen && !i.covered).length]));
+  const counts = Object.fromEntries(LEVELS.map(l => [l, items.filter(i => i.level === l && !i.seen && !i.covered && !i.standing).length]));
   return { counts, top: LEVELS.find(l => counts[l]) ?? null };
 }
 
