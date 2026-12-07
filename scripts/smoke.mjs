@@ -174,7 +174,7 @@ try {
       && !/html\.fold-[a-z]+[^{,]*(\.compose|#manager-form|#message)/.test(styles)
       && /FOLDS_KEY = 'chiefmate\.folds'/.test(appJs) && /data-fold="queue"/.test(appJs) && /attnMark\(bandItems\('manager'\)/.test(appJs) && /focusSections\(\)\.map\(x => x\.mark\)/.test(appJs),
       "the phone's Conversation lacks its folds (the header's thin line with the marks, the queue's line, kept on the device), or the field folds");
-    expect(['project-status', 'project-actions', 'project-more', 'project-needs', 'project-overview', 'project-crew', 'project-tasks', 'project-planning', 'project-context', 'project-builder', 'builder-body', 'builder-view', 'builder-edit']
+    expect(['project-status', 'project-actions', 'project-more', 'project-needs', 'project-overview', 'project-live', 'project-tasks', 'project-files', 'project-context', 'manager-about', 'builder-body', 'builder-view', 'builder-edit']
       .every(id => html.includes(`id="${id}"`)), "the app's page lacks a part of the project's page or of the prompt builder");
     const unsigned = await fetch(`${base}/api/limits`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     expect(unsigned.status === 403, `a command without the x-chiefmate header answered ${unsigned.status} instead of 403`);
