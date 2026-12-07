@@ -17,7 +17,7 @@
 //   projects: [{                       // every project of the settings, the latest activity first
 //     id, name,
 //     state,                           // one word, by precedence: needs_owner > owner_live > agent_working > queued > paused > cooled > idle
-//     group,                           // 'focus', 'queued' or 'rest' (see above)
+//     group,                           // 'focus', 'queued' or 'rest' (see above); always 'rest' when archived (standing)
 //     live: [{ id, name, tool, agent, charge, mode, phase, turn, since, cooled }],
 //                                      // the live sessions open; turn: 'agent' (a turn going on), 'owner' (the owner's
 //                                      // turn: turn done, a permission or a sign-in asked), 'opening', or null (a session
@@ -30,7 +30,10 @@
 //                                      // count: those that light "Needs you"; quiet: the discreet ones; items and kinds: both;
 //                                      // item: the planning board item the need is about, or null
 //     board,                           // its board items waiting for the owner with no card: no need, Planning shows them
-//     hold,                            // 'paused' (by the owner), 'focus' (out of the focus), 'all' (everything paused) or null
+//     hold,                            // 'hibernated' or 'retired' (its standing, src/standing.mjs), 'paused' (by the owner),
+//                                      // 'focus' (out of the focus), 'all' (everything paused) or null
+//     standing,                        // 'hibernated' or 'retired' when the project is archived, else null: its needs
+//                                      // (cards and calls marked "standing") are left out of every count above
 //     lastActivity,                    // ISO time of the latest of its sessions, runs and needs that light, or null
 //   }],
 //   other: needs,                      // what waits for the owner with no project of the settings
@@ -94,9 +97,10 @@ export const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind
 
 /**
  * A decision card the Decisions counter counts (navSections in ui/app.js): not left for later, not the manager's, not on
- * hold, and not work someone else reviews (it waits for that person: its own follow-up place, never Needs you).
+ * hold, not work someone else reviews (it waits for that person: its own follow-up place, never Needs you), and not of
+ * a project hibernated or retired ("standing", src/standing.mjs: kept, with its buttons, in the app's archive).
  */
-export const countedCard = c => !c.seen && !managerSettles(c) && !c.hold && !c.thirdParty;
+export const countedCard = c => !c.seen && !managerSettles(c) && !c.hold && !c.thirdParty && !c.standing;
 
 /** The app's state → every project's pulse (see above), at a given time. */
 export function projectPulse(state, now = Date.now()) {
@@ -111,12 +115,14 @@ export function projectPulse(state, now = Date.now()) {
       project: c.project, kind: CARD_KINDS.includes(c.kind) ? c.kind : 'decision', id: c.id, title: c.title, at: c.at ?? null, item: c.item ?? null,
       urgent: c.level === 'urgent', level: ['urgent', 'info'].includes(c.level) ? c.level : 'important', doNow: c.kind === 'decision' && recommend.get(c.item) === 'now',
     })),
-    ...(state.needs ?? []).filter(n => (n.run ? !n.deferred : !!n.session)).map(n => ({
+    ...(state.needs ?? []).filter(n => (n.run ? !n.deferred : !!n.session) && !n.standing).map(n => ({
       project: n.project, kind: n.run ? 'call' : 'permission', id: `${n.run ?? n.session}:${n.id}`, title: n.title, at: n.at ?? null, item: null, urgent: true, level: 'urgent', doNow: false,
     })),
   ].map(n => ({ ...n, project: known.has(n.project) ? n.project : null, lights: lightsNeed(n, now) }));
   // Waiting for the owner on the board with no card: Planning's, no need.
-  const boardWaiting = items.filter(i => i.status === 'waiting_owner' && !carded.has(i.id));
+  // A project hibernated or retired (src/standing.mjs): what waits there for the owner counts for nothing.
+  const asleep = new Set(projects.filter(p => p.standing?.state && p.standing.state !== 'active').map(p => p.id));
+  const boardWaiting = items.filter(i => i.status === 'waiting_owner' && !carded.has(i.id) && !asleep.has(i.project));
   const needsOf = id => {
     const list = all.filter(n => n.project === id);
     const kinds = {};
@@ -130,7 +136,7 @@ export function projectPulse(state, now = Date.now()) {
   const holds = new Map((state.steer?.projects ?? []).map(p => [p.id, p.hold ?? null]));
   const open = state.sessions?.open ?? [];
   const recent = state.sessions?.recent ?? [];
-  const list = projects.map(({ id, name, section }) => {
+  const list = projects.map(({ id, name, section, standing: kept }) => {
     const live = open.filter(s => s.project === id).map(s => ({
       id: s.id, name: s.name, tool: TOOLS[s.tool] ?? s.tool ?? null,
       agent: s.memberName ?? (s.charge ? state.charge?.[id]?.name ?? null : null), charge: !!s.charge, mode: s.mode, phase: s.phase ?? null, turn: sessionTurn(s),
@@ -153,7 +159,9 @@ export function projectPulse(state, now = Date.now()) {
     ]);
     const board = boardWaiting.filter(i => i.project === id).length;
     const warm = live.filter(s => !s.cooled);
-    const group = focusGroup({ needs, crew, live, queued, queuedHeld, hold });
+    const standing = kept?.state && kept.state !== 'active' ? kept.state : null;
+    // archived: never at the top (the app lists it apart)
+    const group = standing ? 'rest' : focusGroup({ needs, crew, live, queued, queuedHeld, hold });
     const state_ = needs.count ? 'needs_owner'
       : warm.some(s => s.turn === 'owner' || s.turn === null) ? 'owner_live'
         : warm.length || crew.length ? 'agent_working'
@@ -161,7 +169,7 @@ export function projectPulse(state, now = Date.now()) {
             : hold || queued ? 'paused'
               : live.length ? 'cooled'
                 : 'idle';
-    return { id, name: name ?? id, ...(section ? { section } : {}), state: state_, group, live, crew, queued, queuedHeld, needs, board, hold, lastActivity };
+    return { id, name: name ?? id, ...(section ? { section } : {}), state: state_, group, live, crew, queued, queuedHeld, needs, board, hold, standing, lastActivity };
   });
   // the latest activity first; none at the end, in the settings' order
   const order = new Map(list.map((p, i) => [p.id, i]));

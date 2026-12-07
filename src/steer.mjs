@@ -4,9 +4,11 @@
 // The queue, the schedule, the autopilot and the board's approved items obey it (holdReason); the owner's live sessions,
 // the agents in charge and the manager's conversation never wait for it. A change may last until a time ("until"),
 // then the state before it comes back by itself. Kept in data/state.json ("steer"), each change with who made it.
+// A project hibernated or retired (src/standing.mjs) is held whatever the focus: no change here wakes it.
 import { loadConfig } from './config.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
+import { archivedProjects } from './standing.mjs';
 import { readState, saveState } from './store.mjs';
 import { clip } from './util.mjs';
 
@@ -33,7 +35,19 @@ const changed = s => {
   }
 };
 
-/** The kept state, with its pending return applied once its time came. */
+/** The projects set aside now ({ <id>: "hibernated" | "retired" }); none when the settings can't be read. */
+function archivedNow() {
+  try {
+    return archivedProjects(loadConfig());
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * The kept state, with its pending return applied once its time came, and "archived": the projects hibernated or
+ * retired (src/standing.mjs), never saved here.
+ */
 export function readSteer(at = Date.now()) {
   const state = readState();
   const s = { ...FREE, since: null, by: null, until: null, previous: null, changes: [], ...state.steer };
@@ -43,16 +57,19 @@ export function readSteer(at = Date.now()) {
     saveState({ ...readState(), steer: next });
     reportEvent('focus', `The owner's timed focus ended at ${formatDateTime(s.until)}: back to ${managerHead(core(back))}.`);
     changed(next);
-    return next;
+    return { ...next, archived: archivedNow() };
   }
-  return { ...s, ...core(s) };
+  return { ...s, ...core(s), archived: archivedNow() };
 }
 
 /**
- * Why a project may not start new work now: "paused" (paused alone), "all" (everything paused), "focus" (out of the
- * focus) or null (it may).
+ * Why a project may not start new work now: "hibernated" or "retired" (its standing, src/standing.mjs, whatever the
+ * focus), "paused" (paused alone), "all" (everything paused), "focus" (out of the focus) or null (it may). A state
+ * with no "archived" (one made up by its caller) reads the projects set aside from the settings.
  */
 export function holdReason(project, s = readSteer()) {
+  const off = (s.archived ?? archivedNow())[project];
+  if (off) return off;
   if (s.paused.includes(project)) return 'paused';
   if (s.mode === 'paused-all') return 'all';
   if (s.mode === 'focus' && !s.only.includes(project)) return 'focus';
@@ -220,7 +237,8 @@ export function steerManagerLine(config = loadConfig(), s = readSteer()) {
   const by = { time: 'by the automatic return', manager: 'by you', cli: 'from a terminal' }[s.by] ?? `by ${config.owner || 'the owner'}`;
   const since = s.since ? ` Since ${formatDateTime(s.since)}, ${by}.` : '';
   const until = s.until ? ` Until ${formatDateTime(s.until)}, then back to ${managerHead(s.previous ?? FREE, name)}.` : '';
-  return `Owner's focus: ${managerHead(s, name)}.${since}${until} A held project starts no run (queued runs, missions, the autopilot and approved board items wait; a mission missed meanwhile runs once after); the owner's live sessions are never held. Change it only at ${config.owner || 'the owner'}'s request: node src/cli.mjs focus <project...> | focus off | focus pause-all | project-pause <id> | project-resume <id>, with --for 2h or --until 08:00 for a timed change and --pause-running to pause the runs going on (else they finish).`;
+  const archived = Object.keys(s.archived ?? {}).length ? ' A hibernated or retired project (the Archived line) stays held whatever the focus.' : '';
+  return `Owner's focus: ${managerHead(s, name)}.${since}${until}${archived} A held project starts no run (queued runs, missions, the autopilot and approved board items wait; a mission missed meanwhile runs once after); the owner's live sessions are never held. Change it only at ${config.owner || 'the owner'}'s request: node src/cli.mjs focus <project...> | focus off | focus pause-all | project-pause <id> | project-resume <id>, with --for 2h or --until 08:00 for a timed change and --pause-running to pause the runs going on (else they finish).`;
 }
 
 /**

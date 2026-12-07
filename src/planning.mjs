@@ -8,6 +8,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
+import { archivedProjects } from './standing.mjs';
 import { afterWaits } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
@@ -768,10 +769,15 @@ const PROPOSAL_STAGES = ['proposed', 'triaged', 'approved'];
 /**
  * A short summary for the manager's situation: the proposals waiting for its triage, the decisions waiting for the
  * owner, the approved items waiting their turn, the open high-priority items and the pull requests waiting for the owner.
+ * The items of a project hibernated or retired (src/standing.mjs; "config", the settings) are only counted, apart.
  */
-export function planningLine(owner = 'the owner') {
-  const open = planItems().filter(isOpen);
-  if (!open.length) return 'Planning board: no open items (node src/cli.mjs plan add ... to add one).';
+export function planningLine(owner = 'the owner', config = null) {
+  const asleep = config ? archivedProjects(config) : {};
+  const every = planItems().filter(isOpen);
+  const open = every.filter(i => !asleep[i.project]);
+  const apart = every.length - open.length;
+  const archived = apart ? ` ${apart} open item(s) of archived projects left out (they wait there, as they were).` : '';
+  if (!open.length) return `Planning board: no open items (node src/cli.mjs plan add ... to add one).${archived}`;
   const high = open.filter(i => i.priority === 'high' && i.status !== 'waiting_owner' && !PROPOSAL_STAGES.includes(i.status));
   const waiting = open.filter(i => i.status === 'waiting_owner');
   const proposed = open.filter(i => i.status === 'proposed');
@@ -788,5 +794,5 @@ export function planningLine(owner = 'the owner') {
   if (approved.length) parts.push(`approved by ${owner}, waiting their turn (one task per project at a time): ${list(approved, 8)}`);
   parts.push(high.length ? `high priority: ${high.slice(0, 8).map(i => `${short(i)} (${label(i.status)})`).join('; ')}${more(high, 8)}` : 'no high-priority item open');
   parts.push(waiting.length ? `waiting for ${owner}: ${list(waiting, 8)}` : `nothing waiting for ${owner}`);
-  return `${parts.join('. ')}.`;
+  return `${parts.join('. ')}.${archived}`;
 }

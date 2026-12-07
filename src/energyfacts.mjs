@@ -37,7 +37,7 @@ export function freeAt(project, steer) {
   if (!holdReason(project, steer)) return 0;
   if (!steer.until) return Infinity;
   const after = { mode: 'free', only: [], paused: [], ...steer.previous };
-  return holdReason(project, { mode: after.mode, only: after.only ?? [], paused: after.paused ?? [] }) ? Infinity : time(steer.until) || Infinity;
+  return holdReason(project, { mode: after.mode, only: after.only ?? [], paused: after.paused ?? [], archived: steer.archived }) ? Infinity : time(steer.until) || Infinity;
 }
 
 /**
