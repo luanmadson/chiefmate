@@ -26,3 +26,7 @@ Two things weighed most:
 - `node scripts/phone-keyboard/run.mjs --screens width --phones small` (every screen at 360 px, as it opens and with every block open), on this branch and on the main branch: no screen scrolls sideways on either; the same two screens not reached on both (the Deliveries list and a delivery's files, of the scene's own). Two new screens: **project, live, the New session menu** and **planning, its help open**; the wide scene gives the shop two profiles of its own.
 - `--screens project-tabs,live-session,keyboard-states --phones small` (the keyboard open, the pinch zoom): the same measurements on both branches.
 - Not done: a real phone; the menu read by a real screen reader.
+
+## Part 2: what to cut or merge (not applied)
+
+[proposal.html](proposal.html) and [proposal.md](proposal.md): an inventory of every screen, tab and menu item, and twelve numbered proposals to cut or merge whole functions, each saying what goes, where it moves and what is lost, with before and after on the computer and the phone (today's captures, `today-*.png`, beside static mockups). Nothing of it is applied: each item waits for the owner's answer.
