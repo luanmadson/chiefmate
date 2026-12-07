@@ -13,7 +13,8 @@
 // ("owner_decided"; a merge is "merged" news, src/merge.mjs). A project whose work someone else reviews
 // ("merge_by_owner": false) shows its pull requests as waiting for that review (thirdPartyCard): no level, no
 // recommendation, no Approve, never counted as needing the owner; who reviews, how long, its state on GitHub, a reminder
-// to paste there and the owner's own Close. In a project whose
+// to paste there and the owner's own Close. A local delivery of a project whose repository is on GitHub has "Send and
+// open the pull request" (src/localpr.mjs): the owner's click records the OK and sends it. In a project whose
 // owner lets its main branch go through a card ("main_push": "card"), a push of the main branch the manager asks for
 // (cli.mjs push) becomes a card, with what goes at a glance (commits, files, migrations). So does a cleanup it asks for:
 // one of the owner's repositories archived, made private or deleted, or one of their folders moved to the Recycle Bin
@@ -34,6 +35,7 @@ import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from '
 import { loadConfig } from './config.mjs';
 import { compareCached, runBrief } from './deliveries.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
+import { sendByOwner, sendOffer } from './localpr.mjs';
 import { closePr, discardRun, fixFor, fixState, mergePr, mergeRun, prNumber, prRef, verdictOf } from './merge.mjs';
 import { reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
@@ -730,6 +732,9 @@ function sessionPrCard(notice, p, config) {
   };
 }
 
+/** A sending to GitHub that failed (src/localpr.mjs), as a sign on its card, or null. */
+const sendFailedSign = send => (send?.failed ? { state: 'bad', send: true, text: t('Sending to GitHub failed at {time}: {why}', { time: cardTime(send.failed.at), why: clip(send.failed.why, 200) }) } : null);
+
 function mergeCard(notice, run, item, config, runs = listRuns) {
   const project = run.project;
   const label = deliveryLabel(run, config);
@@ -753,6 +758,8 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
   const advice = review ? verdictRecommendation(review) : null;
   const hold = mergeHold(run, runs);
   const approve = inClone && !hold;
+  // A local delivery that can become a pull request on GitHub (src/localpr.mjs): Send, beside Approve.
+  const send = sendOffer(run, config);
   return {
     id: notice.id, kind: 'merge', level: notice.level, seen: !!notice.seen, at: notice.at, project, label,
     title: run.title, what: clip(run.summary || run.title, 300),
@@ -769,7 +776,9 @@ function mergeCard(notice, run, item, config, runs = listRuns) {
     signs: [
       { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
       failed ? { state: 'bad', text: t('{count} {count:check|checks} failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
+      sendFailedSign(send),
     ].filter(Boolean),
+    send,
     // The delivery's brief, to show first (src/deliveries.mjs): { lines (2 to 4 short lines), needs, source }.
     brief: runBrief(run, config),
     // Its before and after files (src/deliveries.mjs compareOf): [{ name, kind (html, pdf, md), path, ref }], the
@@ -803,7 +812,8 @@ export const followState = read => (!read?.state ? null : read.state !== 'open' 
  * never counted (countedCard in src/pulse.mjs). No level (approval null: the badge says who reviews instead), no
  * recommendation and no Approve; the final review's verdict is an opinion for whoever reviews it ("opinion"). What it
  * gives its own follow-up place, "followUp": { reviewer (its name, or null: someone else), reviewerFrom ('settings',
- * 'github' or null), since (when it was delivered), state (followState, or null when not read yet), checked (that
+ * 'github' or null), since (when it was delivered), state (followState, null when not read yet, or "unsent": a local
+ * delivery the owner has not sent yet, whose card's main button sends it, src/localpr.mjs), checked (that
  * reading's time), overdue (waiting over REMIND_AFTER and still open), remind (a reminder for the reviewer, in the
  * project's language, ready to paste on GitHub) }. The owner may close it (Close, with its confirmation), never the manager.
  */
@@ -812,7 +822,9 @@ function thirdPartyCard(notice, run, item, config, { label, failed, review, byLe
   const read = run.pullRequest ? pullRequestReview(run.pullRequest) : null;
   const named = projectReviewer(config, project);
   const reviewer = named ?? (read?.reviewers?.length ? read.reviewers.map(x => `@${x}`).join(', ') : null);
-  const state = followState(read);
+  // A local delivery not sent yet (src/localpr.mjs): nothing reaches the reviewer before the owner's own Send.
+  const send = sendOffer(run, config);
+  const state = send ? 'unsent' : followState(read);
   const since = run.ended ?? notice.at ?? null;
   const overdue = !!since && (!state || ['open', 'changes_requested'].includes(state)) && Date.now() - Date.parse(since) > REMIND_AFTER;
   const lang = config.projects?.[project]?.language || config.language || undefined;
@@ -825,7 +837,7 @@ function thirdPartyCard(notice, run, item, config, { label, failed, review, byLe
   const ownReview = t('Nothing to do besides reviewing it.', {}, config.language || 'en');
   const words = {
     open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
-    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'),
+    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'), unsent: t('Not sent yet: it waits for your OK'),
   };
   return {
     id: notice.id, kind: 'merge', level: notice.level, seen: false, at: notice.at, project, label,
@@ -843,7 +855,9 @@ function thirdPartyCard(notice, run, item, config, { label, failed, review, byLe
       { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
       failed ? { state: 'bad', text: t('{count} {count:check|checks} failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
       state ? { state: { approved: 'good', changes_requested: 'bad', closed: 'bad', merged: 'good' }[state] ?? 'wait', text: words[state] } : null,
+      sendFailedSign(send),
     ].filter(Boolean),
+    send,
     brief: { ...brief, lines: brief.lines.filter(line => line !== ownReview) }, compare: compareCached(run),
     followUp: { reviewer, reviewerFrom: named ? 'settings' : reviewer ? 'github' : null, since, state, checked: read?.checked ?? null, overdue, remind },
     url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: false, thirdParty: true, approval: null, hold: null, approvedBefore: null,
@@ -1008,6 +1022,12 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
   }
   if (c.sessionPr && ['approve', 'retry', 'discard'].includes(action)) return decideSessionPr(c, { action, head, reason, via, about, log }, ask);
   if (c.kind === 'merge') {
+    if (action === 'send') {
+      // The owner's OK to send a local delivery as a pull request (src/localpr.mjs): recorded, then sent. Only from here,
+      // the owner's own route: the manager's open-pr only uses an OK already recorded.
+      if (!c.send) throw new Error(t('This decision does not take that action.'));
+      return { card: c.id, ...(await sendByOwner(c.run, { via, config: ask.config ?? loadConfig(), ...(ask.sendGh ? { gh: ask.sendGh } : {}) })) };
+    }
     if (action === 'approve' || (action === 'retry' && c.hold?.retry)) {
       if (!c.approve && !c.hold) throw new Error(t('Someone else reviews and merges the work of this project.'));
       // An Approve that failed is never tried again by a new click: the card shows how its fix goes. Only "retry" tries

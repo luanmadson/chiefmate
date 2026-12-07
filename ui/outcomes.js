@@ -6,6 +6,15 @@
 /** The card's action its recommendation points to ("advice", src/decisions.mjs), or null. */
 export const recommendedAction = c => ({ now: 'approve', approve: 'approve', later: 'postpone', discard: 'discard' })[c.advice] ?? null;
 
+/**
+ * A local delivery sent to GitHub as a pull request (src/localpr.mjs), on the owner's click: its row says where it goes
+ * (the repository, the branch and its base). The main one on work someone else reviews; beside Approve otherwise.
+ */
+const sendRow = (c, t, main) => ({
+  action: 'send', label: t('Send and open the pull request'), main,
+  line: t('Pushes {branch} to {repo} and opens a pull request into {base} there; nothing is merged.', { branch: c.send.branch, repo: c.send.repo, base: c.send.base }),
+});
+
 /** What "Not now" does, on every card that has it. */
 export const notNowLine = t => t("Stays here, under Left for later; the manager doesn't ask again today.");
 
@@ -39,7 +48,9 @@ export function cardOutcomes(c, t) {
     add({ action: 'discard', label: t('Discard'), line: t('Leaves the board as discarded; Restore, in Planning, brings it back.'), danger: true });
   } else if (c.kind === 'merge' && c.thirdParty) {
     // Work someone else reviews: nothing to approve nor to leave for later. Remind the reviewer on GitHub (the one
-    // recommended once it has waited over a week), or close it, the owner's own click with its confirmation.
+    // recommended once it has waited over a week), or close it, the owner's own click with its confirmation. A local
+    // delivery not sent yet: Send is its main button, and nothing reaches the reviewer before it.
+    if (c.send) add(sendRow(c, t, true));
     if (c.url) add({ act: 'remind', label: t('Remind on GitHub'), line: t('Opens it on GitHub, with a reminder copied to paste there.'), recommended: !!c.followUp?.overdue, quiet: true });
     add({
       action: 'discard', label: c.url ? t('Close') : t('Discard'), danger: true,
@@ -54,6 +65,7 @@ export function cardOutcomes(c, t) {
         line: c.url ? t("Merges the pull request on GitHub now; a merge can't be undone from here.") : t("Merges the branch into your clone now (nothing goes to GitHub); it can't be undone from here."),
       });
     }
+    if (c.send) add(sendRow(c, t, false));
     const close = c.sessionPr ? t('Closes the pull request on GitHub without merging; its branch stays, and it can be reopened there.')
       : c.url ? t('Closes the pull request on GitHub without merging; it can be reopened there.') : t('Leaves the branch in your clone, not merged.');
     add({ action: 'discard', label: t('Discard'), line: close, danger: true });
