@@ -1455,6 +1455,8 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .delivery-links .out, .brief-links .out, .run-actions .out { margin-left: 5px; color: var(--muted); }
 /* a card's attachment the viewer may not open: its path as text, with why (src/cardlinks.mjs) */
 .card-link-off { font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+/* an attachment named with one long word wraps inside its card, never past the phone's edge */
+.card-links .button { max-width: 100%; overflow-wrap: anywhere; }
 .run-actions .button { white-space: nowrap; }
 .brief.run-brief { margin: 10px 0 0; max-width: 80ch; }
 .run-brief + .run-actions { margin: 12px 0 10px; }

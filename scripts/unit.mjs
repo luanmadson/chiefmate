@@ -8608,10 +8608,13 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
   }
   for (const c of [{}, { options: ['A', 'B'] }]) assert.ok(buttons(callOutcomes(c, t)).every(b => b.label !== 'Later' && b.line));
 
-  // The app draws them (ui/app.js): no phone label turns Not now into "Later" any more.
+  // The app draws them (ui/app.js): every row, the quiet ones (Not now, Close unanswered, Won't do it) at the card's
+  // foot (needFoot) and the rest as the card's choices; no phone label turns Not now into "Later" any more.
   const app = appJs;
-  assert.match(app, /outcomesHtml\(cardOutcomes\(c, t\)/);
-  assert.match(app, /outcomesHtml\(callOutcomes\(c, t\)/);
+  assert.match(app, /const rows = cardOutcomes\(c, t\);/);
+  assert.match(app, /const rows = callOutcomes\(c, t\);/);
+  assert.equal(app.match(/outcomesHtml\(rows\.filter\(r => !quietOutcome\(c, r\)\)/g)?.length, 2);
+  assert.equal(app.match(/\$\{needFoot\(c, rows, /g)?.length, 2);
   assert.doesNotMatch(app, /t\('Not now'\)\)\}<\/span><span class="short">\$\{esc\(t\('Later'\)\)|label\(t\('Not now'\), t\('Later'\)\)/);
 });
 
