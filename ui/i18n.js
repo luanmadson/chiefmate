@@ -21,13 +21,16 @@ export const locale = () => (current.startsWith('en') ? 'en-US' : current);
 // {name:one|other}: the word for one, or the words for any other number; either may hold {name} itself.
 export const CHOICE = /\{(\w+):((?:[^{}|]|\{\w+\})*)\|((?:[^{}|]|\{\w+\})*)\}/g;
 
+// One only when it is the number 1 or the text "1": a formatted "1.000" reads as 1 to Number(), so text is not converted.
+const isOne = value => (typeof value === 'string' ? value.trim() === '1' : value === 1);
+
 /**
  * Fills a text: {name} takes values.name, and {name:one|other} picks by values.name, so a count reads
  * "1 file", "2 files" with no "(s)": '{count} {count:file|files}' with { count }. src/i18n.mjs keeps the same rule.
  */
 export function fill(template, values = {}) {
   return template
-    .replace(CHOICE, (match, key, one, other) => (key in values ? (Number(values[key]) === 1 ? one : other) : match))
+    .replace(CHOICE, (match, key, one, other) => (key in values ? (isOne(values[key]) ? one : other) : match))
     .replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match));
 }
 
