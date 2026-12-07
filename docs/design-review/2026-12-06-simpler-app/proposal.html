@@ -1,0 +1,286 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A simpler app, part 2: what to cut or merge (a proposal, not applied)</title><style>
+body{margin:0;background:#0b0d10;color:#d7dbe1;font:15px/1.5 system-ui,sans-serif} main{max-width:1500px;margin:auto;padding:20px}
+a{color:#c9a45d} h1{font-size:22px;margin:0 0 4px} h2{font-size:15px;letter-spacing:.12em;text-transform:uppercase;color:#c9a45d;margin:36px 0 10px;border-top:1px solid #2e3541;padding-top:18px}
+h3{font-size:16px;margin:0 0 6px} p.lead{color:#8a93a0;margin:0 0 8px;max-width:1000px}
+table{border-collapse:collapse;width:100%;font-size:13.5px} th,td{border-bottom:1px solid #222832;padding:6px 8px;text-align:left;vertical-align:top}
+th{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8a93a0;font-weight:700} td.n{font:700 13px/1.4 ui-monospace,monospace;color:#c9a45d;white-space:nowrap}
+.scroll{overflow-x:auto}
+.prop{border:1px solid #2e3541;border-left:3px solid #c9a45d;padding:12px 16px;margin:12px 0;max-width:1100px}
+.prop dl{display:grid;grid-template-columns:110px 1fr;gap:4px 12px;margin:8px 0 0} .prop dt{font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#8a93a0;padding-top:2px} .prop dd{margin:0}
+.prop .num{display:inline-block;min-width:26px;text-align:center;background:#c9a45d;color:#0b0d10;font-weight:700;margin-right:8px}
+.prop.not{border-left-color:#5c6573} .prop.not .num{background:#5c6573}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start} .pair.narrow{max-width:780px}
+figure{margin:0} figcaption{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#8a93a0;margin-bottom:6px}
+.shot{position:relative;display:block;border:1px solid #2e3541;line-height:0} .shot img{width:100%;height:auto}
+.mark{position:absolute;border:2px solid;box-sizing:border-box} .mark.bad{border-color:#e0706a;border-style:dashed} .mark.good{border-color:#5fb878}
+.mark i{font-style:normal;font:700 12px/20px system-ui;display:inline-block;min-width:20px;text-align:center;color:#0b0d10;position:absolute;top:-2px;right:100%} .bad i{background:#e0706a} .good i{background:#5fb878}
+.mark.in i{right:auto;left:-2px;top:-22px}
+/* Mockups: the app's look (dark, thin lines, square corners, brass), made-up data, the app's English labels */
+.m{background:#0b0d10;border:1px solid #2e3541;font:13px/1.4 system-ui,sans-serif;color:#d7dbe1;position:relative;line-height:1.4}
+.m *{box-sizing:border-box} .m .top{display:flex;align-items:center;gap:14px;height:34px;padding:0 12px;border-bottom:1px solid #222832;font-size:12px}
+.m .brand{font-weight:800;letter-spacing:.2em;font-size:11px} .m .muted{color:#8a93a0} .m .brass{color:#c9a45d} .m .ok{color:#5fb878}
+.m .strip{display:flex;border-bottom:1px solid #222832;font-size:12px} .m .strip span{padding:6px 14px;border-right:1px solid #222832}
+.m .strip .on{box-shadow:inset 0 -2px #fff}
+.m .body{display:grid;grid-template-columns:170px 1fr} .m nav{border-right:1px solid #222832;padding:8px 0;font-size:13px}
+.m nav div{padding:7px 16px;display:flex;justify-content:space-between} .m nav .grp{font-size:10px;letter-spacing:.14em;color:#8a93a0;padding-top:14px}
+.m nav .cur{background:#161a20;box-shadow:inset 2px 0 #c9a45d} .m .c{display:inline-block;min-width:16px;padding:0 4px;text-align:center;font-size:11px;border:1px solid #c9a45d;color:#c9a45d}
+.m .c.red{background:#e0706a;border-color:#e0706a;color:#0b0d10}
+.m .page{padding:14px 18px} .m h4{margin:0;font-size:18px;font-weight:600} .m .line{display:flex;gap:10px;flex-wrap:wrap;font-size:12px;margin:4px 0 10px}
+.m .acts{display:grid;grid-template-columns:repeat(3,1fr);gap:8px} .m .act{border:1px solid #2e3541;padding:8px 10px} .m .act b{display:block;font-weight:600}
+.m .act small{color:#8a93a0} .m .act.pri{background:#c9a45d;color:#0b0d10;border-color:#c9a45d} .m .act.pri small{color:#3a2f18}
+.m .btn{border:1px solid #2e3541;padding:5px 10px;font-size:12px;display:inline-block} .m .btn.pri{background:#c9a45d;color:#0b0d10;border-color:#c9a45d}
+.m .wait{border:1px solid #2e3541;padding:7px 10px;margin:10px 0;font-size:11px;letter-spacing:.1em;display:flex;justify-content:space-between}
+.m .tabs{display:flex;gap:18px;border-bottom:1px solid #222832;margin:8px 0 12px;font-size:13px;white-space:nowrap} .m .tabs span{padding:7px 2px}
+.m .tabs .on{box-shadow:inset 0 -2px #c9a45d;font-weight:600} .m .tabs em{font-style:normal;color:#c9a45d;margin-left:4px}
+.m .cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px} .m .card{border:1px solid #2e3541;padding:8px 10px;min-width:0}
+.m .lbl{font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:#8a93a0} .m .card b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.m .card small{color:#8a93a0;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis} .m .det{margin-top:8px;color:#8a93a0;font-size:12px}
+.m.phone{width:360px;max-width:100%} .m.phone .acts{grid-template-columns:1fr 1fr} .m.phone .acts .act:first-child{grid-column:1/-1} .m.phone .cards{grid-template-columns:1fr}
+.m.phone .tabs{gap:12px;font-size:12.5px} .m.phone .page{padding:10px 12px}
+.m .bar{display:flex;justify-content:space-around;border-top:1px solid #222832;font-size:11px;padding:6px 0} .m .bar .cur{color:#fff;font-weight:700}
+.m .list div{padding:10px 16px;border-bottom:1px solid #1b2028;display:flex;justify-content:space-between}
+.m .row{display:flex;align-items:center;gap:10px;border:1px solid #2e3541;padding:8px 10px;margin:6px 0} .m .row.pin{border-left:3px solid #c9a45d}
+.m .face{width:28px;height:28px;border:1px solid #5c6573;background:#1b2028;flex:none} .m .grow{flex:1;min-width:0}
+.m .menu{border:1px solid #3a4250;background:#11151a;margin-top:6px} .m .menu div{padding:7px 10px;border-bottom:1px solid #1b2028;display:flex;justify-content:space-between;gap:8px}
+.m .seg{display:inline-flex;border:1px solid #2e3541;font-size:11px} .m .seg span{padding:2px 8px} .m .seg .on{background:#c9a45d;color:#0b0d10}
+.m .req{border:1px solid #2e3541;padding:6px 10px;margin:4px 0;font-size:12px;display:flex;justify-content:space-between}
+.m .feed{border-top:1px solid #222832;margin-top:8px;padding-top:8px;color:#8a93a0;font-size:12px}
+.m .side{border:1px solid #2e3541;padding:10px 12px;font-size:12px} .m .tag{display:inline-block;border:1px solid #c9a45d;color:#c9a45d;font-size:11px;padding:0 6px;margin-bottom:6px}
+.m [data-g]{outline:2px solid #5fb878;outline-offset:3px;position:relative} .m [data-g]::before{content:attr(data-g);position:absolute;left:-5px;top:-23px;font:700 12px/18px system-ui;background:#5fb878;color:#0b0d10;padding:0 4px;z-index:1}
+.m .acts[data-g],.m .tabs[data-g],.m .cards[data-g],.m .menu[data-g],.m .side[data-g]{margin-top:24px}
+@media (max-width:760px){main{padding:12px} .pair{grid-template-columns:1fr} .prop dl{grid-template-columns:1fr} .m .body{grid-template-columns:1fr} .m nav{display:none}}
+</style></head><body><main>
+<h1>A simpler app, part 2: what to cut or merge</h1>
+<p class="lead"><strong>A proposal, not applied.</strong> Part 1 of the owner's request (notices that age, one New session control, short texts with help on a tap, state shown once) is applied and shown in <a href="before-after.html">before-after.html</a>. This page is part 2: whole tabs, menu items and panels that could go or merge. Nothing here changes the app until the owner approves an item; each one stands alone and can be approved by its number.</p>
+<p class="lead">Rules every proposal follows: <strong>each thing gets one home</strong> (what spans projects lives in the side menu, what belongs to one project lives in its tabs, and a tab that only copies a section becomes a link to it); <strong>no information is lost</strong> without saying so; <strong>every address keeps opening</strong> (an old address opens the place its content moved to). The "today" captures are the phone checks' made-up "wide" scene, in Portuguese, with long names on purpose; the mockups are static, with made-up data and the app's English labels.</p>
+<p class="lead">How use was measured: the app keeps no record of clicks or visits (the code only listens to the address to switch screens), so use is read from what each feature holds (items, sessions, messages, when they last changed). Where nothing is kept, the inventory says "no record".</p>
+
+<h2>The proposals, by gain</h2>
+<div class="scroll"><table>
+<thead><tr><th>#</th><th>Proposal</th><th>Goes</th><th>Moves to</th><th>Lost</th></tr></thead><tbody>
+<tr><td class="n">1</td><td>The project's <b>Crew</b> tab folds away</td><td>The tab</td><td>The team: the Crew section, opened on the project. Its sessions: the Live tab. "Who reviewed each run": Tasks and history</td><td>Seeing the team without leaving the project page (one click away)</td></tr>
+<tr><td class="n">2</td><td>The <b>Team lead / In charge</b> tab joins <b>Live</b></td><td>The tab</td><td>The Live tab: the lead's conversation pinned first, its open requests above it</td><td>A tab of its own for one conversation</td></tr>
+<tr><td class="n">3</td><td>The project's <b>Manager</b> tab folds away</td><td>The tab</td><td>The Conversation, with an "About &lt;project&gt;" tag on the box</td><td>Writing to the manager with the project's page still on screen</td></tr>
+<tr><td class="n">4</td><td>The project's <b>Builder</b> tab folds away</td><td>The tab</td><td>The Builder section with the project chosen (its own address, already there)</td><td>The project's tabs on screen while building</td></tr>
+<tr><td class="n">5</td><td>The project's <b>Planning</b> tab becomes a link</td><td>The tab's copy of the board</td><td>Planning, filtered by the project</td><td>The project's header above its list</td></tr>
+<tr><td class="n">6</td><td><b>At a glance</b>: one summary instead of three</td><td>The "Open matters" line, the separate Deliveries panel, the process table</td><td>The cards (with a Deliveries card) and one "Details" fold; processes: Projects</td><td>The processes' command lines on the project page</td></tr>
+<tr><td class="n">7</td><td><b>Log</b> becomes In progress's second tab</td><td>A side menu item</td><td>In progress: "Now" and "History" (<code>#log</code> kept)</td><td>A menu item of its own</td></tr>
+<tr><td class="n">8</td><td><b>Audience</b> in the menu only once a project has a site set</td><td>A menu item, while it would be empty</td><td>Nothing moves; its address and README stay</td><td>Finding the feature from the menu before setting it up</td></tr>
+<tr><td class="n">9</td><td>The project's <b>More</b> menu drops its four session items</td><td>"Live session: …" and "Open in an external window: …"</td><td>The Live tab's New session menu, with "In the app / In a window" per profile</td><td>Starting a session from any tab in one click (now two)</td></tr>
+<tr><td class="n">10</td><td><b>Work now</b> and <b>Work with another agent</b> become one control</td><td>One of the two big buttons</td><td>Work now, with a menu of the crew (the agent in charge first)</td><td>Nothing; one more tap for another agent</td></tr>
+<tr><td class="n">11</td><td>In progress's side column: <b>Situation</b> goes, the <b>bridge</b> shrinks</td><td>The Situation panel; the bridge's crew list</td><td>Meters: bottom bar and Usage; context: each run's block and the Conversation; next mission: Missions; crew: Crew</td><td>All of it on one screen at once</td></tr>
+<tr><td class="n">12</td><td>The <b>Crew</b> section: one task form</td><td>Crew's "Assign a task" form; the builder's source panel</td><td>"Give a task" on each member, opening the project's Tasks form; the source panel: Builder</td><td>Picking agent and project in one form on Crew</td></tr>
+</tbody></table></div>
+<p class="lead">With 1 to 5, a project goes from 10 tabs to 5: <b>At a glance, Live, Tasks and history, Files, Context</b>. With 7 and 8, the side menu goes from 13 items to 11 (12 once a site is set), and the phone's More list from 8 to 6. Together, no section and no project tab repeats another.</p>
+
+<h2>Each proposal</h2>
+<div class="prop"><h3><span class="num">1</span>The project's Crew tab folds away</h3>
+<dl><dt>Goes</dt><dd>The project's <b>Crew</b> tab.</dd>
+<dt>Moves to</dt><dd>The project's team (the same org chart, drawn by the same code) is in the <b>Crew</b> section, which opens on this project with its chart unfolded. The tab's second half, the project's live sessions and profiles, is already in the <b>Live</b> tab (the session list and the New session menu). "Who reviewed each run" becomes a column of <b>Tasks and history</b>, beside each run it describes.</dd>
+<dt>Lost</dt><dd>Seeing the project's team without leaving its page: the "Crew now" card on At a glance links to it, one click away.</dd>
+<dt>Address</dt><dd><code>#project/&lt;id&gt;/crew</code> opens Crew with the project unfolded.</dd>
+<dt>Why first</dt><dd>It is the tab with the most repetition: half of it is the Crew section, the other half is the Live tab.</dd></dl></div>
+<div class="prop"><h3><span class="num">2</span>The Team lead / In charge tab joins Live</h3>
+<dl><dt>Goes</dt><dd>The <b>Team lead</b> (or <b>In charge</b>) tab.</dd>
+<dt>Moves to</dt><dd>That conversation is already a live session drawn in the tab. In the <b>Live</b> tab, it comes first in the session list, pinned and marked "Team lead"; its requests to the manager (open, then answered folded) sit above its conversation when it is open. The tab's count of open requests joins Live's count. "Talk to the team lead" opens it there.</dd>
+<dt>Lost</dt><dd>A tab of its own. The requests show only with the lead's conversation open.</dd>
+<dt>Address</dt><dd><code>#project/&lt;id&gt;/charge</code> opens Live with the lead's conversation.</dd>
+<dt>Use</dt><dd>Rarely used: few requests, in few projects; "Work now" (in Live) is where the owner works with the agent in charge.</dd></dl></div>
+<div class="prop"><h3><span class="num">3</span>The project's Manager tab folds away</h3>
+<dl><dt>Goes</dt><dd>The project's <b>Manager</b> tab (the Conversation moved inside the project).</dd>
+<dt>Moves to</dt><dd><b>Talk to the manager</b> opens the <b>Conversation</b>, with a small removable tag "About &lt;project&gt;" on the box: the same words the tab adds to a message today.</dd>
+<dt>Lost</dt><dd>Writing to the manager while the project's header and tabs stay on screen.</dd>
+<dt>Address</dt><dd><code>#project/&lt;id&gt;/manager</code> opens the Conversation with the tag.</dd>
+<dt>Use</dt><dd>Rarely used: messages sent from the tab carry "About the project …", and few do.</dd></dl></div>
+<div class="prop"><h3><span class="num">4</span>The project's Builder tab folds away</h3>
+<dl><dt>Goes</dt><dd>The project's <b>Builder</b> tab.</dd>
+<dt>Moves to</dt><dd>The <b>Builder</b> section with the project chosen, <code>#builder/&lt;id&gt;</code>, the same screen. The project's More menu item "Prompt builder, then a live session" opens it.</dd>
+<dt>Lost</dt><dd>The project's tabs on screen while building a prompt.</dd>
+<dt>Address</dt><dd><code>#project/&lt;id&gt;/builder</code> opens <code>#builder/&lt;id&gt;</code>.</dd>
+<dt>Use</dt><dd>No record of visits. The document of blocks changes now and then; sessions take their blocks by themselves.</dd></dl></div>
+<div class="prop"><h3><span class="num">5</span>The project's Planning tab becomes a link</h3>
+<dl><dt>Goes</dt><dd>The tab's read-only copy of the project's open items.</dd>
+<dt>Moves to</dt><dd><b>Planning</b>, filtered by the project (what the tab's "Open in Planning" button already does). The Planning card on At a glance, with its count, links there.</dd>
+<dt>Lost</dt><dd>The project's header above its list. The filter stays on in Planning until cleared.</dd>
+<dt>Address</dt><dd><code>#project/&lt;id&gt;/planning</code> opens Planning filtered.</dd>
+<dt>Use</dt><dd>Planning itself is used every day; the tab only repeats it, without its controls.</dd></dl></div>
+<div class="prop"><h3><span class="num">6</span>At a glance: one summary instead of three</h3>
+<dl><dt>Goes</dt><dd>The "Open matters" summary line (it repeats the cards above it), the separate <b>Deliveries</b> panel, and the "On this computer" process table.</dd>
+<dt>Moves to</dt><dd>The cards are the summary: Crew now, Last run, Planning, <b>Deliveries</b> (new card: how many wait, opening the project's deliveries), Your last session, Audience. Under them, one <b>Details</b> fold with Open matters' lists, unchanged (the agent in charge reads the same). The process table is in <b>Projects</b>, the project's row opened; the memory stays in the status line and "Stop processes" moves into More.</dd>
+<dt>Lost</dt><dd>The processes' command lines on the project page (one click: Projects).</dd></dl></div>
+<div class="prop"><h3><span class="num">7</span>Log becomes In progress's second tab</h3>
+<dl><dt>Goes</dt><dd>The <b>Log</b> item of the side menu (and of the phone's More list).</dd>
+<dt>Moves to</dt><dd><b>In progress</b> gets two tabs, as Deliveries has: <b>Now</b> (as today) and <b>History</b> (the Log, unchanged). Log's mark (a failed run) joins In progress's.</dd>
+<dt>Lost</dt><dd>A menu item of its own.</dd>
+<dt>Address</dt><dd><code>#log</code> and <code>#log/&lt;run&gt;</code> keep opening it, as <code>#instructions</code> opens Deliveries' second tab.</dd>
+<dt>Use</dt><dd>No record of visits; most reports are reached from a run's "Reports" button.</dd></dl></div>
+<div class="prop"><h3><span class="num">8</span>Audience in the menu only once a project has a site set</h3>
+<dl><dt>Goes</dt><dd>The <b>Audience</b> menu item while no project has the <code>audience</code> setting (the section would only say how to set it up).</dd>
+<dt>Moves to</dt><dd>Nothing moves: the item comes back by itself with the first project set; the address and the README keep the setup steps.</dd>
+<dt>Lost</dt><dd>Finding the feature from the menu before setting it up.</dd></dl></div>
+<div class="prop"><h3><span class="num">9</span>The project's More menu drops its four session items</h3>
+<dl><dt>Goes</dt><dd>"Live session: Claude Code", "Live session: Codex", "Open in an external window: Claude Code" and "… Codex". They open only the first profile of each tool.</dd>
+<dt>Moves to</dt><dd>The Live tab's <b>New session</b> menu, which already names every profile, gets "In the app / In a window" on each one (the window only on the computer where Chiefmate runs).</dd>
+<dt>Lost</dt><dd>Starting a session from any tab in one click: now Live, then New session.</dd>
+<dt>Use</dt><dd>Rarely used: sessions in a window, or with Codex, are rare.</dd></dl></div>
+<div class="prop"><h3><span class="num">10</span>Work now and Work with another agent become one control</h3>
+<dl><dt>Goes</dt><dd>The separate "Work with another agent" button.</dd>
+<dt>Moves to</dt><dd><b>Work now</b>, the brass button: a tap opens the session with the agent in charge, as today; its arrow opens the crew list (the same list the second button opens). With 2 and 3, the header keeps three actions: <b>Work now</b>, <b>Talk to the team lead</b>, <b>Ask the crew to do it</b>.</dd>
+<dt>Lost</dt><dd>Nothing; another agent takes one more tap.</dd></dl></div>
+<div class="prop"><h3><span class="num">11</span>In progress's side column: Situation goes, the bridge shrinks</h3>
+<dl><dt>Goes</dt><dd>The <b>Situation</b> panel and the bridge's list of the crew.</dd>
+<dt>Moves to</dt><dd>The account's 5-hour and week meters are in the bottom bar and in Usage. Each run's context meter is already in its block; the manager's moves to the Conversation's header. The next mission is the first line of Missions. The crew's states are in Crew and in each run. The bridge keeps one panel line: Chiefmate's version or update, with <b>Update now</b>, and Claude Code's state.</dd>
+<dt>Lost</dt><dd>Seeing all of it in one column of one screen.</dd></dl></div>
+<div class="prop"><h3><span class="num">12</span>The Crew section: one task form</h3>
+<dl><dt>Goes</dt><dd>The "Assign a task" form at the end of Crew (the app has three task forms: there, in a project's Tasks and history, and in Builder), and the prompt builder's source panel that sits in Crew.</dd>
+<dt>Moves to</dt><dd>Each member's card gets <b>Give a task</b>, which opens the project's Tasks form with that member chosen (a base agent asks which project first). The builder's source and "Update from the library" go to the Builder's header. Builder's "Send as a task" stays: it sends a prompt.</dd>
+<dt>Lost</dt><dd>Choosing agent and project in one form on Crew.</dd></dl></div>
+
+<h2>Before and after</h2>
+<p class="lead">Red dashed: what goes or repeats. Green: where it lands. The numbers are the proposals'.</p>
+
+<h3 id="a1">A project's page · computer (1366 px)</h3>
+<div class="pair">
+<figure><figcaption>Today</figcaption><a class="shot" href="today-project-desktop.png"><img src="today-project-desktop.png" width="1366" height="1310" alt="Today: a project's page on the computer, with 13 menu items, five big actions, ten tabs and three summaries on At a glance">
+<span class="mark bad in" style="left:0;top:27.5%;width:14.5%;height:17.5%"><i>7 8</i></span>
+<span class="mark bad in" style="left:36.8%;top:49.6%;width:61.6%;height:5.6%"><i>10 3 2</i></span>
+<span class="mark bad in" style="left:30.8%;top:67.6%;width:61%;height:3.4%"><i>1–5</i></span>
+<span class="mark bad in" style="left:92.2%;top:39.2%;width:5.8%;height:3%"><i>9</i></span>
+<span class="mark bad in" style="left:16.3%;top:80.4%;width:81.8%;height:19.2%"><i>6</i></span></a></figure>
+<figure><figcaption>Proposed (mockup)</figcaption>
+<div class="m">
+<div class="top"><span class="brand">CHIEFMATE</span><span class="muted">FOCUS</span><span class="brass">Corner bakery shop</span><span class="muted">Checkout review · step 1 of 2</span></div>
+<div class="strip"><span class="on">Corner bakery shop <span class="c red">2</span></span><span>Field notes · In the queue</span><span class="muted">More (3)</span><span class="muted" style="margin-left:auto">All projects</span></div>
+<div class="body"><nav>
+<div>Conversation</div><div>Needs you <span class="c red">8</span></div><div data-g="7">In progress <span class="c">3</span></div><div>Planning <span class="c">2</span></div><div class="cur">Projects</div><div>Deliveries</div>
+<div class="grp">MORE</div><div data-g="8">Radar <span class="c">2</span></div><div>Missions</div><div>Crew</div><div>Builder</div><div>Usage <span class="c">2</span></div></nav>
+<div class="page"><div style="display:flex;justify-content:space-between;align-items:start"><div><h4>Corner bakery shop</h4><div class="muted" style="font-size:12px">Online orders for a neighborhood bakery.</div></div><span class="btn">More ▾</span></div>
+<div class="line"><span class="brass">■ Running: Checkout review</span><span class="muted">·</span><span>Memory 1.5 GB</span><span class="muted">·</span><span>Branch <code>main</code></span></div>
+<div class="acts" data-g="10 · 3 · 2"><div class="act pri"><b>Work now ▾</b><small>With the team lead</small></div><div class="act"><b>Talk to the team lead</b><small>1 open request</small></div><div class="act"><b>Ask the crew to do it</b><small>Goes to the queue</small></div></div>
+<div class="wait"><span>WAITING FOR YOU · 1 info</span><span class="muted">See all ▾</span></div>
+<div class="tabs" data-g="1–5"><span class="on">At a glance</span><span>Live<em>2</em></span><span>Tasks and history<em>1</em></span><span>Files</span><span>Context</span></div>
+<div class="cards" data-g="6"><div class="card"><span class="lbl">Crew now</span><b>Checkout review</b><small>Designer · step 1 of 2</small></div><div class="card"><span class="lbl">Last run</span><b>Menu photos</b><small class="ok">Merged · 06/12</small></div><div class="card"><span class="lbl">Planning →</span><b>6 open items</b><small>#3 Gift cards at checkout</small></div><div class="card"><span class="lbl">Deliveries</span><b>1 waiting for you</b><small>Weekly sales note</small></div><div class="card"><span class="lbl">Your last session</span><b>Fixed the opening hours</b><small>Left open: holiday banner</small></div><div class="card"><span class="lbl">Audience</span><b>528 visits in 7 days</b><small>↑ 14%</small></div></div>
+<div class="det">▸ Details: deliveries, open items, runs of the week, live sessions</div></div></div>
+</div></figure></div>
+<p class="lead">Today: the menu has Audience and Log; five big actions (two start a session with an agent, two open conversations that also have tabs); ten tabs; At a glance says the same matters three times (cards, Open matters, Deliveries) and ends with a process table. Proposed: eleven menu items; three actions; five tabs; one summary with its details folded.</p>
+
+<h3 id="a2">A project's page · phone (360 px)</h3>
+<div class="pair narrow">
+<figure><figcaption>Today</figcaption><a class="shot" href="today-project-phone.png"><img src="today-project-phone.png" width="360" height="1530" alt="Today: a project's page on a phone, five big actions and the first three of ten tabs in view">
+<span class="mark bad in" style="left:2%;top:34%;width:96%;height:16.2%"><i>10 3 2</i></span>
+<span class="mark bad in" style="left:2%;top:56%;width:96%;height:3.6%"><i>1–5</i></span>
+<span class="mark bad in" style="left:2%;top:88%;width:96%;height:11%"><i>6</i></span></a></figure>
+<figure><figcaption>Proposed (mockup)</figcaption>
+<div class="m phone">
+<div class="top"><span class="brand">⚓</span><span class="brass">Corner bakery shop</span><span class="muted" style="margin-left:auto">●</span></div>
+<div class="strip"><span class="on">Corner bakery <span class="c red">2</span></span><span class="muted">More (3)</span></div>
+<div class="page"><div style="display:flex;justify-content:space-between"><h4>Corner bakery shop</h4><span class="btn">More ▾</span></div>
+<div class="line"><span class="brass">■ Running: Checkout review</span><span>Memory 1.5 GB</span></div>
+<div class="acts" data-g="10 · 3 · 2"><div class="act pri"><b>Work now ▾</b><small>With the team lead</small></div><div class="act"><b>Talk to the team lead</b><small>1 open request</small></div><div class="act"><b>Ask the crew</b><small>Goes to the queue</small></div></div>
+<div class="wait"><span>WAITING FOR YOU · 1</span><span class="muted">See all ▾</span></div>
+<div class="tabs" data-g="1–5"><span class="on">At a glance</span><span>Live<em>2</em></span><span>Tasks<em>1</em></span><span>Files</span><span>Context</span></div>
+<div class="cards"><div class="card"><span class="lbl">Crew now</span><b>Checkout review</b><small>Designer · step 1 of 2</small></div><div class="card"><span class="lbl">Last run</span><b>Menu photos</b><small class="ok">Merged · 06/12</small></div><div class="card"><span class="lbl">Planning →</span><b>6 open items</b></div><div class="card"><span class="lbl">Deliveries</span><b>1 waiting for you</b></div></div>
+<div class="det">▸ Details</div></div>
+<div class="bar"><span>Conversation</span><span>For you</span><span>Ongoing</span><span class="cur">Projects</span><span>Deliveries</span><span>More</span></div>
+</div></figure></div>
+<p class="lead">Today a 360 px phone shows three and a half of the ten tabs and slides for the rest. With five, the strip is almost all in view (the phone could say "Tasks" for "Tasks and history").</p>
+
+<h3 id="b">The side menu · phone (360 px)</h3>
+<div class="pair narrow">
+<figure><figcaption>Today: More open</figcaption><a class="shot" href="today-more-phone.png"><img src="today-more-phone.png" width="360" height="475" alt="Today: the phone's More list with eight items">
+<span class="mark bad" style="left:1%;top:18%;width:98%;height:10%"><i>8</i></span>
+<span class="mark bad" style="left:1%;top:68.4%;width:98%;height:10%"><i>7</i></span></a></figure>
+<figure><figcaption>Proposed (mockup)</figcaption>
+<div class="m phone"><div class="list"><div>Planning</div><div>Radar <span class="c">2</span></div><div>Missions</div><div>Crew</div><div>Builder</div><div>Usage <span class="c">2</span></div></div>
+<div class="bar"><span>Conversation</span><span>For you</span><span class="cur" data-g="7">Ongoing <span class="c red">1</span></span><span>Projects</span><span>Deliveries</span><span>More</span></div></div>
+<div class="m phone" style="margin-top:12px"><div class="page"><div class="tabs" data-g="7"><span>Now<em>3</em></span><span class="on">History<em>1</em></span></div><div class="row"><div class="grow"><b>Checkout review</b><div class="muted">Failed at step 2 · 20:14 · Reports</div></div></div><div class="row"><div class="grow"><b>Menu photos</b><div class="muted">Merged · 18:02 · Reports</div></div></div></div></div></figure></div>
+<p class="lead">Six items in More instead of eight. Log's mark (a failed run) moves to Ongoing; its list is In progress's History tab. On the computer, the menu loses the same two items (see the project page above).</p>
+
+<h3 id="c">A project's Live tab · computer and phone</h3>
+<div class="pair">
+<figure><figcaption>Today (after part 1), computer</figcaption><a class="shot" href="after-live-menu-desktop.png"><img src="after-live-menu-desktop.png" alt="Today: the Live tab with its New session menu; the team lead's conversation is in a tab of its own"></a></figure>
+<figure><figcaption>Proposed (mockup), computer</figcaption>
+<div class="m"><div class="page">
+<div class="tabs"><span>At a glance</span><span class="on">Live<em>3</em></span><span>Tasks and history</span><span>Files</span><span>Context</span></div>
+<div style="display:flex;justify-content:space-between;align-items:center"><span class="lbl">Sessions</span><span class="btn pri">New session ▾</span></div>
+<div class="menu" data-g="9" style="margin-left:auto;width:420px"><div><span><b>Shop work</b> <span class="muted">· Claude Code · Opus · 3 blocks</span></span><span class="seg"><span class="on">In the app</span><span>In a window</span></span></div><div><span><b>Shop review</b> <span class="muted">· Claude Code · Sonnet</span></span><span class="seg"><span class="on">In the app</span><span>In a window</span></span></div><div><span><b>Codex</b> <span class="muted">· automatic, in your clone</span></span><span class="seg"><span class="on">In the app</span><span>In a window</span></span></div></div>
+<div class="row pin" data-g="2" style="margin-top:28px"><span class="face"></span><div class="grow"><span class="tag">TEAM LEAD</span><br><b>Conversation with the team lead</b><div class="muted">Plans with you; what is to be done goes to the manager · 1 open request</div></div><span class="btn">Open</span></div>
+<div class="row"><span class="face"></span><div class="grow"><b>Work now: Designer</b><div class="muted">Claude Code · your turn · 12 min</div></div><span class="btn">Open</span></div>
+<div class="req"><span><b>Request:</b> Add gift cards to the checkout</span><span class="brass">Waiting for the manager</span></div>
+<div class="feed">The team lead's conversation, below its requests…</div></div></div></figure>
+</div>
+<div class="pair narrow" style="margin-top:16px">
+<figure><figcaption>Today (after part 1), phone</figcaption><a class="shot" href="after-live-menu-phone.png"><img src="after-live-menu-phone.png" alt="Today: the Live tab on a phone, its New session menu open"></a></figure>
+<figure><figcaption>Proposed (mockup), phone</figcaption>
+<div class="m phone"><div class="page">
+<div class="tabs"><span>At a glance</span><span class="on">Live<em>3</em></span><span>Tasks</span><span>Files</span><span>Context</span></div>
+<div class="btn pri" style="display:block;text-align:center">New session ▾</div>
+<div class="menu" data-g="9"><div><span><b>Shop work</b><br><span class="muted">Claude Code · Opus</span></span><span class="seg"><span class="on">App</span><span>Window</span></span></div><div><span><b>Codex</b><br><span class="muted">automatic</span></span><span class="seg"><span class="on">App</span><span>Window</span></span></div></div>
+<div class="row pin" data-g="2" style="margin-top:28px"><span class="face"></span><div class="grow"><span class="tag">TEAM LEAD</span><br><b>Conversation</b><div class="muted">1 open request</div></div></div>
+<div class="row"><span class="face"></span><div class="grow"><b>Work now: Designer</b><div class="muted">your turn · 12 min</div></div></div></div></div></figure></div>
+<p class="lead">The window choice only shows on the computer where Chiefmate runs; from another device the menu stays as today.</p>
+
+<h3 id="d">In progress's side column · computer</h3>
+<div class="pair narrow">
+<figure><figcaption>Today</figcaption><a class="shot" href="today-progress-side-desktop.png"><img src="today-progress-side-desktop.png" width="330" height="1360" alt="Today: In progress's side column, the bridge with the crew list and the Situation panel">
+<span class="mark bad" style="left:3%;top:15.4%;width:94%;height:35.4%"><i>11</i></span>
+<span class="mark bad" style="left:3%;top:59.6%;width:94%;height:39%"><i>11</i></span></a></figure>
+<figure><figcaption>Proposed (mockup)</figcaption>
+<div class="m" style="width:330px"><div class="page"><div class="side" data-g="11"><div class="lbl">Chiefmate</div><div>Manager <span class="ok">■ Ready</span></div><div class="muted">Chiefmate 0.5.1, up to date · Claude Code 2.1, ready</div></div>
+<div class="feed">Meters: in the bottom bar and in Usage. Context: in each run's block and the Conversation's header. Next mission: Missions. The crew: Crew.</div></div></div>
+<p class="lead" style="margin-top:8px">On a phone these panels sit at the end of In progress, after every run; the proposal removes the same blocks there, leaving one line.</p></figure></div>
+
+<h2>Merges I would not do</h2>
+<p class="lead">So the boundary is visible: these look alike from far away but serve different moments.</p>
+<div class="prop not"><h3><span class="num">A</span>Needs you inside the Conversation</h3><p>The cards are the owner's action list, each gone when solved; in a conversation they would scroll away under new messages, and "one card per matter" would turn into repeated reminders.</p></div>
+<div class="prop not"><h3><span class="num">B</span>Radar inside Planning</h3><p>Radar scores ideas for new projects; Planning orders work on existing ones. Mixed, a few ideas would be buried among hundreds of board items, and the board's filters and drag order don't apply to ideas.</p></div>
+<div class="prop not"><h3><span class="num">C</span>Deliveries and Log together</h3><p>Deliveries is what the owner reads (files and results, each marked new until opened); Log is how each run went (steps, checks, reports). One list would bury the unread deliveries among the steps.</p></div>
+<div class="prop not"><h3><span class="num">D</span>Missions inside Planning or the queue</h3><p>Missions are standing jobs with a schedule that runs every day; the board and the queue hold one-off work. Joined, the schedule would have no home.</p></div>
+<div class="prop not"><h3><span class="num">E</span>Files and Context in one tab</h3><p>Files is what is on disk to browse; Context is what each agent is told, put together by the runs' own code and editable. Different questions, and Context alone is long.</p></div>
+<div class="prop not"><h3><span class="num">F</span>Projects inside Usage or In progress</h3><p>Projects is the only list of every project, idle ones included (the strip's "All projects"), and the place to stop what runs on the computer. In progress shows only what is active.</p></div>
+<div class="prop not"><h3><span class="num">G</span>Removing the project strip's state words</h3><p>The title bar's Focus names one project; the strip says each active project's state, and on a phone it is the only place that does. The repetition is one word for one project.</p></div>
+<div class="prop not"><h3><span class="num">H</span>Tasks and history into Log</h3><p>The project's tab holds its queue controls (move, hold, cancel) and the new-task form; Log has neither, and the project would lose its own queue.</p></div>
+
+<h2>Inventory: every screen</h2>
+<p class="lead">"Elsewhere" lists where the same content also appears. "Use" is read from what the feature holds: "every day", "often", "rarely used", or "no record" where nothing is kept. Computer and phone show the same screens; the phone column says where each one sits there.</p>
+<div class="scroll"><table>
+<thead><tr><th>Screen</th><th>What it is for</th><th>Elsewhere</th><th>Phone</th><th>Use</th><th>Proposal</th></tr></thead><tbody>
+<tr><td colspan="6" class="lbl" style="color:#c9a45d">Side menu (13 items)</td></tr>
+<tr><td>Conversation <code>#manager</code></td><td>Talk to the manager; focus mode</td><td>Project's Manager tab (the same chat, moved)</td><td>Bottom bar</td><td>Every day</td><td>3</td></tr>
+<tr><td>Needs you <code>#decisions</code></td><td>Cards, calls and requests, urgent first</td><td>Notice band, call bar, project's "Waiting for you", focus bar, strip counts</td><td>Bottom bar ("For you")</td><td>Every day</td><td>A (keep)</td></tr>
+<tr><td>In progress <code>#operations</code></td><td>Focus, runs, live sessions, queue, bridge, Situation</td><td>Project's Tasks tab (its runs and queue), title bar Focus, bottom bar (usage)</td><td>Bottom bar ("Ongoing")</td><td>Every day while work runs</td><td>7, 11</td></tr>
+<tr><td>Planning <code>#planning</code></td><td>The board, by project and priority</td><td>Project's Planning tab, At a glance card, Needs you (items to decide)</td><td>More</td><td>Every day (the crew and the manager add items daily)</td><td>5</td></tr>
+<tr><td>Projects <code>#projects</code></td><td>Every project; processes and memory on the computer</td><td>Strip's "All projects", project's "On this computer"</td><td>Bottom bar</td><td>No record</td><td>6, F</td></tr>
+<tr><td>Deliveries <code>#deliveries</code></td><td>What the crew delivered, new until opened</td><td>At a glance Deliveries panel and Open matters</td><td>Bottom bar</td><td>Often; many entries stay unopened</td><td>6, C</td></tr>
+<tr><td>· Instructions <code>#instructions</code></td><td>Each change to what agents are told</td><td>Project's Context tab</td><td>Tab of Deliveries</td><td>Rarely opened</td><td>Keep (see report)</td></tr>
+<tr><td>Audience <code>#audience</code></td><td>Visits to the projects' sites</td><td>At a glance Audience card</td><td>More</td><td>Empty until a project has the setting</td><td>8</td></tr>
+<tr><td>Radar <code>#radar</code></td><td>Scored ideas for new projects</td><td>None (a board item may link to one)</td><td>More</td><td>Often (missions update it)</td><td>B (keep)</td></tr>
+<tr><td>Missions <code>#missions</code></td><td>Standing jobs with schedules</td><td>Situation's next mission; Log</td><td>More</td><td>Every day (scheduled runs)</td><td>D (keep)</td></tr>
+<tr><td>Crew <code>#crew</code></td><td>Org charts, base agents, effort, calls settings, builder source, task form</td><td>Project's Crew tab, bridge crew list, two other task forms</td><td>More</td><td>No record of visits; effort changed now and then</td><td>1, 12</td></tr>
+<tr><td>Builder <code>#builder[/id]</code></td><td>Prompt from the document of blocks</td><td>Project's Builder tab; More's "Prompt builder, then a live session"</td><td>More</td><td>No record</td><td>4</td></tr>
+<tr><td>Log <code>#log[/run]</code></td><td>Every run with its reports</td><td>Project's Tasks and history; "Reports" buttons</td><td>More</td><td>No record</td><td>7</td></tr>
+<tr><td>Usage <code>#usage</code></td><td>Accounts, limits, spending, costs, autopilot, reader</td><td>Bottom bar, Situation meters, bridge account line</td><td>More (and the bottom bar's usage on the computer)</td><td>No record</td><td>11</td></tr>
+<tr><td colspan="6" class="lbl" style="color:#c9a45d">A project's page</td></tr>
+<tr><td>Header</td><td>Name, status line, 5 big actions, More (up to 11 items), Waiting for you</td><td>Actions open tabs that exist too</td><td>Folds into one line inside a tab</td><td>Every day</td><td>9, 10</td></tr>
+<tr><td>At a glance</td><td>Cards, Open matters, Deliveries, facts, processes</td><td>Tasks, Planning, Deliveries, Projects</td><td>Tab 1</td><td>Every day</td><td>6</td></tr>
+<tr><td>Live</td><td>Live sessions, New session, the chosen conversation</td><td>Crew tab (sessions), More (session items), In progress (sessions)</td><td>Tab 2</td><td>Every day (Work now)</td><td>2, 9</td></tr>
+<tr><td>Manager</td><td>The Conversation inside the project</td><td>Conversation</td><td>Tab 3</td><td>Rarely used</td><td>3</td></tr>
+<tr><td>Team lead / In charge</td><td>Conversation with the agent in charge; its requests</td><td>Live (it is a live session); Work now</td><td>Tab 4</td><td>Rarely used</td><td>2</td></tr>
+<tr><td>Crew</td><td>The project's team, who reviewed each run, its sessions and profiles</td><td>Crew section; Live tab</td><td>Tab 5</td><td>No record</td><td>1</td></tr>
+<tr><td>Tasks and history</td><td>Runs, queue controls, new task, recent history</td><td>In progress, Log</td><td>Tab 6</td><td>Often</td><td>H (keep)</td></tr>
+<tr><td>Planning</td><td>The project's open items, read-only</td><td>Planning</td><td>Tab 7</td><td>No record</td><td>5</td></tr>
+<tr><td>Files</td><td>Folders and the viewer</td><td>Deliveries' files</td><td>Tab 8</td><td>No record</td><td>E (keep)</td></tr>
+<tr><td>Context</td><td>What each agent is told; changing it; its history</td><td>Instructions tab</td><td>Tab 9</td><td>No record</td><td>E (keep)</td></tr>
+<tr><td>Builder</td><td>The Builder section with the project chosen</td><td>Builder</td><td>Tab 10</td><td>No record</td><td>4</td></tr>
+<tr><td colspan="6" class="lbl" style="color:#c9a45d">Around every screen</td></tr>
+<tr><td>Title bar</td><td>Focus line, power, away, energy, presence, clock</td><td>Strip state words; bottom bar (Claude Code's state)</td><td>One line</td><td>Always on</td><td>G (keep)</td></tr>
+<tr><td>Project strip</td><td>Active projects with their state; More; All projects</td><td>Projects; In progress's Focus cards</td><td>Slides sideways</td><td>Always on</td><td>G (keep)</td></tr>
+<tr><td>Notice band</td><td>One notice, the rest behind "More N" (part 1)</td><td>Needs you, each section's list</td><td>Same</td><td>Always on</td><td>Done in part 1</td></tr>
+<tr><td>Call bar</td><td>The crew's calls, on every page but Needs you</td><td>Needs you</td><td>Folds into one line</td><td>When a step calls</td><td>Keep</td></tr>
+<tr><td>Bottom bar</td><td>Queue, usage (opens Usage), Claude Code, memory</td><td>Title bar, bridge, Situation</td><td>Thin line (usage)</td><td>Always on</td><td>11</td></tr>
+<tr><td>Live session page <code>#session/id</code></td><td>A session outside any project</td><td>In progress's sessions</td><td>Same</td><td>Now and then</td><td>Keep</td></tr>
+<tr><td>Agent's panel</td><td>A run's agent: steps, logbook, talk</td><td>In progress's run block</td><td>Full screen</td><td>Often</td><td>Keep</td></tr>
+<tr><td>Dialogs</td><td>Power, energy, away pace, focus, do now, hold, confirm, strong confirm, viewer, hire an agent, archive, account switch, voice notice, context, what the crew said</td><td>—</td><td>Full screen</td><td>When needed</td><td>Keep</td></tr>
+</tbody></table></div>
+</main></body></html>

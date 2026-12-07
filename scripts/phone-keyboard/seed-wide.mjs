@@ -66,6 +66,12 @@ export function wideConfig(clones, data) {
     default_account: 'principal',
     accounts: [{ id: 'principal', name: 'Conta principal da equipe de desenvolvimento' }, { id: 'reserva', name: WORD, config_dir: path.join(data, 'homes', '.claude-reserva') }],
     prompt_builder: { file: path.join(data, 'montador.md') },
+    // two live session profiles of the shop's own, one with a long word (its automatic Codex profile is the third):
+    // the Live tab's New session is a menu naming each one
+    sessions: {
+      'loja-checkout': { name: `Loja: checkout ${WORD} (Claude Code)`, tool: 'claude', project: 'loja', prompt_blocks: ['Loja virtual'], model: 'claude-sonnet-5-5' },
+      'loja-textos': { name: 'Loja: textos do site', tool: 'claude', project: 'loja', prompt_blocks: ['Loja virtual', 'Começar'] },
+    },
   };
 }
 const BUILDER = [

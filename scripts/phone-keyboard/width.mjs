@@ -146,6 +146,8 @@ export const SCREENS = [
   { name: 'instructions, a change open', hash: CHANGE.shop, has: '#instructions-view .instr-detail .il.add' },
   { name: 'instructions, saying why', hash: CHANGE.writer, act: CLICK_WHEN('#instructions-view [data-instr-note-open]'), has: '#instructions-view [data-instr-reason]' },
   { name: 'planning', hash: '#planning', has: '#view-planning .plan-row' },
+  // A long hint in one line, the rest on a tap of its "?" (ui/help.js)
+  { name: 'planning, its help open', hash: '#planning', act: "const d = document.querySelector('#view-planning .view-header .help'); if (!d.open) d.querySelector('summary').click()", has: '#view-planning .view-header .help[open] .help-more' },
   { name: 'radar', hash: '#radar', has: '#view-radar .radar-card' },
   { name: 'missions', hash: '#missions', has: '#missions .mission' },
   { name: 'crew, folded', hash: '#crew', phone: {}, has: '#teams .fold-line' },
@@ -167,6 +169,8 @@ export const SCREENS = [
   { name: 'project, live, its sessions open', hash: '#project/loja/live/loja-frete', phone: { folds: { lives: false } }, has: '.live-list .live-card' },
   { name: 'in progress, its projects open', hash: '#operations', phone: { folds: { steer: false } }, has: '#steer-cards .steer-card' },
   { name: 'project, live', hash: '#project/loja/live/loja-frete', has: '#live-feed .live-action' },
+  // One New session control (ui/choose.js): with several profiles, a menu naming each one apart
+  { name: 'project, live, the New session menu', hash: '#project/loja/live/loja-frete', act: "const d = document.querySelector('#project-live-list .choose'); if (!d.open) d.querySelector('summary').click()", has: '#project-live-list .choose[open] .menu-choice' },
   { name: 'project, live, its consultations unfolded', hash: '#project/loja/live/loja-frete', act: "for (const b of document.querySelectorAll('[data-consult-fold][aria-expanded=\"false\"]')) b.click()", has: '#live-feed .consult[data-state="done"] .consult-answer:not(.folded)' },
   { name: 'project, live, the @ list', hash: '#project/loja/live/loja-frete', act: "const f = document.querySelector('#live-text'); f.focus(); f.value = '@'; f.dispatchEvent(new Event('input', { bubbles: true }))", has: '#mention-list:not([hidden]) .mention-option' },
   { name: 'project, live, replying to a message', hash: '#project/loja/live/loja-frete', act: "[...document.querySelectorAll('#live-feed [data-msg-reply]')].at(-1).click()", has: '#live-quote:not([hidden])' },
