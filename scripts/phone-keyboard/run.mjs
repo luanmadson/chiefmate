@@ -13,7 +13,7 @@ import { launch, newPage, sleep } from './cdp.mjs';
 import { startProxy } from './proxy.mjs';
 import { seedInstructions } from './seed-instructions.mjs';
 import { seedWide, seedWideRuns, stretch, wideState } from './seed-wide.mjs';
-import { clonesOf, config, consultScene, LONG_CALL, seedAccountRuns, seedAccounts, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRadar, seedRuns } from './seed.mjs';
+import { clonesOf, config, consultScene, isArchive, LONG_CALL, seedAccountRuns, seedAccounts, seedArchive, seedBase, seedDeliveries, seedImages, seedProjectRuns, seedProjects, seedRadar, seedRuns } from './seed.mjs';
 import { needsParts, needsState, seedNeeds, seedNeedsRuns } from './seed-needs.mjs';
 import { FLOWS } from './flows.mjs';
 
@@ -63,6 +63,9 @@ function copyApp(port, scene) {
   writeFileSync(path.join(APP, 'config', 'chiefmate.json'), JSON.stringify(config(port, scene, HOMES), null, 2));
 }
 
+/** The projects scene and the archive scenes built on it (seedArchive: a project hibernated, one retired). */
+const projectsLike = scene => scene === 'projects' || isArchive(scene);
+
 let server = null;
 async function startServer(scene) {
   await stopServer();
@@ -70,8 +73,9 @@ async function startServer(scene) {
   const port = await freePort();
   copyApp(port, scene);
   rmSync(DATA, { recursive: true, force: true });
-  seedBase(DATA, { charge: scene !== 'projects' && !needsParts(scene), consult: consultScene(scene), workNow: scene === 'task-talk' });
-  if (scene === 'projects') seedProjects(DATA);
+  seedBase(DATA, { charge: !projectsLike(scene) && !needsParts(scene), consult: consultScene(scene), workNow: scene === 'task-talk' });
+  if (projectsLike(scene)) seedProjects(DATA);
+  if (isArchive(scene)) seedArchive(DATA); // a project hibernated, one retired, a mission suspended (src/standing.mjs)
   if (scene === 'radar') seedRadar(DATA); // a dozen ideas in three tracks, for the radar's filters
   if (needsParts(scene)) seedNeeds(DATA, needsParts(scene)); // the Needs you section, its matters as the scene asks
   rmSync(CLONES, { recursive: true, force: true });
@@ -110,7 +114,7 @@ async function startServer(scene) {
     await sleep(100);
   }
   // The runs only now: one marked as running at the start would go back to the queue.
-  const runs = delivered ?? (['none', 'images', 'radar'].includes(scene) ? null : needsParts(scene) ? seedNeedsRuns(DATA, needsParts(scene)) : scene === 'wide' ? seedWideRuns(DATA) : scene === 'accounts' ? seedAccountRuns(DATA) : scene === 'projects' ? seedProjectRuns(DATA) : seedRuns(DATA, ['long', 'task-talk'].includes(scene) ? 'quiet' : scene, path.join(APP, 'workspaces')));
+  const runs = delivered ?? (['none', 'images', 'radar'].includes(scene) ? null : needsParts(scene) ? seedNeedsRuns(DATA, needsParts(scene)) : scene === 'wide' ? seedWideRuns(DATA) : scene === 'accounts' ? seedAccountRuns(DATA) : projectsLike(scene) ? seedProjectRuns(DATA) : seedRuns(DATA, ['long', 'task-talk'].includes(scene) ? 'quiet' : scene, path.join(APP, 'workspaces')));
   // A long call, sent as an agent would (its text kept as the server keeps it): the designer's run asks for it.
   if (scene === 'long') {
     const r = await fetch(`http://127.0.0.1:${port}/api/needs-you`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chiefmate': '1', origin: `http://127.0.0.1:${port}` }, body: JSON.stringify({ run: runs.loja, step: 1, what: LONG_CALL, wait: true }) });
@@ -322,17 +326,17 @@ let pulseOf = null;
 async function patchState(state) {
   if (needsParts(server?.scene)) needsState(state, DATA);
   if (server?.scene === 'wide' && server.runs) wideState(state, server.runs, id => JSON.parse(readFileSync(path.join(DATA, 'runs', `${id}.json`), 'utf8')));
-  if (!['accounts', 'projects'].includes(server?.scene) || !server.runs?.going) return;
+  if (!(server?.scene === 'accounts' || projectsLike(server?.scene)) || !server.runs?.going) return;
   const id = server.runs.going;
   if (!(state.running ?? []).some(r => r.id === id)) {
     const run = JSON.parse(readFileSync(path.join(DATA, 'runs', `${id}.json`), 'utf8'));
     state.running = [...(state.running ?? []), {
       ...run, step: 1, agent: run.steps[0].agent, stepStarted: run.started, context: null, actions: [], talking: false,
-      doing: server.scene === 'projects' ? 'Recortando as fotos da coleção' : 'Escrevendo a página de receitas',
+      doing: projectsLike(server.scene) ? 'Recortando as fotos da coleção' : 'Escrevendo a página de receitas',
       pastLimits: run.limitPass ? { by: run.limitPass.by, at: run.limitPass.at, step: run.limitPass.step } : null, speech: null,
     }];
   }
-  if (server.scene !== 'projects') return;
+  if (!projectsLike(server.scene)) return;
   const live = (state.sessions?.open ?? []).find(s => s.id === server.runs.session);
   if (live) Object.assign(live, { phase: 'working', turn: { since: new Date(Date.now() - 60_000).toISOString(), last: { text: 'Editando o cabeçalho do site' } } });
   // the same projects at another moment, as the flow asks (variant)

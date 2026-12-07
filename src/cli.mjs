@@ -1471,6 +1471,7 @@ async function standingCommand(which) {
       ...r.skipped.map(m => `${m.id}: left as it is (${m.why}).`),
     ];
     if (!lines.length) lines.push('No old mark to migrate: nothing to change.');
+    else if (r.missions.some(m => m.cause === 'mission')) lines.push('One suspended on its own whose project is set aside comes back with that project once it is hibernated or retired (project-hibernate <project>, project-retire <project>).');
   } else if (which.startsWith('mission-')) {
     r = which === 'mission-suspend' ? s.suspendMission(config, id, { reason: option('--reason'), by, at }) : s.resumeMission(config, id, { by, at });
     const held = r.standing === 'hibernated' || r.standing === 'retired' ? ` Its project is ${r.standing}: it stays off until node src/cli.mjs project-reactivate ${config.missions[id].project}.` : '';
@@ -1492,11 +1493,7 @@ async function standingCommand(which) {
   if (steer.until) return console.log(`It is also paused in the focus, with a timed change pending until ${formatDateTime(steer.until)}: free it with node src/cli.mjs project-resume ${id} (that drops the pending return).`);
   if (dryRun) return console.log(`[dry run] Would also take it out of the focus's pause.`);
   const body = { action: 'project', project: id, to: 'active', by: by === 'manager' ? 'manager' : 'cli' };
-  try {
-    await api('/api/steer', body);
-  } catch {
-    changeSteer(body, { by: body.by }); // Chiefmate not running: the state is changed here
-  }
+  await apiOr('/api/steer', body, () => changeSteer(body, { by: body.by })); // Chiefmate not running: the state is changed here
   console.log("Also taken out of the focus's pause.");
 }
 

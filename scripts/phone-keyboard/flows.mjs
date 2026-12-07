@@ -1520,6 +1520,24 @@ export const FLOWS = {
     },
   },
   // The top bar on every page, then the power dialog opened from it. No keyboard: what a finger can tap under 44 px.
+  // The archive scenes (seedArchive in seed.mjs): a project hibernated with its mission, a stalled delivery, a run in
+  // the queue and board items; one retired; a mission suspended in an active project. Each section where they show,
+  // from the top. "archive-legacy": the same data with the manager's old marks, not migrated (the before).
+  ...Object.fromEntries(['archive', 'archive-legacy'].map(scene => [scene, {
+    scene,
+    desktop: true,
+    async run({ open, capture, sleep, page, afterReading }) {
+      const seen = {};
+      for (const view of ['operations', 'decisions', 'projects', 'missions', 'planning', 'deliveries']) {
+        await open(`#${view}`);
+        await afterReading();
+        await sleep(500);
+        seen[view] = { sideways: await page.eval('document.documentElement.scrollWidth - innerWidth') };
+        await capture(`${scene}-${view}`);
+      }
+      return seen;
+    },
+  }])),
   'top-power': {
     scene: 'none',
     desktop: true,

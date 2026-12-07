@@ -2025,6 +2025,8 @@
   "{count} {count:project|projects}": "{count} {count:projeto|projetos}",
   "Working now": "Trabalhando agora",
   "Paused by you": "Pausado por você",
+  "Hibernated": "Hibernado",
+  "Retired": "Desativado",
   "Paused: everything is paused": "Pausado: tudo está pausado",
   "Waiting for the focus to end": "Esperando o foco acabar",
   "In the queue: {count}": "Na fila: {count}",

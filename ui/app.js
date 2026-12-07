@@ -1307,7 +1307,7 @@ function tabLook(p) {
     ...p.crew.map(r => t('Crew at work: {who}, {title}', { who: r.agent ? agentName(r.agent, p.id) : t('preparing'), title: r.title })),
   ];
   const waits = p.queued ? t('In the queue: {count}', { count: p.queued }) : '';
-  const held = { paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
+  const held = { hibernated: t('Hibernated'), retired: t('Retired'), paused: t('Paused by you'), focus: t('Out of the focus'), all: t('Everything paused') }[p.hold] ?? '';
   const needs = p.needs.count ? (p.needs.urgent ? t('Needs you, urgent: {count}', { count: p.needs.count }) : t('Needs you: {count}', { count: p.needs.count })) : '';
   const word = p.needs.count ? (p.needs.urgent ? t('Urgent') : t('Needs you'))
     : yours.some(s => s.turn === 'owner') ? t('Your turn')
@@ -1748,6 +1748,7 @@ function steerState(p, act) {
   if (act.runs.length || act.live.some(agentsTurn)) return [t('Working now'), 'ok', 'working'];
   if (act.live.some(s => s.turn === 'owner')) return [t('Your turn'), 'accent', 'live'];
   if (act.live.length) return [t('Live session'), 'accent', 'live'];
+  if (p.hold === 'hibernated' || p.hold === 'retired') return [t(p.hold === 'retired' ? 'Retired' : 'Hibernated'), 'neutral', 'paused']; // set aside (src/standing.mjs)
   if (p.hold === 'paused') return [t('Paused by you'), 'warn', 'paused'];
   if (p.hold === 'all') return [t('Paused: everything is paused'), 'warn', 'paused'];
   if (p.hold === 'focus') return [t('Waiting for the focus to end'), 'neutral', 'waiting'];
