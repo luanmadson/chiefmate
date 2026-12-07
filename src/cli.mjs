@@ -345,6 +345,12 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 forced). The main branch only in a project with "main_push": "card":
                                                 a card for the owner first, then sent once they allow it (within 30
                                                 minutes); the main branch of any other project only through a merge
+  node src/cli.mjs open-pr <run>                for the manager: a local delivery of a project whose repository is on
+                                                GitHub sent as a pull request (a plain push of its branch, then "gh pr
+                                                create" with its title and text, no trace of Chiefmate), only with the
+                                                owner's OK recorded by their click on its card ("Send and open the pull
+                                                request") and only while its branch and text are what they agreed to:
+                                                to try again after that click's push or gh failed. Never merges
   node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]
                                                 for the manager: creates a private repository in the owner's GitHub
                                                 account for a local folder at once, adds it to the folder as "origin"
@@ -2412,6 +2418,18 @@ async function main() {
         console.log(`${r.again ? 'Still waiting' : 'Waiting'} for the owner's card in the app: the main branch ${branch} of ${r.waiting?.repo ?? dir}. Nothing was sent.`);
         console.log('When the owner allows it ("push_allowed" news), run the same command again, once, within 30 minutes.');
       }
+      return;
+    }
+    case 'open-pr': {
+      // A local delivery sent as a pull request, only with the owner's OK from its card (src/localpr.mjs). Never from a
+      // step of a run, and never with an OK of the manager's own: there is no option to give one.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never pushes nor opens pull requests: Chiefmate does that at the end of a run.');
+      const [id] = words();
+      if (!id) throw new Error('Which run? node src/cli.mjs open-pr <run>');
+      const { sendWithOk } = await import('./localpr.mjs');
+      const r = await sendWithOk(id, { config: loadConfig() });
+      if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} The owner's OK stays recorded: try again once the cause is fixed. Never force a push.`);
+      console.log(`${r.reused ? 'Sent; the pull request already open for the branch was taken' : 'Sent and opened'}: ${r.url}. Tell the owner in one line, with its address.`);
       return;
     }
     case 'repo-create': {

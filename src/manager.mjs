@@ -19,6 +19,7 @@ import { noteManagerTurn } from './instructions.mjs';
 import { accountFor, outOfUsage, outReason, switchLines } from './switch.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
+import { githubRepo } from './localpr.mjs';
 import { processes } from './machine.mjs';
 import { autopilotLine, weekLine } from './autopilot.mjs';
 import { energyLine } from './energy.mjs';
@@ -302,7 +303,7 @@ export function situation(libraries = []) {
   const energy = energyLine(config);
   if (energy) lines.push(energy);
   lines.push(contextLine());
-  const delivery = p => (p.deliver === 'local' ? `, local delivery: the result is a branch in ${p.local_clone ?? 'the working copy'}, nothing goes to GitHub` : ', delivered as a pull request')
+  const delivery = p => (p.deliver === 'local' ? `, local delivery: the result is a branch in ${p.local_clone ?? 'the working copy'}, nothing goes to GitHub${githubRepo(p) ? ` until the owner's own click on its card ("${t('Send and open the pull request')}") pushes it and opens its pull request (open-pr only retries that OK)` : ''}` : ', delivered as a pull request')
     + (noTrace(p) ? ', no trace: others work on it, so its branch names (from the run titles), commits and files never name Chiefmate' : '')
     + (p.main_push === 'card' ? ', its main branch goes to GitHub through the owner\'s card (main_push): a plain "git -C <folder> push <remote> <main branch>" when the owner asks' : '');
   lines.push(`Projects: ${Object.entries(config.projects ?? {}).map(([id, p]) => `${id} (${p.name}, ${p.repository}${delivery(p)}${p.docs ? `, personal docs in ${p.docs}` : ''})`).join('; ') || 'none'}.`);

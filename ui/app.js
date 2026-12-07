@@ -2847,14 +2847,14 @@ function followCardHtml(c, { outcomes, buttons, links }) {
   const state = f.state ?? 'unknown';
   const words = {
     open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
-    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'),
+    merged: t('Merged on GitHub'), closed: t('Closed on GitHub'), unsent: t('Not sent yet: it waits for your OK'),
   };
   const who = f.reviewer ? t('Reviewer: {name}', { name: f.reviewer }) : t('Reviewer: nobody named on GitHub');
   const facts = [esc(who), f.since ? esc(waitedFor(f.since)) : ''].filter(Boolean).join(' · ');
   const summary = c.opinion?.short
     ? `${esc(t('Opinion for the reviewer'))}: <strong>${esc(c.opinion.short)}</strong>` : esc(t('Details'));
   const body = [
-    signsHtml(c.signs?.filter(s => !Object.values(words).includes(s.text)), esc),
+    signsHtml(c.signs?.filter(s => !s.send && !Object.values(words).includes(s.text)), esc),
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
@@ -2864,6 +2864,7 @@ function followCardHtml(c, { outcomes, buttons, links }) {
       <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
       <p class="follow-facts">${facts}</p>
       ${f.overdue ? `<p class="follow-overdue">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
+      ${signsHtml(c.signs?.filter(s => s.send), esc)}
       ${deliveredHtml(c)}
       <details class="decision-detail follow-opinion" data-detail="${esc(c.id)}"><summary>${summary}</summary>${body}</details>
       ${outcomes}
@@ -3135,6 +3136,8 @@ $('#decisions').addEventListener('click', async event => {
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
   if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), [`${c.label}: ${c.title}. ${how}`, c.sessionPr ? t('Nobody of the crew reviewed it.') : '', c.checksFailed ? c.risk : ''].filter(Boolean).join(' '), t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
+  // Sending a local delivery to GitHub as a pull request: the click is the owner's OK, and what reaches GitHub stays there.
+  if (c.kind === 'merge' && action === 'send' && c.send && !(await confirmDialog(t('Send and open the pull request'), `${c.label}: ${c.send.title}. ${t('The branch {branch} goes to {repo} and a pull request into {base} opens there, with this title and the text of the delivery; nothing is merged.', c.send)}`, t('Send'), t("What reaches GitHub can't be taken back from Chiefmate.")))) return;
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
     : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
@@ -3179,6 +3182,7 @@ $('#decisions').addEventListener('click', async event => {
         waiting_fix: c.sessionPr ? t('Nothing was merged: see why on the card.') : t('Already approved: nothing was merged again. The card shows how its fix goes.'),
         approved: t('Approved: it becomes a task for its agent, in its turn.'), postponed: t('Back to Planning, as Future: nothing was lost.'),
         allowed: t('Allowed: the manager may send it once now.'),
+        pr_opened: t('Sent: the pull request is open on GitHub.'), send_failed: t('Not sent: {why}', { why: r.why ?? '' }),
         refused: t('Refused: the manager is told.'), answered: t('Answer sent to the manager: {answer}', { answer }),
       }[r.done] ?? word);
     }

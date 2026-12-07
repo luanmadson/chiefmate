@@ -13,6 +13,6 @@
     "status": "node src/cli.mjs status",
     "check": "node scripts/check.mjs",
     "smoke": "node scripts/smoke.mjs",
-    "test": "node --test scripts/unit.mjs scripts/energy.test.mjs scripts/needs-cards.test.mjs scripts/actions.test.mjs scripts/modeundo.test.mjs scripts/opening.test.mjs scripts/sessionsync.test.mjs scripts/manageraddress.test.mjs scripts/workmember.test.mjs scripts/workwith-ui.test.mjs scripts/third-party.test.mjs scripts/instructions.test.mjs scripts/talk-interrupt.test.mjs scripts/reply.test.mjs scripts/audience.test.mjs scripts/audience-summary.test.mjs scripts/follow-ui.test.mjs scripts/fronts.test.mjs scripts/away.test.mjs scripts/standing.test.mjs scripts/archive-ui.test.mjs"
+    "test": "node --test scripts/unit.mjs scripts/energy.test.mjs scripts/needs-cards.test.mjs scripts/actions.test.mjs scripts/modeundo.test.mjs scripts/opening.test.mjs scripts/sessionsync.test.mjs scripts/manageraddress.test.mjs scripts/workmember.test.mjs scripts/workwith-ui.test.mjs scripts/third-party.test.mjs scripts/instructions.test.mjs scripts/talk-interrupt.test.mjs scripts/reply.test.mjs scripts/audience.test.mjs scripts/audience-summary.test.mjs scripts/follow-ui.test.mjs scripts/fronts.test.mjs scripts/away.test.mjs scripts/standing.test.mjs scripts/archive-ui.test.mjs scripts/localpr.test.mjs"
   }
 }
