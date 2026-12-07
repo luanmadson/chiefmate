@@ -26,7 +26,7 @@ import { closingState, closingTurn, closingWatch, compactCommand, compactWarn, N
 import { liveTurn } from '../src/runs.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
-import { answerText, composeMessage, midAnswerMessage, newsMessage, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { agentMessage, answerText, composeMessage, LOUD_MARKS, midAnswerMessage, newsMessage, quietEvents, quietItems, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, faceSeed, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -48,7 +48,7 @@ import { copyHolders, copyWait, copyWaitText, heldByDoNow, holdOf, lastRan, pass
 import {
   changeSession, checkSpending, configuredStart, effectiveLimits, forecast, projectsWithWork, readSpending, SAFETY, sessionMode, sessionNow, SPEND_TO, spendingStatus,
 } from '../src/spending.mjs';
-import { DIGEST_MINUTES, digestMs, HELD_WHILE_AWAY, isRoutine, NEWS_EVENTS, newsDue, waitingLine } from '../src/news.mjs';
+import { eventClass, foldOlder, HELD_WHILE_AWAY, lastSlot, minutesOf, NEWS_CLASSES, NEWS_EVENTS, newsClass, newsDue, nextSlot, notesText, restartNews, summaryDue, summaryEvent, summaryTimes, waitingLine } from '../src/news.mjs';
 import { conflictNote, fixConflicts, fixFor, fixState, queueFix } from '../src/merge.mjs';
 import { askedTool, copyHolder, endLine, goesOn, holdsCopy, limitPass, limitWaitCleared, limitWaitNote, pauseAbout, pausedLine, routineEnd, stepAccount, stepLimits, stepTool, toolLines, updatedTurn } from '../src/runs.mjs';
 import {
@@ -7867,25 +7867,121 @@ test('plan usage by project: each account, the period chosen, the manager and li
   assert.deepEqual([...html.matchAll(/data-plan-period="([^"]+)"/g)].map(m => m[1]), c.PLAN_PERIODS);
 });
 
-test('routine news waits for a digest; what cannot wait goes in a minute (item 382)', () => {
+test('each news event has a class: now, quiet or the summary (item 382)', () => {
+  // Every event has its class, and only the three exist.
+  assert.deepEqual(Object.keys(NEWS_CLASSES).sort(), [...NEWS_EVENTS].sort());
+  for (const [kind, c] of Object.entries(NEWS_CLASSES)) {
+    for (const v of [c.class, c.routine, c.urgent].filter(Boolean)) assert.ok(['now', 'quiet', 'summary'].includes(v), `${kind}: ${v}`);
+  }
+  // (a) now: what depends on the owner or is urgent, whatever the reporter says about routine.
+  for (const kind of ['run_failed', 'merge_failed', 'needs_you', 'update_blocked', 'memory_alert', 'watchdog', 'owner_request', 'account_identity', 'login_ending', 'account_twins', 'back', 'summary']) {
+    assert.equal(newsClass(kind), 'now', kind);
+    assert.equal(newsClass(kind, { routine: true }), 'now', `${kind} routine`);
+  }
+  // (b) quiet: the manager's part to do.
+  for (const kind of ['plan_proposed', 'idle', 'push_allowed', 'cleanup_allowed', 'defect', 'conflict', 'lead_forward', 'run_parked']) assert.equal(newsClass(kind), 'quiet', kind);
+  assert.equal(newsClass('plan_proposed', { routine: true }), 'quiet', 'a low-priority proposal is still triaged');
+  assert.equal(newsClass('pr_ready'), 'now', 'a pull request for the owner');
+  assert.equal(newsClass('pr_ready', { routine: true }), 'quiet', 'level 1, reviewed by its team lead: the manager merges it');
+  // (c) the summary: what asks nothing of anyone.
+  for (const kind of ['merged', 'update_installed', 'usage_alert', 'session_ended', 'autopilot_report', 'session_spare', 'question_closed']) assert.equal(newsClass(kind), 'summary', kind);
+  assert.equal(newsClass('run_finished'), 'now');
+  assert.equal(newsClass('run_finished', { routine: true }), 'summary', 'a run ended with nothing pending');
+  assert.equal(newsClass('run_paused', { routine: true }), 'summary', 'it resumes on its own');
+  assert.equal(newsClass('owner_decided', { routine: true }), 'summary');
+  assert.equal(newsClass('power', { routine: true }), 'summary');
+  assert.equal(newsClass('power', { routine: true, urgent: true }), 'now', 'urgent wins');
+  assert.equal(newsClass('account_signin', { urgent: true }), 'now');
+  assert.equal(newsClass('routine', { routine: 'yes' }), 'now', 'an unknown kind shows; routine must be true');
+  // What was kept before the classes: an old digest waits for the summary, the rest shows.
+  assert.equal(eventClass({ kind: 'merged', digest: true }), 'summary');
+  assert.equal(eventClass({ kind: 'run_failed' }), 'now');
+  assert.equal(eventClass({ kind: 'idle', class: 'quiet' }), 'quiet');
+  // What goes now waits for its minute only.
   const at = Date.parse('2026-11-30T12:00:00Z');
   const iso = ms => new Date(at + ms).toISOString();
-  assert.ok(isRoutine('update_installed') && isRoutine('merged') && isRoutine('session_ended'));
-  assert.ok(isRoutine('pr_ready', true) && !isRoutine('pr_ready') && !isRoutine('run_failed'));
-  assert.equal(digestMs({}), DIGEST_MINUTES * 60_000);
-  assert.equal(digestMs({ manager_digest_minutes: 45 }), 45 * 60_000);
-  assert.equal(digestMs({ manager_digest_minutes: 1 }), 5 * 60_000, 'kept to 5 minutes at least');
-  assert.equal(digestMs({ manager_digest_minutes: 999 }), 240 * 60_000);
-  assert.equal(digestMs({ manager_digest_minutes: 0 }), 0);
-  assert.equal(digestMs({ manager_digest_minutes: 'off' }), 0);
-  assert.equal(digestMs({ manager_digest_minutes: 'abc' }), DIGEST_MINUTES * 60_000);
-  const digest = 30 * 60_000;
-  assert.equal(newsDue([], digest), null);
-  // routine alone: half an hour after the first one
-  assert.equal(newsDue([{ at: iso(0), digest: true }, { at: iso(60_000), digest: true }], digest), at + digest);
-  // an event that can't wait brings the digest with it, a minute after it
-  assert.equal(newsDue([{ at: iso(0), digest: true }, { at: iso(10 * 60_000) }], digest), at + 11 * 60_000);
+  assert.equal(newsDue([]), null);
+  assert.equal(newsDue([{ at: iso(0) }, { at: iso(30_000) }]), at + 60_000);
   assert.ok(!HELD_WHILE_AWAY.includes('plan_proposed'));
+});
+
+test('the summaries of the day: their times, once each, a missed one caught once (item 382)', () => {
+  assert.deepEqual(summaryTimes({}), [480, 1080], '08:00 and 18:00 by default');
+  assert.deepEqual(summaryTimes({ manager_summary_times: ['18:30', '7:15'] }), [435, 1110], 'in order');
+  assert.deepEqual(summaryTimes({ manager_summary_times: '12:00, 08:00' }), [480, 720]);
+  assert.deepEqual(summaryTimes({ manager_summary_times: ['25:00', 'noon'] }), [480, 1080], 'none valid: the defaults');
+  assert.deepEqual(summaryTimes({ manager_summary_times: ['09:00', 'x', '09:00'] }), [540], 'invalid and repeated ones left out');
+  for (const off of [false, 'off', []]) assert.deepEqual(summaryTimes({ manager_summary_times: off }), [], String(off));
+  assert.equal(minutesOf('08:00'), 480);
+  assert.equal(minutesOf('8:60'), null);
+  assert.equal(minutesOf('24:00'), null);
+  const times = summaryTimes({});
+  const day = (d, h, m = 0) => new Date(2026, 11, d, h, m).getTime(); // local time, as the summaries
+  assert.equal(lastSlot(times, day(7, 9)), day(7, 8));
+  assert.equal(lastSlot(times, day(7, 7)), day(6, 18), "before the morning: yesterday's afternoon");
+  assert.equal(nextSlot(times, day(7, 9)), day(7, 18));
+  assert.equal(nextSlot(times, day(7, 19)), day(8, 8));
+  assert.equal(nextSlot(times, day(7, 8)), day(7, 18), 'the time itself is not next');
+  assert.equal(lastSlot([], day(7, 9)), null);
+  assert.equal(nextSlot([], day(7, 9)), null);
+  const iso = ms => new Date(ms).toISOString();
+  assert.equal(summaryDue(times, iso(day(7, 7)), day(7, 8, 1)), day(7, 8), 'its time passed: due');
+  assert.equal(summaryDue(times, iso(day(7, 8, 1)), day(7, 8, 2)), null, 'handled: not again');
+  assert.equal(summaryDue(times, iso(day(7, 8, 1)), day(7, 17, 59)), null);
+  assert.equal(summaryDue(times, iso(day(7, 8, 1)), day(7, 18)), day(7, 18), 'the afternoon one');
+  // The computer off or asleep through both times: one summary when it is back, not two.
+  assert.equal(summaryDue(times, iso(day(6, 19)), day(7, 20)), day(7, 18));
+  assert.equal(summaryDue(times, iso(day(7, 20)), day(7, 20, 1)), null);
+  assert.equal(summaryDue(times, null, day(7, 9)), null, 'never handled: it starts counting');
+});
+
+test('the news survives a restart and the caps fold the older events, never dropping them (item 382)', () => {
+  const at = Date.parse('2026-11-30T12:00:00Z');
+  const iso = ms => new Date(at - ms).toISOString();
+  const events = [
+    { kind: 'run_failed', text: 'Broke.', at: iso(5 * 60_000), class: 'now' },
+    { kind: 'idle', text: 'Empty.', at: iso(2 * 3600_000), class: 'quiet' },
+    { kind: 'merged', text: 'Merged.', at: iso(60_000), digest: true },
+    { kind: 'update_installed', text: 'Installed.', at: iso(60_000), class: 'summary' },
+  ];
+  const { keep, summary } = restartNews(events, at);
+  assert.deepEqual(keep.map(e => e.kind), ['run_failed'], 'what is recent still goes');
+  assert.deepEqual(summary.map(e => e.kind), ['idle', 'merged', 'update_installed'], 'what is late or routine waits for the summary, not dropped');
+  assert.ok(summary.every(e => e.class === 'summary' && !('digest' in e)));
+  assert.deepEqual(restartNews([], at), { keep: [], summary: [] });
+  // The caps: the older events become one, with their count by kind.
+  const list = Array.from({ length: 33 }, (_, i) => ({ kind: i < 2 ? 'run_failed' : 'merged', text: `e${i}`, at: iso((40 - i) * 60_000), class: i < 2 ? 'now' : 'summary' }));
+  assert.equal(foldOlder(list.slice(0, 30)).length, 30, 'within the cap: as it is');
+  const folded = foldOlder(list);
+  assert.equal(folded.length, 30);
+  assert.equal(folded[0].kind, 'older');
+  assert.equal(folded[0].count, 4);
+  assert.deepEqual(folded[0].kinds, { run_failed: 2, merged: 2 });
+  assert.equal(folded[0].class, 'now', 'it folded an event that shows');
+  assert.match(folded[0].text, /^4 earlier event\(s\) left out for room \(run_failed 2, merged 2\)/);
+  assert.equal(folded.at(-1).text, 'e32');
+  const again = foldOlder([...folded, ...list.slice(0, 3)]);
+  assert.equal(again[0].count, 7, 'a fold counts the earlier fold');
+  assert.equal(foldOlder(list.slice(2), 5)[0].class, 'quiet', 'only routine folded');
+});
+
+test('the summary event lists what waited and what the manager did quietly (item 382)', () => {
+  const store = {
+    events: [{ kind: 'merged', text: 'Merged #1.', at: '2026-12-07T10:00:00Z' }],
+    notes: [{ at: '2026-12-07T11:00:00Z', events: [{ kind: 'pr_ready', text: 'Level 1.' }], answer: 'Merged it.' }, { at: '2026-12-07T11:30:00Z', events: [{ kind: 'idle', text: 'Empty.' }] }],
+    olderNotes: 2,
+  };
+  const e = summaryEvent(store, { since: '2026-12-07T08:00:00Z', at: Date.parse('2026-12-07T18:00:00Z') });
+  assert.equal(e.kind, 'summary');
+  assert.equal(e.class, 'now');
+  assert.equal(e.at, '2026-12-07T18:00:00.000Z');
+  assert.match(e.text, /1 event\(s\) that waited for it and 4 note\(s\)/);
+  assert.match(e.text, /merged: Merged #1\./);
+  assert.match(e.text, /pr_ready: Level 1\.\n {2}What you did: Merged it\./);
+  assert.match(e.text, /idle: Empty\. \(handled in a message of the conversation\)/);
+  assert.match(e.text, /2 earlier note\(s\) left out for room/);
+  assert.equal(notesText([], 0), '');
+  assert.match(summaryEvent({ events: [], notes: store.notes.slice(0, 1), olderNotes: 0 }).text, /no events and 1 note/);
 });
 
 test("a run's end is routine only with nothing pending (item 382)", () => {
@@ -7900,21 +7996,67 @@ test("a run's end is routine only with nothing pending (item 382)", () => {
   assert.equal(routineEnd({ steps: [] }), false, 'not reviewed');
 });
 
-test('a digest of routine news asks for one short notice (item 382)', () => {
-  const events = [
-    { kind: 'update_installed', text: 'Installed.', at: '2026-11-30T12:00:00Z', digest: true },
-    { kind: 'merged', text: 'Merged.', at: '2026-11-30T12:05:00Z', digest: true },
-  ];
+test('the news asks for a notice, a quiet note or the summary, by class (item 382)', () => {
+  const times = [480, 1080];
   const away = null;
-  assert.match(newsMessage('Owner', events, false, away), /routine events, gathered for a digest/);
-  assert.doesNotMatch(newsMessage('Owner', [...events, { kind: 'run_failed', text: 'Broke.', at: '2026-11-30T12:06:00Z' }], false, away), /gathered for a digest/);
-  assert.doesNotMatch(newsMessage('Owner', events, true, away), /gathered for a digest/, "with the owner's message, it is answered with it");
-  const plain = newsMessage('Owner', events, false, away);
-  assert.doesNotMatch(plain, /triage|merges/, 'no proposals or pull requests: nothing to act on');
-  const withPr = newsMessage('Owner', [...events, { kind: 'pr_ready', text: 'Level 1 reviewed.', at: '2026-11-30T12:07:00Z', digest: true }], false, away);
-  assert.match(withPr, /nothing here is urgent/);
-  assert.match(withPr, /digest alone, except the merges the team lead's verdict leaves to you./, 'a level 1 pull request is for the manager to merge');
-  assert.doesNotMatch(withPr, /none asks for action/);
+  const failed = { kind: 'run_failed', text: 'Broke.', at: '2026-11-30T12:06:00Z', class: 'now' };
+  const triage = { kind: 'plan_proposed', text: 'New proposal.', at: '2026-11-30T12:00:00Z', class: 'quiet' };
+  const pr = { kind: 'pr_ready', text: 'Level 1 reviewed.', at: '2026-11-30T12:01:00Z', class: 'quiet' };
+  // (a) now: a notice in the conversation.
+  const loud = newsMessage('Owner', [failed], false, away, times);
+  assert.match(loud, /Write Owner a short, clear notice in the conversation: what happened/);
+  assert.doesNotMatch(loud, /\(quiet\)|summary of the day/);
+  // (b) quiet alone: a note for the summary, shown only with a loud mark.
+  const quiet = newsMessage('Owner', [triage, pr], false, away, times);
+  assert.match(quiet, /plan_proposed \(quiet\): New proposal\./);
+  assert.match(quiet, /Your answer stays out of the conversation and is kept for the next summary of the day/);
+  assert.match(quiet, /begin your answer with \[needs-you\], \[failure\] or \[alarm\]/);
+  assert.match(quiet, /Owner hears of them in the next summary/, 'the triage is not told now');
+  assert.doesNotMatch(quiet, /Write Owner a short, clear notice/);
+  // Both: the notice tells only the ones that show.
+  const mixed = newsMessage('Owner', [triage, failed], false, away, times);
+  assert.match(mixed, /notice in the conversation about the events not marked \(quiet\)/);
+  assert.match(mixed, /so don't mention them in this reply/);
+  // With the owner's message: answered, the quiet ones left out of the reply.
+  const along = newsMessage('Owner', [triage, failed], true, away, times);
+  assert.match(along, /Answer Owner's message\(s\) and, in the same reply, tell Owner about the events not marked \(quiet\)/);
+  // The summaries off: the quiet ones are told as the rest, as before.
+  const off = newsMessage('Owner', [triage, pr], false, away, []);
+  assert.doesNotMatch(off, /\(quiet\)|summary of the day/);
+  assert.match(off, /Write Owner a short, clear notice/);
+  assert.match(off, /tell Owner so in one line/);
+  // (c) the summary: one message, the cards counted and not listed, the app's alerts not repeated.
+  const summary = newsMessage('Owner', [{ kind: 'summary', text: 'The summary is due.', at: '2026-11-30T18:00:00Z', class: 'now' }], false, away, times);
+  assert.match(summary, /This is the summary of the day/);
+  assert.match(summary, /ONE short summary, beginning with \[report\]/);
+  assert.match(summary, /how many cards wait in "[^"]+".*without listing them/);
+  assert.match(summary, /don't repeat the alerts the app already sent them/);
+  assert.doesNotMatch(summary, /Write Owner a short, clear notice/);
+  assert.match(newsMessage('Owner', [{ kind: 'summary', text: 'Due.', at: '2026-11-30T18:00:00Z', class: 'now' }, failed], false, away, times), /tell Owner about the other events above/);
+});
+
+test("an answer to quiet news or agents' messages alone stays out of the conversation (item 382)", () => {
+  const times = [480, 1080];
+  const news = events => ({ from: 'chiefmate', events });
+  const agent = { from: 'agent', text: 'Done.', sender: { kind: 'run', id: 'r1' }, at: '2026-11-30T12:00:00Z' };
+  const owner = { from: 'owner', text: 'Hi.' };
+  const idle = { kind: 'idle', text: 'Empty.', class: 'quiet' };
+  const failed = { kind: 'run_failed', text: 'Broke.', class: 'now' };
+  assert.equal(quietItems([news([idle])], times), true);
+  assert.equal(quietItems([news([idle]), agent], times), true);
+  assert.equal(quietItems([agent], times), true);
+  assert.equal(quietItems([news([idle, failed])], times), false, 'one event that shows');
+  assert.equal(quietItems([news([idle]), owner], times), false, "the owner's message");
+  assert.equal(quietItems([news([{ kind: 'merged', text: 'Old.', digest: true }])], times), false, 'an old digest is not quiet');
+  assert.equal(quietItems([news([idle])], []), false, 'the summaries off');
+  assert.equal(quietItems([], times), false);
+  for (const text of ['[alarm] Disk full.', ' [failure] Push refused.', '[needs-you] Sign in.', '[Needs You] x', '[needs_you] x']) assert.match(text, LOUD_MARKS);
+  for (const text of ['[report] Fine.', 'Merged. [alarm]', '[done] Queued.']) assert.doesNotMatch(text, LOUD_MARKS);
+  const events = quietEvents([news([idle, failed]), agent, owner]);
+  assert.deepEqual(events.map(e => e.kind), ['idle', 'agent_message']);
+  assert.match(events[1].text, /: Done\.$/);
+  assert.match(agentMessage('Owner', [agent], times), /stays out of the conversation and goes in the next summary of the day/);
+  assert.doesNotMatch(agentMessage('Owner', [agent], []), /summary of the day/);
 });
 
 test('a notice gets only what changed in the situation; the whole one after a new session or a compaction (item 383)', () => {

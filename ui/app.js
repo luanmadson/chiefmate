@@ -3154,7 +3154,7 @@ const newsEvent = kind => ({
   owner_working: t('you working now'), defect: t('defect reported'), agent_message: t('message from an agent'), focus: t('focus changed'),
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'), question_closed: t('question closed by itself'),
-  lead_forward: t('passed on by a team lead'), window_reset: t('window reset'),
+  lead_forward: t('passed on by a team lead'), window_reset: t('window reset'), summary: t('summary of the day'), older: t('earlier events'),
 }[kind] ?? kind);
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).
@@ -3424,7 +3424,8 @@ function drawChat() {
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
-    const waiting = renewing ? t('Writing a short summary to renew the conversation…') : t('Looking at the situation…');
+    // The manager's own part (quiet news): what it writes goes in the next summary, not here.
+    const waiting = renewing ? t('Writing a short summary to renew the conversation…') : g.quiet ? t('Handling routine news: it goes in the next summary.') : t('Looking at the situation…');
     const doing = g.interrupting ? t('interrupting…') : renewing ? t('renewing the conversation…') : g.pausing ? t('taking your message at the next safe point…') : t('answering…');
     html += `<div class="msg manager typing"><div class="msg-head">${face(manager, 'thinking', 36)}<span class="msg-author">${esc(t(manager.name))}</span><span class="msg-meta">${esc(doing)}${g.since ? ` · ${ticking(g.since)}` : ''}</span></div><div class="msg-body">${g.partial && !renewing ? md(takeMark(g.partial).text) : `<span class="hint">${esc(waiting)}</span>`}</div><div class="live-last" id="manager-last"></div></div>`;
   }

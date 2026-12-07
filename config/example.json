@@ -65,6 +65,7 @@
     "on_call": false
   },
   "manager_updates": true,
+  "manager_summary_times": ["08:00", "18:00"],
   "autopilot": {
     "enabled": false,
     "week_pace": 0.95,

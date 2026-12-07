@@ -2560,6 +2560,22 @@ try {
   const backByUse = readPending().find(m => m.from === 'chiefmate');
   expect(used.back && !news.awayInfo() && /is back: away mode off \(they used the app again\)/.test(backByUse?.events.at(-1)?.text ?? ''), `back by using the app was not told: ${JSON.stringify(backByUse)}`);
   removePending(backByUse.id);
+  // The summaries of the day: an event that asks nothing of anyone doesn't wake the manager; it waits on disk for the
+  // summary, which goes as one "summary" event and empties what waited; nothing waiting, no summary.
+  const daily = { owner: 'Owner', manager_updates: ['merged', 'run_failed'] };
+  const merged = news.reportEvent('merged', 'Run f was merged', { config: daily });
+  const waiting = news.newsWaiting(daily);
+  expect(merged?.class === 'summary' && waiting.count === 0 && waiting.summary.count === 1 && waiting.summary.at > Date.now(), `a merge did not wait for the summary: ${JSON.stringify({ merged, waiting })}`);
+  const daySummary = await news.flushSummary();
+  await settle();
+  expect(daySummary?.events?.map(e => e.kind).join() === 'summary' && /merged: Run f was merged/.test(daySummary.events[0].text) && news.newsWaiting(daily).summary.count === 0
+    && composeMessage('Owner', [daySummary]).includes('This is the summary of the day'), `the summary did not take what waited for it: ${JSON.stringify(daySummary)}`);
+  removePending(daySummary.id);
+  expect((await news.flushSummary()) === null && !readPending().some(m => m.from === 'chiefmate'), 'a summary went with nothing in it');
+  // With the summaries off, the same event goes as the rest.
+  const loudMerge = news.reportEvent('merged', 'Run g was merged', { config: { ...daily, manager_summary_times: 'off' } });
+  expect(loudMerge?.class === 'now' && news.newsWaiting(daily).count === 1, `with the summaries off, a merge still waited: ${JSON.stringify(loudMerge)}`);
+  removePending((await news.flushNews())?.id);
   // An owner's merge that fails on a conflict (a local branch, in a made-up clone): the manager is told at once, without
   // waiting for the minute, with git's output and the board item; the error says so. The manager's own failure is not news.
   const { mergeRun } = await import(pathToFileURL(path.join(root, 'src', 'merge.mjs')).href);
