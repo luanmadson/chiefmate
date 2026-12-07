@@ -484,7 +484,11 @@ export const isArchive = scene => scene === 'archive' || scene === 'archive-lega
 
 const DAY_MS = 24 * 3600_000;
 const daysAgo = days => new Date(Date.now() - days * DAY_MS).toISOString();
-const mission = (name, project, schedule, more = {}) => ({ name, project, description: `${name}.`, schedule, steps: [{ agent: 'writer', instruction: `${name}.` }], ...more });
+// The "(hibernado)" mark belongs to the name only: the description and the step read as the owner wrote them.
+const mission = (name, project, schedule, more = {}) => {
+  const plain = name.replace(/ \(hibernado\)$/, '');
+  return { name, project, description: `${plain}.`, schedule, steps: [{ agent: 'writer', instruction: `${plain}.` }], ...more };
+};
 
 /**
  * The archive scene's settings as the manager left them with the old way to hibernate: the newspaper's and the fair's

@@ -3423,7 +3423,10 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .standing-badge > summary::-webkit-details-marker { display: none; }
 .standing-badge > summary:hover .standing-word { background: var(--hover); }
 .standing-badge > summary:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.standing-badge[open] { display: block; margin: 6px 0; }
+.standing-badge[open] { display: block; flex-basis: 100%; margin: 6px 0; }
+/* a row of the badge and other things (a crew's header): opened, the badge takes a line of its own */
+.team-top:has(> .standing-badge) { flex-wrap: wrap; }
+.team-top > .standing-badge[open] { order: 1; }
 .standing-more { display: block; margin-top: 4px; padding-left: 10px; border-left: 1px solid var(--accent); color: var(--muted); max-width: 60ch; }
 @media (max-width: 600px), (pointer: coarse) { .standing-badge > summary { min-height: 44px; } } /* a finger's line, the tag inside it small */
 /* beside a title: on its line */
@@ -3441,5 +3444,5 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 .archive-fold .archive-body:has(> .pmore-archived) { padding: 0; }
 .pstrip-list > li[data-standing] .ptab-mark { color: var(--muted); }
 /* Planning's archive: each project's items under a row of its name and badge */
-.table tr.archive-row > th { padding: 16px 10px 6px; font-size: 13px; font-weight: 600; color: var(--strong); }
+.table tr.archive-row > th { padding: 16px 10px 6px; font-size: 13px; font-weight: 600; color: var(--strong); white-space: normal; overflow-wrap: anywhere; }
 .table tbody tr.archive-row:first-child > th { padding-top: 6px; }

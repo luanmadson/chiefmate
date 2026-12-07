@@ -1521,19 +1521,34 @@ export const FLOWS = {
   },
   // The archive scenes (seedArchive in seed.mjs): a project hibernated with its mission, a stalled delivery, a run in
   // the queue and board items; one retired; a mission suspended in an active project. "archive-legacy": the same data
-  // with the manager's old marks, not migrated (the before): each section where they show, from the top.
+  // with the manager's old marks, not migrated (the before): each section where they show, from the top, then
+  // (`-item`) at the first of them in the list, in the middle of the screen.
   'archive-legacy': {
     scene: 'archive-legacy',
     desktop: true,
     async run({ open, capture, sleep, page, afterReading }) {
       const seen = {};
-      for (const view of ['operations', 'decisions', 'projects', 'missions', 'planning', 'deliveries']) {
+      const FIRST = { operations: 'Jornal do bairro', decisions: 'Seção de classificados', projects: 'Jornal do bairro', missions: 'Pauta da semana', planning: 'Seção de classificados', deliveries: 'Seção de classificados' };
+      for (const view of Object.keys(FIRST)) {
         await open(`#${view}`);
         await afterReading();
         await sleep(500);
         seen[view] = { sideways: await page.eval('document.documentElement.scrollWidth - innerWidth') };
         await capture(`archive-legacy-${view}`);
+        seen[view].item = await page.eval(`(() => {
+          const all = [...document.querySelectorAll('main *')].filter(x => x.offsetParent && x.textContent.includes(${JSON.stringify(FIRST[view])}));
+          const x = all.find(x => ![...x.children].some(y => all.includes(y)));
+          if (!x) return false;
+          x.scrollIntoView({ block: 'center' });
+          return true;
+        })()`);
+        await sleep(300);
+        if (seen[view].item) await capture(`archive-legacy-${view}-item`);
       }
+      // More's list, open from the top
+      await page.eval("document.querySelector('#pstrip-more-button').click()");
+      await sleep(300);
+      await capture('archive-legacy-more');
       return seen;
     },
   },
