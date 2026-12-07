@@ -283,6 +283,8 @@ const KEYBOARD_STATES = {
   'focus mode': { calls: false, focus: true },
   "a project's Manager tab": { calls: false, hash: '#project/loja/manager' },
   "a project's Manager tab, the call bar open": { folds: { calls: false }, hash: '#project/loja/manager' },
+  "the manager's page": { calls: false, hash: '#manager-page' },
+  "the manager's page, the call bar open": { folds: { calls: false }, hash: '#manager-page' },
   'zoom 1.02': { calls: false, zoom: 1.02 },
   'zoom 1.1': { calls: false, zoom: 1.1 },
   'zoom 1.1, the call bar open': { folds: { calls: false }, zoom: 1.1 },
@@ -2119,6 +2121,60 @@ export const FLOWS = {
         out[name] = { bar, panel, small: small.filter(s => /energy|summary/.test(s)) };
       }
       return { model, ...out };
+    },
+  },
+  // The manager's page and the larger portraits (the action scene: two calls waiting for the owner, a run at work): the
+  // conversation with the call bar open, In progress, the manager's page and each of its tabs, a project and the crew.
+  // With an older app (--app-from), "#manager-page" is the Conversation: the same captures show what there was before.
+  'manager-page': {
+    scene: 'action',
+    desktop: true,
+    async run(ctx) {
+      const { measure, capture, sleep, page, afterReading } = ctx;
+      // made up in the page: Claude Code found, the manager answering, the generalist at work (a run going on) and the designer waiting
+      if (!page.madeUp) await page.send('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+        const real = window.fetch;
+        const status = { generalist: 'working', designer: 'waiting' };
+        window.fetch = async (route, options) => {
+          const r = await real(route, options);
+          if (!String(route).startsWith('/api/state') || !r.ok) return r;
+          const d = await r.json();
+          d.ai = { ...d.ai, claude: { found: true, version: '2.1.0' }, account: { ...d.ai?.account, status: 'allowed' } };
+          d.manager = { ...d.manager, responding: true, since: new Date(Date.now() - 40000).toISOString() };
+          for (const a of [...(d.crew ?? []), ...(d.teams ?? []).flatMap(x => x.members ?? [])]) a.status = status[a.id] ?? 'idle';
+          // the generalist's run going on in the manual (it has no process here): the Running now card in In progress
+          const started = new Date(Date.now() - 28 * 60000).toISOString(), title = 'Páginas de troca do manual';
+          if (!(d.running ?? []).some(r => r.id === 'manual-trocas')) d.running = [...(d.running ?? []), {
+            id: 'manual-trocas', kind: 'task', project: 'manual', title, summary: title, status: 'running', origin: 'app', branch: 'chiefmate/manual-trocas', created: started, started,
+            steps: [{ agent: 'generalist', status: 'running', instruction: title, started }], step: 1, agent: 'generalist', stepStarted: started, context: null, actions: [],
+            doing: 'Revendo os links das páginas de troca', pastLimits: null, speech: null,
+          }];
+          return new Response(JSON.stringify(d), { status: 200, headers: { 'content-type': 'application/json' } });
+        };
+      })()` });
+      const out = {};
+      const shot = async (name, hash, at = null) => {
+        await openAs(ctx, hash, { folds: { calls: false, top: false, queue: true } });
+        await afterReading();
+        if (at) await page.eval(`document.querySelector(${JSON.stringify(at)})?.scrollIntoView({ block: 'start' })`);
+        await sleep(900); // the portraits' passage to their state
+        const seen = await page.eval(`({
+          wide: document.documentElement.scrollWidth - innerWidth,
+          view: document.querySelector('.view.active')?.id,
+          strip: document.querySelector('#pstrip-manager')?.getAttribute('aria-label') ?? null,
+          faces: [...document.querySelectorAll('.view.active svg.face, .alerts svg.face')].filter(x => x.getClientRects().length).map(x => Math.round(x.getBoundingClientRect().width)),
+        })`);
+        out[name] = { ...seen, small: (await measure({})).small };
+        await capture(name);
+      };
+      await shot('conversation', '#manager');
+      await shot('operations', '#operations');
+      await shot('operations-live', '#operations', '#view-operations .panel.live'); // Running now: the agent at work, under the call bar
+      await shot('manager-page', '#manager-page');
+      for (const tab of ['decided', 'needs', 'queue', 'usage']) await shot(`manager-${tab}`, `#manager-page/${tab}`);
+      await shot('project', '#project/loja');
+      await shot('crew', '#crew', '#teams');
+      return out;
     },
   },
   'project-tabs': {
