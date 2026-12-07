@@ -369,12 +369,13 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 manager turns it off or cancels, and changes anything else only on your
                                                 words (--owner-said "..."); a step or a live session only reads it.
                                                 Turned on, away mode comes on too; your "off" brings you back
-  node src/cli.mjs away [status] | on | off
+  node src/cli.mjs away [status] | on | off [--owner-said "<words>"]
                                                 away mode (the app's "Away mode"): on, the news that only informs waits
                                                 for a summary when you are back, and no step waits for you; off: back,
                                                 with that summary. Yours to turn on (or energy saving's); the manager
-                                                turns it off when you tell it you are back; a step or a live session
-                                                only reads it
+                                                turns it on only when you ask it in a message, with your words
+                                                (--owner-said "..."), and off when you tell it you are back; a step or
+                                                a live session only reads it
   node src/cli.mjs reboot --reason "<why>" [--yes]
                                                 restarts the computer (the manager's, or your terminal's): shows what
                                                 stops; with --yes, pauses everything at a safe point as for an update,
@@ -1601,23 +1602,25 @@ async function energyCommand() {
 /** Away mode (src/news.mjs) in one line. a: awayInfo, or null. */
 function awayText(a) {
   if (!a) return 'Away mode: off (the owner is here).';
-  const how = a.by === 'energy' ? ', turned on with energy saving (it ends when the owner uses the app again or turns energy saving off)' : '';
+  const how = a.by === 'energy' ? ', turned on with energy saving (it ends when the owner uses the app again or turns energy saving off)'
+    : a.by === 'manager' ? " by the manager, on the owner's words (it ends when the owner clicks the app's button or tells the manager they are back)" : '';
   return `Away mode: on since ${formatDateTime(a.since)}${how}. Held for the summary when the owner is back: ${a.held === 1 ? '1 event' : `${a.held} events`}.`;
 }
 
 /**
- * "away": the owner's away mode (src/news.mjs). The owner's terminal turns it on or off; the manager only shows it and
- * turns it off when the owner tells it they are back (on is the owner's: in away mode the manager's restart of the
- * computer skips the owner's card). Refused inside a step or a live session.
+ * "away": the owner's away mode (src/news.mjs). The owner's terminal turns it on or off; the manager turns it off when
+ * the owner tells it they are back, and on only when the owner asks it in a message, with their words (--owner-said):
+ * in away mode the manager's restart of the computer skips the owner's card. Refused inside a step or a live session.
  */
 async function awayCommand() {
   const action = words()[0] ?? 'status';
-  if (!['status', 'on', 'off'].includes(action)) throw new Error('Use: node src/cli.mjs away [status] | on | off');
+  const usage = 'Use: node src/cli.mjs away [status] | on | off [--owner-said "<the owner\'s words>"]';
+  if (!['status', 'on', 'off'].includes(action)) throw new Error(usage);
   if (action === 'status') return console.log(awayText((await api('/api/state')).away ?? null));
   const manager = !!process.env.CHIEFMATE_MANAGER;
-  if (manager && action === 'on') throw new Error("Away mode is the owner's to turn on: the app's button, or energy saving.");
+  if (manager && action === 'on' && !option('--owner-said')) throw new Error(`Turn it on only when the owner asks you in a message, with their own words: node src/cli.mjs away on --owner-said "<their words>".`);
   if (!manager && (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION)) throw new Error("Away mode is the owner's: a step or a live session never changes it.");
-  const r = await api('/api/away', { on: action === 'on', ...(manager ? { by: 'manager' } : {}) });
+  const r = await api('/api/away', { on: action === 'on', ...(manager ? { by: 'manager', ...(action === 'on' ? { ownerSaid: option('--owner-said') } : {}) } : {}) });
   console.log(awayText(r.away ?? null));
 }
 

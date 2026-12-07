@@ -246,11 +246,11 @@ try {
     const awayState = (await (await fetch(`${base}/api/state`)).json()).away;
     const awayOff = await (await post('/api/away', { on: false })).json();
     expect(awayOn.away?.since && awayState?.since === awayOn.away.since && awayOff.away === null && state.away === null, `the away mode's button did not turn it on and off: ${JSON.stringify({ awayOn, awayState, awayOff })}`);
-    // The manager's switch: its "on" is refused, with the owner's key too (in away mode its restart of the computer skips
-    // the owner's card); its "off" goes without the key.
-    const managerOn = await post('/api/away', { on: true, by: 'manager' });
-    const managerOnKeyless = await keyless('/api/away', { on: true, by: 'manager' });
-    expect(managerOn.status === 403 && managerOnKeyless.status === 403 && (await (await fetch(`${base}/api/state`)).json()).away === null,
+    // The manager's switch: its "on" is refused while it isn't answering the owner, with the owner's key and their words
+    // too (in away mode its restart of the computer skips the owner's card); its "off" goes without the key.
+    const managerOn = await post('/api/away', { on: true, by: 'manager', ownerSaid: 'x' });
+    const managerOnKeyless = await keyless('/api/away', { on: true, by: 'manager', ownerSaid: 'x' });
+    expect(managerOn.status === 400 && managerOnKeyless.status === 400 && (await (await fetch(`${base}/api/state`)).json()).away === null,
       `the manager turned on away mode: ${managerOn.status}, ${managerOnKeyless.status}`);
     await post('/api/away', { on: true });
     const managerOff = await keyless('/api/away', { on: false, by: 'manager' });

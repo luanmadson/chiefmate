@@ -1513,6 +1513,7 @@ function drawAway() {
   const sinceText = away ? t('Since {time}', { time: clockTime(away.since) }) : '';
   const help = !away ? t('Stepping away? The team keeps working as configured, and the manager summarizes notices that can wait when you return.')
     : away.by === 'energy' ? t('Away since {time}, turned on with energy saving. Notices that can wait are held ({count} so far). Using the app again, or turning energy saving off, brings you back with a summary from the manager.', { time: clockTime(away.since), count: away.held })
+      : away.by === 'manager' ? t('Away since {time}, turned on by the manager at your request. Notices that can wait are held ({count} so far). Click when you are back, or tell the manager, to get a summary.', { time: clockTime(away.since), count: away.held })
       : t('Away since {time}. Notices that can wait are held ({count} so far). Click when you are back to get a summary from the manager.', { time: clockTime(away.since), count: away.held });
   button.setAttribute('aria-pressed', String(!!away));
   // the name stays when narrow screens show the icon only
@@ -1561,7 +1562,7 @@ async function usedApp(event) {
   lastUse = at;
   // the away button itself says "I'm back" with its own click
   if (event?.target?.closest?.('#away')) return;
-  if (!online || !state?.away?.by || returning || gap < RETURN_GAP_MS) return;
+  if (!online || state?.away?.by !== 'energy' || returning || gap < RETURN_GAP_MS) return;
   returning = true;
   try {
     const r = await api('/api/away', { on: false, use: true });
