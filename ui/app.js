@@ -2135,19 +2135,25 @@ function drawTitle() {
   if (runs.length > 1) title = `● ${[t('{count} running', { count: runs.length }), waiting, 'Chiefmate'].filter(Boolean).join(' · ')}`;
   else if (a) title = `● ${[`${a.agent ? agentName(a.agent, a.project) : t('preparing')} ${a.step ?? 1}/${a.steps.length}`, waiting, 'Chiefmate'].filter(Boolean).join(' · ')}`;
   else if (count) title = `○ ${waiting} · Chiefmate`;
-  // The most urgent notice first: "!!" when urgent, "!" when important (the info ones stay out of the title).
-  const fresh = unseen(attnItems());
-  const level = topLevel(fresh);
-  const first = fresh.find(i => i.level === level);
+  // What waits for the owner in Needs you, the most urgent first: "!!" when urgent, "!" when important, and how many more
+  // wait there. Only Needs you, as its menu mark counts it (needsItems): a notice that asks nothing, or a card of level 1
+  // that the manager settles, never marks the title, the icon or the badge.
+  const yours = needsItems();
+  const level = topLevel(yours);
+  const first = yours.find(i => i.level === level);
   if (level === 'urgent' || level === 'important') {
-    const more = fresh.filter(i => i.level !== 'info').length - 1;
+    const more = yours.length - 1;
     title = `${level === 'urgent' ? '!!' : '!'} ${first.title}${more > 0 ? ` (+${more})` : ''} · ${title.replace(/^[●○] /, '')}`;
   }
   baseTitle = title;
   setTitle();
-  drawFavicon(level === 'urgent' || level === 'important' ? level : a ? 'running' : count ? 'queued' : level ?? '');
-  // The badge on the app's icon in the taskbar, where the browser supports it: the urgent and important notices.
-  const needs = fresh.filter(i => i.level !== 'info').length;
+  // An urgent notice with no card (the manager failing, low memory, a run paused or failed) still turns the icon red, with
+  // no count: its section's mark in the menu, and the band of Usage, say what it is.
+  const carded = cardedIds();
+  const alarm = unseen(attnItems()).some(i => i.level === 'urgent' && !ownerNeed(i) && !carded.has(i.id));
+  drawFavicon(level === 'urgent' || alarm ? 'urgent' : level === 'important' ? level : a ? 'running' : count ? 'queued' : '');
+  // The badge on the app's icon in the taskbar, where the browser supports it: what waits in Needs you, as its mark.
+  const needs = yours.length;
   if (needs !== drawTitle.badge && 'setAppBadge' in navigator) {
     (needs ? navigator.setAppBadge(needs) : navigator.clearAppBadge()).catch(() => {});
     drawTitle.badge = needs;
@@ -2520,9 +2526,11 @@ window.addEventListener('resize', markLongCalls);
 
 function alertsHtml() {
   // A permission asked shows there without its facts, as a way to them. The crew's calls have their bar, on every page,
-  // in focus mode and under the folded header too; the other notices are then in their line's marks.
+  // in focus mode and under the folded header too. The band of notices shows on Usage only: what waits for the owner is
+  // in Needs you, and the notices that ask nothing wait there, out of the way of every other page (their sections still
+  // list them and mark them in the menu).
   const band = callsBar();
-  if (focusMode() || topFolded()) return band;
+  if (focusMode() || topFolded() || currentView() !== 'usage') return band;
   const list = bandItems();
   const fresh = unseen(list);
   if (!fresh.length && !attnOpen) return band;
@@ -2533,7 +2541,7 @@ function alertsHtml() {
     : '';
   const all = fresh.some(i => i.seenable) ? `<button type="button" class="button secondary small" data-attn-seen="${esc(fresh.filter(i => i.seenable).map(i => i.id).join(' '))}">${esc(t('Mark all as seen'))}</button>` : '';
   return `${band}<div class="attn-band" data-level="${topLevel(list) ?? 'info'}"${topLevel(list) === 'urgent' ? ' role="alert"' : ''}>
-      ${shown.map(i => attnNotice(i, true)).join('') || `<div class="attn" data-level="info"><div class="attn-text">${esc(t('Nothing needs you now.'))}</div></div>`}
+      ${shown.map(i => attnNotice(i, true)).join('') || `<div class="attn" data-level="info"><div class="attn-text">${esc(t('No notices now.'))}</div></div>`}
       ${toggle || (attnOpen && all) ? `<div class="attn-more">${attnOpen ? attnArchivedLink() : ''}${toggle}${attnOpen ? all : ''}</div>` : ''}
     </div>`;
 }
@@ -2542,12 +2550,13 @@ function alertsHtml() {
  * The notices of the band on a page (this one by default). Those with a decision card are left to the Decisions tab,
  * those a page lists (Operations, Planning, a project) to that page, and the crew's calls to the call bar above it. The
  * conversation shows only its own notices (the others mark their tabs). On a phone, the band keeps its room for what
- * needs the owner: the info notices stay in each section's list.
+ * needs the owner: the info notices stay in each section's list. The band itself shows on Usage only (alertsHtml),
+ * where it gathers the notices no other page lists, info ones too on a phone, since they have no other place.
  */
 function bandItems(view = currentView()) {
-  const phone = phoneQuery.matches;
+  const phone = phoneQuery.matches && view !== 'usage';
   const carded = cardedIds();
-  const listed = { operations: ['operations', 'log'], planning: ['planning'] }[view] ?? [];
+  const listed = { operations: ['operations', 'log'], planning: ['planning'], usage: ['operations', 'log', 'planning'] }[view] ?? [];
   const skip = i => (view === 'manager' ? i.view !== 'manager' : listed.includes(i.view) || (view === 'decisions' && (ownerNeed(i) || boardWait(i))) || (view === 'project' && ofProject(pageProject())(i)));
   const now = Date.now() + skew;
   return attnItems().filter(i => !carded.has(i.id) && !inCallBar(i) && !callLater(i) && !(phone && i.level === 'info') && !skip(i) && inBand(i, now));

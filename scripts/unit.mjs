@@ -171,7 +171,7 @@ test('a count says its word in the singular or the plural, never with "(s)"', ()
   // The Brazilian Portuguese dictionary, on the server's side.
   assert.equal(serverT('{count} paused', { count: 1 }, 'pt-BR'), '1 pausado');
   assert.equal(serverT('{count} paused', { count: 2 }, 'pt-BR'), '2 pausados');
-  assert.equal(serverT('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: 1 }, 'pt-BR'), '1 item do quadro espera você em Precisa de você.');
+  assert.equal(serverT('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: 1 }, 'pt-BR'), '1 item do quadro espera você em Sua vez.');
   assert.equal(serverT('{count} {count:item|items} of the board {count:waits|wait} for you in Needs you.', { count: 3 }, 'en'), '3 items of the board wait for you in Needs you.');
 });
 
