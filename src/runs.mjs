@@ -2,6 +2,7 @@
 // the project's checks and a pull request.
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, statSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { citedDocs, citedLibraries, instructionFiles, stepAccess, stepMcp } from './access.mjs';
@@ -912,6 +913,54 @@ export function stepApiError(result) {
   if (result.ok || result.canceled || result.interrupted) return null;
   return result.apiError ?? (NETWORK_ERROR.test(result.error ?? '') ? 'network' : null);
 }
+
+// A step cut by an error of the AI service does not end its run: the run waits in the queue with its working copy
+// (resumeFirst), and goes on from that step by itself once the service answers again (run.networkWait = { tries, since,
+// until, kind }). Each try waits longer; after a day of it, the run stops as stopAfterStep says, for the owner's resume.
+// Only an error that passes by itself waits (passingApiError): a refused sign-in, credit or request stops the run at once.
+export const NETWORK_DELAYS = [2, 5, 10, 15, 30].map(minutes => minutes * 60_000);
+export const NETWORK_MAX_MS = 24 * 3600_000;
+
+const LASTING_API_ERROR = /auth|billing|credit|invalid|permission|forbidden|not_found|max_output/i;
+
+/**
+ * Whether an error of the API passes by itself (the connection, the service busy or down, too many calls), by its kind
+ * (stepApiError) and the step's error text: not a refused sign-in, credit or request ("API Error: 400 ...", say), which
+ * waiting does not fix.
+ */
+export function passingApiError(kind, text = '') {
+  if (!kind || LASTING_API_ERROR.test(kind)) return false;
+  return !/\bAPI Error:?\s*4(?!08|29)\d\d\b/.test(String(text ?? ''));
+}
+
+/** The next wait of a run cut by the AI service: { tries, since, until } (ISO times), or null once it waited a day. */
+export function networkWaitNext(before, at = Date.now()) {
+  const since = before?.since ?? new Date(at).toISOString();
+  if (!(at - Date.parse(since) < NETWORK_MAX_MS)) return null;
+  const tries = (before?.tries ?? 0) + 1;
+  return { tries, since, until: new Date(at + NETWORK_DELAYS[Math.min(tries, NETWORK_DELAYS.length) - 1]).toISOString() };
+}
+
+const SERVICE_HOSTS = { claude: 'api.anthropic.com', codex: 'api.openai.com', grok: 'api.x.ai' };
+
+/**
+ * Whether a tool's AI service answers: a connection to its address on port 443 within 5 seconds, the name looked up as
+ * any program does. A light test, with no call to the model. The smoke test replaces probe.
+ */
+export const connection = {
+  probe: (tool = 'claude') => new Promise(resolve => {
+    const socket = connect({ host: SERVICE_HOSTS[tool] ?? SERVICE_HOSTS.claude, port: 443 });
+    const done = ok => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(5000, () => done(false));
+    socket.once('connect', () => done(true));
+    socket.once('error', () => done(false));
+  }),
+};
+
+const networkNote = wait => t('The AI service could not be reached: the run waits for the connection and goes on from where it stopped by itself (try {tries}, next at {when}).', { tries: wait.tries, when: formatDateTime(wait.until) });
 
 /**
  * Why the run stops after a step, with nothing delivered, or null: a step ended by an error of the API (the following
@@ -2119,11 +2168,28 @@ export async function execute(run, { front = false } = {}) {
     heldUntil: 0, memory: run, process: null, cancelRequest: null, preparing: null, front: own,
   };
   live.set(run.id, l);
+  // Back from a wait for the AI service (networkWaitNext): it goes on only once the service answers, else it waits longer
+  // without touching its copy. It is in `live` meanwhile, so the queue never starts it twice. After a day of it, the step
+  // runs once more and the run stops as stopAfterStep says.
+  let networkBefore = run.networkWait ?? null;
+  if (networkBefore && networkWaitNext(networkBefore)) {
+    l.doing = t('checking the connection to the AI service');
+    const tool = stepsOf(run).find(s => s.status === 'pending')?.tool ?? 'claude';
+    if (!(await connection.probe(tool).catch(() => false))) {
+      const next = networkWaitNext(networkBefore);
+      live.delete(run.id);
+      Object.assign(run, { status: 'queued', notBefore: next.until, networkWait: { ...networkBefore, ...next }, note: networkNote(next) });
+      saveRun(run);
+      return;
+    }
+    l.doing = t('preparing the working copy');
+  }
   const log = text => logAction(l, { type: 'action', text });
   const firstTime = !run.started;
   Object.assign(forgetEnd(run), { status: 'running', started: run.started ?? now(), notBefore: null, note: null });
   delete run.resumeFirst;
   delete run.limitWait;
+  delete run.networkWait;
   // Parked until the owner answered (src/needs.mjs): its step knows the request (step.paused.request).
   delete run.parked;
   // A pass past the limits used before a restart is over: this start checks the limits (limitPass).
@@ -2411,8 +2477,24 @@ export async function execute(run, { front = false } = {}) {
         const on = stepAccount(run, config).account;
         return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? on.id, ...(step.account === on.id && creditHold(on) ? { window: 'credit' } : {}) });
       }
-      // A step that the API cut, or a failed final review, stops the run: nothing is delivered as done (the steps after
-      // it keep their place).
+      // Cut by an error of the AI service: the run waits for the connection with its copy, and goes on from this step by
+      // itself (networkWaitNext); the work the step left is committed on the branch already.
+      const network = passingApiError(step.apiError, step.error) && !l.cancelRequest ? networkWaitNext(networkBefore) : null;
+      if (network) {
+        const kind = step.apiError;
+        Object.assign(step, { status: 'pending', ended: null, error: null });
+        delete step.apiError;
+        Object.assign(run, { status: 'queued', notBefore: network.until, resumeFirst: true, networkWait: { ...network, kind }, note: networkNote(network) });
+        saveRun(run);
+        log(networkNote(network));
+        if (network.tries === 1) notify(t('Chiefmate paused the run'), t('{note}. I will resume on my own at {when}.', { note: t('{title}: no connection to the AI service', { title: run.title }), when: formatDateTime(network.until) }));
+        reportEvent('run_paused', `${aboutRun(run)} paused: its step ${index + 1} could not reach the AI service (${kind}). It waits for the connection and goes on from that step by itself, trying again at ${formatDateTime(network.until)}; after a day without it, it fails for the owner to resume.`, { routine: true });
+        return;
+      }
+      // a step that reached the service: a later cut starts a wait of its own, its day counted afresh
+      if (!step.apiError) networkBefore = null;
+      // A step that the API cut for a day (or with an error that waiting does not fix), or a failed final review, stops
+      // the run: nothing is delivered as done (the steps after it keep their place).
       const stop = !l.cancelRequest && stopAfterStep(step, { name: t(agents[step.agent]?.name ?? step.agent), finalReview });
       if (stop) throw new Error(stop);
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);

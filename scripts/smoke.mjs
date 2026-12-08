@@ -1839,23 +1839,45 @@ try {
     const newDone = readRun('resume-new');
     expect(newDone.status === 'done' && newDone.requests[0].read, `the resumed step did not finish with the owner's answer read: ${newDone.status}`);
 
-    // No connection in the middle of the first of two steps: the run fails there, nothing delivered and the second step
-    // not run; resumed, it goes on from that step and finishes.
+    // No connection in the middle of the first of two steps: nothing is delivered and the second step does not run; the
+    // run waits for the connection with its copy and, once the service answers, goes on from that step by itself. After a
+    // day of it, a step that loses the connection stops the run there, nothing delivered, for the owner's resume.
     writeFileSync(plan, JSON.stringify(['offline', 'done', 'done']));
     const callsBefore = madeCalls().length;
-    await execute({ ...makeRun('resume-offline'), steps: [{ agent: 'generalist', status: 'pending', instruction: 'First part.' }, { agent: 'generalist', status: 'pending', instruction: 'Second part.' }] });
-    const offline = readRun('resume-offline');
-    expect(offline.status === 'failed' && !offline.delivered && offline.steps[0].status === 'failed' && offline.steps[0].apiError === 'connection_failed'
-      && offline.steps[1].status === 'pending' && madeCalls().length === callsBefore + 1 && /error of the AI service.*delivered nothing.*ENOTFOUND/.test(offline.result ?? ''),
-    `the run whose step lost the connection was not stopped there, undelivered: ${JSON.stringify({ status: offline.status, delivered: offline.delivered ?? null, steps: offline.steps.map(s => [s.status, s.apiError ?? null]), result: offline.result })}`);
-    for (const s of offline.steps) if (s.status === 'failed') s.status = 'pending';
-    saveRun(Object.assign(offline, { status: 'queued', ended: null }));
-    await execute(readRun('resume-offline'));
-    const online = readRun('resume-offline');
-    // the half done before the cut is on the branch (committed with the failed step), not lost
-    git(copy, 'cat-file', '-e', 'chiefmate/resume-offline:half.md');
-    expect(online.status === 'done' && online.steps.every(s => s.status === 'done' && !s.apiError),
-      `the run resumed after the connection came back did not finish: ${JSON.stringify({ status: online.status, steps: online.steps.map(s => [s.status, s.apiError ?? null]), result: online.result })}`);
+    const { connection } = await load('runs');
+    const probe = connection.probe;
+    try {
+      await execute({ ...makeRun('resume-offline'), steps: [{ agent: 'generalist', status: 'pending', instruction: 'First part.' }, { agent: 'generalist', status: 'pending', instruction: 'Second part.' }] });
+      const offline = readRun('resume-offline');
+      expect(offline.status === 'queued' && offline.resumeFirst && offline.networkWait?.tries === 1 && offline.networkWait.kind === 'connection_failed'
+        && Date.parse(offline.notBefore) > Date.now() && !offline.delivered && offline.steps.every(s => s.status === 'pending' && !s.apiError)
+        && madeCalls().length === callsBefore + 1,
+      `the run whose step lost the connection does not wait for it: ${JSON.stringify({ status: offline.status, networkWait: offline.networkWait ?? null, notBefore: offline.notBefore, delivered: offline.delivered ?? null, steps: offline.steps.map(s => [s.status, s.apiError ?? null]) })}`);
+      // still no connection when its time comes: it waits longer, with no call made
+      connection.probe = async () => false;
+      await execute(readRun('resume-offline'));
+      const still = readRun('resume-offline');
+      expect(still.status === 'queued' && still.networkWait?.tries === 2 && Date.parse(still.notBefore) > Date.now() && madeCalls().length === callsBefore + 1,
+        `the run waiting for the connection did not wait longer while it was still off: ${JSON.stringify({ status: still.status, networkWait: still.networkWait ?? null })}`);
+      // the connection back: it goes on from the first step, in that step's session, and finishes
+      connection.probe = async () => true;
+      await execute(readRun('resume-offline'));
+      const online = readRun('resume-offline');
+      // the half done before the cut is on the branch, not lost
+      git(copy, 'cat-file', '-e', 'chiefmate/resume-offline:half.md');
+      const after = madeCalls().slice(callsBefore);
+      expect(online.status === 'done' && !online.networkWait && online.steps.every(s => s.status === 'done' && !s.apiError) && after.length === 3 && after[1].resume && after[1].id === after[0].id,
+        `the run did not go on by itself once the connection was back: ${JSON.stringify({ status: online.status, steps: online.steps.map(s => [s.status, s.apiError ?? null]), calls: after.map(c => [c.id, c.resume]), result: online.result })}`);
+      writeFileSync(plan, JSON.stringify(['offline']));
+      const day = new Date(Date.now() - 25 * 3600_000).toISOString();
+      await execute({ ...makeRun('offline-day'), networkWait: { tries: 9, since: day, until: day, kind: 'connection_failed' } });
+      const gave = readRun('offline-day');
+      expect(gave.status === 'failed' && !gave.delivered && !gave.networkWait && gave.steps[0].status === 'failed' && gave.steps[0].apiError === 'connection_failed'
+        && /error of the AI service.*delivered nothing.*ENOTFOUND/.test(gave.result ?? ''),
+      `the run that waited a day for the connection was not stopped there, undelivered: ${JSON.stringify({ status: gave.status, delivered: gave.delivered ?? null, steps: gave.steps.map(s => [s.status, s.apiError ?? null]), result: gave.result })}`);
+    } finally {
+      connection.probe = probe;
+    }
   } catch (error) {
     failures.push(`resumed step: ${error.message}`);
   } finally {
