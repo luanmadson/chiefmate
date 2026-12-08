@@ -133,7 +133,7 @@ try {
     expect(state.crew?.some(a => a.id === 'manager'), 'the crew has no manager');
     const context = state.manager?.context;
     expect(typeof context?.renewAt === 'number' && typeof context.renewing === 'boolean', "/api/state has no context for the manager's conversation");
-    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/notices.js', '/help.js', '/choose.js', '/looks.js', '/bases.js', '/bases-first.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
+    for (const file of ['/', '/app.js', '/asks.js', '/faces.js', '/folds.js', '/notices.js', '/help.js', '/choose.js', '/looks.js', '/bases.js', '/bases-first.js', '/matters.js', '/strips.js', '/tabs.js', '/needs.js', '/i18n.js', '/countdown.js', '/style.css', '/manifest.webmanifest', '/locales/pt-BR.json', '/icon-32.png']) {
       const r = await fetch(base + file);
       expect(r.ok, `${file} answered ${r.status}`);
     }
@@ -579,12 +579,17 @@ try {
     const items = state.planning?.items ?? [];
     const imported = Object.fromEntries(items.map(i => [i.id, `${i.priority}/${i.status}`]));
     expect(imported[3] === 'high/in_progress' && imported[7] === 'low/waiting_owner' && imported[8] === 'medium/future', `the old Markdown board was not imported right: ${JSON.stringify(imported)}`);
+    // A task queued without an item gets one of its own (src/planning.mjs): the queue's made-up runs, moved above, after
+    // the 8 items imported.
+    const board = (await (await fetch(`${base}/api/state`)).json()).planning?.items ?? [];
+    const own = ['smoke-q1', 'smoke-q2', 'smoke-q3', 'smoke-q4'].map(run => board.find(i => i.run === run));
+    expect(own.every(i => i?.with_run && i.id > 8 && i.title.startsWith('Queue ')), `a task queued without an item did not get one of its own: ${JSON.stringify(own)}`);
     const added = await post('/api/planning', { action: 'add', project: 'Sample', title: 'Smoke item', priority: 'alta', status: 'a fazer' });
     const item = added.ok ? (await added.json()).item : null;
-    expect(item?.id === 9 && item.priority === 'high' && item.status === 'todo', `an item was not added to the planning board: ${JSON.stringify(item)}`);
-    const set = await post('/api/planning', { action: 'set', id: 9, status: 'waiting_owner', description: 'Notes' });
+    expect(item?.id > 8 && item.priority === 'high' && item.status === 'todo', `an item was not added to the planning board: ${JSON.stringify(item)}`);
+    const set = await post('/api/planning', { action: 'set', id: item?.id, status: 'waiting_owner', description: 'Notes' });
     expect(set.ok && (await set.json()).item?.status === 'waiting_owner', 'an item of the planning board was not changed');
-    expect((await post('/api/planning', { action: 'set', id: 9, status: 'nonsense' })).status === 400, 'an unknown status was not refused');
+    expect((await post('/api/planning', { action: 'set', id: item?.id, status: 'nonsense' })).status === 400, 'an unknown status was not refused');
     expect((await post('/api/planning', { action: 'set', id: 999, status: 'done' })).status === 400, 'changing an item that does not exist was not refused');
     expect((await post('/api/planning', { action: 'add', project: 'Sample', title: ' ' })).status === 400, 'an item without a title was not refused');
     expect((await post('/api/task', { project: 'none', agent: 'generalist', instruction: 'x', plan: 999 })).status === 400, 'a task linked to an item that does not exist was not refused');
@@ -593,7 +598,7 @@ try {
       const r = await post('/api/task', { project: 'none', agent: 'generalist', instruction: 'x', branchName });
       expect(r.status === 400 && /branch name/.test((await r.json()).error ?? ''), `the branch name ${branchName} was not refused`);
     }
-    const archived = await post('/api/planning', { action: 'archive', id: 9 });
+    const archived = await post('/api/planning', { action: 'archive', id: item?.id });
     expect(archived.ok && (await archived.json()).item?.archived, 'an item was not archived');
     // Proposals: proposed, refused when repeated, triaged by the manager, then the owner's decision (in a project
     // that is not in the settings, "do" is refused: its task could not be queued).

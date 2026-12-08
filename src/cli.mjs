@@ -32,7 +32,9 @@ const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--
 const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
 const frontText = run => (frontWords(run) ? ` ${frontWords(run)}.` : '');
 /** A run just queued, with the runs whose work it waits for. */
-const queuedLine = run => `Queued: ${run.title} [${run.id}]${run.waitsAfter?.length ? `. It ${afterText(run.waitsAfter)}` : ''}${frontWords(run) ? `. ${frontWords(run)}` : ''}`;
+// With the board item it opened or was given (src/planning.mjs): its reference and its matter.
+const taskWords = task => (!task ? '' : `, task ${task.ref}${task.matter ? ` (${task.matter})` : ` (no matter yet: plan matter "<name>" ${task.ref})`}`);
+const queuedLine = run => `Queued: ${run.title} [${run.id}]${taskWords(run.task)}${run.waitsAfter?.length ? `. It ${afterText(run.waitsAfter)}` : ''}${frontWords(run) ? `. ${frontWords(run)}` : ''}`;
 // CHIEFMATE_PORT runs a second, temporary Chiefmate next to yours (the smoke test does this).
 const port = () => Number(process.env.CHIEFMATE_PORT) || loadConfig().port || 4747;
 const work = run => formatDuration(stepsOf(run).reduce((sum, s) => sum + (s.durationMs ?? 0), 0));
@@ -96,17 +98,20 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 queues a mission (the ids are in config/chiefmate.json); --level:
                                                 instead of the mission's own ("level" in its settings); --tool: the
                                                 tool of its crew's steps that name none ("tool" in a mission's step)
-  node src/cli.mjs task <project> <agent> "<what to do>" [--review] [--modules A,B] [--plan <n>] [--level 1|2|3]
-                            [--tool claude|codex|grok]
+  node src/cli.mjs task <project> <agent> "<what to do>" [--review] [--modules A,B] [--plan <n>] [--matter "<name>"]
+                            [--level 1|2|3] [--tool claude|codex|grok]
                                                 queues a one-off task; --review has the manager review it at the end;
                                                 --modules adds optional blocks of the prompt builder; --plan links it
-                                                to item n of the planning board, which then follows the run; --level is
+                                                to item n of the planning board (682, #682 or AP-682), which then follows
+                                                the run; without --plan, the run gets a board item of its own, which
+                                                follows it the same way; --matter: that item's matter (the subject as
+                                                the owner would name it; see plan matters); --level is
                                                 the approval level of its result (1: the manager decides, 2: the owner
                                                 approves, 3: only the owner), shown on the owner's decision card;
                                                 --tool runs it on that tool instead of the member's own (Claude Code
                                                 when the tool is not available or signed in, or the project is
                                                 "sensitive"; the final review is always on Claude Code)
-  node src/cli.mjs ask <project> "<request>" [--plan <n>] [--level 1|2|3] [--tool claude|codex|grok]
+  node src/cli.mjs ask <project> "<request>" [--plan <n>] [--matter "<name>"] [--level 1|2|3] [--tool claude|codex|grok]
                                                 (mission, task and ask also take --after <run>[,<run>]: it starts
                                                 only once their work is merged or discarded; --model <alias or id> and
                                                 --effort <level>: the model and effort of the run's crew steps,
@@ -152,20 +157,37 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs agents propose <key> --rank junior|mid|senior|lead --why "<reason>"
                                                 the manager's proposal of a promotion or demotion: a card for the owner
   node src/cli.mjs plan [list] [--project <id>] [--status <s>] [--priority <p>] [--all]
-                                                the planning board: open items by priority (--all: done and archived too)
+                                                the planning board: open items by priority (--all: done and archived too),
+                                                each by its reference: its project's code and its number (AP-682); every
+                                                plan command takes an item as 682, #682 or AP-682
   node src/cli.mjs plan add <project> "<title>" [--priority high|medium|low] [--status <s>] [--description "<text>"]
+                            [--matter "<name>"]
                                                 adds an item; statuses: proposed, triaged, approved, future, todo, queued,
                                                 in_progress, waiting_owner, done, discarded (from a step of a run it is a
                                                 proposal, like plan propose)
-  node src/cli.mjs plan set <n> [--title ...] [--description ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
+  node src/cli.mjs plan set <n> [--title ...] [--description ...] [--matter ...] [--project ...] [--priority ...] [--status ...] [--agent ...]
                             [--tool claude|codex|grok|""] [--model ..] [--effort ..] [--area ..] [--run <id>] [--pr <url>] [--level 1|2|3|none] [--archive | --restore]
-                                                changes item n (--run "" or --pr "" removes the link)
+                                                changes item n (--run "" or --pr "" removes the link; --matter ""
+                                                takes it out of its matter)
+  node src/cli.mjs plan matter "<name>" <n> [<n> ...]
+                                                puts these items in a matter of their project: the subject as the owner
+                                                would name it in a conversation ("Busca da capa"), a few per project; a
+                                                name its project has already, in any case or accents, joins that one;
+                                                "" takes them out of theirs
+  node src/cli.mjs plan matters [--project <id>]
+                                                each project's matters, with their open items and all of them, and how
+                                                many open items have no matter yet
+  node src/cli.mjs plan matters rename <project> "<matter>" "<new name>"
+                                                renames a matter of the project, or joins it to another of its matters
   node src/cli.mjs plan done <n>                marks item n as done
   node src/cli.mjs plan propose <project> "<short title>" --summary "<1-2 sentences>" [--agent <member>] [--priority ...]
+                            [--matter "<name>"]
                                                 for the crew: proposes an item (status "proposed", the author recorded);
-                                                the manager hears of it and triages it, the owner decides
+                                                the manager hears of it and triages it, the owner decides; without
+                                                --matter, it takes the one of the item of the run that proposes it
   node src/cli.mjs plan triage <n> --recommend now|later|discard --level 1|2|3 [--agent <member>] [--priority ...]
                             [--note "..."] [--risk "..."] [--order <position>] [--tool claude|codex|grok] [--model ..] [--effort ..]
+                            [--matter "<name>"]
                                                 for the manager: the item then waits for the owner's decision (--risk:
                                                 one line on what to watch, shown on the owner's card; --level: its
                                                 approval level, also shown there; --tool: the tool suggested for its
@@ -880,12 +902,15 @@ async function requestCommand() {
 async function planCommand() {
   const planning = await import('./planning.mjs');
   // The options that take a value.
-  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
+  const keys = ['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level', 'matter', 'summary', 'recommend', 'note', 'risk', 'order', 'reason', 'by', 'duplicate-of'];
   const [asked = 'list', ...args] = rest.filter((x, i) => !x.startsWith('--') && !keys.includes(rest[i - 1]?.slice(2)));
   // A step's new item is always a proposal, whatever the status given: it goes through the manager's triage.
   const action = asked === 'add' && process.env.CHIEFMATE_RUN ? 'propose' : asked;
-  const fields = () => Object.fromEntries(['title', 'description', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
-  const line = i => `#${String(i.id).padEnd(3)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
+  const fields = () => Object.fromEntries(['title', 'description', 'matter', 'project', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => option(`--${k}`) !== undefined).map(k => [k, option(`--${k}`)]));
+  // Each item by its reference ("AP-682", src/matters.mjs), its project and its matter.
+  const { parseItemRef, projectCodes, projectMatters, taskRef } = await import('./matters.mjs');
+  const codes = projectCodes(loadConfig().projects);
+  const line = i => `${taskRef(i, codes).padEnd(7)} ${i.priority.padEnd(6)} ${i.status.padEnd(13)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${i.title}${i.agent ? `  (${i.agent}${i.tool ? `, on ${i.tool}` : ''}${i.model || i.effort ? `, ${[i.model, i.effort].filter(Boolean).join(' ')}` : ''})` : ''}${i.recommend ? `  [recommended: ${i.recommend}]` : ''}${i.level ? `  [level ${i.level}]` : ''}${i.run ? `  [run ${i.run}${i.run_status ? `, ${i.run_status}` : ''}]` : ''}${i.pr ? `  ${i.pr}` : ''}${i.archived ? '  (archived)' : ''}`;
   const notes = i => [
     i.description,
     i.proposed_by ? `Proposed by ${i.proposed_by}${i.proposed_run ? ` (run ${i.proposed_run})` : ''}.` : '',
@@ -893,9 +918,11 @@ async function planCommand() {
     i.status === 'discarded' && i.discard_reason ? `Discarded: ${i.discard_reason}` : '',
   ].filter(Boolean).join('\n');
   const show = (verb, i) => console.log(`${verb} ${line(i)}${notes(i) ? `\n      ${notes(i).replace(/\n/g, '\n      ')}` : ''}`);
+  // An item as written: "682", "#682" or "AP-682" (the board refuses a code that is not its project's).
   const which = () => {
     if (!args[0]) throw new Error(`Which item? node src/cli.mjs plan ${action} <n>`);
-    return Number(args[0].replace(/^#/, ''));
+    if (Number.isNaN(parseItemRef(args[0]).n)) throw new Error(`"${args[0]}" is not an item: write its number, such as 682, #682 or ${Object.values(codes)[0] ?? 'AP'}-682.`);
+    return args[0];
   };
   // Through the running Chiefmate, else here; on record as decided from the command line.
   const change = async body => (await apiOr('/api/planning', { ...body, via: 'cli' }, async () => ({ item: await planning.changePlan({ ...body, via: 'cli' }) }))).item;
@@ -912,14 +939,14 @@ async function planCommand() {
       const [project, ...title] = args;
       const item = await change({
         action: 'propose', project, title: title.join(' '), summary: option('--summary') ?? option('--description'), agent: option('--agent'),
-        priority: option('--priority'), run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, by,
+        priority: option('--priority'), matter: option('--matter'), run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, by,
       });
       show('Proposed', item);
       console.log('The manager triages it; the owner decides.');
       return;
     }
     case 'triage':
-      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort') }));
+      show('Triaged', await change({ action: 'triage', id: which(), by, priority: option('--priority'), agent: option('--agent'), recommend: option('--recommend'), note: option('--note'), risk: option('--risk'), order: option('--order'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), matter: option('--matter') }));
       return;
     case 'approve':
     case 'later':
@@ -935,7 +962,7 @@ async function planCommand() {
       show('Restored', await change({ action: 'restore', id: which(), by }));
       return;
     case 'order': {
-      const ids = args.map(x => Number(x.replace(/^#/, '')));
+      const ids = args;
       if (!ids.length) throw new Error('Which items, in which order? node src/cli.mjs plan order <n> <n> ...');
       for (const i of await change({ action: 'reorder', ids, by })) show('Order', i);
       return;
@@ -967,8 +994,40 @@ async function planCommand() {
       if (!args[0]) throw new Error('Which item? node src/cli.mjs plan done <n>');
       show('Done', await change({ action: 'set', id: args[0], status: 'done', by }));
       return;
+    case 'matter': {
+      // plan matter "<name>" <n> [<n> ...]: these items in that matter ("" takes them out of theirs).
+      const [name, ...ids] = args;
+      if (name === undefined || !ids.length) throw new Error('Use: node src/cli.mjs plan matter "<name>" <n> [<n> ...]  ("" takes them out of their matter)');
+      for (const i of await change({ action: 'matter', matter: name, ids, by })) show('Matter', i);
+      return;
+    }
+    case 'matters': {
+      if (args[0] === 'rename') {
+        const [, project, from, to] = args;
+        const items = await change({ action: 'rename-matter', project, from, to, by });
+        console.log(`${items.length} item(s) of ${items[0].project} now in "${items[0].matter}".`);
+        return;
+      }
+      // Each project's matters, the most open items first, and how many of its open items have none.
+      const project = option('--project');
+      const items = planning.planItems();
+      const config = loadConfig();
+      const ids = project ? [project] : [...new Set([...Object.keys(config.projects ?? {}), ...items.map(i => i.project)])];
+      let shown = 0;
+      for (const id of ids) {
+        const own = items.filter(i => i.project === id && !i.archived);
+        const matters = projectMatters(own, id);
+        const loose = own.filter(i => !i.matter && !planning.CLOSED.includes(i.status)).length;
+        if (!matters.length && !loose) continue;
+        shown += 1;
+        console.log(`${config.projects?.[id]?.name ?? id} (${id}, its tasks ${codes[id] ?? '#'}-<n>): ${matters.length} matter(s)${loose ? `, ${loose} open item(s) with no matter` : ''}`);
+        for (const m of matters) console.log(`  ${m.name.padEnd(32)} ${m.open} open, ${m.total} in all`);
+      }
+      if (!shown) console.log(project ? `No items of ${project} on the board.` : 'No items on the board.');
+      return;
+    }
     default:
-      throw missing(`plan ${action}`, 'Use: plan [list] | add <project> "<title>" | set <n> [--status ...] | done <n> | propose <project> "<title>" | triage <n> | approve|later|discard|restore <n> | order <n> <n> ...');
+      throw missing(`plan ${action}`, 'Use: plan [list] | add <project> "<title>" | set <n> [--status ...] | done <n> | propose <project> "<title>" | triage <n> | approve|later|discard|restore <n> | order <n> <n> ... | matter "<name>" <n> ... | matters [--project <id>] | matters rename <project> "<matter>" "<new name>"');
   }
 }
 
@@ -2020,13 +2079,13 @@ async function main() {
     case 'task': {
       const [project, agent, instruction] = words();
       const modules = (option('--modules') ?? '').split(',').map(m => m.trim()).filter(Boolean);
-      const run = await api('/api/task', { project, agent, instruction, review: has('--review'), modules, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief(), ...parallel() });
+      const run = await api('/api/task', { project, agent, instruction, review: has('--review'), modules, origin: option('--origin') ?? 'manager', plan: option('--plan'), matter: option('--matter'), ...brief(), ...parallel() });
       console.log(queuedLine(run));
       return;
     }
     case 'ask': {
       const [project, request] = words();
-      const run = await api('/api/ask', { project, request, origin: option('--origin') ?? 'manager', plan: option('--plan'), ...brief(), ...parallel() });
+      const run = await api('/api/ask', { project, request, origin: option('--origin') ?? 'manager', plan: option('--plan'), matter: option('--matter'), ...brief(), ...parallel() });
       console.log(`${queuedLine(run)}. The team lead plans it into at most 3 tasks for the crew.`);
       return;
     }

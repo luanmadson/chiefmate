@@ -53,7 +53,8 @@ import { cancelStop, held, logPower, powerInfo, powerPreview, rebootRefusal, set
 import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
 import { describePr, openPrs, settlePr } from './openprs.mjs';
-import { changePlan, parseStatus, planItem, planItems, PRIORITIES, STATUSES } from './planning.mjs';
+import { changePlan, parseStatus, planItem, planItems, PRIORITIES, setMatter, STATUSES } from './planning.mjs';
+import { projectCodes, taskRef } from './matters.mjs';
 import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './radar.mjs';
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
@@ -253,7 +254,13 @@ function serveImage(req, res, conversation, id) {
 const markParallel = (run, body, req, remote) => body.parallel === true && Object.assign(run, markFront(run.id, true, remote || isOwner(req.headers) ? 'owner' : 'manager', body.reason));
 // A run just marked as a parallel front, with the files it may have in common with the other runs of its project at
 // work ("overlap": only a warning, nothing is held).
-const withOverlap = async run => ({ ...summary(run), ...(frontMark(run) ? { overlap: await overlapNow(readRun(run.id) ?? run, listRuns(), loadConfig()) } : {}) });
+const withOverlap = async run => ({ ...summary(run), task: taskOf(run), ...(frontMark(run) ? { overlap: await overlapNow(readRun(run.id) ?? run, listRuns(), loadConfig()) } : {}) });
+
+/** The board item of a run just queued (its own, src/planning.mjs, or the one given with --plan): { id, ref, matter }. */
+function taskOf(run) {
+  const item = planItems().find(i => i.run === run.id);
+  return item ? { id: item.id, ref: taskRef(item, projectCodes(loadConfig().projects)), matter: item.matter ?? null } : null;
+}
 
 const summary = run => ({
   id: run.id, title: run.title, summary: run.summary ?? null, outcome: run.outcome ?? null, kind: run.kind, mission: run.mission, project: run.project, origin: run.origin, status: run.status,
@@ -503,7 +510,14 @@ const brief = body => ({
   after: body.after ?? null,
   // What the run is for (--area; src/consumption.mjs); none: its mission's, else its board item's.
   area: typeof body.area === 'string' && body.area.trim() ? body.area : !body.mission && body.plan != null && body.plan !== '' ? planItemArea(body.plan) : null,
+  // The matter of its board item (--matter; src/matters.mjs): the item it opens gets it, or the one linked when it has none.
+  matter: typeof body.matter === 'string' && body.matter.trim() ? body.matter : null,
 });
+
+/** A matter given with a run queued for a board item (--plan with --matter): the item takes it. */
+function matterForItem(body) {
+  if (body.plan != null && body.plan !== '' && typeof body.matter === 'string' && body.matter.trim()) setMatter([body.plan], body.matter);
+}
 
 /** The area of a board item (src/planning.mjs), for its run; none when the item has none or is not found. */
 function planItemArea(id) {
@@ -628,6 +642,8 @@ function buildState() {
   const sections = sectionsState(config);
   logSectionProblems(sections.read.problems);
   const sectionOf = id => { const s = sections.read.of.get(id); return s ? { section: s } : {}; };
+  // Each project's code, before its tasks' numbers ("AP-682"; src/matters.mjs).
+  const codes = projectCodes(config.projects);
   const agents = loadAgents(config);
   let general;
   const runs = listRuns();
@@ -691,7 +707,7 @@ function buildState() {
     // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it).
     // standing: { state: "active" | "hibernated" | "retired", since, reason, by } (src/standing.mjs): not "active", the
     // project is archived: held, its notices, cards and calls marked with "standing" and counted for nothing.
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), ...sectionOf(id) })),
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, code: codes[id], site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), ...sectionOf(id) })),
     // The sections the owner listed projects in (src/sections.mjs); absent with no setting.
     ...(sections.state ? { sections: sections.state } : {}),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.
@@ -1215,6 +1231,7 @@ export function startServer() {
         case '/api/mission': {
           if (body.plan) planItem(body.plan); // the board's item to link must exist
           const run = createRun({ kind: 'mission', missionId: body.mission, origin: body.origin ?? 'app', plan: body.plan ?? null, ...brief(body) });
+          matterForItem(body); // once the run is queued, its board item takes the matter given
           markParallel(run, body, req, remote);
           nudgeQueue();
           return reply(res, 200, await withOverlap(run));
@@ -1227,6 +1244,7 @@ export function startServer() {
             // From the app's prompt builder: the steps get this prompt instead of the one put together from the document.
             prompt: typeof body.prompt === 'string' ? body.prompt : null,
           });
+          matterForItem(body); // once the run is queued, its board item takes the matter given
           markParallel(run, body, req, remote);
           nudgeQueue();
           return reply(res, 200, await withOverlap(run));
@@ -1235,6 +1253,7 @@ export function startServer() {
           // A request for a project's team lead, who plans it into tasks for the project's crew.
           if (body.plan) planItem(body.plan);
           const run = createRun({ kind: 'ask', projectId: body.project, instruction: body.request, origin: body.origin ?? 'app', plan: body.plan ?? null, ...brief(body) });
+          matterForItem(body); // once the run is queued, its board item takes the matter given
           markParallel(run, body, req, remote);
           nudgeQueue();
           return reply(res, 200, await withOverlap(run));

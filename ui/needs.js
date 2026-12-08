@@ -1,6 +1,7 @@
 // The Needs you section as one list (src/decisions.mjs, ui/app.js): its order, each card's kind at a glance, the line
 // that says how many wait, and what keeps the owner's place when a card leaves. Pure: ui/app.js passes what it needs;
 // scripts/unit.mjs tests it.
+import { taskRef } from './matters.js';
 
 // The kinds in their order among the same urgency; what the owner can do now comes before what only waits.
 const ORDER = ['call', 'permission', 'action', 'push', 'cleanup', 'session-pr', 'delivery', 'question', 'proposal', 'third-party'];
@@ -46,11 +47,14 @@ export const kindWord = (kind, t) => ({
   question: t('Question'), proposal: t('Proposal'), 'third-party': t('Waiting for a third-party review'),
 })[kind] ?? '';
 
-/** What a card is about, short, beside its project: its pull request, its branch or its board item. */
-export function refOf(c) {
+/**
+ * What a card is about, short, beside its project: its pull request, its branch or its board item, by its reference
+ * ("AP-682": its project's code, codes, and its number; ui/matters.js).
+ */
+export function refOf(c, codes = {}) {
   const pr = /\/pull\/(\d+)/.exec(c.url ?? '')?.[1] ?? /#(\d+)$/.exec(c.pr ?? '')?.[1];
   if (pr) return `PR #${pr}`;
-  return c.kind === 'decision' && c.item ? `#${c.item}` : '';
+  return c.kind === 'decision' && c.item ? taskRef({ id: c.item, project: c.project }, codes) : '';
 }
 
 /** The signs under a card's title ([{ state: good, bad, wait, warn or none, text }]): who reviewed it, its checks, who opened it. */
@@ -74,7 +78,7 @@ export function needsLine(list, { t, esc }) {
     proposal: n === 1 ? t('1 proposal') : t('{count} proposals', { count: n }),
     'third-party': t('{count} with someone else', { count: n }),
   })[kind];
-  const head = list.length === 1 ? t('1 matter waits for you') : t('{count} matters wait for you', { count: list.length });
+  const head = list.length === 1 ? t('1 card waits for you') : t('{count} cards wait for you', { count: list.length });
   return `<strong>${esc(head)}</strong>${urgent ? `<span class="needs-urgent">${esc(urgent === 1 ? t('1 urgent') : t('{count} of them urgent', { count: urgent }))}</span>` : ''}
     <span class="needs-kinds">${counts.map(([kind, n]) => esc(word(kind, n))).join(' · ')}</span>`;
 }

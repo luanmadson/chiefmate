@@ -40,6 +40,7 @@ import { effectiveLimits } from './spending.mjs';
 import { costActivity, legacyStepCosts } from './costs.mjs';
 import { creditHold } from './credit.mjs';
 import { conflictNote, fixConflicts } from './merge.mjs';
+import { matterName, parseItemRef } from './matters.mjs';
 import { asNew, forgetEnd, listRuns, readRun, readUsage, runDir, runEnded, runFile, saveRun, stepsOf } from './store.mjs';
 import { agentSays, backTurn, endTalk, interruptLine, ownerTurn, pendingTalk, takeInterrupt, talkOn, talkSection } from './talk.mjs';
 import { consultRule, consultSection, memberKey } from './consult.mjs';
@@ -152,12 +153,13 @@ export const missionLevel = mission => parseLevel(mission?.level);
 /**
  * Queues a run. title and summary: given by whoever queues it (the manager's --title and --summary); what is missing
  * comes from the instruction's first sentence at once and from the quick model a moment later (describeLater). branchName:
- * the short name of its branch in a project with no trace (parseBranchName), instead of one from the title.
+ * the short name of its branch in a project with no trace (parseBranchName), instead of one from the title. matter: the
+ * matter of its board item (src/matters.mjs), the one it opens when it has none (src/planning.mjs).
  */
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
   title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, area: givenArea = null, due = null,
-  fixOf = null, ownerApproved = null, after: givenAfter = null, branchName: givenBranchName = null,
+  fixOf = null, ownerApproved = null, after: givenAfter = null, branchName: givenBranchName = null, matter: givenMatter = null,
 }, config = loadConfig()) {
   // The branch's own short name (--branch-name), in a project with no trace: checked, and it names the branch instead of the title.
   const branchName = parseBranchName(givenBranchName);
@@ -235,8 +237,10 @@ export function createRun({
     ...(effort ? { effort } : {}),
     ...(area ? { area } : {}),
     ...(after.length ? { after } : {}),
-    // The planning board's item this run was queued for: the item follows the run (src/planning.mjs).
-    ...(plan != null && plan !== '' ? { plan: Number(String(plan).replace(/^#/, '')) } : {}),
+    // The planning board's item this run was queued for ("682", "#682" or "AP-682"): the item follows the run (src/planning.mjs).
+    ...(plan != null && plan !== '' ? { plan: parseItemRef(plan).n } : {}),
+    // The matter of its board item: the item it opens gets it, or the one linked when it has none (src/planning.mjs).
+    ...(matterName(givenMatter) ? { matter: matterName(givenMatter) } : {}),
     // The prompt written in the app's prompt builder: the steps get it instead of the one put together from the document.
     ...(prompt?.trim() ? { builderPrompt: prompt.trim() } : {}),
     // The approval level the manager gave it, or its mission's (1, 2 or 3; src/decisions.mjs shows it on the owner's card).

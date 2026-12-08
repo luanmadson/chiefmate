@@ -2199,6 +2199,35 @@ button.live-card { appearance: none; font: inherit; text-align: left; cursor: po
 .summary-card .label { margin-bottom: 4px; }
 .summary-card .primary { color: var(--strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary-card .hint { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A project's work by matter (ui/matters.js): one panel, each matter a line that opens its tasks by group, each task
+   by its reference; the calm matters fold together, the tasks with no matter yet last. */
+.project-matters .section-title { margin-top: 0; }
+.matters { margin-bottom: 20px; background: var(--panel); border: 1px solid var(--line); }
+.matters > * + *, .matters-calm > .matter { border-top: 1px solid var(--line); }
+.matter > summary, .matters-calm > summary, .matter-closed > summary { list-style: none; cursor: pointer; }
+.matter > summary::-webkit-details-marker, .matters-calm > summary::-webkit-details-marker, .matter-closed > summary::-webkit-details-marker { display: none; }
+.matter > summary { display: flex; flex-direction: column; gap: 2px; padding: 10px 16px; }
+.matter > summary:hover, .matters-calm > summary:hover { background: var(--hover); }
+.matter[open] > summary { background: var(--raised); }
+.matter-head { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.matter-name { color: var(--strong); font-weight: 600; overflow-wrap: anywhere; }
+.matter-head .state { margin-left: auto; }
+.matter-loose .matter-name { color: var(--text); font-weight: 400; }
+.matter-body { padding: 2px 16px 12px; }
+.matter-body > .hint { margin: 8px 0 0; }
+.matter-group .label { margin: 10px 0 2px; }
+.matter-closed > summary:hover { color: var(--strong); }
+.matter-tasks { list-style: none; margin: 0; padding: 0; }
+.matter-task { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 10px; padding: 6px 0; border-top: 1px dashed var(--line); }
+.matter-task:first-child { border-top: 0; }
+.matter-ref { color: var(--muted); font-size: var(--fs-sm); line-height: 1.6; }
+.matter-task-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.matter-task-main .primary { color: var(--strong); overflow-wrap: anywhere; }
+.matters-calm > summary { padding: 10px 16px; color: var(--muted); font-size: 13px; }
+.matters-calm[open] > summary { color: var(--text); }
+.matters-calm > .matter > summary { padding-left: 28px; }
+.matters-note { margin: -12px 0 20px; }
+.plan-matter { display: block; font-size: var(--fs-sm); }
 .browser-badge { display: inline-block; min-width: 26px; margin-right: 8px; padding: 2px 4px; background: var(--project); color: #fff; font-size: 11px; font-weight: 700; text-align: center; }
 tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
 .project-facts { grid-template-columns: 190px minmax(0, 1fr); margin: 0; }
@@ -2346,7 +2375,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .plan-table { display: block; overflow: visible; }
   .plan-table thead { display: none; }
   .plan-table tbody { display: block; }
-  .table.plan-table > tbody > tr.plan-row { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 6px 4px; padding: 12px 8px; border-bottom: 1px solid var(--line); }
+  .table.plan-table > tbody > tr.plan-row { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 6px 4px; padding: 12px 8px; border-bottom: 1px solid var(--line); }
   .table.plan-table > tbody > tr.plan-row > td { display: block; grid-column: 2; padding: 0; border: 0; background: transparent; box-shadow: none; }
   .table.plan-table > tbody > tr.plan-row > td:first-child { grid-column: 1; grid-row: 1; width: auto; box-shadow: none; }
   .table.plan-table > tbody > tr.plan-row > td:empty { display: none; }
@@ -2777,7 +2806,7 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .table:not(.inner) > tbody > tr > td.nothing { display: none; }
   /* The board: filters and an item's two fields side by side; its number on its title's line */
   .plan-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 10px; }
-  .table.plan-table > tbody > tr.plan-row { grid-template-columns: 34px repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
+  .table.plan-table > tbody > tr.plan-row { grid-template-columns: 58px repeat(2, minmax(0, 1fr)); gap: 6px 8px; }
   .table.plan-table > tbody > tr.plan-row > td { grid-column: 2 / -1; }
   .table.plan-table > tbody > tr.plan-row > td:first-child { align-self: start; padding-top: 3px; }
   .table.plan-table > tbody > tr.plan-row > td:has(> select) { grid-column: auto; }
@@ -2810,6 +2839,10 @@ tr.may-close td { background: color-mix(in srgb, var(--warn) 9%, transparent); }
   .steer-card .steer-needs::after { content: ""; position: absolute; inset: -13px -8px; }
   .live-card { flex: 1 1 100%; }
   .live-list > .button, .live-list > form, .live-list > button { flex: 1 1 40%; }
+  .matter-task { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .matter > summary, .matters-calm > summary { padding-left: 12px; padding-right: 12px; }
+  .matter-body { padding-left: 12px; padding-right: 12px; }
+  .matters-calm > .matter > summary { padding-left: 20px; }
   /* The fields' lines that open something: a finger's height */
   details > summary:not(.menu > summary, .context-part > summary, .agent-row > summary, .msg > summary, .attn-fold > summary, .standing-badge > summary, .chat-queue-head) { min-height: var(--touch); padding-top: 10px; padding-bottom: 10px; box-sizing: border-box; }
   .form .option, label:has(> input[type="checkbox"]) { min-height: var(--touch); }

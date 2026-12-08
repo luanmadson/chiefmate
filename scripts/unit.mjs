@@ -8699,7 +8699,7 @@ test("each project's pulse: what waits for the owner adds up to the Decisions co
   const pulse = projectPulse(state, PULSE_NOW);
   const by = Object.fromEntries(pulse.projects.map(p => [p.id, p]));
   // the docs' card to decide counts, discreetly; level 1, "not now" and on hold don't (as in the Decisions counter)
-  assert.deepEqual(by.docs.needs, { count: 0, quiet: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, level: 'important', lights: false, item: 1 }] });
+  assert.deepEqual(by.docs.needs, { count: 0, quiet: 1, kinds: { decision: 1 }, urgent: false, doNow: true, items: [{ kind: 'decision', id: 'decide:1', title: 'Search', at: '2026-12-01T10:25:00.000Z', urgent: false, level: 'important', lights: false, item: 1, run: null }] });
   assert.deepEqual(by.shop.needs.kinds, { call: 1 });
   assert.equal(by.shop.needs.urgent, true);
   assert.equal(by.shop.state, 'needs_owner', 'a call outranks the crew at work');
@@ -9036,9 +9036,9 @@ test('Needs you: one list, its line and the place kept (ui/needs.js)', async () 
   assert.equal(signsHtml([{ state: 'warn', text: 'Nobody <b>' }], esc), '<ul class="need-signs"><li data-state="warn">Nobody &lt;b></li></ul>');
   // The line: how many, how many urgent, and of each kind, in the list's order.
   assert.equal(needsLine([], { t, esc }), '');
-  assert.match(needsLine([{ kind: 'question' }], { t, esc }), /^<strong>1 matter waits for you<\/strong>\s+<span class="needs-kinds">1 question</);
+  assert.match(needsLine([{ kind: 'question' }], { t, esc }), /^<strong>1 card waits for you<\/strong>\s+<span class="needs-kinds">1 question</);
   const line = needsLine([{ kind: 'question' }, { kind: 'call', urgent: true }, { kind: 'call', urgent: true }, { kind: 'cleanup' }], { t, esc });
-  assert.match(line, /4 matters wait for you.*2 of them urgent[\s\S]*2 calls · 1 cleanup · 1 question/);
+  assert.match(line, /4 cards wait for you.*2 of them urgent[\s\S]*2 calls · 1 cleanup · 1 question/);
   // A card that left: the next one takes its place, or the last when it was the last.
   assert.deepEqual(nextPlace({ card: 'b', before: ['a', 'b', 'c'], after: ['a', 'b'] }), { keep: 'b' });
   assert.deepEqual(nextPlace({ card: 'b', before: ['a', 'b', 'c'], after: ['a', 'c'] }), { next: 'c' });

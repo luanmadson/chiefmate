@@ -34,6 +34,7 @@ import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf,
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
+import { matterList, matterOptions, mattersHtml, showsStatus, taskRef } from './matters.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -585,6 +586,9 @@ function originLabel(origin) {
 }
 
 const projectName = id => state?.projects.find(p => p.id === id)?.name ?? id;
+// Each project's code (src/matters.mjs), before its tasks' numbers; a task by its reference, "AP-682".
+const projectCodes = () => Object.fromEntries((state?.projects ?? []).map(p => [p.id, p.code]));
+const itemRef = item => taskRef(item, projectCodes());
 /** A project's section in the owner's setting project_sections (ui/sections.js), or nothing. */
 const projectSection = id => state?.projects.find(p => p.id === id)?.section;
 
@@ -2846,7 +2850,7 @@ function followCardHtml(c, { outcomes, buttons, links }) {
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
   return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${words[state] ?? t('Not read from GitHub yet')}: ${c.title}`)}">
-      <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c) ? ` · ${esc(refOf(c))}` : ''}</span></div>
+      <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c, projectCodes()) ? ` · ${esc(refOf(c, projectCodes()))}` : ''}</span></div>
       <div class="decision-title">${esc(c.title)}</div>
       <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
       <p class="follow-facts">${facts}</p>
@@ -2889,7 +2893,7 @@ function decisionCardHtml(c) {
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
   // Where: the project and the number (with neither, what the server calls it), and when it came.
-  const ref = refOf(c);
+  const ref = refOf(c, projectCodes());
   const about = c.project && (ref || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ref] : [c.label];
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // What it is in one sentence, under the title; a long one is cut there and whole under Details.
@@ -3749,7 +3753,7 @@ function drawQueue() {
   const next = startable.find(soon) ?? [...startable].sort((x, y) => x.notBefore.localeCompare(y.notBefore))[0];
   const row = (r, i) => `<tr class="${r === next ? 'next' : ''}" data-queue-row="${esc(r.id)}"${r.hold ? ` data-held="${r.hold.doNow ? 'do-now' : r.hold.by}"` : ''}${r.first ? ' data-pinned' : ''}>
       <td class="num queue-place"${r.first ? '' : ` draggable="true" title="${esc(t('Drag to change the order'))}"`}><span class="queue-grip" aria-hidden="true"></span>${i + 1}</td>
-      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${crewChips(r)}${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.waitsForCopy ? `<span class="queue-why">${esc(copyWhy(r))}</span>` : ''}${r.waitsAfter?.length ? `<span class="queue-why">${esc(afterWhy(r))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}${frontLine(r, state.fronts, { t, esc, withTag: false })}</td>
+      <td>${r === next ? `<span class="tag">${esc(t('Next'))}</span>` : ''}${lateTag(r)}${queueTags(r)}<span class="primary">${crewChips(r)}${esc(r.title)}</span>${summaryLine(r)}<span class="secondary">${esc([projectName(r.project), ...runTask(r), ...runToolsLabel(r), r.note].filter(Boolean).join(' · '))}</span>${r.hold ? `<span class="queue-why">${esc(holdWhy(r.hold))}</span>` : ''}${r.waitsForCopy ? `<span class="queue-why">${esc(copyWhy(r))}</span>` : ''}${r.waitsAfter?.length ? `<span class="queue-why">${esc(afterWhy(r))}</span>` : ''}${r.accountHold ? `<span class="queue-why">${esc(accountHoldWhy(r.accountHold))}</span>` : ''}${passLine(r)}${frontLine(r, state.fronts, { t, esc, withTag: false })}</td>
       <td class="queue-start">${r.status !== 'queued' || r.needsYou ? `${stateHtml(runLabel(r))}<br>` : ''}${esc(queueStart(r, expected(r)))}</td>
       <td class="row-actions queue-actions"><div class="queue-buttons">${queueControls(r, { prev: list[i - 1], next: list[i + 1], list })}</div></td>
     </tr>`;
@@ -3956,6 +3960,12 @@ document.addEventListener('dragend', () => {
 });
 
 /** A run going on: who is at work, the step out of how many, the time counting and the last action, all live. */
+/** A run's board item (src/planning.mjs), by its reference and matter: ["AP-682", "Busca da capa"], or [] with none. */
+function runTask(run) {
+  const item = planItemsNow().find(i => i.run === run.id);
+  return item ? [itemRef(item), item.matter].filter(Boolean) : [];
+}
+
 function liveCard(a, key) {
   const working = a.agent ? member(a.agent, a.project) : member('manager');
   const look = a.agent ? faceState(working) : online ? 'working' : 'offline';
@@ -3968,7 +3978,7 @@ function liveCard(a, key) {
         <div class="live-label"><span class="label">${esc(t('Running now'))}</span>${lateTag(a)}${passTag(a)}</div>
         <div class="live-title" title="${esc(a.title)}">${esc(a.title)}</div>
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
-        <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
+        <div class="hint">${esc([projectName(a.project), ...runTask(a), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
         ${passLine(a, 'div')}
         ${frontLine(a, state.fronts, { t, esc, tag: 'div' })}
         ${liveTalkLine(a)}
@@ -5884,7 +5894,7 @@ function drawAutopilot() {
     </li>`);
   const items = a.queued.map(e => `<li>
       <span>${clockTime(e.at)}</span>
-      <span><span class="primary">#${e.item} ${esc(e.title)}</span><span class="secondary">${projectLink(e.project)} · ${faceChip(e.agent, e.project)}${esc(e.agent ?? '')}${e.pr ? ` · <a href="${esc(e.pr)}" target="_blank" rel="noopener">${esc(t('Pull request'))}</a>` : ''}</span></span>
+      <span><span class="primary">${esc(itemRef({ id: e.item, project: e.project }))} ${esc(e.title)}</span><span class="secondary">${projectLink(e.project)} · ${faceChip(e.agent, e.project)}${esc(e.agent ?? '')}${e.pr ? ` · <a href="${esc(e.pr)}" target="_blank" rel="noopener">${esc(t('Pull request'))}</a>` : ''}</span></span>
       ${stateHtml(autopilotItemState(e.status))}
     </li>`);
   const woke = [...new Set(a.wakes.map(w => w.project))];
@@ -6077,7 +6087,7 @@ async function refreshProjectPage() {
   if (pageProject() === id && state) drawProjectPage();
 }
 
-const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
+const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-matters', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
 // Each tab and the part of the page it shows.
 const TAB_PARTS = { overview: '#project-overview', live: '#project-live', tasks: '#project-tasks', files: '#project-files', context: '#project-context' };
 
@@ -6156,6 +6166,7 @@ function drawProjectPage() {
     fillProjectTask(id);
   } else {
     drawProjectSummary(id, p, info);
+    drawProjectMatters(id);
     drawProjectOpen(id, info);
     drawProjectFacts(info);
   }
@@ -6370,13 +6381,41 @@ function drawProjectSummary(id, p, info) {
     ? `<span class="primary">${esc(last.title)}</span><span class="hint">${stateHtml(runLabel(last))} · <span class="num">${shortDate(last.created)}</span></span>`
     : `<span class="primary">${esc(info ? t('No runs yet') : t('Loading…'))}</span>`;
   const board = items.length
-    ? `<span class="primary">${esc(t('{count} open {count:item|items}', { count: items.length }))}</span><span class="hint">#${items[0].id} ${esc(items[0].title)}</span>`
+    ? `<span class="primary">${esc(t('{count} open {count:item|items}', { count: items.length }))}</span><span class="hint">${esc(itemRef(items[0]))} ${esc(items[0].title)}</span>`
     : `<span class="primary">${esc(t('Nothing open'))}</span>`;
   const note = state.charge?.[id]?.work?.notes?.[0];
   const cut = (s, n) => (String(s ?? '').length > n ? `${String(s).slice(0, n - 1)}…` : String(s ?? ''));
   const lastWork = note ? card('live', t('Your last session'), `<span class="primary">${esc(cut(note.done, 140))}</span><span class="hint">${esc(note.open ? t('Left open: {open}', { open: cut(note.open, 140) }) : relative(note.at))}</span>`) : '';
   const html = `<div class="project-summary">${card('', t('Crew now'), crewNow, `#crew/${encodeURIComponent(id)}`)}${card('tasks', t('Last run'), result)}${card('', t('Planning'), board, '#planning', ` data-project-planning="${esc(id)}"`)}${deliveries.cardHtml(id)}${lastWork}${audience.card(id)}</div>`;
   draw('#project-summary', html, html);
+}
+
+/**
+ * The project's work by matter (ui/matters.js): each matter one fold, with its state, what it holds and its tasks by
+ * their reference; the most pressing first. A task with a card in Sua vez is in its matter's first group.
+ */
+function drawProjectMatters(id) {
+  // The tasks with a card in Sua vez: by its item, or by its run (a run's call, a delivery of the run of a task).
+  const needs = needsItems();
+  const runs = new Set(needs.map(n => n.run).filter(Boolean));
+  const items = planItemsNow();
+  const yours = new Set([...needs.map(n => n.item), ...items.filter(i => i.run && runs.has(i.run)).map(i => i.id)].filter(n => n != null));
+  const list = matterList(items, id, yours);
+  // The proposals the manager decides (level 1): among the ideas, "With the manager", never "Waiting for your decision".
+  const settled = new Set(decisionsNow().filter(c => c.item != null && managerSettles(c)).map(c => c.item));
+  const status = (i, group) => (group !== 'you' && i.status === 'triaged' && settled.has(i.id) ? [t('With the manager'), 'neutral'] : planState(i.status));
+  // Under each task's title: its status (when its group has several), who does it, when it changed, its run and its
+  // pull request.
+  const row = (i, group) => `<span class="hint matter-task-line">${[
+    showsStatus(group) ? stateHtml(status(i, group)) : '',
+    i.agent ? `${faceChip(i.agent, i.project)}${esc(agentName(i.agent, i.project))}` : '',
+    i.updated ? esc(relative(i.updated)) : '',
+    i.run ? `<a href="#log" data-select="${esc(i.run)}">${esc(t('See the run'))}</a>` : '',
+    i.pr ? prLink(i.pr) : '',
+  ].filter(Boolean).join(' · ')}</span>`;
+  const mine = items.filter(i => i.project === id && !i.archived && i.status === 'triaged' && settled.has(i.id) && !yours.has(i.id)).length;
+  const html = mattersHtml(list, { t, esc, ref: itemRef, row, when: relative, project: id, settled: mine });
+  draw('#project-matters', html, html);
 }
 
 // An open item's next step, by its status (the same the agent in charge reads, NEXT_STEP in src/charge.mjs).
@@ -6406,7 +6445,7 @@ function drawProjectOpen(id, info) {
   const deliveries = m.deliveries.map(d => row(esc(d.title), [
     esc(d.summary), `${d.pullRequest ? prLink(d.pullRequest) : `<code>${esc(d.branch ?? '')}</code>`} · ${esc(t('waiting for {time}', { time: elapsed(d.ended) }))} · ${runLink(d.run, t('Reports'))}`,
   ], d.stale ? stateHtml([t('Stalled'), 'warn']) : stateHtml([t('Waiting for you'), 'accent'])));
-  const plan = m.plan.map(i => row(esc(`#${i.id} ${i.title}`), [esc(nextStep(i.status)), esc(i.note)], stateHtml(planState(i.status))));
+  const plan = m.plan.map(i => row(esc(`${itemRef({ id: i.id, project: id })} ${i.title}`), [esc(nextStep(i.status)), esc(i.note)], stateHtml(planState(i.status))));
   const recent = m.recent.map(r => row(esc(r.title), [esc(r.outcome), `${esc(relative(r.ended))} · ${runLink(r.run, t('Reports'))}`],
     stateHtml(r.merged ? [t('Merged'), 'ok'] : r.discarded ? [t('Discarded'), 'neutral'] : runState(r.status))));
   const sessions = m.sessions.map(s => row(esc(s.name), [esc(`${toolName(s.tool)} · ${s.mode === 'app' ? t('in the app') : t('in a window')} · ${relative(s.started)}`)]));
@@ -6884,6 +6923,9 @@ const LEAD_REQUEST = '@lead';
 
 /** The task form's members: the project's crew and, when it has a lead, a request for the lead. */
 function fillProjectTask(id) {
+  // The project's matters, suggested in its field.
+  const matters = matterOptions(matterList(planItemsNow(), id), esc);
+  draw('#project-task-matters', matters, matters);
   const select = $('#project-task-agent');
   const team = state.teams?.find(x => x.project === id);
   const members = team?.members ?? state.crew.filter(a => a.id !== 'manager');
@@ -6932,8 +6974,10 @@ $('#project-task-form').addEventListener('submit', async event => {
   const form = event.target;
   const project = pageProject();
   try {
-    if (form.agent.value === LEAD_REQUEST) await api('/api/ask', { project, request: form.instruction.value });
-    else await api('/api/task', { agent: form.agent.value, project, instruction: form.instruction.value, review: form.review.checked });
+    // matter: its board item's (src/matters.mjs); the run opens that item (src/planning.mjs).
+    const matter = form.matter.value;
+    if (form.agent.value === LEAD_REQUEST) await api('/api/ask', { project, request: form.instruction.value, matter });
+    else await api('/api/task', { agent: form.agent.value, project, instruction: form.instruction.value, review: form.review.checked, matter });
     form.instruction.value = '';
     toast(t('Task queued.'));
     refresh();
@@ -7596,10 +7640,11 @@ function planLinks(i) {
 
 function planRow(i) {
   if (editingItem === i.id) {
-    return `<tr class="plan-row editing" data-item="${i.id}"><td class="num">#${i.id}</td><td colspan="6">
+    return `<tr class="plan-row editing" data-item="${i.id}"><td class="num">${esc(itemRef(i))}</td><td colspan="6">
       <div class="fields">
         <label><span>${esc(t('Title'))}</span><input data-edit="title" type="text" maxlength="200" value="${esc(i.title)}"></label>
         <label><span>${esc(t('Project'))}</span><select data-edit="project">${projectOptions(planProjects(), i.project)}</select></label>
+        <label><span>${esc(t('Matter (optional)'))}</span><input data-edit="matter" type="text" maxlength="60" value="${esc(i.matter ?? '')}" list="plan-edit-matters"><datalist id="plan-edit-matters">${matterOptions(matterList(planItemsNow(), i.project), esc)}</datalist></label>
       </div>
       <label><span>${esc(t('Description (optional)'))}</span><textarea data-edit="description" rows="3" maxlength="4000">${esc(i.description ?? '')}</textarea></label>
       <div class="fields">
@@ -7626,9 +7671,9 @@ function planRow(i) {
     }),
   ].filter(Boolean).join(' · ');
   return `<tr class="plan-row plan-${esc(i.status)}${i.archived ? ' archived' : ''}" data-item="${i.id}">
-    <td class="num">#${i.id}</td>
+    <td class="num">${esc(itemRef(i))}</td>
     <td><span class="primary">${faceChip(i.agent, i.project)}${esc(i.title)}</span>${i.description ? longText(`plan:${i.id}`, esc(i.description), 'secondary plan-description') : ''}${about ? `<span class="secondary">${esc(about)}</span>` : ''}<span class="secondary">${esc(dates)}${i.archived ? ` · ${esc(t('archived {when}', { when: shortDate(i.archived) }))}` : ''}</span></td>
-    <td>${projectLink(i.project)}</td>
+    <td>${projectLink(i.project)}${i.matter ? `<span class="secondary plan-matter">${esc(i.matter)}</span>` : ''}</td>
     <td><select class="inline-select priority-${esc(i.priority)}" data-plan-field="priority" aria-label="${esc(t('Priority'))}">${planOptions(priorities, i.priority)}</select></td>
     <td><select class="inline-select state-${planState(i.status)[1]}" data-plan-field="status" aria-label="${esc(t('Status'))}">${planOptions(statuses, i.status)}</select></td>
     <td${i.run || i.pr ? '' : ' class="nothing"'}>${planLinks(i)}</td>
@@ -7666,7 +7711,7 @@ function drawPlanning(force = false) {
         <span class="plan-grip" aria-hidden="true">⋮⋮</span>
         ${face(member(i.agent, i.project), 'still', 22)}
         <div class="plan-decision-text">
-          <span class="primary">#${i.id} ${esc(i.title)}</span>
+          <span class="primary">${esc(itemRef(i))} ${esc(i.title)}</span>
           ${i.description ? `<span class="secondary">${esc(firstLine(i.description))}</span>` : ''}
           <span class="hint">${projectLink(i.project)} · ${esc(t('for {agent}', { agent: agentName(i.agent, i.project) }))} · ${esc(priorityLabel(i.priority))}</span>
           <span class="plan-recommend recommend-${esc(i.recommend ?? '')}">${esc(t('The manager recommends: {recommendation}', { recommendation: recommendLabel(i.recommend) }))}${i.recommend_note ? ` · ${esc(i.recommend_note)}` : ''}</span>
@@ -7687,7 +7732,7 @@ function drawPlanning(force = false) {
     : '';
   const decisions = line || hereLine || order ? `<div class="panel plan-decisions">${line}${hereLine}${order}</div>` : '';
   const turn = approved.length
-    ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">#${i.id}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
+    ? `<div class="plan-turn hint">${esc(t('Approved, waiting their turn:'))} ${approved.map(i => `<span class="num">${esc(itemRef(i))}</span> ${esc(i.title)}${i.agent ? ` (${esc(agentName(i.agent, i.project))})` : ''}`).join(' · ')}</div>`
     : '';
   // Your last decisions here that can still be undone (in the last hour; all of them are in Decisions' history).
   const hour = Date.now() - 3600_000;
@@ -7718,6 +7763,7 @@ function drawPlanning(force = false) {
     $('#plan-project').innerHTML = projectOptions(projects, chosen || projects[0]?.[0]);
     $('#plan-project').dataset.list = formProjects;
   }
+  fillPlanMatters();
   if (!$('#plan-priority').options.length) $('#plan-priority').innerHTML = planOptions(state.planning.priorities.map(p => [p, priorityLabel(p)]), 'medium');
   if (!$('#plan-status').options.length) $('#plan-status').innerHTML = planOptions(state.planning.statuses.map(s => [s, planState(s)[0]]), 'todo');
 
@@ -8090,10 +8136,17 @@ $('#planning-list').addEventListener('click', event => {
   }
 });
 
+/** The add form's matter field: the matters of the project chosen, as suggestions. */
+function fillPlanMatters() {
+  const matters = matterOptions(matterList(planItemsNow(), $('#plan-project').value), esc);
+  draw('#plan-form-matters', matters, matters);
+}
+$('#plan-project').addEventListener('change', fillPlanMatters);
+
 $('#plan-form').addEventListener('submit', async event => {
   event.preventDefault();
   const form = event.target.elements; // "elements": a form's own "title" would hide the field's
-  const body = { action: 'add', project: form.project.value, title: form.title.value, description: form.description.value, priority: form.priority.value, status: form.status.value };
+  const body = { action: 'add', project: form.project.value, title: form.title.value, description: form.description.value, priority: form.priority.value, status: form.status.value, matter: form.matter.value };
   if (form.run.value.trim()) body.run = form.run.value;
   if (form.pr.value.trim()) body.pr = form.pr.value;
   try {

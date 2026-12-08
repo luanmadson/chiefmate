@@ -162,6 +162,7 @@
             <label><span data-t="Status">Status</span><select name="status" id="plan-status"></select></label>
           </div>
           <label><span data-t="Title">Title</span><input name="title" type="text" maxlength="200" required></label>
+          <label><span data-t="Matter (optional)">Matter (optional)</span><input name="matter" type="text" maxlength="60" list="plan-form-matters" placeholder="As you would name the subject" data-t-placeholder="As you would name the subject"><datalist id="plan-form-matters"></datalist></label>
           <label><span data-t="Description (optional)">Description (optional)</span><textarea name="description" rows="2" maxlength="4000"></textarea></label>
           <div class="fields">
             <label><span data-t="Run (optional)">Run (optional)</span><input name="run" type="text" maxlength="80" placeholder="2026-11-24-1717-generalist"></label>
@@ -251,6 +252,8 @@
         <div id="project-tabs" class="tabs"></div>
         <div id="project-overview" class="project-tab">
           <div id="project-summary"></div>
+          <!-- The project's work by matter, each matter a fold with its tasks (ui/matters.js) -->
+          <div id="project-matters" class="project-matters"></div>
           <div id="project-open"></div>
           <div id="project-facts"></div>
         </div>
@@ -263,6 +266,7 @@
                 <label><span data-t="Who does it">Who does it</span><select name="agent" id="project-task-agent"></select></label>
               </div>
               <label><span data-t="What to do">What to do</span><textarea name="instruction" rows="4" placeholder="Describe what to do, where and why, as you would ask a person." data-t-placeholder="Describe what to do, where and why, as you would ask a person."></textarea></label>
+              <label><span data-t="Matter (optional)">Matter (optional)</span><input name="matter" type="text" maxlength="60" list="project-task-matters" placeholder="As you would name the subject" data-t-placeholder="As you would name the subject"><datalist id="project-task-matters"></datalist></label>
               <label class="option"><input type="checkbox" name="review" checked> <span data-t="The manager reviews the work before the pull request (recommended)">The manager reviews the work before the pull request (recommended)</span></label>
               <div class="actions"><button type="submit" class="button" data-t="Queue it">Queue it</button></div>
             </form>
