@@ -551,14 +551,13 @@ export function backOnUse(config = loadConfig(), at = Date.now()) {
 }
 
 /**
- * The manager's switch ("node src/cli.mjs away on|off"): off freely, when the owner tells it they are back; on only
- * while it answers the owner and with the owner's own words (ownerSaid) found in their messages to it of the last day,
- * since in away mode the manager's restart of the computer skips the owner's card. Its away waits for the owner like
- * the button's (not ended by using the app). Returns awayInfo().
+ * The manager's switch ("node src/cli.mjs away on|off"): off freely, when the owner tells it they are back; on only with
+ * the owner's own words (ownerSaid) found in their messages of the last day (ownerWordsFound), since in away mode the
+ * manager's restart of the computer skips the owner's card. Its away waits for the owner like the button's (not ended
+ * by using the app). Returns awayInfo().
  */
-export function awayByManager(on, config = loadConfig(), { ownerSaid = null, conversation = [], answering = false } = {}) {
+export function awayByManager(on, config = loadConfig(), { ownerSaid = null, conversation } = {}) {
   if (!on) return setAway(false, config, { why: 'manager' });
-  if (!answering) throw new Error(t("Only the manager, while it answers the owner, turns away mode on, on the owner's word."));
   const said = clip(String(ownerSaid ?? '').trim(), 500);
   if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
   if (!ownerWordsFound(said, conversation)) throw new Error(notOwnerWords());

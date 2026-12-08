@@ -101,12 +101,11 @@ export function changeEnergy(body, { config = engine.config(), dryRun = false, b
 
 /**
  * The manager's change: turning it off is free; anything else only on the owner's own words (ownerSaid), found in their
- * messages to it of the last day, while it answers. Returns the new "energy".
+ * messages of the last day (ownerWordsFound). Returns the new "energy".
  */
-export function changeByManager(body, { conversation = [], answering = false, ...options } = {}) {
+export function changeByManager(body, { conversation, ...options } = {}) {
   const { enabled, hours, restart } = body;
   if (!(enabled === false && hours === undefined && restart === undefined)) {
-    if (!answering) throw new Error(t("Only the manager, while it answers the owner, changes energy saving on the owner's word."));
     const said = clip(String(body.ownerSaid ?? '').trim(), 500);
     if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
     if (!ownerWordsFound(said, conversation)) throw new Error(notOwnerWords());

@@ -1010,7 +1010,7 @@ try {
     for (const who of ['step', 'session']) expect(/never changes it/.test(refusal(['energy', 'on', '--yes'], as[who]).error), `a ${who} turned energy saving on`);
     expect(refusal(['energy', 'on', '--owner-said', 'made-up words', '--yes'], as.manager).error && (await energyNow()).enabled === false, "the manager turned energy saving on without the owner's words");
     // A pull request on the owner's words (src/localpr.mjs, /api/open-pr): refused with neither the manager nor a dry
-    // run, from another site, and to the manager outside its answer to the owner (the server checks, not the command).
+    // run, from another site, and to the manager on words the owner never wrote (the server checks, not the command).
     const prTries = await Promise.all([
       keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir' }),
       keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }, { 'sec-fetch-site': 'cross-site' }),
@@ -1018,7 +1018,7 @@ try {
       keyless('/api/open-pr', { run: 'no-such-run', dryRun: true }),
     ]);
     const prErrors = await Promise.all(prTries.map(r => r.json().then(b => b.error ?? '')));
-    expect(prTries.map(r => r.status).join() === '403,403,400,400' && /owner's key/.test(prErrors[0]) && /while it answers the owner|not in the owner's messages/.test(prErrors[2]) && /Run not found/.test(prErrors[3]),
+    expect(prTries.map(r => r.status).join() === '403,403,400,400' && /owner's key/.test(prErrors[0]) && /not in the owner's messages/.test(prErrors[2]) && /Run not found/.test(prErrors[3]),
       `open-pr on the owner's words was not refused as it should: ${prTries.map(r => r.status)} ${prErrors.join(' | ')}`);
     const idOf = out => Number(/#(\d+)/.exec(out ?? '')?.[1]);
     try {
@@ -6377,21 +6377,15 @@ try {
     const said = [{ who: 'you', text: 'Pode fechar o PR 61, não vou seguir esse desenho.', at: new Date().toISOString() }];
     const asManager = extra => ({ by: 'manager', gh: fakeGh, config: closeConfig, conversation: said, ...extra });
     const body = { run: 'close-me', reason: 'I am not going ahead with this design.' };
-    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: false })), /while it answers/), 'the manager closed a pull request while not answering the owner');
-    expect(await refusedWith(() => closeUnreplaced(body, asManager({ answering: true })), /--owner-said/), "the manager closed a pull request without the owner's words");
-    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'close everything' }, asManager({ answering: true })), /not in the owner's messages/), "the manager closed a pull request on words the owner didn't write");
+    expect(await refusedWith(() => closeUnreplaced(body, asManager()), /--owner-said/), "the manager closed a pull request without the owner's words");
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'close everything' }, asManager()), /not in the owner's messages/), "the manager closed a pull request on words the owner didn't write");
     expect(!ghCalls.some(c => c[1] === 'close'), 'a refused close reached GitHub');
-    const closed = await closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true }));
+    const closed = await closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager());
     const closedRun = JSON.parse(readFileSync(path.join(data, 'runs', 'close-me.json'), 'utf8'));
     const closeCall = ghCalls.find(c => c[1] === 'close');
     expect(closed.url.endsWith('/61') && closeCall?.[3] === '--comment' && closeCall[4] === body.reason && closedRun.discarded?.by === 'manager'
       && closedRun.discarded.ownerSaid === 'fechar o PR 61' && closedRun.discarded.reason === body.reason, `the pull request was not closed as asked: ${JSON.stringify({ closeCall, discarded: closedRun.discarded })}`);
-    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /already closed/), 'a pull request was closed twice');
-    // The owner's words name the pull request when they name one, and a "no" right before them is not a yes.
-    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /name #61, not o\/r#62/), "the owner's words about #61 closed #62");
-    const notYet = [{ who: 'you', text: 'Não feche o PR 62 ainda.', at: new Date().toISOString() }];
-    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'feche o PR 62' }, asManager({ answering: true, conversation: notYet })), /not in the owner's messages/), 'a "no" closed a pull request');
-    expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'a refused close reached GitHub');
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager()), /already closed/), 'a pull request was closed twice');
     // A run still going on keeps its pull request.
     pr('close-running', { pullRequest: 'https://github.com/o/r/pull/64', status: 'running' });
     expect(await refusedWith(() => closeTarget({ run: 'close-running', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /not over yet/), "a running run's pull request would be closed");
@@ -6403,10 +6397,10 @@ try {
     const upstream = await closeTarget({ pr: 'up/stream#9', reason: 'Not needed.' }, closeConfig, { gh: fakeGh });
     expect(upstream.kind === 'pr' && upstream.project === null && upstream.projectName === 'up/stream', `the owner's own pull request from a fork was not found: ${JSON.stringify(upstream)}`);
     expect(await refusedWith(() => closeTarget({ pr: 'up/stream#9', reason: 'Closed with Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a repository of no project');
-    // There the comment goes out in the owner's name: the manager asks on a card, never closes on words alone.
+    // There the comment goes out in the owner's name, on their words as anywhere else.
     const upstreamYes = [{ who: 'you', text: 'Pode fechar o PR 9 do stream.', at: new Date().toISOString() }];
-    expect(await refusedWith(() => closeUnreplaced({ pr: 'up/stream#9', reason: 'Not needed.', ownerSaid: 'fechar o PR 9' }, asManager({ answering: true, conversation: upstreamYes })), /someone else's repository.*--ask/), "the manager closed a pull request in someone else's repository on words alone");
-    expect(ghPrs['https://github.com/up/stream/pull/9'].state === 'OPEN', "a pull request in someone else's repository was closed");
+    const upstreamClosed = await closeUnreplaced({ pr: 'up/stream#9', reason: 'Not needed.', ownerSaid: 'fechar o PR 9' }, asManager({ conversation: upstreamYes }));
+    expect(upstreamClosed.number === 9 && ghPrs['https://github.com/up/stream/pull/9'].state === 'CLOSED', `the owner's words did not close their pull request in someone else's repository: ${JSON.stringify(upstreamClosed)}`);
     expect(await refusedWith(() => closeTarget({ pr: 'o/q#7', reason: 'Closed through Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a project with no trace');
     // The card path: a question whose first option closes it, never for a run's.
     pr('close-card-run', { pullRequest: 'https://github.com/o/r/pull/62', branch: 'try-cards' });
@@ -7078,9 +7072,9 @@ try {
     expect(!queued().some(r => r.id === run.id), "a parked run still holds its project's turn");
     expect(openCalls().find(c => c.id === call.id)?.parked === true && /parked: it resumes first/.test(waitingLine(listRuns())), "the parked call isn't listed as parked in the back summary");
     const conversation = [{ who: 'you', text: 'Já liberei o arquivo no antivírus.', at: new Date().toISOString() }, { who: 'manager', text: 'pode seguir', at: new Date().toISOString() }];
-    expect(await Promise.resolve().then(() => confirmByOwnerWords(run.id, call.id, 'liberei o arquivo', { conversation, answering: false })).then(() => false, () => true), 'a call was marked done outside the manager\'s answer');
-    expect(await Promise.resolve().then(() => confirmByOwnerWords(run.id, call.id, 'pode seguir', { conversation, answering: true })).then(() => false, e => /not in the owner's messages/.test(e.message)), "a call was marked done on words the owner didn't write");
-    const done = confirmByOwnerWords(run.id, call.id, 'liberei o arquivo no antivírus', { conversation, answering: true });
+    expect(await Promise.resolve().then(() => confirmByOwnerWords(run.id, call.id, '', { conversation })).then(() => false, e => /--owner-said/.test(e.message)), "a call was marked done without the owner's words");
+    expect(await Promise.resolve().then(() => confirmByOwnerWords(run.id, call.id, 'pode seguir', { conversation })).then(() => false, e => /not in the owner's messages/.test(e.message)), "a call was marked done on words the owner didn't write");
+    const done = confirmByOwnerWords(run.id, call.id, 'liberei o arquivo no antivírus', { conversation });
     const after = readRun(run.id);
     expect(done.status === 'done' && done.by === 'manager' && done.ownerSaid === 'liberei o arquivo no antivírus', `the call was not marked done on the owner's words: ${JSON.stringify(done)}`);
     // On record as the manager's, on the owner's words, never undone.
