@@ -136,8 +136,9 @@ export function heldByDoNow(run, d) {
 /**
  * Why the run of the owner's "Do now" can't start now, so it holds no other project's run meanwhile (heldByDoNow), or
  * null: { why: "copy", run, title } (another run of its project, paused in the middle of its work, keeps the working
- * copy), { why: "limit", until } (it waits for its account's usage limit), { why: "sign_in", account } (it waits for
- * its account's sign-in: accountHoldOf) or { why: "session" } (the owner's free terminal is open on its project).
+ * copy), { why: "limit", until } (it waits for its account's usage limit), { why: "network", until } (it waits for the
+ * connection to the AI service: networkWait in src/runs.mjs), { why: "sign_in", account } (it waits for its account's
+ * sign-in: accountHoldOf) or { why: "session" } (the owner's free terminal is open on its project).
  * runs: the records read; holds: accountHolds; terminal: terminalHold (a stand-in in the tests).
  */
 export function doNowBlock(run, { runs = listRuns(), holds = new Map(), config = loadConfig(), at = Date.now(), terminal = terminalHold } = {}) {
@@ -145,6 +146,7 @@ export function doNowBlock(run, { runs = listRuns(), holds = new Map(), config =
   const holder = holdsCopy(run) || joins(run, config) ? null : runs.find(r => r.id !== run.id && r.project === run.project && holdsCopy(r) && !inFront(r));
   if (holder) return { why: 'copy', run: holder.id, title: holder.title };
   if (run.status === 'waiting' && run.limitWait && run.notBefore && Date.parse(run.notBefore) > at) return { why: 'limit', until: run.notBefore };
+  if (run.networkWait && run.notBefore && Date.parse(run.notBefore) > at) return { why: 'network', until: run.notBefore };
   const hold = accountHoldOf(run, holds, config);
   if (hold) return { why: 'sign_in', account: hold.account };
   if (terminal(run.project)) return { why: 'session' };
@@ -164,6 +166,7 @@ export function doNowBlockText(b, config = loadConfig()) {
   if (!b) return '';
   if (b.why === 'copy') return `it can't start yet: "${b.title}" [${b.run}] of its project is paused and keeps the working copy; it starts once that run resumes and ends`;
   if (b.why === 'limit') return `it can't start yet: its account is at its usage limit until ${formatDateTime(b.until)}`;
+  if (b.why === 'network') return `it can't start yet: it waits for the connection to the AI service, trying again at ${formatDateTime(b.until)} (cancel and resume runs its step at once)`;
   if (b.why === 'sign_in') return `it can't start yet: its account ${accountLabel(findAccount(config, b.account))} waits for a sign-in`;
   return `it can't start yet: ${ownerName(config)}'s free terminal is open on its project`;
 }
@@ -849,10 +852,12 @@ export function cancel(id) {
   if (!run) throw new Error(t('Run not found.'));
   if (cancelLive(id, t('canceled by you'))) return 'canceling';
   if (['queued', 'waiting', 'paused'].includes(run.status)) {
-    // a hold ends with the run: resumed later, it waits for its turn again; so does a pass past the limits
+    // a hold ends with the run: resumed later, it waits for its turn again; so does a pass past the limits, and a wait
+    // for the AI service (resumed, its step runs at once: the owner's way to force it)
     delete run.onHold;
     delete run.limitPass;
     delete run.ignoreLimits;
+    delete run.networkWait;
     Object.assign(run, { status: 'canceled', ended: now(), note: t('canceled before it finished') });
     const shelf = run.shelf;
     if (shelf) {

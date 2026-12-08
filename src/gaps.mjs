@@ -83,11 +83,17 @@ export async function recordGap({ what, example = '', by = 'manager', same = nul
   return gap;
 }
 
-/** The open gap a closed one in these words was merged into, following merges of merges; else undefined. */
+/**
+ * The open gap a closed one in these words was merged into, following merges of merges; else undefined. Each closed gap
+ * merged in these words is tried, the newest first: an older one may lead to a gap closed since.
+ */
 function mergedInto(list, k) {
-  let gap = list.find(g => g.key === k && g.status === 'closed' && g.merged);
-  for (let hops = 0; gap?.merged && gap.status === 'closed' && hops < 10; hops++) gap = list.find(g => g.id === gap.merged);
-  return gap && gap.status !== 'closed' ? gap : undefined;
+  const merged = list.filter(g => g.key === k && g.status === 'closed' && g.merged).sort((a, b) => b.id - a.id);
+  for (let gap of merged) {
+    for (let hops = 0; gap?.merged && gap.status === 'closed' && hops < 10; hops++) gap = list.find(g => g.id === gap.merged);
+    if (gap && gap.status !== 'closed') return gap;
+  }
+  return undefined;
 }
 
 /**

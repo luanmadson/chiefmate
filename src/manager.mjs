@@ -485,10 +485,11 @@ export const reachesNow = () => chat.responding && !chat.renewing && !chat.inter
  * The owner's messages the answer going on is about: its own items (an answer cut off by the usage limit that it
  * finishes included) and the ones that reached it on the way, as { who: 'you', text, at }. Only their words count as the
  * owner's for what the manager does on their say (ownerWordsFound in src/needs.mjs): an answer woken by news or by
- * agents' messages alone has none, nor the renewal of the conversation, and an older message of theirs is not a yes.
+ * agents' messages alone has none, nor the renewal of the conversation, nor an answer the owner is interrupting (a
+ * command that lands after their Interrupt), and an older message of theirs is not a yes.
  */
 export function answeredOwner() {
-  if (!chat.responding || chat.renewing) return [];
+  if (!chat.responding || chat.renewing || chat.interrupting) return [];
   return (chat.answered ?? []).filter(m => !isNews(m) && !isAgent(m) && typeof m.text === 'string').map(m => ({ who: 'you', text: m.text, at: m.at }));
 }
 

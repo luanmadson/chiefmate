@@ -1,5 +1,7 @@
 // Tests of a run's wait for the AI service (src/runs.mjs, networkWaitNext): each try waits longer, the first cut is kept
-// as its start, and after a day of it there is no more wait; only an error that passes by itself waits (passingApiError). They keep their own data folder: CHIEFMATE_DATA when given,
+// as its start, and after a day of it, or after the step failed again NETWORK_REACHED_MAX times with the service
+// answering, there is no more wait; only an error that passes by itself waits (passingApiError); the connection is
+// checked where the calls go (serviceTarget), and a cancel asked meanwhile ends the run. They keep their own data folder: CHIEFMATE_DATA when given,
 // else a temporary one removed at the end.
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -10,7 +12,11 @@ import { after, test } from 'node:test';
 const own = !process.env.CHIEFMATE_DATA;
 process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-runs-'));
 process.env.CHIEFMATE_TEST = '1';
-const { NETWORK_DELAYS, NETWORK_MAX_MS, networkWaitNext, passingApiError } = await import('../src/runs.mjs');
+// never the real Claude Code: a call to the quick model (a run's summaries) fails at once
+process.env.CHIEFMATE_CLAUDE = path.join(process.env.CHIEFMATE_DATA, 'no-claude.exe');
+const { NETWORK_DELAYS, NETWORK_MAX_MS, NETWORK_REACHED_MAX, connection, execute, networkWaitNext, passingApiError, serviceTarget } = await import('../src/runs.mjs');
+const { readRun, saveRun } = await import('../src/store.mjs');
+const { cancel } = await import('../src/queue.mjs');
 
 after(() => {
   if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true, maxRetries: 5 });
@@ -51,4 +57,72 @@ test('network wait: only an error that passes by itself waits; a refused sign-in
   assert.equal(passingApiError('api_error', 'API Error: 429 Too Many Requests'), true, 'too many calls passes');
   assert.equal(passingApiError('api_error', 'API Error: 529 Overloaded'), true);
   assert.equal(passingApiError(null, 'API Error: Connection error.'), false, 'no API error');
+  // Only what is known to pass: an error of no such kind or text never waits, whatever its kind is called.
+  assert.equal(passingApiError('connection_failed'), true, 'a kind that says it, with no text');
+  assert.equal(passingApiError('api_error', 'Error: read ECONNRESET'), true);
+  assert.equal(passingApiError('api_error', 'API Error: 500 Internal server error'), true);
+  assert.equal(passingApiError('api_error', 'API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy.'), false, 'a refusal waits for nothing');
+  assert.equal(passingApiError('network', 'Something unexpected happened.'), false, 'a kind of no such meaning, with an unknown text');
+  assert.equal(passingApiError('api_error', 'API Error: 403 forbidden'), false);
+});
+
+test('network wait: a step that fails again while the service answers the connection stops the run on its third time', () => {
+  const since = new Date(at - 10 * MIN).toISOString();
+  assert.equal(NETWORK_REACHED_MAX, 3);
+  assert.equal(networkWaitNext({ tries: 1, since }, at, { reached: true }).reached, 1);
+  assert.equal(networkWaitNext({ tries: 2, since, reached: 1 }, at, { reached: true }).reached, 2);
+  assert.equal(networkWaitNext({ tries: 3, since, reached: 2 }, at, { reached: true }), null, 'the third time stops it');
+  // a failure with the connection still off counts no time, and keeps the count it had
+  assert.deepEqual([networkWaitNext({ tries: 3, since, reached: 2 }, at)?.tries, networkWaitNext({ tries: 3, since, reached: 2 }, at)?.reached], [4, 2]);
+  assert.equal('reached' in networkWaitNext({ tries: 1, since }, at), false);
+});
+
+test('network wait: the connection is checked where the calls go, and not at all where it cannot tell', () => {
+  assert.deepEqual(serviceTarget('claude', {}), { host: 'api.anthropic.com', port: 443 });
+  assert.deepEqual(serviceTarget('codex', {}), { host: 'api.openai.com', port: 443 });
+  assert.deepEqual(serviceTarget('grok', {}), { host: 'api.x.ai', port: 443 });
+  assert.equal(serviceTarget('claude', { CLAUDE_CODE_USE_BEDROCK: '1' }), null, 'through Bedrock');
+  assert.equal(serviceTarget('claude', { CLAUDE_CODE_USE_VERTEX: 'true' }), null, 'through Vertex');
+  assert.deepEqual(serviceTarget('codex', { CLAUDE_CODE_USE_BEDROCK: '1' }), { host: 'api.openai.com', port: 443 }, "Bedrock is only Claude's");
+  assert.deepEqual(serviceTarget('claude', { HTTPS_PROXY: 'http://proxy.local:3128' }), { host: 'proxy.local', port: 3128 }, 'through a proxy');
+  assert.deepEqual(serviceTarget('codex', { https_proxy: 'proxy.local:8080' }), { host: 'proxy.local', port: 8080 });
+  assert.deepEqual(serviceTarget('claude', { ALL_PROXY: 'http://[::1]:9000' }), { host: '::1', port: 9000 });
+  assert.deepEqual(serviceTarget('claude', { ANTHROPIC_BASE_URL: 'https://gateway.example.com/v1' }), { host: 'gateway.example.com', port: 443 }, 'a base address of its own');
+  assert.deepEqual(serviceTarget('codex', { ANTHROPIC_BASE_URL: 'https://gateway.example.com' }), { host: 'api.openai.com', port: 443 });
+  assert.equal(serviceTarget('claude', { HTTPS_PROXY: 'http://exa mple:80' }), null, 'an address that cannot be read');
+});
+
+test('network wait: a cancel asked while the connection is checked ends the run, never a new wait', async () => {
+  const since = new Date(Date.now() - 10 * MIN).toISOString();
+  const waiting = id => saveRun({
+    id, title: 'Back from a wait', project: 'nope', kind: 'task', status: 'queued', created: new Date().toISOString(),
+    steps: [{ agent: 'generalist', status: 'pending', instruction: 'x', tool: 'claude' }],
+    prepared: true, resumeFirst: true, notBefore: since, networkWait: { tries: 1, since, until: since, kind: 'connection_failed' },
+  });
+  const probe = connection.probe;
+  let started = () => {};
+  // the connection still off: the check takes a moment and fails
+  connection.probe = () => {
+    started();
+    return new Promise(resolve => setTimeout(() => resolve(false), 100));
+  };
+  try {
+    // nobody cancels: it waits again, longer
+    waiting('net-again');
+    await execute(readRun('net-again'));
+    const again = readRun('net-again');
+    assert.deepEqual([again.status, again.networkWait?.tries], ['queued', 2]);
+    assert.ok(Date.parse(again.notBefore) > Date.now(), 'a new wait');
+    // canceled while the connection is checked
+    waiting('net-cancel');
+    const checking = new Promise(resolve => { started = resolve; });
+    const going = execute(readRun('net-cancel'));
+    await checking;
+    assert.equal(cancel('net-cancel'), 'canceling');
+    await going;
+    const canceled = readRun('net-cancel');
+    assert.deepEqual([canceled.status, canceled.notBefore ?? null, canceled.networkWait ?? null], ['canceled', null, null]);
+  } finally {
+    connection.probe = probe;
+  }
 });
