@@ -470,6 +470,24 @@ test("the owner's yes comes after the dry run of exactly what goes, in a project
   assert.equal(r.done, 'pr_opened', JSON.stringify(r));
 });
 
+test('a dry run holds for an hour and for one send: an older one goes, and another yes needs another', async () => {
+  const run = track(delivered('shop', { title: 'Fix the footer' }));
+  const input = { run: run.id, ownerSaid: said, title: 'Footer fits small screens', body: 'The footer now fits small screens.' };
+  const yes = await yesAfterDryRun(input);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 61 * 60_000;
+  try {
+    await refusedOnWords(input, /over an hour old/, yes, shop.bare, run.branch);
+  } finally {
+    Date.now = realNow;
+  }
+  // The old dry run is gone, not just set aside: even the same yes now needs a new one.
+  await refusedOnWords(input, /--dry-run first/, yes, shop.bare, run.branch);
+  assert.equal(readRun(run.id).prGrant, undefined, 'no OK on the run');
+  const r = await localpr.sendOnWords(input, await yesAfterDryRun(input));
+  assert.equal(r.done, 'pr_opened', JSON.stringify(r));
+});
+
 test("someone else's repository takes only the manager's own text: without --body-file the review's report never goes", async () => {
   const run = track(delivered('site', { report: 'Risks: the cache may hide the change. Recommendation: approve.' }));
   await refusedOnWords({ run: run.id, ownerSaid: said }, /someone else's repository.*--body-file/s, answering, site.bare, run.branch);
@@ -566,9 +584,11 @@ test("a branch that is no run's: the title and the text are the manager's, GitHu
   assert.equal(remoteTip(loja.bare, branch), tip);
   const entry = sends().at(-1);
   assert.deepEqual([entry.by, entry.via, entry.ref, entry.answer], ['owner', 'manager', `acme/loja:${branch}`, said]);
-  // Again: the pull request open for the branch is taken, never a second one.
+  // Again: the send used its dry run up, so the same yes sends nothing more; after a new dry run and yes, the pull
+  // request open for the branch is taken, never a second one.
   const made = creates().length;
-  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, yes);
+  await refusedOnWords({ ...text, title: 'Catalog pages', body }, /--dry-run first/, yes, loja.bare, branch);
+  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, await yesAfterDryRun({ ...text, title: 'Catalog pages', body }));
   assert.deepEqual([again.done, again.url, again.reused, creates().length], ['pr_opened', r.url, true, made]);
 });
 

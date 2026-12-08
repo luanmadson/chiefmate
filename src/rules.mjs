@@ -24,10 +24,11 @@ const RULE_TAG = /^(regras?|rules?)$/;
 // A sentence (or clause) on what prevails...
 const PREVAILS = /preval|precede|tem prioridade sobre|se sobrepo|outrank|overrid/;
 // ...or on what never binds the owner: a negation, a verb of binding and, around it, the owner, their decisions or their
-// way of working ("sem prender minhas decisões", "não me prendem", "never bind me"; not "never exceed the rate limit").
+// way of working ("sem prender minhas decisões", "não me prendem", "never bind me"; not "never exceed the rate limit",
+// nor "nunca ultrapasse o limite da nossa API": "nossa", "our" are the project's as often as the owner's).
 const NEGATED = /\b(?:nao|nunca|jamais|sem|never|not|without)\b/g;
 const BINDS = /^([^.;]{0,40}?)\b(?:limit|prend|vincul|restring|bind|restrict)\w*([^.;]{0,40})/;
-const OWNER = /\b(?:me|mim|minhas?|meus?|nossas?|nossos?|my|us|our|owner|dono|decis\w*|decid\w*|escolh\w*|choices?|fluxo\w*|workflow\w*|trabalh\w*|work|working)\b/;
+const OWNER = /\b(?:me|mim|minhas?|meus?|my|owner|dono|decis\w*|decid\w*|escolh\w*|choices?|fluxo\w*|workflow\w*|trabalh\w*|work|working)\b/;
 const NEGATION = /\b(nao|nunca|jamais|nem|sem|never|not|no|without)\b/;
 // A clause that makes an exception to the rule ("salvo exceção", "em regra", "unless"): kept with it, so a digest never
 // says more than the owner did. A condition of a clause left out ("desde que ...") goes with it.
@@ -91,10 +92,20 @@ function condensed(sentence, first) {
   return gap ? `${out.replace(/[,.;]$/, '')} …` : out;
 }
 
-/** The digest of the rule blocks' texts: the sentences on precedence and binding, else the first sentence. */
+/**
+ * The digest of the rule blocks' texts: the sentences on precedence and binding, each with the exceptions that follow it
+ * in sentences of their own ("Exceção: ..."), else the first sentence.
+ */
 function builderDigest(texts) {
   const all = texts.map(sentences);
-  const found = all.flat().filter(s => keyed(norm(s)));
+  const found = [];
+  for (const list of all) {
+    let kept = false;
+    for (const s of list) {
+      kept = keyed(norm(s)) || (kept && QUALIFIER.test(norm(s)));
+      if (kept) found.push(s);
+    }
+  }
   if (found.length) return { text: found.map((s, i) => condensed(s, i === 0)).join(' ').replace(/…\s+…/g, '…'), keyed: true };
   return { text: all.map(s => s[0]).find(Boolean) ?? '', keyed: false };
 }

@@ -6376,7 +6376,7 @@ try {
       && closedRun.discarded.ownerSaid === 'fechar o PR 61' && closedRun.discarded.reason === body.reason, `the pull request was not closed as asked: ${JSON.stringify({ closeCall, discarded: closedRun.discarded })}`);
     expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /already closed/), 'a pull request was closed twice');
     // The owner's words name the pull request when they name one, and a "no" right before them is not a yes.
-    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /names #61, not #62/), "the owner's words about #61 closed #62");
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /name #61, not o\/r#62/), "the owner's words about #61 closed #62");
     const notYet = [{ who: 'you', text: 'Não feche o PR 62 ainda.', at: new Date().toISOString() }];
     expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'feche o PR 62' }, asManager({ answering: true, conversation: notYet })), /not in the owner's messages/), 'a "no" closed a pull request');
     expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'a refused close reached GitHub');

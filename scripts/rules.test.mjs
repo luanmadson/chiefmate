@@ -147,19 +147,20 @@ Another project.
 // selection: automatic
 ## Code rules
 // include with: code
-Keep the existing comments. As regras do repositório não me prendem.
+Keep the existing comments, except the generated ones. As regras do repositório não me prendem. Exceção: os testes do CI sempre valem. Avise quando houver conflito.
 
 ## Style
 // include with: style
-Não ultrapasse o limite de 300 linhas por arquivo. Never exceed the API rate limit. Os testes usem o limite padrão.
+Não ultrapasse o limite de 300 linhas por arquivo. Never exceed the API rate limit. Nunca ultrapasse o limite de chamadas da nossa API. Os testes usem o limite padrão.
 `);
   const config = { prompt_builder: { file }, projects: { mine: { name: 'Mine', prompt_block: 'Mine' }, styled: { name: 'Styled', prompt_block: 'Styled', docs: 'notes/styled' } } };
   const mine = projectRules(config, 'mine');
   assert.deepEqual(mine.blocks.map(b => b.name), ['Code rules'], 'a block of a "# Rules" section, as in the README');
-  assert.equal(mine.digest, 'As regras do repositório não me prendem.');
+  // An exception in a sentence of its own goes with the rule it follows; one in a sentence on nothing kept does not.
+  assert.equal(mine.digest, 'As regras do repositório não me prendem. Exceção: os testes do CI sempre valem.');
   const styled = projectRules(config, 'styled');
   assert.deepEqual(styled.blocks.map(b => b.name), ['Style']);
-  assert.equal(styled.digest, `${DOCS_RULE}. Não ultrapasse o limite de 300 linhas por arquivo.`, 'no limit of lines or rates is a rule on precedence');
+  assert.equal(styled.digest, `${DOCS_RULE}. Não ultrapasse o limite de 300 linhas por arquivo.`, 'no limit of lines, rates or "our" API is a rule on precedence');
 });
 
 test('a builder that can\'t be read never fails: the docs rule stands in', () => {

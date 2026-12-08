@@ -77,6 +77,22 @@ test('words a gap took in a merge count on it, even once out of its "also"; "--s
   assert.equal(readGaps().filter(g => g.status !== 'closed' && g.what === y.what).length, 0, 'no gap was made again');
 });
 
+test('words merged twice count on the open gap they joined last, even after the first gap they joined closed', async () => {
+  const words = 'Exportar o historico de decisoes como planilha';
+  const a = await recordGap({ what: words }, { config });
+  const b = await recordGap({ what: 'Baixar as decisoes num arquivo de planilha' }, { config });
+  await mergeGap(a.id, b.id, { config });
+  closeGap(b.id, 'built');
+  const c = await recordGap({ what: words }, { config });
+  assert.ok(![a.id, b.id].includes(c.id), 'a gap closed for good takes nothing more');
+  const d = await recordGap({ what: 'Levar o registro de decisoes para uma planilha do Excel' }, { config });
+  await mergeGap(c.id, d.id, { config });
+  for (const n of [1, 2, 3, 4, 5]) await recordGap({ what: `Mais um jeito de pedir as decisoes em planilha, numero ${n}`, same: d.id }, { config });
+  assert.ok(!readGaps().find(g => g.id === d.id).also.includes(words), 'the words left "also"');
+  const again = await recordGap({ what: words }, { config });
+  assert.equal(again.id, d.id, 'the newest closed gap in these words leads to the open one, not the oldest to a closed one');
+});
+
 test('merging two gaps already on the planning board points out the item left there', async () => {
   const p = await recordGap({ what: 'Reabrir uma execucao cancelada por engano' }, { config });
   await recordGap({ what: p.what }, { config });

@@ -400,8 +400,20 @@ const staleReboot = (q, at = Date.now()) => at - Date.parse(q.at) > REBOOT_CONFI
 // question card of its own), and no newer run replaces it (that is closeReplaced, src/merge.mjs). GitHub closes it with
 // the reason as its comment; the branch stays and it can be reopened there. A run's leaves "Needs you" at once.
 
-/** The pull requests a message names by number ("#61", "PR 61", "pull request #61", an address's /pull/61). */
-export const prNumbersIn = text => [...new Set([...String(text ?? '').matchAll(/(?:#|\bPRs?\s*#?|\bpull requests?\s*#?|\/pull\/)(\d{1,7})\b/gi)].map(m => Number(m[1])))];
+// A pull request a message names: by its address or "owner/name#61" (its repository given), or by its number alone ("#61",
+// "PR 61", "pull request #61", "/pull/61"); a list goes on with "e", "and" or "&", commas before them too ("PRs 61, 62 e
+// 63"), its numbers in the first one's repository.
+const NAMED_PR = /(?:github\.com\/([\w-]+\/[\w.-]+?)\/pull\/|\b([\w-]+\/[\w.-]+)#|#|\bPRs?\s*#?|\bpull requests?\s*#?|\/pull\/)(\d{1,7})\b((?:(?:\s*,\s*#?\d{1,7}\b)*\s*,?\s*(?:e|and|&)\s*#?\d{1,7}\b)*)/gi;
+
+/** The pull requests a message names (NAMED_PR), as { repo ("owner/name", lowercase, or null when not given), number }. */
+export function prRefsIn(text) {
+  const refs = new Map();
+  for (const m of String(text ?? '').matchAll(NAMED_PR)) {
+    const repo = (m[1] ?? m[2])?.toLowerCase() ?? null;
+    for (const n of [m[3], ...(m[4].match(/\d{1,7}/g) ?? [])]) refs.set(`${repo ?? ''}#${Number(n)}`, { repo, number: Number(n) });
+  }
+  return [...refs.values()];
+}
 
 /** A project of Chiefmate whose repository is this one ("owner/name", lowercase), or null. */
 const repoProject = (repo, config) => Object.entries(config.projects ?? {}).find(([, p]) => typeof p?.repository === 'string' && repoOf(p.repository) === repo)?.[0] ?? null;
@@ -439,7 +451,7 @@ export async function closeTarget({ run, pr, reason } = {}, config = loadConfig(
     }
   }
   return {
-    kind: found ? 'run' : 'pr', run: found?.id ?? null, url: ref.url, number: ref.number, project, projectName: project ? projectName(config, project) : ref.repo,
+    kind: found ? 'run' : 'pr', run: found?.id ?? null, url: ref.url, repo: ref.repo, number: ref.number, project, projectName: project ? projectName(config, project) : ref.repo,
     title: found?.title ?? String(view.title ?? ''), branch: found?.branch ?? String(view.headRefName ?? ''), comment, already: view.state === 'CLOSED',
   };
 }
@@ -447,7 +459,8 @@ export async function closeTarget({ run, pr, reason } = {}, config = loadConfig(
 /**
  * Closes it (closeTarget) on the owner's say: "owner" (their key, or their click on the question card: fromCard), or
  * "manager" only while it answers them and with their own words (ownerSaid, ownerWordsFound): when the message they are
- * in names pull requests by number, this one must be among them. A run is marked discarded, so its card leaves "Needs
+ * in names pull requests (prRefsIn; when it names none, the owner's other messages of the answer), this one must be among
+ * them, in its repository when they give one. A run is marked discarded, so its card leaves "Needs
  * you"; one that is no run's settles its card (settlePr). On record with the owner's decisions (a card's answer by
  * decide); it can't be undone here (GitHub reopens it).
  */
@@ -463,9 +476,13 @@ export async function closeUnreplaced({ run, pr, reason, ownerSaid } = {}, { by 
     if (!found) throw new Error(notOwnerWords());
   }
   const p = await closeTarget({ run, pr, reason }, config, { gh });
-  const named = found ? prNumbersIn(found.text) : [];
-  if (named.length && !named.includes(p.number)) {
-    throw new Error(t("The owner's message names {list}, not #{number}: ask them which pull request to close.", { list: named.map(n => `#${n}`).join(', '), number: p.number }));
+  // The pull requests their message names, or, when it names none, the ones their other messages of this answer name.
+  let named = found ? prRefsIn(found.text) : [];
+  if (found && !named.length) named = prRefsIn(conversation.filter(m => m.who === 'you').map(m => m.text).join('\n'));
+  if (named.length && !named.some(r => r.number === p.number && (!r.repo || r.repo === p.repo))) {
+    throw new Error(t("The owner's messages name {list}, not {pr}: ask them which pull request to close.", {
+      list: named.map(r => `${r.repo ?? ''}#${r.number}`).join(', '), pr: `${p.repo}#${p.number}`,
+    }));
   }
   // In a repository someone else reviews, or of no project, the comment goes out there in the owner's name: they read it
   // first, on the run's delivery card or a question card of its own (askClose), never on words alone.

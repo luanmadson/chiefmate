@@ -919,40 +919,80 @@ export function stepApiError(result) {
 
 // A step cut by an error of the AI service does not end its run: the run waits in the queue with its working copy
 // (resumeFirst), and goes on from that step by itself once the service answers again (run.networkWait = { tries, since,
-// until, kind }). Each try waits longer; after a day of it, the run stops as stopAfterStep says, for the owner's resume.
-// Only an error that passes by itself waits (passingApiError): a refused sign-in, credit or request stops the run at once.
+// until, kind, reached }). Each try waits longer; after a day of it, or once its step failed again NETWORK_REACHED_MAX
+// times with the service answering, the run stops as stopAfterStep says, for the owner's resume. Only an error that
+// passes by itself waits (passingApiError): a refused sign-in, credit or request, or one it doesn't know, stops at once.
 export const NETWORK_DELAYS = [2, 5, 10, 15, 30].map(minutes => minutes * 60_000);
 export const NETWORK_MAX_MS = 24 * 3600_000;
 
 const LASTING_API_ERROR = /auth|billing|credit|invalid|permission|forbidden|not_found|max_output/i;
+// What passes by itself, by the kind Claude Code gives (its own "api_error") or, for a kind of no such meaning ("api_error",
+// "network"), by the error's text: the connection, the service busy, down or slow, too many calls. Nothing else waits.
+const PASSING_KIND = /connect|timeout|timed_out|overload|rate_limit|server_error|unavailable|gateway/i;
+const PASSING_TEXT = /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH|EPIPE)\b|connection (?:error|refused|reset|closed)|socket hang up|fetch failed|network error|timed? ?out|overloaded|rate.?limit|too many requests|service unavailable|bad gateway|gateway time-?out|internal server error|\bAPI Error:?\s*(?:5\d\d|408|429)\b/i;
 
 /**
  * Whether an error of the API passes by itself (the connection, the service busy or down, too many calls), by its kind
- * (stepApiError) and the step's error text: not a refused sign-in, credit or request ("API Error: 400 ...", say), which
- * waiting does not fix.
+ * (stepApiError) and the step's error text: never a refused sign-in, credit or request ("API Error: 400 ...", say), nor
+ * an error it does not know ("API Error: Claude Code is unable to respond ...", say), which waiting does not fix.
  */
 export function passingApiError(kind, text = '') {
   if (!kind || LASTING_API_ERROR.test(kind)) return false;
-  return !/\bAPI Error:?\s*4(?!08|29)\d\d\b/.test(String(text ?? ''));
+  const said = String(text ?? '');
+  if (/\bAPI Error:?\s*4(?!08|29)\d\d\b/.test(said)) return false;
+  return PASSING_KIND.test(kind) || PASSING_TEXT.test(said);
 }
 
-/** The next wait of a run cut by the AI service: { tries, since, until } (ISO times), or null once it waited a day. */
-export function networkWaitNext(before, at = Date.now()) {
+/**
+ * The times a step may run again while the AI service answers the connection (connection.probe) and still fail: past
+ * them the run stops, since each try resumes the step's whole session.
+ */
+export const NETWORK_REACHED_MAX = 3;
+
+/**
+ * The next wait of a run cut by the AI service: { tries, since, until, reached? } (ISO times), or null once it waited a
+ * day, or once its step ran again NETWORK_REACHED_MAX times with the service answering ("reached": this failure came
+ * after the connection was found back).
+ */
+export function networkWaitNext(before, at = Date.now(), { reached = false } = {}) {
   const since = before?.since ?? new Date(at).toISOString();
   if (!(at - Date.parse(since) < NETWORK_MAX_MS)) return null;
+  const again = (before?.reached ?? 0) + (reached ? 1 : 0);
+  if (again >= NETWORK_REACHED_MAX) return null;
   const tries = (before?.tries ?? 0) + 1;
-  return { tries, since, until: new Date(at + NETWORK_DELAYS[Math.min(tries, NETWORK_DELAYS.length) - 1]).toISOString() };
+  return { tries, since, until: new Date(at + NETWORK_DELAYS[Math.min(tries, NETWORK_DELAYS.length) - 1]).toISOString(), ...(again ? { reached: again } : {}) };
 }
 
 const SERVICE_HOSTS = { claude: 'api.anthropic.com', codex: 'api.openai.com', grok: 'api.x.ai' };
+const envOn = value => /^(1|true|yes)$/i.test(String(value ?? '').trim());
 
 /**
- * Whether a tool's AI service answers: a connection to its address on port 443 within 5 seconds, the name looked up as
- * any program does. A light test, with no call to the model. The smoke test replaces probe.
+ * Where a tool's calls go first, { host, port }: the environment's proxy (HTTPS_PROXY, ALL_PROXY), else Claude Code's
+ * own address (ANTHROPIC_BASE_URL), else the service's on port 443. Null when no connection tells: Claude Code through
+ * Bedrock or Vertex, or an address that can't be read.
+ */
+export function serviceTarget(tool = 'claude', env = process.env) {
+  if (tool === 'claude' && (envOn(env.CLAUDE_CODE_USE_BEDROCK) || envOn(env.CLAUDE_CODE_USE_VERTEX))) return null;
+  const via = env.HTTPS_PROXY || env.https_proxy || env.ALL_PROXY || env.all_proxy || (tool === 'claude' ? env.ANTHROPIC_BASE_URL : '');
+  if (!via) return { host: SERVICE_HOSTS[tool] ?? SERVICE_HOSTS.claude, port: 443 };
+  try {
+    const url = new URL(via.includes('://') ? via : `http://${via}`);
+    return url.hostname ? { host: url.hostname.replace(/^\[|\]$/g, ''), port: Number(url.port) || (url.protocol === 'https:' ? 443 : 80) } : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a tool's AI service answers: a connection to where its calls go (serviceTarget) within 5 seconds, the name
+ * looked up as any program does; true when no connection can tell. A light test, with no call to the model. The smoke
+ * test replaces probe.
  */
 export const connection = {
   probe: (tool = 'claude') => new Promise(resolve => {
-    const socket = connect({ host: SERVICE_HOSTS[tool] ?? SERVICE_HOSTS.claude, port: 443 });
+    const target = serviceTarget(tool);
+    if (!target) return resolve(true);
+    const socket = connect(target);
     const done = ok => {
       socket.destroy();
       resolve(ok);
@@ -2173,12 +2213,15 @@ export async function execute(run, { front = false } = {}) {
   live.set(run.id, l);
   // Back from a wait for the AI service (networkWaitNext): it goes on only once the service answers, else it waits longer
   // without touching its copy. It is in `live` meanwhile, so the queue never starts it twice. After a day of it, the step
-  // runs once more and the run stops as stopAfterStep says.
+  // runs once more and the run stops as stopAfterStep says. A cancel or a pause asked meanwhile (cancel() and pauseLive()
+  // find the run in `live`) is never turned into another wait: the run goes on below, where the try's first lines take it.
   let networkBefore = run.networkWait ?? null;
+  let probed = false; // the service answered the connection: a step that fails again counts as "reached"
   if (networkBefore && networkWaitNext(networkBefore)) {
     l.doing = t('checking the connection to the AI service');
     const tool = stepsOf(run).find(s => s.status === 'pending')?.tool ?? 'claude';
-    if (!(await connection.probe(tool).catch(() => false))) {
+    probed = await connection.probe(tool).catch(() => false);
+    if (!probed && !l.cancelRequest && !l.pauseRequest) {
       const next = networkWaitNext(networkBefore);
       live.delete(run.id);
       Object.assign(run, { status: 'queued', notBefore: next.until, networkWait: { ...networkBefore, ...next }, note: networkNote(next) });
@@ -2257,6 +2300,12 @@ export async function execute(run, { front = false } = {}) {
   };
 
   try {
+    // Canceled while it checked the connection (above): it ends here, as at the loop's next turn, its copy untouched.
+    if (l.cancelRequest) {
+      Object.assign(run, { status: 'canceled', ended: now(), note: l.cancelRequest });
+      saveRun(run);
+      return;
+    }
     if (!project) throw new Error(t('Unknown project: {id}', { id: run.project }));
     // Who is signed in to its account's folder, read again first when its sign-in file changed (src/identity.mjs):
     // another identity, the same as another account's or no one, and the run waits in the queue, its working copy
@@ -2487,8 +2536,9 @@ export async function execute(run, { front = false } = {}) {
         return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? on.id, ...(step.account === on.id && creditHold(on) ? { window: 'credit' } : {}) });
       }
       // Cut by an error of the AI service: the run waits for the connection with its copy, and goes on from this step by
-      // itself (networkWaitNext); the work the step left is committed on the branch already.
-      const network = passingApiError(step.apiError, step.error) && !l.cancelRequest ? networkWaitNext(networkBefore) : null;
+      // itself (networkWaitNext); the work the step left is committed on the branch already. A step that failed again
+      // after the connection was found back counts towards NETWORK_REACHED_MAX.
+      const network = passingApiError(step.apiError, step.error) && !l.cancelRequest ? networkWaitNext(networkBefore, Date.now(), { reached: probed && !!networkBefore }) : null;
       if (network) {
         const kind = step.apiError;
         Object.assign(step, { status: 'pending', ended: null, error: null });
@@ -2497,7 +2547,7 @@ export async function execute(run, { front = false } = {}) {
         saveRun(run);
         log(networkNote(network));
         if (network.tries === 1) notify(t('Chiefmate paused the run'), t('{note}. I will resume on my own at {when}.', { note: t('{title}: no connection to the AI service', { title: run.title }), when: formatDateTime(network.until) }));
-        reportEvent('run_paused', `${aboutRun(run)} paused: its step ${index + 1} could not reach the AI service (${kind}). It waits for the connection and goes on from that step by itself, trying again at ${formatDateTime(network.until)}; after a day without it, it fails for the owner to resume.`, { routine: true });
+        reportEvent('run_paused', `${aboutRun(run)} paused: its step ${index + 1} could not reach the AI service (${kind}). It waits for the connection and goes on from that step by itself, trying again at ${formatDateTime(network.until)}; after a day without it, or once the step failed again ${NETWORK_REACHED_MAX} times with the service answering, it fails for the owner to resume.`, { routine: true });
         return;
       }
       // a step that reached the service: a later cut starts a wait of its own, its day counted afresh

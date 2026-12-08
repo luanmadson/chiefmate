@@ -274,9 +274,11 @@ const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const chars = text => [...text].length;
 
 // The dry runs the manager showed the owner, by repository and branch ({ tip, base, digest, at }): a send on the owner's
-// words goes only after one, with the same tip, base, title and text (what they saw), on a message of theirs written after it.
+// words goes only after one, with the same tip, base, title and text (what they saw), on a message of theirs written after it,
+// within the hour (SHOWN_MS); each send uses its dry run up, whatever comes of it, so another yes needs another.
 const shown = new Map();
 const SHOWN_MAX = 50;
+const SHOWN_MS = 60 * 60_000;
 const shownKey = p => `${String(p.repo).toLowerCase()}#${p.branch}`;
 
 /** A title or a text the manager gives: plain text within GitHub's limits (a text's byte order mark dropped). */
@@ -411,7 +413,7 @@ async function onBranch(ask, config, api) {
 /**
  * The manager's open-pr on the owner's words (src/server.mjs, /api/open-pr): only while the manager answers the owner,
  * with words of the messages of theirs it is answering, written after its dry run of the same tip, title and text
- * (shown): their yes to what they saw. Only in a project's repository. input: { run } (a finished local delivery, pushed with a
+ * (shown, of the last hour, used up by the send): their yes to what they saw. Only in a project's repository. input: { run } (a finished local delivery, pushed with a
  * plain push) or { branch, repo } (already on GitHub, never pushed); title, body, base: the manager's own; ownerSaid;
  * dryRun (every check, nothing sent nor recorded, no words needed). The base, main and default branches are never
  * sent; with no trace on (always for a branch that is no run's), the branch's name, its commits, the title and the
@@ -440,10 +442,16 @@ export async function sendOnWords(input = {}, { config, conversation = [], answe
     if (shown.size > SHOWN_MAX) shown.delete(shown.keys().next().value);
     return { dryRun: true, run: p.run?.id ?? null, repo: p.repo, base: p.base, branch: p.branch, tip: p.tip, pushes: !!p.run, checked: p.checked, existing, title: p.title, body: p.body };
   }
-  const seen = shown.get(shownKey(p));
+  const key = shownKey(p);
+  const seen = shown.get(key);
   if (!seen) throw new Error('Run it with --dry-run first and show the owner what goes: send only on their yes after it. Nothing was sent.');
+  if (Date.now() - seen.at > SHOWN_MS) {
+    shown.delete(key);
+    throw new Error('Your dry run is over an hour old: run it again and show the owner what goes now. Nothing was sent.');
+  }
   if (seen.tip !== p.tip || seen.base !== p.base || seen.digest !== p.digest) throw new Error('The branch, its base, the title or the text changed since your dry run: run it again and show the owner what goes now. Nothing was sent.');
   if (!(Date.parse(found.at) >= seen.at)) throw new Error("These words of the owner's came before your dry run: show them what goes, and send only on their yes after it. Nothing was sent.");
+  shown.delete(key); // their yes was for this one send, whatever comes of it: another needs another dry run
   const label = t('Branch {branch} of {project}', { branch: p.branch, project: p.run ? config.projects?.[p.run.project]?.name ?? p.run.project : p.repo });
   const record = () => recordDecision({
     kind: 'send', ref: p.run ? p.run.id : `${p.repo}:${p.branch}`, label, title: p.title, from: 'pending', to: 'allowed', by: 'owner', via: 'manager', answer: said,

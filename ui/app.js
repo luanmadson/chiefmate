@@ -3656,6 +3656,7 @@ function doNowBlocked(d) {
   const account = id => (state.accounts ?? []).find(a => a.id === id)?.name ?? id;
   if (b.why === 'copy') return t('it can’t start yet: “{title}” is paused and keeps the working copy of {project}. It starts once that run resumes and ends; the other runs go on meanwhile.', { title: b.title ?? b.run, project: projectName(d.project) });
   if (b.why === 'limit') return t('it can’t start yet: its Claude account is at its usage limit until {time}. It starts then by itself; the other runs go on meanwhile.', { time: shortDate(b.until) });
+  if (b.why === 'network') return t('it can’t start yet: it waits for the connection to the AI service and tries again at {time} by itself (cancel and resume it to try now); the other runs go on meanwhile.', { time: shortDate(b.until) });
   if (b.why === 'sign_in') return t('it can’t start yet: the Claude account {account} waits for a sign-in. It starts once the sign-in is checked; the other runs go on meanwhile.', { account: account(b.account) });
   return t('it can’t start yet: your free terminal is open on {project}. It starts once you close it or let the crew go on; the other runs go on meanwhile.', { project: projectName(d.project) });
 }
