@@ -26,7 +26,7 @@
 //     crew: [{ run, title, agent, step, steps }],   // the runs going on (agent null while a step is being prepared)
 //     queued,                          // how many runs of it wait in the queue
 //     queuedHeld,                      // how many of those someone holds (on hold, or for a "Do now")
-//     needs: { count, quiet, kinds: { <kind>: n }, urgent, doNow, items: [{ kind, id, title, at, urgent, level, lights, item }] },
+//     needs: { count, quiet, kinds: { <kind>: n }, urgent, doNow, items: [{ kind, id, title, at, urgent, level, lights, item, run }] },
 //                                      // count: those that light "Needs you"; quiet: the discreet ones; items and kinds: both;
 //                                      // item: the planning board item the need is about, or null
 //     board,                           // its board items waiting for the owner with no card: no need, Planning shows them
@@ -112,11 +112,11 @@ export function projectPulse(state, now = Date.now()) {
   // What waits for the owner, each with its project (null: none of the settings).
   const all = [
     ...(state.decisions ?? []).filter(countedCard).map(c => ({
-      project: c.project, kind: CARD_KINDS.includes(c.kind) ? c.kind : 'decision', id: c.id, title: c.title, at: c.at ?? null, item: c.item ?? null,
+      project: c.project, kind: CARD_KINDS.includes(c.kind) ? c.kind : 'decision', id: c.id, title: c.title, at: c.at ?? null, item: c.item ?? null, run: c.run ?? null,
       urgent: c.level === 'urgent', level: ['urgent', 'info'].includes(c.level) ? c.level : 'important', doNow: c.kind === 'decision' && recommend.get(c.item) === 'now',
     })),
     ...(state.needs ?? []).filter(n => (n.run ? !n.deferred : !!n.session) && !n.standing).map(n => ({
-      project: n.project, kind: n.run ? 'call' : 'permission', id: `${n.run ?? n.session}:${n.id}`, title: n.title, at: n.at ?? null, item: null, urgent: true, level: 'urgent', doNow: false,
+      project: n.project, kind: n.run ? 'call' : 'permission', id: `${n.run ?? n.session}:${n.id}`, title: n.title, at: n.at ?? null, item: null, run: n.run ?? null, urgent: true, level: 'urgent', doNow: false,
     })),
   ].map(n => ({ ...n, project: known.has(n.project) ? n.project : null, lights: lightsNeed(n, now) }));
   // Waiting for the owner on the board with no card: Planning's, no need.
@@ -130,7 +130,7 @@ export function projectPulse(state, now = Date.now()) {
     const count = list.filter(n => n.lights).length;
     return {
       count, quiet: list.length - count, kinds, urgent: list.some(n => n.urgent), doNow: list.some(n => n.doNow),
-      items: list.map(({ kind, id: key, title, at, urgent, level, lights, item }) => ({ kind, id: key, title, at, urgent, level, lights, item })),
+      items: list.map(({ kind, id: key, title, at, urgent, level, lights, item, run }) => ({ kind, id: key, title, at, urgent, level, lights, item, run })),
     };
   };
   const holds = new Map((state.steer?.projects ?? []).map(p => [p.id, p.hold ?? null]));

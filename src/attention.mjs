@@ -14,6 +14,7 @@ import { listAccounts, manyAccounts, sharedAccounts } from './accounts.mjs';
 import { cleanupNotice } from './cleanup.mjs';
 import { backupProblems } from './config.mjs';
 import { identityNotices, twinNotices } from './identity.mjs';
+import { projectCodes, taskRef } from './matters.mjs';
 import { archivedProjects } from './standing.mjs';
 import { switchNotices } from './switch.mjs';
 import { RAM_BACK, RAM_LOW, availableResets, backupText, current, loginNotices, loginText } from './plan.mjs';
@@ -238,6 +239,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   const ownCard = new Set(prs.flatMap(p => p.items ?? []));
   const asked = new Set(questions.map(q => q.link?.plan).filter(Boolean));
   const waiting = items.filter(i => !i.archived && i.status === 'waiting_owner');
+  const codes = projectCodes(config?.projects); // each item by its reference, "AP-682" (src/matters.mjs)
   for (const i of waiting) {
     const delivery = runs.find(r => r.id === i.run && r.delivered && !r.pullRequest);
     const url = delivery ? null : i.pr ?? null;
@@ -248,7 +250,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     if (!toApprove && asked.has(i.id)) continue;
     add({
       id: `plan:${i.id}:${delivery?.id ?? url ?? ''}`, level: 'important', kind: url ? 'pr' : 'proposal', title: url ? t('Pull request waiting for your approval') : t('Waiting for your action'),
-      text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
+      text: `${taskRef(i, codes)} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
       ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action')) : {}),
       ...(toApprove ? {} : { level: 'info', lasting: true }),
       ...(stalled && !byOther(i.project) ? { remind: STALE_HOLD } : {}),
@@ -257,7 +259,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   for (const i of items.filter(i => !i.archived && i.status === 'triaged')) {
     add({
       id: `decide:${i.id}`, level: 'important', kind: 'decision', title: t('Waiting for your decision'),
-      text: `#${i.id} ${i.title}`, view: 'planning', project: i.project || null, at: i.triaged_at ?? i.updated ?? null,
+      text: `${taskRef(i, codes)} ${i.title}`, view: 'planning', project: i.project || null, at: i.triaged_at ?? i.updated ?? null,
     });
   }
   // Important: a pull request (or a branch delivered to the owner's clone) of the last month not on the board. One left

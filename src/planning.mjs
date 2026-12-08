@@ -5,6 +5,8 @@
 // Proposals: the crew proposes items (proposed), the manager triages them (triaged: waiting for the owner's decision,
 // with a recommendation), and the owner decides: "do" (approved: it becomes a task for its agent, one per project at a
 // time, in the owner's order), "later" (future) or "discard" (discarded, with a reason; it can come back).
+// Matters (src/matters.mjs): each item may have one, the subject as the owner would name it; a run queued without an
+// item gets one of its own (syncRun below), so every task the crew does is a numbered task of the board.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
@@ -12,6 +14,8 @@ import { archivedProjects } from './standing.mjs';
 import { afterWaits } from './after.mjs';
 import { parseArea } from './consumption.mjs';
 import { taskEffort, taskModel } from './effort.mjs';
+import { t } from './i18n.mjs';
+import { matterKey, matterName, parseItemRef, projectCodes, sameMatter, taskRef } from './matters.mjs';
 import { reportEvent } from './news.mjs';
 import { citesOf } from './prcites.mjs';
 import { repoOf } from './pushes.mjs';
@@ -187,8 +191,12 @@ export const byRank = (a, b) => rankOf(a) - rankOf(b) || byBoardOrder(a, b);
 export const planItems = () => [...readBoard().items].sort(byBoardOrder);
 
 function findIn(board, id) {
-  const item = board.items.find(i => i.id === Number(String(id ?? '').replace(/^#/, '')));
+  const ref = parseItemRef(id);
+  const item = board.items.find(i => i.id === ref.n);
   if (!item) throw new Error(`Item ${id} not found on the planning board.`);
+  // "AP-682": the code is its project's, so a number written wrong doesn't change another project's item.
+  const code = ref.code && projectCodes(loadConfig().projects)[item.project];
+  if (code && code !== ref.code) throw new Error(`${String(id).trim()} is not on the board: #${item.id} is ${code}-${item.id}, of ${item.project}.`);
   return item;
 }
 
@@ -218,6 +226,13 @@ function statusForRun(run) {
 /** Applies the run's status to the item when it changed since the last time; true when the item changed. */
 function follow(item, run) {
   let changed = false;
+  // Opened with its run (itemForRun): its title and summary are the run's, until someone writes the item's own.
+  if (item.mirror) {
+    const title = clip(run.title, 200);
+    const text = String(run.summary ?? '').trim().slice(0, 4000);
+    if (title && item.title !== title) [item.title, changed] = [title, true];
+    if (text && item.description !== text) [item.description, changed] = [text, true];
+  }
   if (run.pullRequest && item.pr !== run.pullRequest) [item.pr, changed] = [run.pullRequest, true];
   // Merged through Chiefmate (src/merge.mjs) or outside it (src/attention.mjs): nothing waits for the owner any more.
   if (run.merged && item.status === 'waiting_owner') [item.status, changed] = ['done', true];
@@ -225,13 +240,17 @@ function follow(item, run) {
     item.run_status = run.status;
     const status = statusForRun(run);
     if (status) item.status = status;
+    // Opened with its run, nothing else would do it: its run canceled, it closes; redone, it opens again.
+    if (item.with_run && run.status === 'canceled') Object.assign(item, { status: 'discarded', discarded_at: now(), discard_reason: t('Its run was canceled.') });
+    else if (item.with_run && item.discarded_at && item.status !== 'discarded') Object.assign(item, { discarded_at: null, discard_reason: null });
     changed = true;
   }
   // Its work discarded (from the app, a closed pull request, or a deleted local branch without a known merge):
   // nothing waits for the owner's approval; the item is theirs to decide again (to do, without an agent to do it).
-  // A "now" becomes "later": the autopilot does not redo work the owner turned down.
+  // A "now" becomes "later": the autopilot does not redo work the owner turned down. One opened with its run was
+  // never the owner's to decide: it closes with the work.
   if (run.discarded && item.status === 'waiting_owner') {
-    Object.assign(item, turnedDown(item));
+    Object.assign(item, item.with_run ? { status: 'discarded', discarded_at: now(), discard_reason: t("Its run's work was discarded.") } : turnedDown(item));
     changed = true;
   }
   if (changed) item.updated = now();
@@ -320,16 +339,48 @@ export function followCitedPrs(answers, config = loadConfig(), { runOf = readRun
 /** An item whose work was turned down: the owner's to decide again (to do, without an agent to do it). */
 const turnedDown = item => ({ status: item.agent ? 'triaged' : 'todo', rank: null, recommend: item.recommend === 'now' ? 'later' : item.recommend });
 
-/** Called on every save of a run: links the item it was queued for, and moves the items linked to it. */
+/**
+ * Whether a run gets a board item of its own: a task or a request for the team lead, queued and not started yet, linked
+ * to no item. Not a mission (a routine) nor the fix of another run's conflict (that run's item is the fix's).
+ */
+const wantsItem = run => ['task', 'ask'].includes(run.kind) && run.plan == null && !run.fixOf && run.status === 'queued' && !run.started;
+
+// Who queued a run, for its item's "proposed_by": the owner from the app or the remote access, else the manager.
+const QUEUED_BY = { app: 'owner', remote: 'owner', 'owner-request': 'owner' };
+
+/**
+ * The item of a run queued without one: its title and summary (kept as the run's, mirror), its project, the matter it was
+ * queued with (run.matter) and its status from the run's. with_run: it was opened with its run, which is all of its work.
+ */
+function itemForRun(board, run) {
+  const stamp = now();
+  const item = {
+    id: board.next, project: run.project, title: clip(run.title, 200) || clip(run.instruction, 200) || run.id, description: String(run.summary ?? '').trim().slice(0, 4000),
+    priority: 'medium', status: statusForRun(run) ?? 'queued', created: stamp, updated: stamp, run: run.id, pr: null, run_status: run.status, archived: null,
+    agent: run.kind === 'task' ? stepsOf(run)[0]?.agent ?? null : null, proposed_by: QUEUED_BY[run.origin] ?? 'manager', with_run: true, mirror: true,
+    ...(run.level ? { level: run.level } : {}),
+    ...(run.area ? { area: run.area } : {}),
+  };
+  const matter = sameMatter(board.items, run.project, run.matter);
+  if (matter) item.matter = matter;
+  board.items.push(item);
+  board.next = Math.max(board.next, item.id) + 1;
+  return item;
+}
+
+/** Called on every save of a run: links the item it was queued for, moves the items linked to it, and opens its own. */
 function syncRun(run) {
-  if (!existsSync(BOARD_FILE)) return;
-  const board = readJson(BOARD_FILE, null);
+  if (!existsSync(BOARD_FILE) && !wantsItem(run)) return;
+  const board = existsSync(BOARD_FILE) ? readJson(BOARD_FILE, null) : readBoard();
   if (!board?.items) return;
   let changed = false;
   let freed = false;
   for (const item of board.items) {
     if (run.plan != null && item.id === Number(run.plan) && item.run !== run.id) {
       Object.assign(item, { run: run.id, run_status: null });
+      // The matter it was queued with goes to an item that has none.
+      const matter = !item.matter && sameMatter(board.items, item.project, run.matter);
+      if (matter) item.matter = matter;
       changed = true;
     }
     if (item.run === run.id && !item.archived && follow(item, run)) {
@@ -339,6 +390,10 @@ function syncRun(run) {
       // An approved item's run ended: the project's next approved item may start.
       if (item.approved_at && !ACTIVE.includes(item.status)) freed = true;
     }
+  }
+  if (wantsItem(run) && !board.items.some(i => i.run === run.id)) {
+    itemForRun(board, run);
+    changed = true;
   }
   if (changed) saveBoard(board);
   if (freed) startApproved().catch(error => console.error('Planning:', error.message));
@@ -368,21 +423,33 @@ function checkAgent(project, agent) {
 }
 
 /**
- * Checks and applies the fields given: project, title, description, priority, status, agent, tool, model, effort, run,
- * pr. by: who gives them, on record as who decided when they approve the item (null: not known).
+ * Checks and applies the fields given: project, title, description, matter, priority, status, agent, tool, model,
+ * effort, run, pr. by: who gives them, on record as who decided when they approve the item (null: not known). items:
+ * the board's items, where a matter's spelling is looked for.
  */
-function applyFields(item, fields, by = null) {
+function applyFields(item, fields, by = null, items = []) {
   const has = key => fields[key] !== undefined && fields[key] !== null;
   if (has('project')) {
     const project = clip(fields.project, 60);
     if (!project) throw new Error('The project is missing.');
     item.project = matchProject(project, loadConfig().projects);
   }
+  // Written by hand, the title or description stays: the run's no longer replaces it. The app's form sends both at
+  // every save, so only a change counts.
+  const written = [item.title, item.description ?? ''];
   if (has('title')) {
     item.title = clip(fields.title, 200);
     if (!item.title) throw new Error('The title is missing.');
   }
   if (has('description')) item.description = String(fields.description).trim().slice(0, 4000);
+  if (item.mirror && (item.title !== written[0] || (item.description ?? '') !== written[1])) delete item.mirror;
+  // The matter ("" takes it out), in the spelling its project's matter already has; a project changed keeps it.
+  const matter = has('matter') ? fields.matter : has('project') ? item.matter : undefined;
+  if (matter !== undefined) {
+    const name = sameMatter(items.filter(i => i !== item), item.project, matter);
+    if (name) item.matter = name;
+    else delete item.matter;
+  }
   if (has('priority')) item.priority = parsePriority(fields.priority);
   if (has('agent')) item.agent = checkAgent(item.project, fields.agent);
   // The tool suggested for its task (claude, codex or grok; "" clears it): the task runs on it (src/tools.mjs).
@@ -437,7 +504,7 @@ export function addItem(fields, { by = null } = {}) {
   const board = readBoard();
   const stamp = now();
   const item = { id: board.next, project: '', title: '', description: '', priority: 'medium', status: 'todo', created: stamp, updated: stamp, run: null, pr: null, run_status: null, archived: null };
-  applyFields(item, fields, by); // without a status given, an item linked to a run takes the run's
+  applyFields(item, fields, by, board.items); // without a status given, an item linked to a run takes the run's
   if (!item.project) throw new Error('The project is missing.');
   if (!item.title) throw new Error('The title is missing.');
   board.items.push(item);
@@ -450,7 +517,7 @@ export function addItem(fields, { by = null } = {}) {
 export function updateItem(id, fields, { by = null } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
-  applyFields(item, fields, by);
+  applyFields(item, fields, by, board.items);
   item.updated = now();
   saveBoard(board);
   if (item.status === 'approved') startApproved().catch(error => console.error('Planning:', error.message));
@@ -465,6 +532,39 @@ export function archiveItem(id, archived = true) {
   item.updated = now();
   saveBoard(board);
   return item;
+}
+
+// ---------- Matters (src/matters.mjs) ----------
+
+/** Puts items in a matter, each in its own project's spelling of it; "" takes them out of theirs. Returns the items. */
+export function setMatter(ids, name) {
+  const board = readBoard();
+  const list = (Array.isArray(ids) ? ids : [ids]).filter(id => String(id ?? '').trim());
+  if (!list.length) throw new Error('Which items? node src/cli.mjs plan matter "<name>" <n> [<n> ...]');
+  const items = [...new Set(list.map(id => findIn(board, id)))];
+  for (const item of items) {
+    applyFields(item, { matter: name ?? '' }, null, board.items);
+    item.updated = now();
+  }
+  saveBoard(board);
+  return items;
+}
+
+/**
+ * Renames a project's matter, or joins it to another of its matters (the name of one that is there already): every item
+ * of it gets the new name. Returns the items.
+ */
+export function renameMatter(project, from, to) {
+  const board = readBoard();
+  const target = matchProject(clip(project, 60), loadConfig().projects);
+  const key = matterKey(from);
+  if (!key || !matterName(to)) throw new Error('Use: node src/cli.mjs plan matters rename <project> "<matter>" "<new name>"');
+  const items = board.items.filter(i => i.project === target && i.matter && matterKey(i.matter) === key);
+  if (!items.length) throw new Error(`${target} has no matter "${matterName(from)}": node src/cli.mjs plan matters --project ${target}`);
+  const name = sameMatter(board.items.filter(i => !items.includes(i)), target, to);
+  for (const item of items) Object.assign(item, { matter: name, updated: now() });
+  saveBoard(board);
+  return items;
 }
 
 // ---------- Proposals: the crew proposes, the manager triages, the owner decides ----------
@@ -485,11 +585,12 @@ export function proposer({ run, step, by } = {}) {
 }
 
 /**
- * A proposal for the board: { project, title, summary, agent (the member suggested), priority, by, run }. Refused when
- * an open item of the project has the same title. The manager hears of it (grouped with the others within a minute),
- * unless it proposed it itself.
+ * A proposal for the board: { project, title, summary, agent (the member suggested), priority, matter, by, run }.
+ * Refused when an open item of the project has the same title. Without a matter, it takes the one of the item of the run
+ * that proposes it, in the same project. The manager hears of it (grouped with the others within a minute), unless it
+ * proposed it itself.
  */
-export function proposeItem({ project, title, summary, agent, priority, by, run } = {}) {
+export function proposeItem({ project, title, summary, agent, priority, matter, by, run } = {}) {
   const board = readBoard();
   const name = plain(title);
   const target = matchProject(clip(project, 60), loadConfig().projects);
@@ -500,7 +601,8 @@ export function proposeItem({ project, title, summary, agent, priority, by, run 
     id: board.next, project: '', title: '', description: '', priority: 'medium', status: 'proposed', created: stamp, updated: stamp,
     run: null, pr: null, run_status: null, archived: null, agent: null, proposed_by: clip(by, 60) || 'owner', proposed_run: run ?? null,
   };
-  applyFields(item, { project, title, description: summary ?? '', priority: priority || undefined, agent: agent || undefined });
+  const from = run ? board.items.find(i => i.run === run && i.project === target && i.matter) : null;
+  applyFields(item, { project, title, description: summary ?? '', priority: priority || undefined, agent: agent || undefined, matter: matterName(matter) || from?.matter || undefined }, null, board.items);
   if (!item.project) throw new Error('The project is missing.');
   if (!item.title) throw new Error('The title is missing.');
   board.items.push(item);
@@ -526,12 +628,12 @@ const TRIAGE_FROM = ['proposed', 'triaged', 'future', 'todo'];
  * what to watch, for the owner's decision card), order (a position in the owner's list), level (the approval level: 1,
  * 2 or 3), tool, model and effort (suggested for its task) }. The item then waits for the owner's decision.
  */
-export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool, model, effort } = {}) {
+export function triageItem(id, { priority, agent, recommend, note, risk, order, level, tool, model, effort, matter } = {}) {
   const board = readBoard();
   const item = findIn(board, id);
   if (item.archived || !TRIAGE_FROM.includes(item.status)) throw new Error(`Item #${item.id} is ${item.archived ? 'archived' : item.status}: only proposed, future or to-do items are triaged.`);
   if (recommend == null || recommend === '') throw new Error(`Recommend something: --recommend ${RECOMMENDATIONS.join('|')}.`);
-  applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined });
+  applyFields(item, { priority: priority || undefined, agent: agent || undefined, level: level ?? undefined, tool: tool ?? undefined, model: model ?? undefined, effort: effort ?? undefined, matter: matter ?? undefined }, null, board.items);
   if (!item.agent) throw new Error(`Say which agent would do item #${item.id}: --agent <member>.`);
   Object.assign(item, { recommend: parseRecommendation(recommend), recommend_note: clip(note, 200) || item.recommend_note || '', recommend_risk: clip(risk, 200) || item.recommend_risk || '', triaged_at: now(), status: 'triaged', updated: now() });
   placeAt(board, item, order != null && order !== '' ? order : item.rank ?? Number.MAX_SAFE_INTEGER);
@@ -727,7 +829,7 @@ export async function changePlan(body = {}) {
 }
 
 async function planChange(body, by) {
-  const fields = Object.fromEntries(['project', 'title', 'description', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
+  const fields = Object.fromEntries(['project', 'title', 'description', 'matter', 'priority', 'status', 'agent', 'tool', 'model', 'effort', 'area', 'run', 'pr', 'level'].filter(k => body[k] !== undefined).map(k => [k, body[k]]));
   switch (body.action) {
     case 'add':
       return addItem(fields, { by });
@@ -739,10 +841,14 @@ async function planChange(body, by) {
       return planItem(body.id).status === 'discarded' ? restoreDiscarded(body.id) : archiveItem(body.id, false);
     case 'propose': {
       const who = proposer({ run: body.run, step: body.step, by: body.by });
-      return proposeItem({ project: body.project, title: body.title, summary: body.summary ?? body.description, agent: body.agent, priority: body.priority, by: who.by, run: who.run });
+      return proposeItem({ project: body.project, title: body.title, summary: body.summary ?? body.description, agent: body.agent, priority: body.priority, matter: body.matter, by: who.by, run: who.run });
     }
     case 'triage':
-      return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool, model: body.model, effort: body.effort });
+      return triageItem(body.id, { priority: body.priority, agent: body.agent, recommend: body.recommend, note: body.note, risk: body.risk, order: body.order, level: body.level, tool: body.tool, model: body.model, effort: body.effort, matter: body.matter });
+    case 'matter':
+      return setMatter(body.ids ?? [body.id], body.matter);
+    case 'rename-matter':
+      return renameMatter(body.project, body.from, body.to);
     case 'approve':
       // The manager's approval for the owner, within the autopilot's limits only.
       if (body.autopilot) return (await import('./autopilot.mjs')).autopilotApprove(body.id);
@@ -763,7 +869,8 @@ async function planChange(body, by) {
 
 // ---------- For the manager ----------
 
-const short = i => `#${i.id} ${i.project}: ${clip(i.title, 90)}`;
+// An item in the situation: its reference ("AP-682"), its project, its matter and its title.
+const shortOf = codes => i => `${taskRef(i, codes)} ${i.project}${i.matter ? ` › ${i.matter}` : ''}: ${clip(i.title, 90)}`;
 const PROPOSAL_STAGES = ['proposed', 'triaged', 'approved'];
 
 /**
@@ -773,6 +880,8 @@ const PROPOSAL_STAGES = ['proposed', 'triaged', 'approved'];
  */
 export function planningLine(owner = 'the owner', config = null) {
   const asleep = config ? archivedProjects(config) : {};
+  const codes = projectCodes((config ?? loadConfig()).projects);
+  const short = shortOf(codes);
   const every = planItems().filter(isOpen);
   const open = every.filter(i => !asleep[i.project]);
   const apart = every.length - open.length;
@@ -794,5 +903,8 @@ export function planningLine(owner = 'the owner', config = null) {
   if (approved.length) parts.push(`approved by ${owner}, waiting their turn (one task per project at a time): ${list(approved, 8)}`);
   parts.push(high.length ? `high priority: ${high.slice(0, 8).map(i => `${short(i)} (${label(i.status)})`).join('; ')}${more(high, 8)}` : 'no high-priority item open');
   parts.push(waiting.length ? `waiting for ${owner}: ${list(waiting, 8)}` : `nothing waiting for ${owner}`);
+  // Every task in a matter: the open ones with none, the crew's proposals apart (they get theirs at your triage).
+  const loose = open.filter(i => !i.matter && i.status !== 'proposed');
+  if (loose.length) parts.push(`${loose.length} open item(s) with no matter yet, such as ${loose.slice(0, 5).map(i => `${taskRef(i, codes)} ${clip(i.title, 60)}`).join('; ')}: give each one the matter ${owner} would name it by (plan matters --project <id> lists the names in use; plan matter "<name>" <n> <n> ...)`);
   return `${parts.join('. ')}.${archived}`;
 }
