@@ -33,6 +33,7 @@ import { callableAgent, callableOf, cardActionHtml, pickArrowHtml, pickListHtml,
 import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf, replyPayload } from './reply.js';
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
+import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -5638,6 +5639,36 @@ function drawUsage() {
   }
 }
 
+// ---------- Appearance: the color bases (ui/bases.js), the choice kept on this device ----------
+
+function savedBase() {
+  try {
+    return localStorage.getItem(BASE_KEY);
+  } catch {
+    return null; // no storage: Graphite
+  }
+}
+const baseNow = () => baseOf(savedBase());
+
+function drawBases() {
+  const html = basesHtml(baseNow(), { t, esc });
+  draw('#bases', html, html);
+}
+
+// ui/bases-first.js put the base on the page already; this sets the browser's bar to its frame as well.
+applyBase(document, baseNow());
+$('#bases').addEventListener('click', event => {
+  const id = event.target.closest('[data-base-choice]')?.dataset.baseChoice;
+  if (!id) return;
+  try {
+    localStorage.setItem(BASE_KEY, id);
+  } catch {
+    // no storage: it lasts until the page reloads
+  }
+  applyBase(document, id);
+  drawBases();
+});
+
 // ---------- Spending: the session and the week ----------
 
 // The session's modes (src/spending.mjs, SESSION_MODES): each one's sentence says what it does.
@@ -8800,6 +8831,7 @@ async function refresh() {
     translatePage();
     drawPlaceholders();
     drawSuggestions();
+    drawBases();
     drawClock();
     started = true;
     // Focus mode as it was left, on the conversation only

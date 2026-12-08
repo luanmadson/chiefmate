@@ -4,11 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0b0d10">
+  <meta name="theme-color" content="#0f1114">
   <title>Chiefmate</title>
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon-32.png" sizes="32x32">
   <link rel="icon" href="/icon-192.png" sizes="192x192">
+  <!-- The color base chosen on this device, on the page before anything is drawn (ui/bases.js) -->
+  <script src="/bases-first.js"></script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -471,6 +473,8 @@
           </div>
           <div class="actions"><button type="submit" class="button" data-t="Record">Record</button></div>
         </form>
+        <!-- The color bases, the choice kept on this device (ui/bases.js) -->
+        <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
       </section>
     <!-- The conversation with a step's agent: on a wide screen a room over the whole content area, the conversation in the
          middle (agent-main) and what the agent is doing at its right (agent-side); narrower, one column (ui/style.css). -->
