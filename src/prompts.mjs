@@ -325,8 +325,9 @@ function render(all, first, chosen, { adaptToCrew = false, language, automatic =
 /**
  * Puts a step's instructions together. Returns { text, blocks, adaptations, missing, unresolved } or null when the
  * project has no block. blockName (the project's block), environment, modules (optional blocks by name).
+ * adaptToCrew false: the owner's own words, nothing adapted (the standing rules, src/rules.mjs).
  */
-export function assemble(sections, { blockName, environment, modules = [], off = [], language } = {}) {
+export function assemble(sections, { blockName, environment, modules = [], off = [], language, adaptToCrew = true } = {}) {
   if (!blockName) return null;
   const { all, find } = blockFinder(sections);
   const missing = [];
@@ -348,7 +349,7 @@ export function assemble(sections, { blockName, environment, modules = [], off =
   const offSet = new Set(off.map(n => find(n)).filter(b => b && !picked.has(b)));
   const { chosen, automatic, unmet } = resolveChoice(all, picked, offSet);
   for (const b of unmet) missing.push(`requirement of "${b.name}": ${conditionText(b.requires)}`);
-  return { ...render(all, project, chosen, { adaptToCrew: true, language, automatic, roles }), missing, off: [...offSet].map(b => b.name) };
+  return { ...render(all, project, chosen, { adaptToCrew, language, automatic, roles }), missing, off: [...offSet].map(b => b.name) };
 }
 
 /**

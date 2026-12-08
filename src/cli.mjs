@@ -473,6 +473,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 everything the project's crew (or one member) gets now, in order and by
                                                 source, with sizes in tokens; its live sessions' first messages; and what
                                                 changed since each member's last run. --short leaves the texts out
+  node src/cli.mjs project-rules [<project>]    the owner's standing rules: with a project, its standing_rules setting,
+                                                personal docs and prompt builder rule blocks whole, as written; without
+                                                one, the line each active project has in the manager's situation
   node src/cli.mjs instructions [--project <id>] [--agent <key>] [--global] [--limit n] [--json]
                                                 the changes to the agents' instructions, newest first: when, who, how,
                                                 why and a one-line summary (--global adds the whole installation's to a
@@ -2239,6 +2242,28 @@ async function main() {
       if (!project) throw new Error('Which project? node src/cli.mjs project-context <project> [member]');
       const context = projectContext(loadConfig(), project, { member: member ?? null });
       console.log(has('--json') ? JSON.stringify(context, null, 2) : contextText(context, { full: !has('--short') }));
+      return;
+    }
+    case 'project-rules': {
+      // Read here from the settings and the prompt builder (src/rules.mjs): nothing runs or changes.
+      const { allRules, projectRules, rulesText } = await import('./rules.mjs');
+      const config = loadConfig();
+      const [project] = rest.filter(x => !x.startsWith('--'));
+      if (project) {
+        const r = projectRules(config, project);
+        if (!r) throw new Error(`Unknown project: ${project}. node src/cli.mjs project-rules [<project>]`);
+        const { docsIndex } = await import('./worknow.mjs');
+        const { WORKSPACES } = await import('./util.mjs');
+        const dir = r.docs ? path.join(WORKSPACES, '.library', ...r.docs.split('/').filter(Boolean)) : null;
+        const index = dir ? docsIndex(dir).index : null; // null when the copy has no such folder
+        console.log(rulesText(r, { docsIndex: index }));
+        return;
+      }
+      const rules = allRules(config);
+      for (const r of rules) console.log(`${r.id}: ${r.digest} (from ${r.source === 'settings' ? 'the settings' : r.source === 'builder' ? 'the prompt builder' : 'the personal docs'})`);
+      const none = Object.keys(config.projects ?? {}).filter(id => !rules.some(r => r.id === id));
+      if (!rules.length) console.log('No active project has standing rules.');
+      if (none.length) console.log(`Without standing rules on the line (none set, or set aside): ${none.join(', ')}.`);
       return;
     }
     case 'needs-you':
