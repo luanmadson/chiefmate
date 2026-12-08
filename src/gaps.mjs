@@ -67,7 +67,9 @@ export async function recordGap({ what, example = '', by = 'manager', same = nul
     if (k && k !== gap.key) gap.also = [...new Set([...(gap.also ?? []), clip(String(what).trim(), 200)])].slice(-5);
   } else {
     if (!k) throw new Error('Say what was missing.');
-    gap = list.find(g => g.key === k && g.status !== 'closed');
+    // the open gap said in these words; else the one that took them in a merge (also, or a gap merged into it)
+    const open = list.filter(g => g.status !== 'closed');
+    gap = open.find(g => g.key === k) ?? open.find(g => (g.also ?? []).some(w => key(w) === k)) ?? mergedInto(list, k);
   }
   if (!gap) {
     gap = { id: list.reduce((n, g) => Math.max(n, g.id), 0) + 1, key: k, what: clip(String(what).trim(), 200), count: 0, first: now(), status: 'open', examples: [], by };
@@ -81,9 +83,17 @@ export async function recordGap({ what, example = '', by = 'manager', same = nul
   return gap;
 }
 
+/** The open gap a closed one in these words was merged into, following merges of merges; else undefined. */
+function mergedInto(list, k) {
+  let gap = list.find(g => g.key === k && g.status === 'closed' && g.merged);
+  for (let hops = 0; gap?.merged && gap.status === 'closed' && hops < 10; hops++) gap = list.find(g => g.id === gap.merged);
+  return gap && gap.status !== 'closed' ? gap : undefined;
+}
+
 /**
  * Joins a gap recorded again in other words (from) into the one it repeats (into): its cases, examples and words count
- * there, and it closes as "same as #into". The joined gap becomes a proposal once it reaches PROPOSE_AT. Returns it.
+ * there, and it closes as "same as #into". The joined gap becomes a proposal once it reaches PROPOSE_AT. Returns it,
+ * with "orphanPlan" when both were on the planning board: from's item stays there, for the manager to discard.
  */
 export async function mergeGap(from, into, { config = loadConfig() } = {}) {
   const list = readGaps();
@@ -95,11 +105,12 @@ export async function mergeGap(from, into, { config = loadConfig() } = {}) {
   b.last = [b.last, a.last].filter(Boolean).sort().at(-1) ?? now();
   b.examples = [...new Set([...b.examples, ...(a.examples ?? [])])].slice(-5);
   b.also = [...new Set([...(b.also ?? []), a.what, ...(a.also ?? [])])].filter(w => w !== b.what).slice(-5);
+  const orphanPlan = a.plan && b.plan && a.plan !== b.plan ? a.plan : null;
   if (a.plan && !b.plan) Object.assign(b, { plan: a.plan, status: 'proposed' });
   Object.assign(a, { status: 'closed', closed: now(), note: `same as #${b.id}`, merged: b.id });
   await proposeIfDue(b, config);
   writeJson(gapsFile(), list);
-  return b;
+  return orphanPlan ? { ...b, orphanPlan } : b;
 }
 
 /** The second time a gap comes up (PROPOSE_AT), its proposal on the planning board, for Chiefmate's project. */

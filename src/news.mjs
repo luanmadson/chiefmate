@@ -22,7 +22,7 @@
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
-import { ownerWordsFound } from './needs.mjs';
+import { notOwnerWords, ownerWordsFound } from './needs.mjs';
 import { listRuns, readState, runEnded, saveState } from './store.mjs';
 import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 
@@ -561,7 +561,7 @@ export function awayByManager(on, config = loadConfig(), { ownerSaid = null, con
   if (!answering) throw new Error(t("Only the manager, while it answers the owner, turns away mode on, on the owner's word."));
   const said = clip(String(ownerSaid ?? '').trim(), 500);
   if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
-  if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
+  if (!ownerWordsFound(said, conversation)) throw new Error(notOwnerWords());
   return setAway(true, config, { by: 'manager', said });
 }
 

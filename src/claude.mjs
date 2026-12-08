@@ -581,6 +581,19 @@ function twinCheck() {
   }
 }
 
+/**
+ * The kind of a call's end on an error of the API rather than of the agent's own work: Claude Code's "api_error"
+ * ("connection_failed", ...), or "api_error" for its "API Error: ..." message without one. Null otherwise.
+ */
+export function apiErrorKind(final) {
+  if (!final?.is_error) return null;
+  if (typeof final.api_error === 'string' && final.api_error) return final.api_error.slice(0, 40);
+  return /^\s*API Error\b/.test(typeof final.result === 'string' ? final.result : '') ? 'api_error' : null;
+}
+
+/** A step's error text that says the connection failed (another tool's, or Claude Code's without a result). */
+export const NETWORK_ERROR = /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH)\b|\bAPI Error\b/;
+
 export function runClaude(options) {
   const {
     dir, prompt, system, model, env = {}, maxMinutes = 60, isHeld = () => false, log, onEvent = () => {}, spentMs = 0,
@@ -888,6 +901,11 @@ export function runClaude(options) {
       else if (interrupted) result.error = null;
       else if (!final) result.error = t('Claude Code ended without a result (exit code {code}). {output}', { code, output: clip(stderr, 600) });
       else if (final.is_error) result.error = t('Ended with an error ({kind}). {output}', { kind: final.subtype ?? '?', output: clip(final.result ?? '', 600) });
+      // Claude Code could not reach the model (no connection, the API failing): the agent did not end its work
+      if (!cancelReason && !interrupted && final?.is_error && !result.limit) {
+        const kind = apiErrorKind(final);
+        if (kind) result.apiError = kind;
+      }
       if (account.api) {
         const refused = !result.ok && creditRefused(`${result.error ?? ''} ${final?.is_error ? ended : ''}`);
         if (refused) result.noCredit = true;

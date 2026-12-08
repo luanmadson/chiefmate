@@ -23,7 +23,10 @@ const has = name => rest.includes(name);
 const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since', '--same-as', '--into'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after'), branchName: option('--branch-name') });
+// open-pr's options with a value (a branch that is no run's, its repository, the text's file and the base), and a
+// queued run's own branch name.
+VALUED.push('--branch', '--repo', '--body-file', '--base', '--branch-name');
 /** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
 const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
 const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
@@ -110,7 +113,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 and --area product|app|accounts|security|continuity|conflicts|routine:
                                                 what the run is for, for costs --by area; --parallel [--reason
                                                 "<why>"]: marked as a parallel front, it may start while another
-                                                run of its project goes on (see edit);
+                                                run of its project goes on (see edit); --branch-name <name>: in a
+                                                project with no trace, its branch's short technical name after the
+                                                prefix (a-z, 0-9 and hyphens, at most 40) instead of one from the title;
                                                 docs/effort.md; never the final review's, the leads' or a sensitive
                                                 project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
@@ -264,9 +269,11 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 redoes one step of a run that failed, was canceled or paused (by
                                                 default the first one not done), with another agent, tool, model or effort if given;
                                                 the reviews after it run again; --parallel / --no-parallel as in edit
-  node src/cli.mjs gap "<what was missing>" [--example "<command>"]
+  node src/cli.mjs gap "<what was missing>" [--example "<command>"] [--same-as <n>]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
-                                                it becomes a proposal on the planning board. gap list; gap close <n>
+                                                it becomes a proposal on the planning board. --same-as <n>: one more case
+                                                of open gap n (in other words, or with none). gap list; gap close <n>;
+                                                gap merge <n> --into <m>: the same gap recorded twice joins the first
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
                             [--level 1|2|3] [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
@@ -337,6 +344,20 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 owner's OK recorded by their click on its card ("Send and open the pull
                                                 request") and only while its branch and text are what they agreed to:
                                                 to try again after that click's push or gh failed. Never merges
+  node src/cli.mjs open-pr <run> | --branch <name> --repo <account>/<name> --owner-said "<the owner's words>"
+                            [--title "<title>"] [--body-file <file.md>] [--base <branch>] [--dry-run]
+                                                for the manager, on the owner's words in your conversation (quoted as
+                                                written, from their messages of the last day, only while you answer
+                                                them): opens the pull request of a run's local delivery (a plain push
+                                                first) or of a branch already on GitHub that is no run's (never pushed;
+                                                --title and --body-file required), with your own neutral title and
+                                                text (--body-file: plain text, at most 65536 characters; required for
+                                                someone else's repository, merge_by_owner false). Never the base, main
+                                                or default branch; no trace of Chiefmate in the branch's name, its
+                                                commits, the title or the text; an open pull request for the branch is
+                                                taken. The owner's OK is recorded with their words. --dry-run checks
+                                                everything and prints what would go (no words needed): show it to the
+                                                owner first. Never merges
   node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]
                                                 for the manager: creates a private repository in the owner's GitHub
                                                 account for a local folder at once, adds it to the folder as "origin"
@@ -354,6 +375,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 a run's pull request replaced by a newer run's (same board item, or the
                                                 newer instruction names the old run): shows both; with --yes, closes it
                                                 on GitHub with a comment naming the new one (the branch stays)
+  node src/cli.mjs close-pr <id> | --pr <account>/<name>#<n> --reason "<comment>" [--owner-said "<words>"] [--ask|--yes]
+                                                a pull request with nothing to replace it: a run's, or one that is no
+                                                run's opened by the account signed in to gh. Shows it; with --yes, closes
+                                                it on GitHub with the reason as its comment (the branch stays) and a
+                                                run's card leaves Needs you; the manager only on the owner's words in
+                                                its conversation (--owner-said, from their messages of the last day,
+                                                while it answers them). --ask: a card for the owner instead (only for
+                                                one that is no run's and has no card)
   node src/cli.mjs update-check                 looks for an approved update of Chiefmate now (after a merge), instead of
                                                 within 10 minutes; it then installs as "auto_update_mode" says
   node src/cli.mjs update-now [--yes] [--interrupt-manager]
@@ -1757,7 +1786,8 @@ async function retryCommand() {
 
 async function gapCommand() {
   const gaps = await import('./gaps.mjs');
-  const [first = 'list', ...more] = words();
+  // No words: the list, unless "--same-as <n>" says it is one more case of gap n.
+  const [first = has('--same-as') ? '' : 'list', ...more] = words();
   if (first === 'list') {
     const list = gaps.readGaps().filter(g => has('--all') || g.status !== 'closed');
     if (!list.length) console.log(has('--all') ? 'No gaps recorded.' : 'No open gap.');
@@ -1777,6 +1807,7 @@ async function gapCommand() {
     const body = { action: 'merge', id: more[0], into, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
     const g = (await apiOr('/api/gap', body, async () => ({ gap: await gaps.mergeGap(more[0], into) }))).gap;
     console.log(`Merged #${String(more[0]).replace(/^#/, '')} into #${g.id} ${g.what} (${g.count}x)${g.plan ? `, on the planning board as #${g.plan}` : ''}.`);
+    if (g.orphanPlan) console.log(`Board item #${g.orphanPlan}, the proposal of the gap merged, stays on the board: if it repeats #${g.plan}, discard it (node src/cli.mjs plan discard ${g.orphanPlan} --duplicate-of ${g.plan}).`);
     return;
   }
   // "gap <what was missing>": one more case; "--same-as <n>": one more case of open gap n, said in other words.
@@ -1871,8 +1902,7 @@ async function main() {
             try {
               for (let i = 0; i < 20 && !(await answers()); i++) await sleep(500);
               const { openAppWindow } = await import('./owner.mjs');
-              const { browserPath } = await import('./usagepage.mjs');
-              openAppWindow({ port: p, browser: browserPath(loadConfig()) });
+              openAppWindow({ port: p });
             } catch (error) {
               console.error('Power:', error.message);
             }
@@ -1948,7 +1978,7 @@ async function main() {
       console.log(`Account: 5-hour window ${percent(account.five_hour?.used)}, plan week ${percent(account.seven_day?.used)}`);
       console.log(`Claude Code: ${s.ai.claude.found ? s.ai.claude.version : 'not found'}`);
       console.log(`Chiefmate ${s.version}${s.update.waiting ? `, update waiting (${s.update.waiting} change(s))` : ''}`);
-      for (const m of s.missions) console.log(`Mission ${m.id} (${m.project}): ${m.schedule}${m.next ? `, next ${formatDateTime(m.next)}` : ''}`);
+      for (const m of s.missions) console.log(`Mission ${m.id} (${m.project}): ${m.schedule}${m.standing && m.standing !== 'active' ? ` (${m.standing})` : ''}${m.next ? `, next ${formatDateTime(m.next)}` : ''}`);
       for (const a of s.crew) console.log(`Crew ${a.id}: ${a.status}${a.run ? ` (${a.run})` : ''}, ${a.tool && a.tool !== 'claude' ? `${a.tool}${a.model ? ` ${a.model}` : ''}` : a.model}${a.toolReason === 'expired' ? ` (${a.toolAsked} expired ${a.toolUntil})` : ''}`);
       return;
     }
@@ -2425,7 +2455,31 @@ async function main() {
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never closes pull requests.');
       const id = rest[0];
       const newer = option('--replaced-by');
-      if (!id || id.startsWith('--') || !newer) throw new Error('Which runs? node src/cli.mjs close-pr <run> --replaced-by <newer run> [--yes]');
+      if (!newer) {
+        // With nothing to replace it (src/decisions.mjs, closeUnreplaced): on the owner's say, checked by the server.
+        const usage = 'node src/cli.mjs close-pr <run> | --pr <account>/<name>#<n> --reason "<the comment, as the owner would write it>" [--owner-said "<the owner\'s words, as written to you>"] [--ask | --yes]';
+        const [run] = words();
+        const manager = !!process.env.CHIEFMATE_MANAGER;
+        if (!run === !option('--pr') || !option('--reason') || (has('--ask') && has('--yes'))) throw new Error(usage);
+        if (has('--yes') && manager && !option('--owner-said')) throw new Error(`Only on the owner's own words in your conversation (--owner-said), or ask them with --ask. ${usage}`);
+        const c = await api('/api/close-pr', {
+          run: run ?? null, pr: option('--pr') ?? null, reason: option('--reason'), ownerSaid: option('--owner-said') ?? null,
+          preview: !has('--yes') && !has('--ask'), ask: has('--ask'), by: manager ? 'manager' : 'owner',
+        });
+        if (has('--ask')) {
+          console.log(`Asked the owner on a card (question ${c.question.id}): "${c.question.question}". Its first option closes it; nothing is closed yet.`);
+          return;
+        }
+        if (!has('--yes')) {
+          console.log(`${c.title || c.url}${c.run ? ` [run ${c.run}]` : ''}, project ${c.project}: ${c.url}${c.already ? ' (already closed on GitHub: only settled here)' : ''}`);
+          console.log(`Comment it gets on GitHub: ${c.comment}`);
+          console.log(`Nothing was closed. Add --yes${manager ? ' with --owner-said "<their words>"' : ''} to close it; its branch ${c.branch || '-'} stays.`);
+          return;
+        }
+        console.log(`Closed: ${c.url}${c.already ? ' (it was already closed on GitHub)' : ''}. Its branch stays; it can be reopened on GitHub.${c.run ? ` Run ${c.run} is marked discarded: its card left Needs you.` : ''}${manager ? ' Tell the owner in one line.' : ''}`);
+        return;
+      }
+      if (!id || id.startsWith('--')) throw new Error('Which runs? node src/cli.mjs close-pr <run> --replaced-by <newer run> [--yes]');
       const c = await api('/api/close-pr', { run: id, replacedBy: newer, preview: !has('--yes'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
       if (!has('--yes')) {
         console.log(`${c.title} [${c.run}], project ${c.project}: ${c.url}`);
@@ -2453,10 +2507,31 @@ async function main() {
       return;
     }
     case 'open-pr': {
-      // A local delivery sent as a pull request, only with the owner's OK from its card (src/localpr.mjs). Never from a
-      // step of a run, and never with an OK of the manager's own: there is no option to give one.
+      // A local delivery sent as a pull request, only with the owner's OK: from its card, or in their own words to the
+      // manager (src/localpr.mjs). Never from a step of a run, and never with an OK of the manager's own.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never pushes nor opens pull requests: Chiefmate does that at the end of a run.');
       const [id] = words();
+      // On the owner's words in the manager's conversation, or its dry run: checked by Chiefmate's server, which alone
+      // knows that conversation and whether the manager is answering (src/localpr.mjs, sendOnWords).
+      if (['--owner-said', '--branch', '--repo', '--title', '--body-file', '--base'].some(o => option(o) !== undefined) || has('--dry-run')) {
+        const usage = 'node src/cli.mjs open-pr <run> | --branch <name> --repo <account>/<name> --owner-said "<the owner\'s words, as written to you>" [--title "..."] [--body-file <file.md>] [--base <branch>] [--dry-run]';
+        const dryRun = has('--dry-run');
+        if (!dryRun && !process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager, in its conversation, opens a pull request on the owner\'s words: click "Send and open the pull request" on the delivery\'s card, or look first with --dry-run.');
+        if (!id === !option('--branch') || (!dryRun && !option('--owner-said'))) throw new Error(usage);
+        const { previewText, readBodyFile } = await import('./localpr.mjs');
+        const file = option('--body-file');
+        const r = await api('/api/open-pr', {
+          run: id ?? null, branch: option('--branch') ?? null, repo: option('--repo') ?? null, title: option('--title') ?? null, base: option('--base') ?? null,
+          body: file ? readBodyFile(path.resolve(file)) : null, ownerSaid: option('--owner-said') ?? null, dryRun, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner',
+        });
+        if (r.dryRun) {
+          console.log(previewText(r));
+          return;
+        }
+        if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} The owner's words were for that send: once the cause is fixed, run the same command again while you answer them. Never force a push.`);
+        console.log(`${r.reused ? 'The pull request already open for the branch was taken' : 'Opened'}: ${r.url}. The owner's OK is on record with their words. Tell the owner in one line, with its address. Never merge it.`);
+        return;
+      }
       if (!id) throw new Error('Which run? node src/cli.mjs open-pr <run>');
       const { sendWithOk } = await import('./localpr.mjs');
       const r = await sendWithOk(id, { config: loadConfig() });
@@ -2671,13 +2746,15 @@ async function main() {
       return;
     }
     case 'signin-browser': {
-      // Claude Code's BROWSER in the assisted sign-in's window (scripts/signin-browser.cmd): the page in a private window only.
-      const { openSignInPage } = await import('./signin.mjs');
+      // Claude Code's BROWSER in the assisted sign-in's window (scripts/signin-browser.cmd): the page in a private window
+      // of the owner's default browser only (src/signin.mjs signInBrowser).
+      const { openSignInPage, signInBrowser } = await import('./signin.mjs');
       const { browserPath, openOnProfile, readerAccount } = await import('./usagepage.mjs');
       const config = loadConfig();
       const place = process.env.CHIEFMATE_SIGNIN_PLACE === 'profile' ? 'profile' : 'private';
       const account = readerAccount(config, process.env.CHIEFMATE_SIGNIN_ACCOUNT ?? null);
-      const where = openSignInPage(rest[0], { place, browser: browserPath(config), profile: account.missing ? null : url => openOnProfile(url, config, account) });
+      const browser = signInBrowser({ fallback: () => browserPath(config) });
+      const where = openSignInPage(rest[0], { place, browser, profile: account.missing ? null : url => openOnProfile(url, config, account) });
       console.log(where === 'profile' ? "Sign-in page opened on the account's claude.ai reading profile." : 'Sign-in page opened in a private browser window.');
       return;
     }

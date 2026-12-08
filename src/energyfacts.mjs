@@ -54,6 +54,8 @@ export function windowWorked(session, { conversation = conversationOf, codex = (
 export function missionsAhead({ missions = {}, schedule = {}, free = () => 0, blocked = () => false, at = Date.now() }) {
   const ahead = { overdue: 0, work: [] };
   for (const [id, mission] of Object.entries(missions)) {
+    // suspended, on its own or with its project (src/standing.mjs): it keeps its schedule but never runs
+    if (mission?.suspended) continue;
     const next = nextRun(mission.schedule, new Date(at));
     const open = free(mission.project);
     if (!next || open === Infinity || blocked(mission.project)) continue;

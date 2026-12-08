@@ -588,6 +588,11 @@ try {
     expect((await post('/api/planning', { action: 'set', id: 999, status: 'done' })).status === 400, 'changing an item that does not exist was not refused');
     expect((await post('/api/planning', { action: 'add', project: 'Sample', title: ' ' })).status === 400, 'an item without a title was not refused');
     expect((await post('/api/task', { project: 'none', agent: 'generalist', instruction: 'x', plan: 999 })).status === 400, 'a task linked to an item that does not exist was not refused');
+    // A run's own branch name (--branch-name) is checked before anything is queued: a malformed one, or one naming Chiefmate.
+    for (const branchName of ['Not Valid', 'fix-chiefmate-link']) {
+      const r = await post('/api/task', { project: 'none', agent: 'generalist', instruction: 'x', branchName });
+      expect(r.status === 400 && /branch name/.test((await r.json()).error ?? ''), `the branch name ${branchName} was not refused`);
+    }
     const archived = await post('/api/planning', { action: 'archive', id: 9 });
     expect(archived.ok && (await archived.json()).item?.archived, 'an item was not archived');
     // Proposals: proposed, refused when repeated, triaged by the manager, then the owner's decision (in a project
@@ -992,6 +997,17 @@ try {
     expect(/Energy saving: off/.test(refusal(['energy'], as.step).out) && /Nothing was changed/.test(refusal(['energy', 'on', '--hours', '23:00-07:00'], as.manager).out), 'the energy command does not show what it would do');
     for (const who of ['step', 'session']) expect(/never changes it/.test(refusal(['energy', 'on', '--yes'], as[who]).error), `a ${who} turned energy saving on`);
     expect(refusal(['energy', 'on', '--owner-said', 'made-up words', '--yes'], as.manager).error && (await energyNow()).enabled === false, "the manager turned energy saving on without the owner's words");
+    // A pull request on the owner's words (src/localpr.mjs, /api/open-pr): refused with neither the manager nor a dry
+    // run, from another site, and to the manager outside its answer to the owner (the server checks, not the command).
+    const prTries = await Promise.all([
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir' }),
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }, { 'sec-fetch-site': 'cross-site' }),
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }),
+      keyless('/api/open-pr', { run: 'no-such-run', dryRun: true }),
+    ]);
+    const prErrors = await Promise.all(prTries.map(r => r.json().then(b => b.error ?? '')));
+    expect(prTries.map(r => r.status).join() === '403,403,400,400' && /owner's key/.test(prErrors[0]) && /while it answers the owner|not in the owner's messages/.test(prErrors[2]) && /Run not found/.test(prErrors[3]),
+      `open-pr on the owner's words was not refused as it should: ${prTries.map(r => r.status)} ${prErrors.join(' | ')}`);
     const idOf = out => Number(/#(\d+)/.exec(out ?? '')?.[1]);
     try {
       const fromStep = refusal(['plan', 'propose', 'Sample', 'Smoke keyless proposal', '--summary', 'From a step.', '--agent', 'generalist', '--priority', 'low'], as.step);
@@ -1436,7 +1452,12 @@ try {
     saveConfig({
       quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
       projects: { demo: { name: 'Demo', repository: repo, main_branch: 'main' } },
-      missions: { weekly: mission('Weekly', 1), open: mission('Open'), wrong: mission('Wrong', 5) },
+      missions: {
+        weekly: mission('Weekly', 1), open: mission('Open'), wrong: mission('Wrong', 5),
+        // with days: an active one shows its next time; a suspended one keeps its schedule, which skips it
+        daily: { ...mission('Daily', 1), schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], time: '09:00' } },
+        paused: { ...mission('Paused', 1), schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], time: '09:00' }, suspended: { at: new Date().toISOString(), by: 'owner', reason: null, cause: 'mission' } },
+      },
     });
     const scheduled = createRun({ kind: 'mission', missionId: 'weekly', origin: 'schedule' });
     const given = createRun({ kind: 'mission', missionId: 'weekly', origin: 'manager', level: '2' });
@@ -1452,6 +1473,8 @@ try {
     const missions = situation().split('\n').filter(l => l.startsWith('Mission '));
     expect(missions.some(l => l.startsWith('Mission weekly ("Weekly", project demo, level 1)')) && missions.some(l => l.includes('Mission open ("Open", project demo, no level set'))
       && missions.some(l => l.includes('level "5" not valid')), `the manager's situation does not show each mission's level: ${missions.join(' | ')}`);
+    expect(missions.some(l => l.startsWith('Mission daily (') && l.includes(', next on ')) && missions.some(l => l.startsWith('Mission paused (') && l.includes(', suspended: the schedule skips it') && !l.includes('next on')),
+      `the manager's situation gives a suspended mission a next time: ${missions.filter(l => /^Mission (daily|paused) /.test(l)).join(' | ')}`);
   } catch (error) {
     failures.push(`agents at work: ${error.message}`);
   } finally {
@@ -1685,6 +1708,12 @@ try {
       "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'a.md is committed; b.md comes next.' }] } });",
       "    writeFileSync(hung, id); return setTimeout(() => {}, 120000);",
       "  }",
+      "  if (action === 'offline') {",
+      "    writeFileSync('half.md', 'Half\\n'); use('w3', 'Write', { file_path: path.resolve('half.md') });",
+      "    const text = 'API Error: Cannot reach the API server (ENOTFOUND)';",
+      "    say({ type: 'assistant', error: 'server_error', api_error: 'connection_failed', message: { model: '<synthetic>', content: [{ type: 'text', text }] } });",
+      "    return say({ type: 'result', subtype: 'success', is_error: true, api_error: 'connection_failed', result: text, session_id: id, num_turns: 1 });",
+      "  }",
       "  say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 });",
       "});",
     ].join('\n'));
@@ -1825,6 +1854,46 @@ try {
     }
     const newDone = readRun('resume-new');
     expect(newDone.status === 'done' && newDone.requests[0].read, `the resumed step did not finish with the owner's answer read: ${newDone.status}`);
+
+    // No connection in the middle of the first of two steps: nothing is delivered and the second step does not run; the
+    // run waits for the connection with its copy and, once the service answers, goes on from that step by itself. After a
+    // day of it, a step that loses the connection stops the run there, nothing delivered, for the owner's resume.
+    writeFileSync(plan, JSON.stringify(['offline', 'done', 'done']));
+    const callsBefore = madeCalls().length;
+    const { connection } = await load('runs');
+    const probe = connection.probe;
+    try {
+      await execute({ ...makeRun('resume-offline'), steps: [{ agent: 'generalist', status: 'pending', instruction: 'First part.' }, { agent: 'generalist', status: 'pending', instruction: 'Second part.' }] });
+      const offline = readRun('resume-offline');
+      expect(offline.status === 'queued' && offline.resumeFirst && offline.networkWait?.tries === 1 && offline.networkWait.kind === 'connection_failed'
+        && Date.parse(offline.notBefore) > Date.now() && !offline.delivered && offline.steps.every(s => s.status === 'pending' && !s.apiError)
+        && madeCalls().length === callsBefore + 1,
+      `the run whose step lost the connection does not wait for it: ${JSON.stringify({ status: offline.status, networkWait: offline.networkWait ?? null, notBefore: offline.notBefore, delivered: offline.delivered ?? null, steps: offline.steps.map(s => [s.status, s.apiError ?? null]) })}`);
+      // still no connection when its time comes: it waits longer, with no call made
+      connection.probe = async () => false;
+      await execute(readRun('resume-offline'));
+      const still = readRun('resume-offline');
+      expect(still.status === 'queued' && still.networkWait?.tries === 2 && Date.parse(still.notBefore) > Date.now() && madeCalls().length === callsBefore + 1,
+        `the run waiting for the connection did not wait longer while it was still off: ${JSON.stringify({ status: still.status, networkWait: still.networkWait ?? null })}`);
+      // the connection back: it goes on from the first step, in that step's session, and finishes
+      connection.probe = async () => true;
+      await execute(readRun('resume-offline'));
+      const online = readRun('resume-offline');
+      // the half done before the cut is on the branch, not lost
+      git(copy, 'cat-file', '-e', 'chiefmate/resume-offline:half.md');
+      const after = madeCalls().slice(callsBefore);
+      expect(online.status === 'done' && !online.networkWait && online.steps.every(s => s.status === 'done' && !s.apiError) && after.length === 3 && after[1].resume && after[1].id === after[0].id,
+        `the run did not go on by itself once the connection was back: ${JSON.stringify({ status: online.status, steps: online.steps.map(s => [s.status, s.apiError ?? null]), calls: after.map(c => [c.id, c.resume]), result: online.result })}`);
+      writeFileSync(plan, JSON.stringify(['offline']));
+      const day = new Date(Date.now() - 25 * 3600_000).toISOString();
+      await execute({ ...makeRun('offline-day'), networkWait: { tries: 9, since: day, until: day, kind: 'connection_failed' } });
+      const gave = readRun('offline-day');
+      expect(gave.status === 'failed' && !gave.delivered && !gave.networkWait && gave.steps[0].status === 'failed' && gave.steps[0].apiError === 'connection_failed'
+        && /error of the AI service.*delivered nothing.*ENOTFOUND/.test(gave.result ?? ''),
+      `the run that waited a day for the connection was not stopped there, undelivered: ${JSON.stringify({ status: gave.status, delivered: gave.delivered ?? null, steps: gave.steps.map(s => [s.status, s.apiError ?? null]), result: gave.result })}`);
+    } finally {
+      connection.probe = probe;
+    }
   } catch (error) {
     failures.push(`resumed step: ${error.message}`);
   } finally {
@@ -4868,7 +4937,7 @@ try {
 try {
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
   const { attentionItems, markSeen } = await import(src('attention.mjs'));
-  const { checkLogin, checkOwnerWindow, failed, LOGIN_MINUTES, loginState, openLogin, openOwnerPage, ownerWindowState, PROFILE_DIR, readingDue, readUsagePage, signInNeeded, WARN_MINUTES } = await import(src('usagepage.mjs'));
+  const { checkLogin, failed, LOGIN_MINUTES, loginState, openLogin, openOnProfile, PROFILE_DIR, readingDue, readUsagePage, signInNeeded, WARN_MINUTES } = await import(src('usagepage.mjs'));
   const { readState, saveState } = await import(src('store.mjs'));
   const { DATA } = await import(src('util.mjs'));
   const statusFile = path.join(DATA, 'usage-page.json');
@@ -4952,37 +5021,37 @@ try {
   }
   expect(refused?.readerCause === 'no_start' && loginState().pid === 6060, 'a sign-in window that never started was noted as open');
 
-  // A request's page (needs-you) on the reading profile: noted, the full time again with each new page (even one arriving
-  // while it is checked), no time limit with the reading off, a warning before closing (late, if the server was off at
-  // the time), and no "Sign in" card once it closes by its time limit.
+  // Claude Code's sign-in page on the reading profile (the assisted sign-in's "profile" place), in the sign-in window: the
+  // full time again with each new page (even one arriving while it is checked), and a warning before closing (late, if the
+  // server was off at the time). A step's page (needs-you) never opens there: it goes to the owner's default browser.
   const pages = [];
-  const owner = openOwnerPage('https://example.com/first', config, { start: (browser, args) => (pages.push(args.at(-1)), 7070), alive: () => false });
-  expect(owner.pid === 7070 && ownerWindowState().pid === 7070 && pages.join() === 'https://example.com/first', `the request's page window was not noted: ${JSON.stringify(ownerWindowState())}`);
+  const page = (n, pid, alive) => openOnProfile(`https://claude.ai/oauth/${n}`, config, null, { start: (browser, args) => (pages.push(args.at(-1)), pid), alive: () => alive });
+  const owner = page('first', 7070, false);
+  expect(owner.pid === 7070 && loginState().pid === 7070 && pages.join() === 'https://claude.ai/oauth/first', `the profile's sign-in page was not noted: ${JSON.stringify(loginState())}`);
   const ownerOpened = Date.parse(owner.opened);
-  writeFileSync(path.join(DATA, 'owner-window.json'), JSON.stringify({ ...ownerWindowState(), opened: new Date(ownerOpened - 9 * 60_000).toISOString() }));
-  expect(await checkOwnerWindow(stand(ownerOpened)) === 'warned' && warnings.at(-1) === 7070, "the request's page window did not warn before closing");
-  const again = openOwnerPage('https://example.com/second', config, { start: (browser, args) => (pages.push(args.at(-1)), 8080), alive: () => true });
-  expect(again.pid === 7070 && !again.warned && Date.parse(again.opened) >= ownerOpened && pages.at(-1) === 'https://example.com/second', `a new page did not give the window its full time again: ${JSON.stringify(again)}`);
+  writeFileSync(path.join(DATA, 'usage-login.json'), JSON.stringify({ ...loginState(), opened: new Date(ownerOpened - 9 * 60_000).toISOString() }));
+  expect(await checkLogin(stand(ownerOpened)) === 'warned' && warnings.at(-1) === 7070, "the profile's sign-in window did not warn before closing");
+  const again = page('second', 8080, true);
+  expect(again.pid === 7070 && !again.warned && Date.parse(again.opened) >= ownerOpened && pages.at(-1) === 'https://claude.ai/oauth/second', `a new page did not give the window its full time again: ${JSON.stringify(again)}`);
   const ownerLimit = Date.parse(again.opened) + LOGIN_MINUTES * 60_000;
-  // With the reading off, nothing needs the profile: the page stays open past its time, with no warning.
-  const warnedBefore = warnings.length;
-  expect(await checkOwnerWindow(stand(ownerLimit + 5 * 60_000, { timed: false })) === 'open' && warnings.length === warnedBefore && !closedPids.includes(7070),
-    "a request's page was warned or closed with the reading off");
-  expect(await checkOwnerWindow(stand(ownerLimit + 5 * 60_000)) === 'warned', 'a window found past its time was closed with no warning');
-  expect(await checkOwnerWindow(stand(ownerLimit + 6 * 60_000)) === 'open', "the request's page window closed right after its warning");
   const closedBefore = closedPids.length;
+  expect(await checkLogin(stand(ownerLimit + 5 * 60_000)) === 'warned', 'a window found past its time was closed with no warning');
+  expect(await checkLogin(stand(ownerLimit + 6 * 60_000)) === 'open', "the profile's sign-in window closed right after its warning");
   // A new page while the owner's input is looked up: the window stays, with its full time again.
-  const third = { inUse: async () => (openOwnerPage('https://example.com/third', config, { start: () => 9090, alive: () => true }), false) };
-  expect(await checkOwnerWindow(stand(ownerLimit + 7 * 60_000, third)) === 'open' && closedPids.length === closedBefore && !ownerWindowState().warned && !ownerWindowState().closed,
+  const third = { inUse: async () => (page('third', 9090, true), false) };
+  expect(await checkLogin(stand(ownerLimit + 7 * 60_000, third)) === 'open' && closedPids.length === closedBefore && !loginState().warned && !loginState().closed,
     'a new page while the window was being checked was closed with it');
-  expect(await checkOwnerWindow(stand(ownerLimit + 7 * 60_000)) === 'warned', "the request's page window did not warn again after a new page");
-  expect(await checkOwnerWindow(stand(ownerLimit + 9 * 60_000)) === 'timed_out' && closedPids.at(-1) === 7070 && closedPids.length === closedBefore + 1 && ownerWindowState().timed_out,
-    "the request's page window was left open past its time");
+  expect(await checkLogin(stand(ownerLimit + 7 * 60_000)) === 'warned', "the profile's sign-in window did not warn again after a new page");
+  expect(await checkLogin(stand(ownerLimit + 9 * 60_000)) === 'timed_out' && closedPids.at(-1) === 7070 && closedPids.length === closedBefore + 1 && loginState().timed_out,
+    "the profile's sign-in window was left open past its time");
+  // Opened again and closed by the owner: noted, and no "Sign in" card from the earlier time limit.
+  page('fourth', 6161, false);
+  expect(await checkLogin({ alive: () => false, close }) === 'closed' && loginState().timed_out === false, 'a sign-in window closed by the owner was not noted');
 
   // The page opened, signed in, but showed no limit: a failure with a cause of its own, and a notice; the latest values stay.
   const good = { ok: true, error: null, cause: null, failing_since: null, attempted: minutes(300), read_at: minutes(300), five_hour: 0.4, seven_day: 0.2 };
   setStatus(good);
-  expect(!readerNotices().length, `a request's page closed by its time limit asked to sign in: ${JSON.stringify(readerNotices())}`);
+  expect(!readerNotices().length, `a sign-in window closed by the owner asked to sign in: ${JSON.stringify(readerNotices())}`);
   const empty = await readUsagePage(config, { open: async () => ({ url: 'https://claude.ai/settings/usage', text: 'Settings\nUsage\nLoading' }) });
   expect(empty.ok === false && empty.cause === 'no_data' && empty.error.includes('/settings/usage') && empty.five_hour === 0.4 && empty.read_at === good.read_at,
     `a page with no limit was not a failure of its own: ${JSON.stringify(empty)}`);
@@ -6269,6 +6338,76 @@ try {
     closeRefused = /never closes/.test(String(error.stderr));
   }
   expect(closeRefused, 'the close-pr command ran inside a step');
+  // Closing a pull request with nothing to replace it (closeUnreplaced): only on the owner's say, the branch kept.
+  {
+    const { askClose, closeTarget, closeUnreplaced, decide, editQuestion } = await import(pathToFileURL(path.join(root, 'src', 'decisions.mjs')).href);
+    const closeConfig = { projects: { p: { repository: 'https://github.com/o/r' }, q: { repository: 'https://github.com/o/q', deliver: 'local' } } };
+    const ghPrs = {
+      'https://github.com/o/r/pull/61': { state: 'OPEN', title: 'Turned-down design', author: { login: 'me' }, headRefName: 'chiefmate/turned-down' },
+      'https://github.com/o/r/pull/62': { state: 'OPEN', title: 'A session draft', author: { login: 'me' }, headRefName: 'try-cards' },
+      'https://github.com/o/r/pull/63': { state: 'OPEN', title: "Someone else's", author: { login: 'other' }, headRefName: 'x' },
+      'https://github.com/o/q/pull/7': { state: 'OPEN', title: 'Recipe search', author: { login: 'me' }, headRefName: 'wip/search' },
+    };
+    const ghCalls = [];
+    const fakeGh = async (...args) => {
+      ghCalls.push(args);
+      if (args[0] === 'api') return { code: 0, output: 'me\n' };
+      const pr = ghPrs[args[2]];
+      if (!pr) return { code: 1, output: 'no pull requests found' };
+      if (args[1] === 'close') pr.state = 'CLOSED';
+      return { code: 0, output: args[1] === 'view' ? JSON.stringify(pr) : '' };
+    };
+    const refusedWith = async (fn, pattern) => fn().then(() => false, error => pattern.test(error.message));
+    pr('close-me', { pullRequest: 'https://github.com/o/r/pull/61', branch: 'chiefmate/turned-down' });
+    const seen = await closeTarget({ run: 'close-me', reason: 'I am not going ahead with this design.' }, closeConfig, { gh: fakeGh });
+    expect(seen.kind === 'run' && seen.run === 'close-me' && seen.number === 61 && !seen.already && !ghCalls.some(c => c[1] === 'close'), `the close preview is wrong: ${JSON.stringify(seen)}`);
+    expect(await refusedWith(() => closeTarget({ run: 'close-me' }, closeConfig, { gh: fakeGh }), /--reason/), 'a pull request would be closed with no reason for its comment');
+    const said = [{ who: 'you', text: 'Pode fechar o PR 61, não vou seguir esse desenho.', at: new Date().toISOString() }];
+    const asManager = extra => ({ by: 'manager', gh: fakeGh, config: closeConfig, conversation: said, ...extra });
+    const body = { run: 'close-me', reason: 'I am not going ahead with this design.' };
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: false })), /while it answers/), 'the manager closed a pull request while not answering the owner');
+    expect(await refusedWith(() => closeUnreplaced(body, asManager({ answering: true })), /--owner-said/), "the manager closed a pull request without the owner's words");
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'close everything' }, asManager({ answering: true })), /not in the owner's messages/), "the manager closed a pull request on words the owner didn't write");
+    expect(!ghCalls.some(c => c[1] === 'close'), 'a refused close reached GitHub');
+    const closed = await closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true }));
+    const closedRun = JSON.parse(readFileSync(path.join(data, 'runs', 'close-me.json'), 'utf8'));
+    const closeCall = ghCalls.find(c => c[1] === 'close');
+    expect(closed.url.endsWith('/61') && closeCall?.[3] === '--comment' && closeCall[4] === body.reason && closedRun.discarded?.by === 'manager'
+      && closedRun.discarded.ownerSaid === 'fechar o PR 61' && closedRun.discarded.reason === body.reason, `the pull request was not closed as asked: ${JSON.stringify({ closeCall, discarded: closedRun.discarded })}`);
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /already closed/), 'a pull request was closed twice');
+    // The owner's words name the pull request when they name one, and a "no" right before them is not a yes.
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /names #61, not #62/), "the owner's words about #61 closed #62");
+    const notYet = [{ who: 'you', text: 'Não feche o PR 62 ainda.', at: new Date().toISOString() }];
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'feche o PR 62' }, asManager({ answering: true, conversation: notYet })), /not in the owner's messages/), 'a "no" closed a pull request');
+    expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'a refused close reached GitHub');
+    // A run still going on keeps its pull request.
+    pr('close-running', { pullRequest: 'https://github.com/o/r/pull/64', status: 'running' });
+    expect(await refusedWith(() => closeTarget({ run: 'close-running', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /not over yet/), "a running run's pull request would be closed");
+    rmSync(path.join(data, 'runs', 'close-running.json'));
+    // One that is no run's: by its address, only the account's own, of a project's repository.
+    expect((await closeTarget({ pr: 'o/r#62', reason: 'Not needed.' }, closeConfig, { gh: fakeGh })).kind === 'pr', 'a pull request that is no run\'s was not found by its address');
+    expect(await refusedWith(() => closeTarget({ pr: 'o/r#63', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /opened by other/), "someone else's pull request would be closed");
+    ghPrs['https://github.com/up/stream/pull/9'] = { state: 'OPEN', title: 'Fix typo', author: { login: 'me' }, isCrossRepository: true, headRefName: 'fix-typo' };
+    const upstream = await closeTarget({ pr: 'up/stream#9', reason: 'Not needed.' }, closeConfig, { gh: fakeGh });
+    expect(upstream.kind === 'pr' && upstream.project === null && upstream.projectName === 'up/stream', `the owner's own pull request from a fork was not found: ${JSON.stringify(upstream)}`);
+    expect(await refusedWith(() => closeTarget({ pr: 'up/stream#9', reason: 'Closed with Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a repository of no project');
+    // There the comment goes out in the owner's name: the manager asks on a card, never closes on words alone.
+    const upstreamYes = [{ who: 'you', text: 'Pode fechar o PR 9 do stream.', at: new Date().toISOString() }];
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'up/stream#9', reason: 'Not needed.', ownerSaid: 'fechar o PR 9' }, asManager({ answering: true, conversation: upstreamYes })), /someone else's repository.*--ask/), "the manager closed a pull request in someone else's repository on words alone");
+    expect(ghPrs['https://github.com/up/stream/pull/9'].state === 'OPEN', "a pull request in someone else's repository was closed");
+    expect(await refusedWith(() => closeTarget({ pr: 'o/q#7', reason: 'Closed through Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a project with no trace');
+    // The card path: a question whose first option closes it, never for a run's.
+    pr('close-card-run', { pullRequest: 'https://github.com/o/r/pull/62', branch: 'try-cards' });
+    expect(await refusedWith(() => askClose({ run: 'close-card-run', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /delivery card/), "a second card was put up for a run's pull request");
+    rmSync(path.join(data, 'runs', 'close-card-run.json'));
+    const q = await askClose({ pr: 'o/r#62', reason: 'Not needed any more.' }, closeConfig, { gh: fakeGh });
+    expect(q.close?.pr === 'https://github.com/o/r/pull/62' && q.options[0] === q.close.yes && q.recommend === q.close.yes, `the close card is wrong: ${JSON.stringify(q)}`);
+    expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'asking on a card closed the pull request');
+    // Its context shows the comment GitHub gets: it stays as the owner was asked.
+    expect(await refusedWith(async () => editQuestion(q.id, { context: 'Comment it gets on GitHub: Superseded, closing.' }, closeConfig), /comment in its context/), 'the comment of a close card changed after the owner was asked');
+    const answered = await decide({ card: `question:${q.id}`, action: 'answer', option: q.close.yes }, [{ id: `question:${q.id}`, kind: 'question', question: q.id, label: 'PR #62', title: q.question }], { gh: fakeGh, config: closeConfig });
+    expect(answered.closed === 'https://github.com/o/r/pull/62' && ghPrs['https://github.com/o/r/pull/62'].state === 'CLOSED', `the owner's click on the close card did not close it: ${JSON.stringify(answered)}`);
+  }
   // Nor a pull request merged inside a step or by a live session.
   for (const who of [{ CHIEFMATE_RUN: 'x' }, { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: 'x' }]) {
     let refused = false;
@@ -6300,7 +6439,7 @@ try {
   git(data, 'clone', '-q', owner, copy);
   const local = { deliver: 'local', local_clone: owner };
   expect(ws.noTrace(local) && !ws.noTrace({ ...local, no_trace: false }) && !ws.noTrace({}) && ws.noTrace({ no_trace: true }), 'no_trace is not on by default with local delivery only');
-  expect(ws.runBranch({}, 'id1', 'Fix') === 'chiefmate/id1' && ws.runBranch(local, 'id1', 'Fix the report!') === 'wip/fix-the-report'
+  expect(ws.runBranch({}, 'id1', 'Fix') === 'chiefmate/id1' && ws.runBranch(local, 'id1', 'Fix the report!') === 'wip/fix-report'
     && ws.runBranch({ ...local, deliver_branch: 'work' }, 'id1', 'Fix') === 'work/fix' && ws.runBranch({ ...local, deliver_branch: 'current' }, 'id1', 'Fix') === 'wip/fix',
   'the run branch names are wrong');
   git(copy, 'branch', 'wip/fix-the-report-2');

@@ -29,16 +29,17 @@ import { cleanReason, instructionCounts, instructionsView, markInstructionsRead,
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
-import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
 import { engineeringBrief, findProblems, readWatch } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
-import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
+import { agentSender, answeredOwner, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
+import { sendOnWords } from './localpr.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayByManager, awayInfo, backOnUse, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -76,7 +77,7 @@ import { endTalk, interruptTalk, openTalk, talkState, talkTargets, talkTo, talkV
 import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
-import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
+import { isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
 import { changeWindowReset, resetFacts, resetNotices, resetView, useWindowReset, whyText } from './windowreset.mjs';
 import { runCopy } from './workspace.mjs';
@@ -146,14 +147,15 @@ function serveFile(res, pathname) {
   }
 }
 
-function readBody(req) {
+// max: the most a body may have; a pull request's text (/api/open-pr) may need more than the usual.
+function readBody(req, max = 200_000) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     req.on('data', d => {
       chunks.push(d);
       size += d.length;
-      if (size > 200_000) reject(new Error('request too large'));
+      if (size > max) reject(new Error('request too large'));
     });
     req.on('end', () => {
       // Join the chunks before decoding, so a character split across two chunks survives.
@@ -473,6 +475,8 @@ async function projectPage(id) {
 /** The title and summary given with a new run ("title", "summary"): nothing is generated for what is given. */
 const brief = body => ({
   title: typeof body.title === 'string' && body.title.trim() ? body.title : null,
+  // The branch's own short name in a project with no trace (--branch-name), checked by createRun.
+  branchName: typeof body.branchName === 'string' && body.branchName.trim() ? body.branchName : null,
   summary: typeof body.summary === 'string' && body.summary.trim() ? body.summary : null,
   // The manager's approval level (1 to 3) for the owner's decision card.
   level: body.level ?? null,
@@ -923,6 +927,14 @@ export function fromAfar(route, body) {
   }
 }
 
+// What the manager does on the owner's say (a call done, energy saving, away mode, a pull request opened or closed):
+// only while it answers the owner, and only with words of the owner's messages that answer is about (answeredOwner):
+// not an older message of theirs, nor an answer woken by news or agents' messages alone.
+const ownerWords = () => {
+  const conversation = answeredOwner();
+  return { conversation, answering: conversation.length > 0 };
+};
+
 // What a command without the owner's key may do on this computer: what the command line lets an agent (a step, a live
 // session, the manager, the watchdog) do, and never as the owner. Anything else is the owner's: the
 // app and the owner's terminal send the key (src/owner.mjs). A route missing here needs the key.
@@ -992,6 +1004,8 @@ const KEYLESS = {
   '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
+  // A pull request opened on the owner's words in the manager's conversation (src/localpr.mjs), or its dry run.
+  '/api/open-pr': b => b.by === 'manager' || b.dryRun === true,
   '/api/limits': true,
   '/api/stop-project': true,
   '/api/project/dev': true,
@@ -1179,7 +1193,7 @@ export function startServer() {
       // An image is a raw body of up to 10 MB, past readBody's cap for JSON: read on its own, with the same checks.
       if (url.pathname === '/api/attachments') return await uploadImage(req, res, url, remote);
       if (url.pathname === '/api/returns/upload') return await uploadReturn(req, res, url, remote);
-      let body = await readBody(req);
+      let body = await readBody(req, url.pathname === '/api/open-pr' ? 800_000 : 200_000);
       // On this computer, what is the owner's needs the owner's key; the remote access keeps its own checks.
       if (!remote && ownerOnly(url.pathname, body) && !isOwner(req.headers)) {
         return reply(res, 403, { error: t("Refused: this is the owner's, and the request doesn't carry the owner's key."), owner: true });
@@ -1239,7 +1253,7 @@ export function startServer() {
             if (body.by !== 'manager') return reply(res, 403, { error: t("Only the manager, while it answers the owner, marks a call done on the owner's word.") });
             // Settled by the manager itself (data, an action it did, a level 1 choice), not on the owner's word.
             if (body.resolved != null) return reply(res, 200, settleByManager(body.run, String(body.id ?? ''), { what: body.resolved, as: body.as, level: body.level ?? null }));
-            return reply(res, 200, confirmByOwnerWords(body.run, String(body.id ?? ''), body.ownerSaid, { conversation: readConversation(), answering: chat.responding }));
+            return reply(res, 200, confirmByOwnerWords(body.run, String(body.id ?? ''), body.ownerSaid, ownerWords()));
           }
           if (action === 'park') {
             const parked = parkRun(body.run, { by: body.by === 'owner' ? 'owner' : 'manager', request: body.id ? String(body.id) : null });
@@ -1547,6 +1561,15 @@ export function startServer() {
           const by = remote || isOwner(req.headers) ? 'owner' : body.by === 'manager' ? 'manager' : 'agent';
           return reply(res, 200, { status: resume(body.id, !!body.ignoreLimits, by) });
         }
+        case '/api/open-pr': {
+          // The manager's open-pr on the owner's words (src/localpr.mjs, sendOnWords): checked here, where the conversation
+          // is and where it is known that the manager is answering; a dry run sends and records nothing. Never from afar
+          // nor from another site.
+          const site = req.headers['sec-fetch-site'];
+          if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
+          if (body.dryRun !== true && body.by !== 'manager') return reply(res, 403, { error: "Only the manager, while it answers the owner, opens a pull request on the owner's word: the owner clicks \"Send and open the pull request\" on the delivery's card." });
+          return reply(res, 200, await sendOnWords(body, { config: loadConfig(), ...ownerWords() }));
+        }
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization
           // (src/merge.mjs): "preview" only shows it. "describe": what the card of such a pull request says
@@ -1565,10 +1588,22 @@ export function startServer() {
           recordMerge(body.run, { by, via: remote ? 'remote' : by === 'manager' ? 'cli' : 'app' });
           return reply(res, 200, merged);
         }
-        case '/api/close-pr':
+        case '/api/close-pr': {
           // Closes a run's pull request replaced by a newer run's (src/merge.mjs): "preview" only shows it.
-          if (body.preview) return reply(res, 200, previewClose(body.run, body.replacedBy));
-          return reply(res, 200, await closeReplaced(body.run, body.replacedBy, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          if (body.replacedBy) {
+            if (body.preview) return reply(res, 200, previewClose(body.run, body.replacedBy));
+            return reply(res, 200, await closeReplaced(body.run, body.replacedBy, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          }
+          // With nothing to replace it (src/decisions.mjs): on the owner's key, on the owner's words while the manager
+          // answers them, or on a question card of its own ("ask"). Never from afar nor from another site.
+          const site = req.headers['sec-fetch-site'];
+          if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
+          const close = { run: body.run ?? null, pr: body.pr ?? null, reason: body.reason, ownerSaid: body.ownerSaid ?? null };
+          if (body.preview) return reply(res, 200, await closeTarget(close, loadConfig()));
+          if (body.ask) return reply(res, 200, { question: await askClose(close, loadConfig()) });
+          const by = isOwner(req.headers) ? 'owner' : 'manager';
+          return reply(res, 200, await closeUnreplaced(close, { by, via: 'cli', ...ownerWords(), config: loadConfig() }));
+        }
         case '/api/manager': {
           // Accepted at any time: while the manager answers, the owner's message reaches it at its next safe point and
           // an agent's waits in the queue for the end of the answer. "from": an agent's
@@ -1611,7 +1646,7 @@ export function startServer() {
         case '/api/owner/window':
           // The app's window, opened here with a pairing code (scripts/open.vbs, or the app without the key).
           if (remote) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') });
-          return reply(res, 200, openAppWindow({ port, section: String(body.section ?? ''), browser: browserPath(loadConfig()) }));
+          return reply(res, 200, openAppWindow({ port, section: String(body.section ?? '') }));
         case '/api/owner/pair': {
           // The app trades its window's pairing code for the key, once.
           const key = remote ? null : redeemCode(body.code);
@@ -1636,7 +1671,7 @@ export function startServer() {
           // away mode its restart of the computer skips the owner's card.
           {
             if (body.by === 'manager') {
-              return reply(res, 200, { away: awayByManager(!!body.on, loadConfig(), { ownerSaid: body.ownerSaid, conversation: readConversation(), answering: chat.responding }) });
+              return reply(res, 200, { away: awayByManager(!!body.on, loadConfig(), { ownerSaid: body.ownerSaid, ...ownerWords() }) });
             }
             const before = modeBefore('away');
             if (body.use === true) {
@@ -1689,7 +1724,7 @@ export function startServer() {
           const manager = body.by === 'manager';
           if (action === 'cancel') return reply(res, 200, cancelEnergy(manager ? 'manager' : 'owner'));
           if (action !== 'set') return reply(res, 400, { error: t('Unknown action: {action}', { action }) });
-          if (manager) changeByManager(body, { conversation: readConversation(), answering: chat.responding });
+          if (manager) changeByManager(body, ownerWords());
           else changeEnergy({ enabled, hours, restart }, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : body.by === 'cli' ? 'cli' : 'app' });
           return reply(res, 200, energyInfo());
         }
