@@ -1,8 +1,8 @@
 // The manager's assisted sign-in of a Claude account ("node src/cli.mjs account-login <id> --assist"), through the
 // server on this computer (never from the remote access nor from a crew step, like the app's Sign in button). It opens
 // a window on this computer with Claude Code's own sign-in ("claude auth login --claudeai", "--email" filling in the
-// address), whose page opens in a private browser window (Edge InPrivate, else Chrome incognito), never the owner's usual
-// browser, which may be signed in to another account: Claude Code opens the page with the program in BROWSER, called with
+// address), whose page opens in a private window of the owner's default browser (Firefox's private window, Chrome's
+// incognito...), never the owner's usual profile, which may be signed in to another account: Claude Code opens the page with the program in BROWSER, called with
 // the address as its only argument (scripts/signin-browser.cmd, which hands it to "cli.mjs signin-browser"). The owner
 // gets an urgent notice saying what to do: sign in with the expected account and authorize. Once Claude Code is done,
 // Chiefmate reads who signed in (src/identity.mjs) and checks it: the identity pinned, or, with none, one no other
@@ -15,13 +15,13 @@
 // with the account's "legacy" mark (src/accounts.mjs), so its data, history and claude.ai reading stay, and the user's
 // own Claude Code setup it had (settings, CLAUDE.md, MCP servers...) is carried over (carryUserSetup). No password is
 // ever seen nor kept, and of the expected e-mail only a hash, until the sign-in ends.
-import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, cpSync, existsSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { accountHome, accountLabel, findAccount, knownHomes, listAccounts, sameFolder } from './accounts.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
+import { defaultBrowser, privateArgs, startDetached } from './defaultbrowser.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { assistNotice, assistView, changeRecords, identityRead, identityStore, identityText, maskEmail, pendingAssist, tellOwner } from './identity.mjs';
 import { reportEvent } from './news.mjs';
@@ -124,20 +124,22 @@ export const signInEnv = (dir, { place = 'private', account = null } = {}) => ({
   CLAUDE_CONFIG_DIR: dir, BROWSER: BROWSER_SCRIPT, CHIEFMATE_NODE: process.execPath, CHIEFMATE_SIGNIN_PLACE: place, ...(account ? { CHIEFMATE_SIGNIN_ACCOUNT: account } : {}),
 });
 
-/** The private window of a browser: { exe, args } for Edge (InPrivate) or Chrome, Chromium and Brave (incognito), or null. */
-export function privateWindow(exe) {
-  if (!exe) return null;
-  const name = path.basename(exe).toLowerCase();
-  if (/^msedge(\.exe)?$/.test(name)) return { exe, args: ['--inprivate', '--new-window'] };
-  if (/^(chrome|chromium|brave)(\.exe)?$/.test(name)) return { exe, args: ['--incognito', '--new-window'] };
-  return null;
+/** The private window of a browser: { exe, args } for Edge (InPrivate), Chrome and its kin (incognito) or Firefox, or null. */
+export const privateWindow = exe => (exe ? privateArgs(exe) : null);
+
+/**
+ * The browser of the private sign-in window: the owner's default one (Firefox, Chrome...) when it has a private window;
+ * only when Windows' default can't be read or has none, the reading browser (fallback(): Edge or Chrome), as before.
+ */
+export function signInBrowser({ browser = defaultBrowser(), fallback = () => null } = {}) {
+  return browser?.exe && privateArgs(browser.exe) ? browser.exe : fallback();
 }
 
 /**
  * Opens Claude Code's sign-in page (the BROWSER it was given): only an https page of Claude or Anthropic, in a private
- * window of the reading browser (privateWindow(browser)), or on the account's reading profile (profile(url): place
- * "profile"); never the owner's usual browser. CHIEFMATE_SIGNIN_RECORD (tests): the address is written to that file and
- * nothing opens. Returns where it opened.
+ * window of the owner's default browser (privateWindow(browser), see signInBrowser), or on the account's reading profile
+ * (profile(url): place "profile"). Private on purpose: the owner's usual profile may be signed in to another account.
+ * CHIEFMATE_SIGNIN_RECORD (tests): the address is written to that file and nothing opens. Returns where it opened.
  */
 export function openSignInPage(url, { place = 'private', browser = null, profile = null, start = startDetached, record = process.env.CHIEFMATE_SIGNIN_RECORD } = {}) {
   let page;
@@ -156,15 +158,9 @@ export function openSignInPage(url, { place = 'private', browser = null, profile
     return 'profile';
   }
   const win = privateWindow(browser);
-  if (!win) throw new Error('No Microsoft Edge or Google Chrome found for a private window: nothing opened. Copy the address Claude Code shows into a private window yourself.');
+  if (!win) throw new Error('No browser with a private window found: nothing opened. Copy the address Claude Code shows into a private window yourself.');
   start(win.exe, [...win.args, page.href]);
   return 'private';
-}
-
-function startDetached(exe, args) {
-  const child = spawn(exe, args, { detached: true, stdio: 'ignore' });
-  child.on('error', () => {});
-  child.unref();
 }
 
 /**

@@ -588,6 +588,11 @@ try {
     expect((await post('/api/planning', { action: 'set', id: 999, status: 'done' })).status === 400, 'changing an item that does not exist was not refused');
     expect((await post('/api/planning', { action: 'add', project: 'Sample', title: ' ' })).status === 400, 'an item without a title was not refused');
     expect((await post('/api/task', { project: 'none', agent: 'generalist', instruction: 'x', plan: 999 })).status === 400, 'a task linked to an item that does not exist was not refused');
+    // A run's own branch name (--branch-name) is checked before anything is queued: a malformed one, or one naming Chiefmate.
+    for (const branchName of ['Not Valid', 'fix-chiefmate-link']) {
+      const r = await post('/api/task', { project: 'none', agent: 'generalist', instruction: 'x', branchName });
+      expect(r.status === 400 && /branch name/.test((await r.json()).error ?? ''), `the branch name ${branchName} was not refused`);
+    }
     const archived = await post('/api/planning', { action: 'archive', id: 9 });
     expect(archived.ok && (await archived.json()).item?.archived, 'an item was not archived');
     // Proposals: proposed, refused when repeated, triaged by the manager, then the owner's decision (in a project
@@ -992,6 +997,17 @@ try {
     expect(/Energy saving: off/.test(refusal(['energy'], as.step).out) && /Nothing was changed/.test(refusal(['energy', 'on', '--hours', '23:00-07:00'], as.manager).out), 'the energy command does not show what it would do');
     for (const who of ['step', 'session']) expect(/never changes it/.test(refusal(['energy', 'on', '--yes'], as[who]).error), `a ${who} turned energy saving on`);
     expect(refusal(['energy', 'on', '--owner-said', 'made-up words', '--yes'], as.manager).error && (await energyNow()).enabled === false, "the manager turned energy saving on without the owner's words");
+    // A pull request on the owner's words (src/localpr.mjs, /api/open-pr): refused with neither the manager nor a dry
+    // run, from another site, and to the manager outside its answer to the owner (the server checks, not the command).
+    const prTries = await Promise.all([
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir' }),
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }, { 'sec-fetch-site': 'cross-site' }),
+      keyless('/api/open-pr', { run: 'no-such-run', ownerSaid: 'pode abrir', by: 'manager' }),
+      keyless('/api/open-pr', { run: 'no-such-run', dryRun: true }),
+    ]);
+    const prErrors = await Promise.all(prTries.map(r => r.json().then(b => b.error ?? '')));
+    expect(prTries.map(r => r.status).join() === '403,403,400,400' && /owner's key/.test(prErrors[0]) && /while it answers the owner|not in the owner's messages/.test(prErrors[2]) && /Run not found/.test(prErrors[3]),
+      `open-pr on the owner's words was not refused as it should: ${prTries.map(r => r.status)} ${prErrors.join(' | ')}`);
     const idOf = out => Number(/#(\d+)/.exec(out ?? '')?.[1]);
     try {
       const fromStep = refusal(['plan', 'propose', 'Sample', 'Smoke keyless proposal', '--summary', 'From a step.', '--agent', 'generalist', '--priority', 'low'], as.step);
@@ -4899,7 +4915,7 @@ try {
 try {
   const src = file => pathToFileURL(path.join(root, 'src', file)).href;
   const { attentionItems, markSeen } = await import(src('attention.mjs'));
-  const { checkLogin, checkOwnerWindow, failed, LOGIN_MINUTES, loginState, openLogin, openOwnerPage, ownerWindowState, PROFILE_DIR, readingDue, readUsagePage, signInNeeded, WARN_MINUTES } = await import(src('usagepage.mjs'));
+  const { checkLogin, failed, LOGIN_MINUTES, loginState, openLogin, openOnProfile, PROFILE_DIR, readingDue, readUsagePage, signInNeeded, WARN_MINUTES } = await import(src('usagepage.mjs'));
   const { readState, saveState } = await import(src('store.mjs'));
   const { DATA } = await import(src('util.mjs'));
   const statusFile = path.join(DATA, 'usage-page.json');
@@ -4983,37 +4999,37 @@ try {
   }
   expect(refused?.readerCause === 'no_start' && loginState().pid === 6060, 'a sign-in window that never started was noted as open');
 
-  // A request's page (needs-you) on the reading profile: noted, the full time again with each new page (even one arriving
-  // while it is checked), no time limit with the reading off, a warning before closing (late, if the server was off at
-  // the time), and no "Sign in" card once it closes by its time limit.
+  // Claude Code's sign-in page on the reading profile (the assisted sign-in's "profile" place), in the sign-in window: the
+  // full time again with each new page (even one arriving while it is checked), and a warning before closing (late, if the
+  // server was off at the time). A step's page (needs-you) never opens there: it goes to the owner's default browser.
   const pages = [];
-  const owner = openOwnerPage('https://example.com/first', config, { start: (browser, args) => (pages.push(args.at(-1)), 7070), alive: () => false });
-  expect(owner.pid === 7070 && ownerWindowState().pid === 7070 && pages.join() === 'https://example.com/first', `the request's page window was not noted: ${JSON.stringify(ownerWindowState())}`);
+  const page = (n, pid, alive) => openOnProfile(`https://claude.ai/oauth/${n}`, config, null, { start: (browser, args) => (pages.push(args.at(-1)), pid), alive: () => alive });
+  const owner = page('first', 7070, false);
+  expect(owner.pid === 7070 && loginState().pid === 7070 && pages.join() === 'https://claude.ai/oauth/first', `the profile's sign-in page was not noted: ${JSON.stringify(loginState())}`);
   const ownerOpened = Date.parse(owner.opened);
-  writeFileSync(path.join(DATA, 'owner-window.json'), JSON.stringify({ ...ownerWindowState(), opened: new Date(ownerOpened - 9 * 60_000).toISOString() }));
-  expect(await checkOwnerWindow(stand(ownerOpened)) === 'warned' && warnings.at(-1) === 7070, "the request's page window did not warn before closing");
-  const again = openOwnerPage('https://example.com/second', config, { start: (browser, args) => (pages.push(args.at(-1)), 8080), alive: () => true });
-  expect(again.pid === 7070 && !again.warned && Date.parse(again.opened) >= ownerOpened && pages.at(-1) === 'https://example.com/second', `a new page did not give the window its full time again: ${JSON.stringify(again)}`);
+  writeFileSync(path.join(DATA, 'usage-login.json'), JSON.stringify({ ...loginState(), opened: new Date(ownerOpened - 9 * 60_000).toISOString() }));
+  expect(await checkLogin(stand(ownerOpened)) === 'warned' && warnings.at(-1) === 7070, "the profile's sign-in window did not warn before closing");
+  const again = page('second', 8080, true);
+  expect(again.pid === 7070 && !again.warned && Date.parse(again.opened) >= ownerOpened && pages.at(-1) === 'https://claude.ai/oauth/second', `a new page did not give the window its full time again: ${JSON.stringify(again)}`);
   const ownerLimit = Date.parse(again.opened) + LOGIN_MINUTES * 60_000;
-  // With the reading off, nothing needs the profile: the page stays open past its time, with no warning.
-  const warnedBefore = warnings.length;
-  expect(await checkOwnerWindow(stand(ownerLimit + 5 * 60_000, { timed: false })) === 'open' && warnings.length === warnedBefore && !closedPids.includes(7070),
-    "a request's page was warned or closed with the reading off");
-  expect(await checkOwnerWindow(stand(ownerLimit + 5 * 60_000)) === 'warned', 'a window found past its time was closed with no warning');
-  expect(await checkOwnerWindow(stand(ownerLimit + 6 * 60_000)) === 'open', "the request's page window closed right after its warning");
   const closedBefore = closedPids.length;
+  expect(await checkLogin(stand(ownerLimit + 5 * 60_000)) === 'warned', 'a window found past its time was closed with no warning');
+  expect(await checkLogin(stand(ownerLimit + 6 * 60_000)) === 'open', "the profile's sign-in window closed right after its warning");
   // A new page while the owner's input is looked up: the window stays, with its full time again.
-  const third = { inUse: async () => (openOwnerPage('https://example.com/third', config, { start: () => 9090, alive: () => true }), false) };
-  expect(await checkOwnerWindow(stand(ownerLimit + 7 * 60_000, third)) === 'open' && closedPids.length === closedBefore && !ownerWindowState().warned && !ownerWindowState().closed,
+  const third = { inUse: async () => (page('third', 9090, true), false) };
+  expect(await checkLogin(stand(ownerLimit + 7 * 60_000, third)) === 'open' && closedPids.length === closedBefore && !loginState().warned && !loginState().closed,
     'a new page while the window was being checked was closed with it');
-  expect(await checkOwnerWindow(stand(ownerLimit + 7 * 60_000)) === 'warned', "the request's page window did not warn again after a new page");
-  expect(await checkOwnerWindow(stand(ownerLimit + 9 * 60_000)) === 'timed_out' && closedPids.at(-1) === 7070 && closedPids.length === closedBefore + 1 && ownerWindowState().timed_out,
-    "the request's page window was left open past its time");
+  expect(await checkLogin(stand(ownerLimit + 7 * 60_000)) === 'warned', "the profile's sign-in window did not warn again after a new page");
+  expect(await checkLogin(stand(ownerLimit + 9 * 60_000)) === 'timed_out' && closedPids.at(-1) === 7070 && closedPids.length === closedBefore + 1 && loginState().timed_out,
+    "the profile's sign-in window was left open past its time");
+  // Opened again and closed by the owner: noted, and no "Sign in" card from the earlier time limit.
+  page('fourth', 6161, false);
+  expect(await checkLogin({ alive: () => false, close }) === 'closed' && loginState().timed_out === false, 'a sign-in window closed by the owner was not noted');
 
   // The page opened, signed in, but showed no limit: a failure with a cause of its own, and a notice; the latest values stay.
   const good = { ok: true, error: null, cause: null, failing_since: null, attempted: minutes(300), read_at: minutes(300), five_hour: 0.4, seven_day: 0.2 };
   setStatus(good);
-  expect(!readerNotices().length, `a request's page closed by its time limit asked to sign in: ${JSON.stringify(readerNotices())}`);
+  expect(!readerNotices().length, `a sign-in window closed by the owner asked to sign in: ${JSON.stringify(readerNotices())}`);
   const empty = await readUsagePage(config, { open: async () => ({ url: 'https://claude.ai/settings/usage', text: 'Settings\nUsage\nLoading' }) });
   expect(empty.ok === false && empty.cause === 'no_data' && empty.error.includes('/settings/usage') && empty.five_hour === 0.4 && empty.read_at === good.read_at,
     `a page with no limit was not a failure of its own: ${JSON.stringify(empty)}`);
@@ -6331,7 +6347,7 @@ try {
   git(data, 'clone', '-q', owner, copy);
   const local = { deliver: 'local', local_clone: owner };
   expect(ws.noTrace(local) && !ws.noTrace({ ...local, no_trace: false }) && !ws.noTrace({}) && ws.noTrace({ no_trace: true }), 'no_trace is not on by default with local delivery only');
-  expect(ws.runBranch({}, 'id1', 'Fix') === 'chiefmate/id1' && ws.runBranch(local, 'id1', 'Fix the report!') === 'wip/fix-the-report'
+  expect(ws.runBranch({}, 'id1', 'Fix') === 'chiefmate/id1' && ws.runBranch(local, 'id1', 'Fix the report!') === 'wip/fix-report'
     && ws.runBranch({ ...local, deliver_branch: 'work' }, 'id1', 'Fix') === 'work/fix' && ws.runBranch({ ...local, deliver_branch: 'current' }, 'id1', 'Fix') === 'wip/fix',
   'the run branch names are wrong');
   git(copy, 'branch', 'wip/fix-the-report-2');

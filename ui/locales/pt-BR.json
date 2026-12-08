@@ -367,7 +367,6 @@
   "The browser didn't start.": "O navegador não abriu.",
   "The usage page ({address}) opened, but no limit could be read on it (no usage percentage found). It may have changed or not finished loading; the usage shown may be out of date.": "A página de uso ({address}) abriu, mas nenhum limite pôde ser lido nela (nenhum percentual de uso encontrado). Ela pode ter mudado ou não ter terminado de carregar; o uso mostrado pode estar desatualizado.",
   "The claude.ai sign-in window closes soon": "A janela de login do claude.ai vai fechar",
-  "The window opened for a step's request closes soon": "A janela aberta para o pedido de uma etapa vai fechar",
   "It closes in {minutes} minutes, so the usage reading can use the browser's reading profile. While you are using it, it stays open.": "Ela fecha em {minutes} minutos, para a leitura de uso poder usar o perfil de leitura do navegador. Enquanto você a estiver usando, ela continua aberta.",
   "The page didn't show free resets: the record you keep by hand stays.": "A página não mostrou redefinições gratuitas: fica valendo o registro que você mantém à mão.",
   "Free memory": "Memória livre",
@@ -1998,6 +1997,7 @@
   "back automatically": "volta automática",
   "by the manager": "pelo gerente",
   "from the command line": "pela linha de comando",
+  "in your conversation with the manager": "na sua conversa com o gerente",
   "Paused: {list}": "Pausado: {list}",
   "Everything paused": "Tudo pausado",
   "Focus: only {list}": "Foco: só {list}",
@@ -3923,5 +3923,7 @@
   "{count} set aside": "{count} fora da lista",
   "History": "Histórico",
   "In which project? The task goes to its form in Tasks and history, with this agent chosen.": "Em qual projeto? A tarefa vai para o formulário de Tarefas e histórico dele, com este agente escolhido.",
-  "Continue": "Continuar"
+  "Continue": "Continuar",
+  "The branch name \"{name}\" is not valid: use lowercase letters a-z, digits and single hyphens, at most {max} characters (such as checkout-pix-coupons).": "O nome de branch \"{name}\" não é válido: use letras minúsculas a-z, algarismos e hífens simples, no máximo {max} caracteres (como checkout-pix-cupons).",
+  "The branch name \"{name}\" names Chiefmate: the project's branches never do.": "O nome de branch \"{name}\" cita o Chiefmate: os branches do projeto nunca citam."
 }

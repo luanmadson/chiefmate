@@ -394,7 +394,7 @@ test('opening on the computer: absolute or from the user folder, with / or \\', 
 });
 
 test('opening on the computer: how each platform opens or shows a file', () => {
-  assert.deepEqual(opening('C:\\Users\\a\\x,y.html', false, 'win32'), { how: 'app', command: 'explorer.exe', args: ['"C:\\Users\\a\\x,y.html"'], verbatim: true });
+  assert.deepEqual(opening('C:\\Users\\a\\x,y.html', false, 'win32', { browser: () => null }), { how: 'app', command: 'explorer.exe', args: ['"C:\\Users\\a\\x,y.html"'], verbatim: true });
   assert.deepEqual(opening('C:\\Users\\a\\run.ps1', false, 'win32').args, ['/select,"C:\\Users\\a\\run.ps1"']);
   assert.deepEqual(opening('/home/a/run.sh', false, 'darwin'), { how: 'reveal', command: 'open', args: ['-R', '/home/a/run.sh'] });
   assert.deepEqual(opening('/home/a/run.sh', false, 'linux').args, ['/home/a']);
@@ -6817,8 +6817,9 @@ test("assisted sign-in: Claude Code's BROWSER gets the page whole through the .c
   assert.equal(openSignInPage(url, { browser: edge, start, record: '' }), 'private');
   assert.deepEqual(started, [[edge, ['--inprivate', '--new-window', url]]]);
   assert.deepEqual(privateWindow(path.join('C:', 'Chrome', 'chrome.exe')).args, ['--incognito', '--new-window']);
-  assert.equal(privateWindow(path.join('C:', 'Other', 'firefox.exe')), null);
-  assert.throws(() => openSignInPage(url, { browser: null, start, record: '' }), /No Microsoft Edge or Google Chrome/);
+  assert.deepEqual(privateWindow(path.join('C:', 'Firefox', 'firefox.exe')).args, ['-private-window']);
+  assert.equal(privateWindow(path.join('C:', 'Other', 'opera.exe')), null);
+  assert.throws(() => openSignInPage(url, { browser: null, start, record: '' }), /No browser with a private window/);
   for (const bad of ['https://claude.ai.example.com/login', 'http://claude.ai/oauth', 'file:///C:/x']) assert.throws(() => openSignInPage(bad, { browser: edge, start, record: '' }), /Not a Claude sign-in page/, bad);
   assert.throws(() => openSignInPage('not an address', { browser: edge, start, record: '' }), /Not an address/);
   const profiled = [];
@@ -6833,6 +6834,133 @@ test("assisted sign-in: Claude Code's BROWSER gets the page whole through the .c
   const record = path.join(temp, 'signin-record.txt');
   execFileSync('cmd.exe', ['/d', '/s', '/c', `"${BROWSER_SCRIPT.replace(meta, '^$1')} ${quoted}"`], { windowsVerbatimArguments: true, windowsHide: true, env: { ...process.env, ...env, CHIEFMATE_SIGNIN_RECORD: record } });
   assert.deepEqual(JSON.parse(readFileSync(record, 'utf8')), { url, place: 'private' });
+});
+
+// ---------- The owner's default browser ----------
+
+/** A made-up registry: the https choice, its command, and each file type's choice (Edge's own command too). */
+const registry = (progId, command, files = {}) => (key, value) => {
+  if (/\\UrlAssociations\\https\\UserChoice$/.test(key) && value === 'ProgId') return progId;
+  if (key === `HKCR\\${progId}\\shell\\open\\command`) return command;
+  if (key === 'HKCR\\MSEdgeHTM\\shell\\open\\command') return String.raw`"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --single-argument %1`;
+  const type = key.match(/\\FileExts\\\.(\w+)\\UserChoice$/);
+  return type ? (files[type[1]] ?? null) : null;
+};
+const FIREFOX = String.raw`C:\Program Files\Mozilla Firefox\firefox.exe`;
+const CHROME = String.raw`C:\Program Files\Google\Chrome\Application\chrome.exe`;
+const firefoxRegistry = registry('FirefoxURL-308046B0AF4A39CB', `"${FIREFOX}" -osint -url "%1"`, { svg: 'MSEdgeHTM', pdf: 'MSEdgePDF', html: 'FirefoxHTML-308046B0AF4A39CB', png: 'PhotoViewer.FileAssoc.Png' });
+
+test("the owner's default browser: read from Windows' choice, and only http(s) addresses handed on", async () => {
+  const { browserKind, commandExe, defaultBrowser, edgeOpens, urlOpening, webAddress } = await import('../src/defaultbrowser.mjs');
+  assert.deepEqual(defaultBrowser({ read: firefoxRegistry }), { progId: 'FirefoxURL-308046B0AF4A39CB', exe: FIREFOX, kind: 'firefox' });
+  assert.deepEqual(defaultBrowser({ read: registry('ChromeHTML', `"${CHROME}" --single-argument %1`) }), { progId: 'ChromeHTML', exe: CHROME, kind: 'chromium' });
+  assert.equal(defaultBrowser({ read: () => null }), null, 'no choice made: no browser');
+  // A ProgId whose command can't be read: Windows opens the address itself.
+  assert.deepEqual(urlOpening('https://example.com/', { browser: defaultBrowser({ read: registry('AppXq0fevzme2pys62n3e0fbqa7peapykr8v', null) }) }).how, 'shell');
+  assert.equal(commandExe(String.raw`C:\Tools\Browser\browser.exe %1`), String.raw`C:\Tools\Browser\browser.exe`);
+  assert.equal(commandExe('"not a program" %1'), null);
+  assert.deepEqual(['msedge.exe', 'chrome.exe', 'brave.exe', 'firefox.exe', 'opera.exe'].map(browserKind), ['edge', 'chromium', 'chromium', 'firefox', 'other']);
+  assert.deepEqual([edgeOpens('svg', { read: firefoxRegistry }), edgeOpens('pdf', { read: firefoxRegistry }), edgeOpens('html', { read: firefoxRegistry }), edgeOpens('png', { read: firefoxRegistry })], [true, true, false, false]);
+  for (const bad of ['file:///C:/Windows/System32/calc.exe', 'javascript:alert(1)', 'ms-settings:defaultapps', 'calc.exe', '--app=x', '']) {
+    assert.throws(() => webAddress(bad), /nothing opened/, bad);
+    assert.throws(() => urlOpening(bad, { browser: defaultBrowser({ read: firefoxRegistry }) }), /nothing opened/, bad);
+  }
+  assert.equal(webAddress('https://example.com/a b'), 'https://example.com/a%20b');
+});
+
+test('with Firefox as the default browser, nothing Chiefmate opens for the owner starts Edge', async () => {
+  const { defaultBrowser, insteadOfEdge, INTERNAL_BROWSERS, urlOpening } = await import('../src/defaultbrowser.mjs');
+  const { openForOwner } = await import('../src/needs.mjs');
+  const { openInBrowser } = await import('../src/defaultbrowser.mjs');
+  const { openSignInPage, signInBrowser } = await import('../src/signin.mjs');
+  const firefox = defaultBrowser({ read: firefoxRegistry });
+  const started = [];
+  const start = (exe, args) => (started.push([exe, args]), 4321);
+  const edge = String.raw`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`;
+
+  // The app's window: a new Firefox window with the pairing code (Firefox has no app window), the code good as before.
+  const app = openAppWindow({ port: 4747, section: 'operations', browser: firefox, start, at: Date.now() + 3_600_000, dryRun: false });
+  assert.deepEqual(app, { opened: true, how: 'window' });
+  const [exe, args] = started.at(-1);
+  assert.equal(exe, FIREFOX);
+  assert.equal(args[0], '-new-window');
+  const pair = new URL(args[1]);
+  assert.equal(`${pair.origin}${pair.pathname}${pair.hash}`, 'http://localhost:4747/#operations');
+  assert.equal(redeemCode(pair.searchParams.get('pair'), { at: Date.now() + 3_600_000 + 2 * 60_000 + 1, dir: path.join(temp, 'owner-security') }), null, 'the pairing code outlived its two minutes');
+  // In a Chromium default browser the app window stays an app window, in it.
+  assert.deepEqual(urlOpening('http://localhost:4747/', { mode: 'app', browser: defaultBrowser({ read: registry('ChromeHTML', `"${CHROME}" %1`) }), size: '1480,940' }),
+    { how: 'app', exe: CHROME, args: ['--app=http://localhost:4747/', '--window-size=1480,940'] });
+
+  // A step's page (needs-you), with no "browser_cdp": a tab of the default browser.
+  assert.equal(await openForOwner('https://example.com/approve', {}, { open: url => openInBrowser(url, { browser: firefox, start }) }), 'browser');
+  assert.deepEqual(started.at(-1), [FIREFOX, ['https://example.com/approve']]);
+  await assert.rejects(openForOwner('file:///C:/x.html', {}, { open: url => openInBrowser(url, { browser: firefox, start }) }), /nothing opened/);
+
+  // The Claude sign-in: Firefox's private window (the isolation kept); the reading browser only when Windows' default can't be read.
+  assert.equal(signInBrowser({ browser: firefox, fallback: () => edge }), FIREFOX);
+  assert.equal(signInBrowser({ browser: null, fallback: () => edge }), edge);
+  const signIn = 'https://claude.ai/oauth/authorize?code=true';
+  assert.equal(openSignInPage(signIn, { browser: signInBrowser({ browser: firefox, fallback: () => edge }), start, record: '' }), 'private');
+  assert.deepEqual(started.at(-1), [FIREFOX, ['-private-window', signIn]]);
+
+  // A file Windows gives to Edge (.svg, .pdf) opens in Firefox; one it gives to another app stays with it.
+  const files = ext => insteadOfEdge(ext, { read: firefoxRegistry, browser: firefox });
+  const svg = String.raw`C:\Users\a\Documents\chart.svg`;
+  assert.deepEqual(opening(svg, false, 'win32', { browser: files }), { how: 'app', command: FIREFOX, args: [svg] });
+  assert.equal(opening(String.raw`C:\Users\a\Documents\a.pdf`, false, 'win32', { browser: files }).command, FIREFOX);
+  assert.equal(opening(String.raw`C:\Users\a\Documents\photo.png`, false, 'win32', { browser: files }).command, 'explorer.exe');
+  assert.equal(opening(String.raw`C:\Users\a\Documents\run.bat`, false, 'win32', { browser: () => FIREFOX }).command, 'explorer.exe', 'a script went to the browser');
+  // Edge as the owner's own default: then it is their choice, and files stay as Windows opens them.
+  assert.equal(insteadOfEdge('svg', { read: firefoxRegistry, browser: { progId: 'MSEdgeHTM', exe: edge, kind: 'edge' } }), null);
+
+  assert.ok(started.length >= 3 && started.every(([program]) => !/msedge/i.test(program)), `Edge was started: ${JSON.stringify(started)}`);
+  assert.ok(INTERNAL_BROWSERS.length >= 3 && INTERNAL_BROWSERS.every(b => b.what && b.why), 'the internal browsers are not listed');
+});
+
+test('Edge is named only where Chiefmate drives its own browser, or recognizes one', () => {
+  // Each file naming Edge's program, and why: anything else opening Edge for the owner fails here.
+  const allowed = new Set([
+    'src/usagepage.mjs', // the claude.ai reading's browser (DevTools protocol, reading profile)
+    'src/browsers.mjs', // recognizes the crew's browsers among the processes
+    'src/defaultbrowser.mjs', // knows Edge's family, used only when Edge is the owner's default
+    'scripts/open.vbs', // an app window in Edge only when Edge is the default
+    'scripts/phone-keyboard/cdp.mjs', // the phone tests' throwaway browser
+  ]);
+  const found = execFileSync('git', ['grep', '-l', '-i', 'msedge', '--', 'src', 'scripts/*.vbs', 'scripts/*.ps1', 'scripts/*.cmd', 'scripts/phone-keyboard', 'ui'], { cwd: path.join(import.meta.dirname, '..'), encoding: 'utf8' })
+    .split(/\r?\n/).filter(Boolean);
+  assert.deepEqual(found.filter(f => !allowed.has(f)), [], 'a new place names Edge');
+});
+
+// ---------- Short branch names (no trace) ----------
+
+test("a local delivery's branch: short and technical, whole words, no linking words", async () => {
+  const { BRANCH_WORDS_MAX, branchSlug, parseBranchName, runBranch } = await import('../src/workspace.mjs');
+  const local = { deliver: 'local' };
+  // The bad example of before: cut at 40 characters with its linking words; now the words that say what it is.
+  assert.equal(runBranch(local, 'id1', 'Loja virtual: uma pagina so para buscar'), 'wip/loja-virtual-pagina-buscar');
+  assert.equal(runBranch({ ...local, deliver_branch: 'ana' }, 'id1', 'Pedidos: PIX e boleto como pagamentos aceitos'), 'ana/pedidos-pix-boleto-pagamentos');
+  assert.equal(branchSlug('Página de preços é nova, com cupom para a loja'), 'pagina-precos-nova-cupom-loja');
+  assert.equal(branchSlug('Fix the login page for the mobile app'), 'fix-login-page-mobile-app');
+  for (const title of ['Loja virtual: cupom de desconto no checkout com Pix e boleto parcelado', 'Item #12, approved by the manager: fix the login page for mobile']) {
+    const name = branchSlug(title);
+    assert.ok(name.length <= BRANCH_WORDS_MAX, `${name} is long`);
+    const words = title.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/);
+    assert.ok(name.split('-').every(w => words.includes(w)), `${name} has a word cut in the middle`);
+  }
+  // A first word already past the limit stays whole, up to 40 as before; only linking words: kept, rather than no name.
+  assert.equal(branchSlug(`${'x'.repeat(35)} fix`), 'x'.repeat(35));
+  assert.equal(branchSlug('y'.repeat(50)), 'y'.repeat(40));
+  assert.equal(branchSlug('de para com'), 'de-para-com');
+  assert.equal(branchSlug('Chiefmate: ajuste da página'), 'ajuste-pagina', 'a branch with no trace named Chiefmate');
+  assert.equal(runBranch(local, '2026-12-07-1841-generalist', '!!!'), 'wip/2026-12-07-1841');
+
+  // The run's own short name wins over the title; a project with a trace keeps chiefmate/<id>.
+  assert.equal(runBranch(local, 'id1', 'Loja virtual: uma pagina so para buscar', 'busca-unica'), 'wip/busca-unica');
+  assert.equal(runBranch({}, 'id1', 'Anything', 'busca-unica'), 'chiefmate/id1');
+  assert.equal(parseBranchName('  checkout-pix-2  '), 'checkout-pix-2');
+  for (const empty of [null, undefined, '', '   ']) assert.equal(parseBranchName(empty), null);
+  for (const bad of ['Checkout', 'checkout pix', 'a--b', '-a', 'a-', 'a_b', 'wip/a', 'ação', 'z'.repeat(41)]) assert.throws(() => parseBranchName(bad), /is not valid/, bad);
+  for (const named of ['chiefmate-fix', 'fix-chiefmate']) assert.throws(() => parseBranchName(named), /names Chiefmate/, named);
 });
 
 test('Claude accounts: each free reset is of its own account; one recorded before accounts is of the first configuration', async () => {

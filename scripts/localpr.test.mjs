@@ -24,12 +24,42 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ghLog = path.join(scene, 'gh-log.jsonl');
 const ghState = path.join(scene, 'gh-state.json');
 const fakeGh = path.join(scene, 'fake-gh.mjs');
-writeFileSync(fakeGh, `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+writeFileSync(fakeGh, `import { execFileSync } from 'node:child_process';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 const state = JSON.parse(readFileSync(process.env.FAKE_GH_STATE, 'utf8'));
 const at = name => args[args.indexOf(name) + 1];
 appendFileSync(process.env.FAKE_GH_LOG, JSON.stringify({ args, cwd: process.cwd(), body: args.includes('--body-file') ? readFileSync(at('--body-file'), 'utf8') : null }) + '\\n');
 if (state.down) { console.error('error connecting to api.github.com'); process.exit(1); }
+// GitHub's API, read from the made-up repositories on disk (state.repos): a repository, a branch, a comparison.
+if (args[0] === 'api') {
+  const m = /^repos\\/([\\w-]+\\/[\\w.-]+)(?:\\/(.*))?$/.exec(args.at(-1));
+  const bare = m && state.repos[m[1]];
+  const missing = () => { console.error('gh: Not Found (HTTP 404)'); process.exit(1); };
+  if (!bare) missing();
+  const g = (...a) => execFileSync('git', a, { cwd: bare, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const show = data => { console.log(JSON.stringify(data)); process.exit(0); };
+  if (!m[2]) show({ full_name: m[1], default_branch: state.defaults[m[1]] ?? 'main' });
+  const ref = /^git\\/ref\\/heads\\/(.+)$/.exec(m[2]);
+  if (ref) {
+    let sha;
+    try { sha = g('rev-parse', '--verify', 'refs/heads/' + ref[1] + '^{commit}'); } catch { missing(); }
+    show({ ref: 'refs/heads/' + ref[1], object: { sha, type: 'commit' } });
+  }
+  const cmp = /^compare\\/(.+?)\\.\\.\\.(.+)$/.exec(m[2]);
+  if (cmp) {
+    const range = cmp[1] + '...' + cmp[2];
+    const shas = g('rev-list', '--reverse', cmp[1] + '..' + cmp[2]).split('\\n').filter(Boolean);
+    const person = (sha, k) => ({ name: g('log', '-1', '--format=%' + k + 'n', sha), email: g('log', '-1', '--format=%' + k + 'e', sha) });
+    const commits = shas.map(sha => ({ sha, commit: { message: g('log', '-1', '--format=%B', sha), author: person(sha, 'a'), committer: person(sha, 'c') } }));
+    const files = g('diff', '--name-only', range).split('\\n').filter(Boolean).map(filename => {
+      const patch = g('diff', range, '--', filename);
+      return { filename, patch: patch.slice(patch.indexOf('@@')) };
+    });
+    show({ ahead_by: shas.length, total_commits: shas.length, commits, files });
+  }
+  missing();
+}
 if (args[0] === 'pr' && args[1] === 'list') { console.log(state.open[at('--head')] ?? ''); process.exit(0); }
 if (args[0] === 'pr' && args[1] === 'create') {
   const url = 'https://github.com/' + at('--repo') + '/pull/' + state.next++;
@@ -41,7 +71,7 @@ if (args[0] === 'pr' && args[1] === 'create') {
 console.error('unknown command: ' + args.join(' '));
 process.exit(1);
 `);
-writeFileSync(ghState, JSON.stringify({ down: false, open: {}, next: 41 }));
+writeFileSync(ghState, JSON.stringify({ down: false, open: {}, next: 41, repos: {}, defaults: {} }));
 const prStates = path.join(scene, 'pr-states.json');
 writeFileSync(prStates, '{}');
 Object.assign(process.env, {
@@ -86,12 +116,16 @@ function github(repo) {
 
 const site = github('acme/site');
 const shop = github('acme/shop');
+// Someone else's repository for "Loja virtual": the owner's clone of it never has the branch sent, only GitHub does.
+const loja = github('acme/loja');
+setGh({ repos: { 'acme/site': site.bare, 'acme/shop': shop.bare, 'acme/loja': loja.bare } });
 const config = {
   owner: 'Ana', language: 'en', projects: {
     site: { name: 'Site', repository: 'https://github.com/acme/site', deliver: 'local', local_clone: site.clone, main_branch: 'main', merge_by_owner: false, deliver_branch: 'ana/' },
     shop: { name: 'Shop', repository: 'acme/shop', deliver: 'local', local_clone: shop.clone, main_branch: 'main' },
     notes: { name: 'Notes', repository: site.clone, deliver: 'local', local_clone: site.clone, main_branch: 'main' },
     blog: { name: 'Blog', repository: 'acme/site', local_clone: site.clone, main_branch: 'main' },
+    loja: { name: 'Loja virtual', repository: 'https://github.com/acme/loja', deliver: 'local', local_clone: loja.clone, main_branch: 'main', merge_by_owner: false },
   },
 };
 
@@ -334,4 +368,235 @@ test("open-pr is refused inside a run's step", () => {
   });
   assert.notEqual(r.status, 0);
   assert.match(`${r.stdout}${r.stderr}`, /The crew never pushes nor opens pull requests/);
+});
+
+// ---------- On the owner's words in the manager's conversation (open-pr --owner-said) ----------
+
+const said = 'Pode abrir o pull request da loja';
+const talk = (text = `Ok. ${said}, com o texto que você escreveu.`, at = new Date().toISOString()) => [
+  { who: 'manager', text: 'Abro o pull request da Loja virtual?', at },
+  { who: 'you', text, at },
+];
+const answering = { config, conversation: talk(), answering: true };
+const creates = () => ghCalls().filter(c => c.args[0] === 'pr' && c.args[1] === 'create');
+
+/** A branch sent to a repository on GitHub that is no run's: only on GitHub, not in the owner's clone. Its tip. */
+function pushedOnly(bare, branch, { message = 'Catalog pages for the store', file = `catalog-${next()}.html`, text = '<h1>Catálogo</h1>\n' } = {}) {
+  const work = path.join(scene, `pushed-${next()}`);
+  git(scene, 'clone', '-q', bare, work);
+  git(work, 'checkout', '-q', '-b', branch);
+  writeFileSync(path.join(work, file), text);
+  git(work, 'add', '.');
+  git(work, 'commit', '-q', '-m', message);
+  git(work, 'push', '-q', 'origin', branch);
+  rmSync(work, { recursive: true, force: true });
+  return remoteTip(bare, branch);
+}
+
+/** A refusal that sends nothing, pushes nothing and records nothing. */
+async function refusedOnWords(input, pattern, ctx = answering, bare = null, branch = null) {
+  const [log, made, tip] = [sends().length, creates().length, bare && remoteTip(bare, branch)];
+  await assert.rejects(localpr.sendOnWords(input, ctx), pattern);
+  assert.equal(sends().length, log, 'nothing recorded');
+  assert.equal(creates().length, made, 'no pull request opened');
+  if (bare) assert.equal(remoteTip(bare, branch), tip, 'nothing pushed');
+}
+
+test("open-pr on the owner's words is refused without them, with words they never wrote, or outside the manager's answer", async () => {
+  const run = track(delivered('shop'));
+  const input = { run: run.id, title: 'Header fits small screens', body: 'The header now fits small screens.' };
+  await refusedOnWords(input, /Give the owner's own words/, answering, shop.bare, run.branch);
+  await refusedOnWords({ ...input, ownerSaid: '   ' }, /Give the owner's own words/, answering, shop.bare, run.branch);
+  await refusedOnWords({ ...input, ownerSaid: 'Pode abrir e juntar tudo' }, /not in the owner's messages/, answering, shop.bare, run.branch);
+  // The manager's own message is not the owner's; nor is a message older than a day.
+  await refusedOnWords({ ...input, ownerSaid: 'Abro o pull request da Loja virtual' }, /not in the owner's messages/, answering, shop.bare, run.branch);
+  const old = { ...answering, conversation: talk(undefined, new Date(Date.now() - 26 * 3600_000).toISOString()) };
+  await refusedOnWords({ ...input, ownerSaid: said }, /not in the owner's messages/, old, shop.bare, run.branch);
+  // Outside the manager's answer to the owner (the server's chat.responding), even with the right words.
+  await refusedOnWords({ ...input, ownerSaid: said }, /while it answers the owner/, { ...answering, answering: false }, shop.bare, run.branch);
+  // The same for a branch that is no run's.
+  const branch = `feature/catalog-${next()}`;
+  pushedOnly(loja.bare, branch);
+  await refusedOnWords({ branch, repo: 'acme/loja', title: 'Catalog', body: 'Text.', ownerSaid: said }, /while it answers the owner/, { ...answering, answering: false });
+  await refusedOnWords({ branch, repo: 'acme/loja', title: 'Catalog', body: 'Text.' }, /Give the owner's own words/);
+  assert.equal(readRun(run.id).prGrant, undefined, 'no OK on the run');
+});
+
+test("on the owner's words the manager opens a run's delivery with its own title and text, recorded as the owner's OK through the manager", async () => {
+  const run = track(delivered('shop', { title: 'Fix the header' }));
+  const body = 'The header now fits small screens.\n\n- Tested on phones.\n';
+  const r = await localpr.sendOnWords({ run: run.id, ownerSaid: said, title: 'Header fits small screens', body }, answering);
+  assert.equal(r.done, 'pr_opened');
+  const create = creates().at(-1);
+  const at = name => create.args[create.args.indexOf(name) + 1];
+  assert.deepEqual([at('--repo'), at('--base'), at('--head'), at('--title'), create.body], ['acme/shop', 'main', run.branch, 'Header fits small screens', body]);
+  assert.equal(remoteTip(shop.bare, run.branch), run.deliveredCommit, 'a plain push of exactly the tip checked');
+  const after = readRun(run.id);
+  assert.equal(after.pullRequest, r.url);
+  assert.deepEqual([after.prGrant.by, after.prGrant.via, after.prGrant.ownerSaid, after.prGrant.tip, !!after.prGrant.used], ['owner', 'manager', said, run.deliveredCommit, true]);
+  const entry = sends().find(e => e.id === after.prGrant.decision);
+  assert.deepEqual([entry.by, entry.via, entry.ref, entry.to, entry.answer, entry.title], ['owner', 'manager', run.id, 'allowed', said, 'Header fits small screens']);
+  // The card now follows the pull request: nothing left to send.
+  assert.equal(cardOf(after)?.send ?? null, null);
+  assert.equal(ghCalls().some(c => c.args.includes('merge')), false, 'never merged');
+});
+
+test("someone else's repository takes only the manager's own text: without --body-file the review's report never goes", async () => {
+  const run = track(delivered('site', { report: 'Risks: the cache may hide the change. Recommendation: approve.' }));
+  await refusedOnWords({ run: run.id, ownerSaid: said }, /someone else's repository.*--body-file/s, answering, site.bare, run.branch);
+  await refusedOnWords({ run: run.id, dryRun: true }, /someone else's repository.*--body-file/s, answering, site.bare, run.branch);
+  const preview = await localpr.sendOnWords({ run: run.id, dryRun: true, body: 'The header fits small screens.' }, { config });
+  assert.deepEqual([preview.dryRun, preview.repo, preview.branch, preview.title, preview.body, preview.pushes], [true, 'acme/site', run.branch, 'Fix the header', 'The header fits small screens.', true]);
+});
+
+test('never the base, the main or the default branch, in both modes', async () => {
+  await refusedOnWords({ run: track(delivered('shop', { branch: 'main' })).id, ownerSaid: said }, /base or the main branch/);
+  // The repository's default branch on GitHub, even when the project names another main branch.
+  const run = track(delivered('shop', { branch: `develop-${next()}` }));
+  setGh({ defaults: { 'acme/shop': run.branch } });
+  try {
+    await refusedOnWords({ run: run.id, ownerSaid: said }, /base or the main branch/, answering, shop.bare, run.branch);
+  } finally {
+    setGh({ defaults: {} });
+  }
+  // The run's branch given as the base.
+  await refusedOnWords({ run: run.id, ownerSaid: said, base: run.branch }, /base or the main branch/, answering, shop.bare, run.branch);
+  // A branch that is no run's: main, master, the default branch, the base given.
+  const text = { repo: 'acme/loja', title: 'Catalog', body: 'Text.', ownerSaid: said };
+  pushedOnly(loja.bare, 'master');
+  const trunk = `trunk-${next()}`;
+  pushedOnly(loja.bare, trunk);
+  for (const branch of ['main', 'master']) await refusedOnWords({ ...text, branch }, /base or the main branch/);
+  setGh({ defaults: { 'acme/loja': trunk } });
+  try {
+    await refusedOnWords({ ...text, branch: trunk, base: 'main' }, /base or the main branch/);
+  } finally {
+    setGh({ defaults: {} });
+  }
+  await refusedOnWords({ ...text, branch: trunk, base: trunk }, /base or the main branch/);
+  // Not a branch name, no repository, a run and a branch at once.
+  await refusedOnWords({ ...text, branch: '../main' }, /Not a valid branch name/);
+  await refusedOnWords({ ...text, branch: trunk, repo: 'acme/..' }, /Not a valid repository/);
+  await refusedOnWords({ ...text, branch: trunk, repo: null }, /Give a run/);
+  await refusedOnWords({ ...text, branch: trunk, run: run.id }, /Give a run/);
+});
+
+test('traces of Chiefmate are refused in the title, the text and the commits, through GitHub or the local clone', async () => {
+  const text = { repo: 'acme/loja', title: 'Catalog pages', body: 'Catalog pages for the store.', ownerSaid: said };
+  const clean = `feature/clean-${next()}`;
+  pushedOnly(loja.bare, clean);
+  await refusedOnWords({ ...text, branch: clean, title: 'Catalog pages (Chiefmate)' }, /still names Chiefmate \(the title/);
+  await refusedOnWords({ ...text, branch: clean, body: 'Opened with chiefmate.' }, /still names Chiefmate \(the text/);
+  await refusedOnWords({ ...text, branch: `feature/chiefmate-${next()}` }, /names Chiefmate/);
+  // In the commits, read through GitHub's comparison (the owner's clone doesn't have the branch).
+  const credited = `feature/credited-${next()}`;
+  pushedOnly(loja.bare, credited, { message: 'Catalog pages\n\nCo-authored-by: Claude <noreply@anthropic.com>' });
+  await refusedOnWords({ ...text, branch: credited }, /still names Chiefmate \(commit/);
+  const marked = `feature/marked-${next()}`;
+  pushedOnly(loja.bare, marked, { text: '<!-- made with chiefmate -->\n' });
+  await refusedOnWords({ ...text, branch: marked }, /still names Chiefmate \(text in/);
+  // GitHub unreachable: nothing can be checked, so nothing goes.
+  setGh({ down: true });
+  try {
+    await refusedOnWords({ ...text, branch: clean }, /Couldn't read the repository/);
+  } finally {
+    setGh({ down: false });
+  }
+  // A project's clone with the branch at the same commit: the run's own check (traces) reads it there.
+  const branch = `ana/credited-${next()}`;
+  branchIn(site.clone, branch, { message: 'Fix the footer\n\nGenerated with Claude Code' });
+  git(site.clone, 'push', '-q', 'origin', branch);
+  const viaClone = { repo: 'acme/site', branch, title: 'Fix the footer', body: 'The footer reads well.', dryRun: true };
+  await assert.rejects(localpr.sendOnWords(viaClone, { config }), /still names Chiefmate \(commit/);
+  // A run's delivery with no trace on: the manager's own title and text are checked too.
+  const run = track(delivered('shop'));
+  await refusedOnWords({ run: run.id, ownerSaid: said, title: 'Header by Chiefmate' }, /still names Chiefmate \(the title/, answering, shop.bare, run.branch);
+  await refusedOnWords({ run: run.id, ownerSaid: said, body: 'Made with Chiefmate.' }, /still names Chiefmate \(the text/, answering, shop.bare, run.branch);
+});
+
+test("a branch that is no run's: the title and the text are the manager's, GitHub limits hold, an open pull request is taken, nothing is pushed", async () => {
+  const branch = `feature/catalog-${next()}`;
+  const tip = pushedOnly(loja.bare, branch);
+  const text = { branch, repo: 'acme/loja', ownerSaid: said };
+  await refusedOnWords({ ...text, body: 'Text.' }, /needs your own --title and --body-file/);
+  await refusedOnWords({ ...text, title: 'Catalog' }, /needs your own --title and --body-file/);
+  await refusedOnWords({ ...text, title: 'x'.repeat(257), body: 'Text.' }, /past GitHub's limit of 256/);
+  await refusedOnWords({ ...text, title: 'Two\nlines', body: 'Text.' }, /plain text on one line/);
+  await refusedOnWords({ ...text, title: '--web', body: 'Text.' }, /can't start with "-"/);
+  await refusedOnWords({ ...text, title: 'Catalog', body: 'y'.repeat(65_537) }, /past GitHub's limit of 65536/);
+  await refusedOnWords({ ...text, title: 'Catalog', body: 'bin\u0000ary' }, /plain text/);
+  await refusedOnWords({ ...text, branch: `feature/never-sent-${next()}`, title: 'Catalog', body: 'Text.' }, /not on acme\/loja on GitHub: this mode never pushes/);
+  // Sent: the pull request opens with exactly that title and text; the branch on GitHub is as it was.
+  const body = 'Catalog pages for the store.\n';
+  const r = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, answering);
+  assert.deepEqual([r.done, r.reused], ['pr_opened', false]);
+  const create = creates().at(-1);
+  const at = name => create.args[create.args.indexOf(name) + 1];
+  assert.deepEqual([at('--repo'), at('--base'), at('--head'), at('--title'), create.body], ['acme/loja', 'main', branch, 'Catalog pages', body]);
+  assert.equal(remoteTip(loja.bare, branch), tip);
+  const entry = sends().at(-1);
+  assert.deepEqual([entry.by, entry.via, entry.ref, entry.answer], ['owner', 'manager', `acme/loja:${branch}`, said]);
+  // Again: the pull request open for the branch is taken, never a second one.
+  const made = creates().length;
+  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, answering);
+  assert.deepEqual([again.done, again.url, again.reused, creates().length], ['pr_opened', r.url, true, made]);
+});
+
+test("the real case's shape: open-pr --dry-run of a branch already on GitHub, no run's, in someone else's repository, prints exactly the title and the text from the file and sends nothing", async () => {
+  const branch = `ana/catalog-pages-${next()}`;
+  const tip = pushedOnly(loja.bare, branch, { message: 'Catálogo e páginas da loja' });
+  const title = 'Catálogo: páginas de produto e busca por categoria';
+  const body = '## Resumo\r\n\r\nPáginas do catálogo da Loja virtual, com busca por categoria.\r\n\r\n- Testado no celular e no computador.\r\n';
+  const file = path.join(scene, 'texto.md');
+  writeFileSync(file, `﻿${body}`);
+  assert.equal(localpr.readBodyFile(file), body, 'the file as written, without its byte order mark');
+  const binary = path.join(scene, 'image.md');
+  writeFileSync(binary, Buffer.from([0xff, 0xd8, 0xff, 0x00, 0x10]));
+  assert.throws(() => localpr.readBodyFile(binary), /not UTF-8 text/);
+  // The command line, against a stand-in of Chiefmate's route that runs the same check the server does.
+  const http = await import('node:http');
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', d => (raw += d));
+    req.on('end', async () => {
+      try {
+        const out = await localpr.sendOnWords(JSON.parse(raw), { config, conversation: [], answering: false });
+        res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
+      } catch (error) {
+        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: error.message }));
+      }
+    });
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { execFile } = await import('node:child_process');
+  const cli = args => new Promise(resolve => execFile(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'open-pr', ...args], {
+    cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CHIEFMATE_PORT: String(server.address().port), CHIEFMATE_MANAGER: '1', CHIEFMATE_RUN: '' },
+  }, (error, stdout, stderr) => resolve({ code: error ? error.code : 0, out: `${stdout}${stderr}` })));
+  const [log, calls] = [sends().length, ghCalls().length];
+  let r;
+  try {
+    r = await cli(['--branch', branch, '--repo', 'acme/loja', '--title', title, '--body-file', file, '--dry-run']);
+  } finally {
+    server.close();
+  }
+  assert.equal(r.code, 0, r.out);
+  assert.ok(r.out.includes(`Repository: acme/loja\nBase: main\nBranch: ${branch}\nTip commit: ${tip} (on GitHub: never pushed from here)`), r.out);
+  assert.ok(r.out.includes(`Title: ${title}\nText:\n-----\n${body}\n-----`), 'exactly the title and the text of the file');
+  assert.match(r.out, /checked through GitHub's comparison; none found/);
+  assert.match(r.out, /Dry run: nothing was pushed, sent nor recorded/);
+  const used = ghCalls().slice(calls);
+  assert.ok(used.length > 0 && used.every(c => c.args[0] === 'api' ? c.args[2] === 'GET' : c.args[1] === 'list'), `only reads: ${JSON.stringify(used.map(c => c.args))}`);
+  assert.equal(sends().length, log, 'nothing recorded');
+  assert.equal(remoteTip(loja.bare, branch), tip, 'nothing pushed');
+});
+
+test("open-pr on the owner's words: refused inside a step, and to anyone but the manager unless it is a dry run", () => {
+  const run = (args, env) => spawnSync(process.execPath, [path.join(root, 'src', 'cli.mjs'), 'open-pr', ...args], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, CHIEFMATE_PORT: '9', ...env } });
+  const args = ['--branch', 'feature/x', '--repo', 'acme/loja', '--title', 'T', '--owner-said', said];
+  const step = run(args, { CHIEFMATE_RUN: 'some-run', CHIEFMATE_MANAGER: '' });
+  assert.match(`${step.stdout}${step.stderr}`, /The crew never pushes nor opens pull requests/);
+  const stranger = run(args, { CHIEFMATE_RUN: '', CHIEFMATE_MANAGER: '' });
+  assert.match(`${stranger.stdout}${stranger.stderr}`, /Only the manager, in its conversation/);
+  const half = run(['--branch', 'feature/x', '--repo', 'acme/loja'], { CHIEFMATE_RUN: '', CHIEFMATE_MANAGER: '1' });
+  assert.match(`${half.stdout}${half.stderr}`, /open-pr <run> \| --branch/);
 });
