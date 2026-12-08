@@ -402,8 +402,9 @@ const repoProject = (repo, config) => Object.entries(config.projects ?? {}).find
 
 /**
  * What closing would do, without doing it: a run's pull request (by the run, or by its address), or one that is no run's
- * in a project's repository, opened by the account gh is signed in to. Never one merged; one already closed on GitHub
- * only settles ("already"). In a project with no trace the comment must not name Chiefmate.
+ * opened by the account gh is signed in to (from a fork too: closing is not merging). Never one merged; one already
+ * closed on GitHub only settles ("already"). In a project with no trace, or a repository of no project, the comment must
+ * not name Chiefmate.
  */
 export async function closeTarget({ run, pr, reason } = {}, config = loadConfig(), { gh = ghRun } = {}) {
   const comment = clip(String(reason ?? '').trim(), 1000);
@@ -418,21 +419,20 @@ export async function closeTarget({ run, pr, reason } = {}, config = loadConfig(
     return of?.repo === ref.repo && of.number === ref.number;
   }) ?? null;
   const project = found?.project ?? repoProject(ref.repo, config);
-  if (!project) throw new Error(t('No project of Chiefmate has the repository {repo}.', { repo: ref.repo }));
   if (found?.merged) throw new Error(t('This run was already merged.'));
   if (found?.discarded) throw new Error(t('The pull request of {run} was already closed.', { run: found.id }));
-  if (noTrace(config.projects?.[project]) && namesChiefmate(comment)) throw new Error(t('This project carries no trace of Chiefmate: the comment must not name it.'));
+  if ((!project || noTrace(config.projects?.[project])) && namesChiefmate(comment)) throw new Error(t('This project carries no trace of Chiefmate: the comment must not name it.'));
   const view = await viewPr(ref.url, gh);
   if (view.state === 'MERGED') throw new Error(t('{url} was already merged.', { url: ref.url }));
   if (!found) {
     const login = await ghLogin(gh);
     const author = String(view.author?.login ?? '');
-    if (view.isCrossRepository || author.toLowerCase() !== login.toLowerCase()) {
+    if (author.toLowerCase() !== login.toLowerCase()) {
       throw new Error(t('{url} was opened by {author}, not by the account signed in to gh: only its author closes it, on GitHub.', { url: ref.url, author: author || '?' }));
     }
   }
   return {
-    kind: found ? 'run' : 'pr', run: found?.id ?? null, url: ref.url, number: ref.number, project, projectName: projectName(config, project),
+    kind: found ? 'run' : 'pr', run: found?.id ?? null, url: ref.url, number: ref.number, project, projectName: project ? projectName(config, project) : ref.repo,
     title: found?.title ?? String(view.title ?? ''), branch: found?.branch ?? String(view.headRefName ?? ''), comment, already: view.state === 'CLOSED',
   };
 }

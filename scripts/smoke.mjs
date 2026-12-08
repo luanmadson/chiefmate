@@ -6309,7 +6309,10 @@ try {
     // One that is no run's: by its address, only the account's own, of a project's repository.
     expect((await closeTarget({ pr: 'o/r#62', reason: 'Not needed.' }, closeConfig, { gh: fakeGh })).kind === 'pr', 'a pull request that is no run\'s was not found by its address');
     expect(await refusedWith(() => closeTarget({ pr: 'o/r#63', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /opened by other/), "someone else's pull request would be closed");
-    expect(await refusedWith(() => closeTarget({ pr: 'x/y#1', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /No project/), 'a pull request of a repository with no project would be closed');
+    ghPrs['https://github.com/up/stream/pull/9'] = { state: 'OPEN', title: 'Fix typo', author: { login: 'me' }, isCrossRepository: true, headRefName: 'fix-typo' };
+    const upstream = await closeTarget({ pr: 'up/stream#9', reason: 'Not needed.' }, closeConfig, { gh: fakeGh });
+    expect(upstream.kind === 'pr' && upstream.project === null && upstream.projectName === 'up/stream', `the owner's own pull request from a fork was not found: ${JSON.stringify(upstream)}`);
+    expect(await refusedWith(() => closeTarget({ pr: 'up/stream#9', reason: 'Closed with Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a repository of no project');
     expect(await refusedWith(() => closeTarget({ pr: 'o/q#7', reason: 'Closed through Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a project with no trace');
     // The card path: a question whose first option closes it, never for a run's.
     pr('close-card-run', { pullRequest: 'https://github.com/o/r/pull/62', branch: 'try-cards' });
