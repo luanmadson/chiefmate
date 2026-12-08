@@ -828,6 +828,18 @@ try {
     expect((await ask(port, '/api/audience', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, 'the audience answered another site');
     expect((await keyless('/api/audience/refresh', { project: 'no-such-project' })).status === 404, "the audience's refresh took a made-up project");
 
+    // The Context section (src/agentcontext.mjs): every agent, the manager first, and one agent's rules; a made-up key
+    // and another site refused.
+    const contextList = await fetch(`${base}/api/agent-context`);
+    const contextView = await contextList.json();
+    expect(contextList.status === 200 && contextView.agents?.[0]?.key === 'manager' && contextList.headers.get('cache-control') === 'no-store',
+      `the Context section did not answer: ${contextList.status} ${JSON.stringify(contextView).slice(0, 200)}`);
+    const managerRules = await (await fetch(`${base}/api/agent-context?agent=manager`)).json();
+    expect(managerRules.agent?.key === 'manager' && managerRules.layers?.[0]?.source === 'agents/manager.md', `the manager's rules did not answer: ${JSON.stringify(managerRules).slice(0, 200)}`);
+    expect((await fetch(`${base}/api/agent-context?agent=nobody`)).status === 404, 'the Context section answered a made-up agent');
+    expect((await fetch(`${base}/api/agent-context?agent=..%2Fx`)).status === 400, "the Context section took a key that is no agent's");
+    expect((await ask(port, '/api/agent-context', { host: `localhost:${port}`, 'sec-fetch-site': 'cross-site' })).status === 403, 'the Context section answered another site');
+
     // The instructions' history (src/instructions.mjs): listed with no key, as the Context tab; refused to another site;
     // the project, the agent and the entry checked; marking it read is the owner's; a note without the key, the manager's.
     const instructionList = await fetch(`${base}/api/instructions`);
