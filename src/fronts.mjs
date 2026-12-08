@@ -117,7 +117,9 @@ export async function reopenFront({ projectId, project, id, branch, onStep = () 
 export async function closeFront(run, { root = WORKSPACES, beforeRemove = () => {} } = {}) {
   const dir = frontDir(run.project, run.id, root);
   if (!existsSync(dir)) return { gone: true };
-  if (!isWorktree(dir)) return { removed: false, files: [], why: t('it is not a worktree of the project') };
+  // A folder that is not a worktree (no .git: a "worktree add" that broke halfway, or one cut off by hand) is never
+  // Chiefmate's to remove: "stray" says so, and the owner deletes it once nothing in it is wanted.
+  if (!isWorktree(dir)) return { removed: false, files: [], stray: true, why: t('it is not a worktree of the project') };
   let files;
   let half;
   try {
@@ -154,7 +156,8 @@ export function noteClosed(run, result, root = WORKSPACES) {
     run.front.removed = now();
     return null;
   }
-  run.front.kept = { at: now(), files: result.files?.length ?? 0, why: result.why ?? null };
+  run.front.kept = { at: now(), files: result.files?.length ?? 0, why: result.why ?? null, ...(result.stray ? { stray: true } : {}) };
+  if (result.stray) return t('The own copy of the parallel front in {path} is not a worktree of the project: Chiefmate does not remove it. Delete the folder once nothing in it is wanted.', { path: frontDir(run.project, run.id, root) });
   return t('Its own copy (parallel front) was kept in {path}: {why} ({count} {count:file|files}). Commit or discard them there; it is removed once nothing is left uncommitted.', {
     path: frontDir(run.project, run.id, root), why: result.why ?? t('changes not committed'), count: run.front.kept.files,
   });
@@ -323,7 +326,7 @@ export function frontsView(runs, config, { ended, touched = r => touchedNow(r, c
       id: r.id, title: r.title, project: r.project, status: r.status, by: r.front.by ?? null, reason: r.front.reason ?? null, at: r.front.at ?? null,
       own: inFront(r), max: maxFronts(config, r.project), overlap: overlapOf(r, runs, touched),
     })),
-    kept: kept.map(r => ({ id: r.id, title: r.title, project: r.project, dir: frontDir(r.project, r.id, root), why: r.front.kept.why ?? null, files: r.front.kept.files ?? 0, at: r.front.kept.at })),
+    kept: kept.map(r => ({ id: r.id, title: r.title, project: r.project, dir: frontDir(r.project, r.id, root), why: r.front.kept.why ?? null, files: r.front.kept.files ?? 0, at: r.front.kept.at, stray: !!r.front.kept.stray })),
   };
 }
 
@@ -338,7 +341,10 @@ export function frontLines(view, { owner = 'the owner', manager = 'the manager' 
     lines.push(`Parallel fronts (each marked by hand, never by default): ${view.runs.map(one).join('; ')}.`);
   }
   if (view?.kept?.length) {
-    lines.push(`Parallel fronts' own copies kept after their run ended, with work not committed: ${view.kept.map(k => `"${k.title}" [${k.id}] in ${k.dir} (${k.why ?? 'changes not committed'})`).join('; ')}. Chiefmate removes each one at its next start once nothing is left uncommitted.`);
+    const [stray, held] = [view.kept.filter(k => k.stray), view.kept.filter(k => !k.stray)];
+    const one = k => `"${k.title}" [${k.id}] in ${k.dir}${k.stray ? '' : ` (${k.why ?? 'changes not committed'})`}`;
+    if (held.length) lines.push(`Parallel fronts' own copies kept after their run ended, with work not committed: ${held.map(one).join('; ')}. Chiefmate removes each one at its next start once nothing is left uncommitted.`);
+    if (stray.length) lines.push(`Parallel fronts' folders that are not worktrees of their project (Chiefmate never removes them; the owner deletes each one once nothing in it is wanted): ${stray.map(one).join('; ')}.`);
   }
   return lines;
 }

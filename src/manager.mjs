@@ -340,13 +340,19 @@ const SITUATION_FILE = path.join(MANAGER_DIR, 'situation.json');
 // A line's key: the words before its first colon, to tell a changed line from one gone.
 const lineKey = line => line.split(':')[0].slice(0, 60);
 
+// The whole situation goes again at least this often, even within one conversation: the changes add up, and a long
+// line of them reads worse than the situation itself.
+export const WHOLE_SITUATION_MS = 4 * 3600_000;
+
 /**
- * The situation for a turn that answers no message of the owner's: only the lines that changed since the one the
- * conversation last got (base), and the ones gone, so the same context isn't sent again. Null (the whole situation
- * goes) when there is nothing to compare with: another session, a compaction since, or no base.
+ * The situation for a turn of a conversation going on (a message of the owner's, a notice, an agent's message): only
+ * the lines that changed since the one the conversation last got (base), and the ones gone, so the same context isn't
+ * sent again. Null (the whole situation goes) when there is nothing to compare with (another session, a compaction
+ * since, no base) or when the last whole one ("whole" in the base) is WHOLE_SITUATION_MS old, or unknown.
  */
-export function situationChanges(snapshot, base, { session, compactions = 0 } = {}) {
+export function situationChanges(snapshot, base, { session, compactions = 0, at = Date.now() } = {}) {
   if (!base?.text || !session || base.session !== session || (base.compactions ?? 0) !== compactions) return null;
+  if (!base.whole || !(at - Date.parse(base.whole) < WHOLE_SITUATION_MS)) return null;
   const before = new Set(base.text.split('\n'));
   const lines = snapshot.split('\n');
   const changed = lines.filter(l => !before.has(l));
@@ -1104,16 +1110,20 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
     const snapshotAt = now();
     // The first turn: the situation and the message. The owner's messages sent while the situation was gathered join it
     // (unless it was interrupted meanwhile: then they wait in the queue for the next message). Going on in the same
-    // session with no message of the owner's, only what changed in the situation goes (situationChanges).
+    // session, only what changed in the situation goes (situationChanges), with the owner's messages too: the whole
+    // situation, about 9,000 tokens, went with each of them and filled the conversation, renewed every few messages.
+    // It goes whole again in a new conversation, after a compaction and every WHOLE_SITUATION_MS.
+    const base = readJson(SITUATION_FILE, null);
+    let sentWhole = true;
     const opening = resume => {
       const early = chat.interrupting ? [] : takeOwnMessages();
       if (early.length) loud();
       for (const m of early) addMessage('you', m.text, delivered(m));
       answered.push(...early);
-      const owner = answered.some(m => !isNews(m) && !isAgent(m));
-      const changes = resume && !owner && !state.manager.handoff
-        ? situationChanges(snapshot, readJson(SITUATION_FILE, null), { session: state.manager.session, compactions: state.manager.context?.compactions ?? 0 })
+      const changes = resume && !state.manager.handoff
+        ? situationChanges(snapshot, base, { session: state.manager.session, compactions: state.manager.context?.compactions ?? 0 })
         : null;
+      sentWhole = !changes;
       return `${changes ?? `<situation>\n${snapshot}\n</situation>`}\n\n${composeMessage(config.owner, answered, state.manager.interrupted, resuming)}`;
     };
     let sessionId = null; // the session of the turn going on (Claude Code's own id, once it starts)
@@ -1254,7 +1264,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
         };
       }
       // What the next answer's changes are measured against; after a compaction, the next one gets it all again.
-      if (r.ok || r.text) writeJson(SITUATION_FILE, compacted ? null : { at: snapshotAt, text: snapshot, session: r.session, compactions: state.manager.context?.compactions ?? 0 });
+      // "whole": when the conversation last got the whole situation (WHOLE_SITUATION_MS).
+      if (r.ok || r.text) writeJson(SITUATION_FILE, compacted ? null : { at: snapshotAt, text: snapshot, session: r.session, compactions: state.manager.context?.compactions ?? 0, whole: sentWhole ? snapshotAt : base?.whole ?? snapshotAt });
     }
     // Only the manager's part: the rest of the state (the schedule's) may have changed during the answer.
     const fresh = readState();

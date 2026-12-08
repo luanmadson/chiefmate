@@ -101,7 +101,10 @@ export function frontNowText(r, { busy = 0, overlap = [], project = '', t }) {
 /** The own copies kept after their run ended, for work not committed (state.fronts.kept), as warnings ('' with none). */
 export function keptHtml(kept, { t, esc, projectName = id => id }) {
   if (!kept?.length) return '';
-  return kept.map(k => `<div class="queue-why front-kept" title="${esc(k.dir)}">${esc(t('The parallel front “{title}” ({project}) ended with work not committed: its own copy stays in {dir} until that is committed or discarded.', { title: k.title, project: projectName(k.project), dir: k.dir }))}</div>`).join('');
+  const text = k => (k.stray
+    ? t('The parallel front “{title}” ({project}) left a folder that is not a worktree of the project in {dir}: Chiefmate does not remove it. Delete it once nothing in it is wanted.', { title: k.title, project: projectName(k.project), dir: k.dir })
+    : t('The parallel front “{title}” ({project}) ended with work not committed: its own copy stays in {dir} until that is committed or discarded.', { title: k.title, project: projectName(k.project), dir: k.dir }));
+  return kept.map(k => `<div class="queue-why front-kept" title="${esc(k.dir)}">${esc(text(k))}</div>`).join('');
 }
 
 /** What the queue's drawing must look at for parallel fronts (marks, waits, files in common, copies kept). */

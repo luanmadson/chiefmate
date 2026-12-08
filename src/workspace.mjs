@@ -658,11 +658,17 @@ export async function pendingChanges(dir) {
 
 export const changedFiles = (dir, base) => git(dir, 'diff', '--stat', `origin/${base}...HEAD`);
 
+// The last lines of a check's output, with their line breaks: where a failure says what failed.
+export function outputTail(text, lines = 12, size = 1500) {
+  const kept = String(text ?? '').replace(/\r\n?/g, '\n').trimEnd().split('\n').slice(-lines).join('\n');
+  return kept.length > size ? `…${kept.slice(-(size - 1))}` : kept;
+}
+
 export async function runChecks(dir, commands = []) {
   const results = [];
   for (const command of commands) {
     const r = await run(command, [], dir, { shell: true, maxMinutes: 15 });
-    results.push({ command, ok: r.code === 0, output: clip(r.output.split('\n').slice(-12).join('\n'), 1500) });
+    results.push({ command, ok: r.code === 0, output: outputTail(r.output) });
   }
   return results;
 }

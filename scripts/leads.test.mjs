@@ -1,0 +1,52 @@
+// Tests of the delegated review's checks (src/leads.mjs, settleDelegation and finalReviewLines): a check that fails
+// after the team lead approved escalates the review with its last lines, so the manager can tell a flaky failure from
+// a real one (defects 113 and 122). They keep their own data folder: CHIEFMATE_DATA when given, else a temporary one.
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { after, test } from 'node:test';
+
+const own = !process.env.CHIEFMATE_DATA;
+process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-leads-'));
+process.env.CHIEFMATE_TEST = '1';
+const { finalReviewLines, settleDelegation } = await import('../src/leads.mjs');
+
+after(() => {
+  if (own) rmSync(process.env.CHIEFMATE_DATA, { recursive: true, force: true });
+});
+
+const approved = () => ({ id: 'r1', kind: 'task', lead: { verdict: 'approve', reviews: [] }, review: { agent: 'manager', status: 'pending', delegated: true }, steps: [] });
+
+test('a check that failed twice escalates the review with its last lines, for the manager and the run', () => {
+  const run = approved();
+  const checks = [
+    { command: 'npm run smoke', ok: false, retried: true, first: 'FAIL first', output: 'FAIL: the server did not answer\n    at smoke.mjs:120' },
+    { command: 'npm run check', ok: true, output: 'OK: 154 scripts' },
+  ];
+  assert.equal(settleDelegation(run, { delegated: true, checks }), false);
+  assert.deepEqual([run.lead.escalated.why, run.lead.escalated.note], ['checks', 'npm run smoke']);
+  assert.equal(run.lead.escalated.output, '$ npm run smoke (failed twice)\nFAIL: the server did not answer\n    at smoke.mjs:120');
+  const lines = finalReviewLines(run, { name: 'Rafael' }).join('\n');
+  assert.match(lines, /the project's checks failed after the team lead approved it \(npm run smoke\)/);
+  assert.match(lines, /The last lines of the failed checks[^\n]*\n```\n\$ npm run smoke \(failed twice\)\nFAIL: the server did not answer/);
+});
+
+test('a check that passed the second time lets the review be skipped; a long output is clipped', () => {
+  const run = approved();
+  assert.equal(settleDelegation(run, { delegated: true, checks: [{ command: 'npm test', ok: true, retried: true, first: 'flaky' }] }), true);
+  assert.equal(run.review.status, 'skipped');
+  const long = approved();
+  settleDelegation(long, { delegated: true, checks: [{ command: 'npm test', ok: false, output: 'x'.repeat(5000) }] });
+  assert.ok(long.lead.escalated.output.length <= 1600 && long.lead.escalated.output.startsWith('$ npm test\n…xxx'), 'a long output keeps its last lines, clipped');
+  const silent = approved();
+  settleDelegation(silent, { delegated: true, checks: [{ command: 'npm test', ok: false }] });
+  assert.equal(silent.lead.escalated.output, '$ npm test');
+});
+
+test('a run no longer level 1 escalates with no checks output', () => {
+  const run = approved();
+  assert.equal(settleDelegation(run, { delegated: false, checks: [] }), false);
+  assert.deepEqual([run.lead.escalated.why, run.lead.escalated.output], ['level', undefined]);
+  assert.doesNotMatch(finalReviewLines(run, null).join('\n'), /last lines of the failed checks/);
+});

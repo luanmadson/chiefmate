@@ -263,6 +263,11 @@ export function newsPending(ref) {
   return readNews().some(e => e.ref === ref) || readSummary().events.some(e => e.ref === ref) || (readState().away?.held ?? []).some(e => e.ref === ref);
 }
 
+/** The refs of all the news still waiting, as newsPending tells of one: for many at once, each file read once. */
+export function pendingNewsRefs(state = readState()) {
+  return new Set([...readNews(), ...readSummary().events, ...(state.away?.held ?? [])].map(e => e.ref).filter(Boolean));
+}
+
 /** Takes back the news with this ref before the manager reads it. True when it was still waiting. */
 export function withdrawNews(ref) {
   if (!ref) return false;

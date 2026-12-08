@@ -248,8 +248,13 @@ test('parallel fronts: when the run ends, a committed copy goes (its branch stay
   const stray = frontDir('proj', 'stray', root);
   mkdirSync(stray, { recursive: true });
   writeFileSync(path.join(stray, 'note.txt'), 'x');
-  assert.equal((await closeFront({ id: 'stray', project: 'proj' }, { root })).removed, false);
+  const strayRun = { id: 'stray', project: 'proj', status: 'done', front: { by: 'manager', at: 'x' } };
+  const strayResult = await closeFront(strayRun, { root });
+  assert.deepEqual([strayResult.removed, strayResult.stray], [false, true]);
   assert.ok(existsSync(path.join(stray, 'note.txt')));
+  // and it says so: Chiefmate does not remove it, the owner deletes it (not "removed at its next start")
+  assert.match(noteClosed(strayRun, strayResult, root), /is not a worktree of the project: Chiefmate does not remove it/);
+  assert.equal(strayRun.front.kept.stray, true);
 });
 
 test('parallel fronts: the sweep at the start removes only the committed copies of runs that ended', async () => {
@@ -370,6 +375,10 @@ test('parallel fronts: the manager sees who marked each front, why, its max_fron
   assert.match(text, /FILES IN COMMON \(a warning, nothing is held\): with "Going" \[l1\] \(running\): src\/a\.js/);
   assert.deepEqual(frontLines({ runs: [], kept: [{ id: 'k', title: 'Kept', dir: 'D', why: 'changes not committed' }] }), [
     'Parallel fronts\' own copies kept after their run ended, with work not committed: "Kept" [k] in D (changes not committed). Chiefmate removes each one at its next start once nothing is left uncommitted.',
+  ]);
+  // a folder that is not a worktree is the owner's to delete: never promised a removal at the next start
+  assert.deepEqual(frontLines({ runs: [], kept: [{ id: 's', title: 'Stray', dir: 'S', why: 'it is not a worktree of the project', stray: true }] }), [
+    'Parallel fronts\' folders that are not worktrees of their project (Chiefmate never removes them; the owner deletes each one once nothing in it is wanted): "Stray" [s] in S.',
   ]);
 });
 

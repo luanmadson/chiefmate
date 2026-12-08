@@ -1,18 +1,13 @@
 // Translation of what you see: notifications, run notes, the logbook and pull request texts.
 // English is the source. The dictionaries live in ui/locales/<language>.json and are shared with the app.
 import path from 'node:path';
-import { loadConfig } from './config.mjs';
+import { settingsLanguage } from './config.mjs';
 import { readJson, ROOT } from './util.mjs';
 
 const dictionaries = {};
 
-export function language() {
-  try {
-    return loadConfig().language || 'en';
-  } catch {
-    return 'en';
-  }
-}
+/** The owner's language from the settings ("en" without one), kept for a second (src/config.mjs, settingsLanguage). */
+export const language = () => settingsLanguage();
 
 function dictionary(code) {
   if (code.startsWith('en')) return {};
