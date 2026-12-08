@@ -6316,6 +6316,61 @@ try {
     closeRefused = /never closes/.test(String(error.stderr));
   }
   expect(closeRefused, 'the close-pr command ran inside a step');
+  // Closing a pull request with nothing to replace it (closeUnreplaced): only on the owner's say, the branch kept.
+  {
+    const { askClose, closeTarget, closeUnreplaced, decide } = await import(pathToFileURL(path.join(root, 'src', 'decisions.mjs')).href);
+    const closeConfig = { projects: { p: { repository: 'https://github.com/o/r' }, q: { repository: 'https://github.com/o/q', deliver: 'local' } } };
+    const ghPrs = {
+      'https://github.com/o/r/pull/61': { state: 'OPEN', title: 'Turned-down design', author: { login: 'me' }, headRefName: 'chiefmate/turned-down' },
+      'https://github.com/o/r/pull/62': { state: 'OPEN', title: 'A session draft', author: { login: 'me' }, headRefName: 'try-cards' },
+      'https://github.com/o/r/pull/63': { state: 'OPEN', title: "Someone else's", author: { login: 'other' }, headRefName: 'x' },
+      'https://github.com/o/q/pull/7': { state: 'OPEN', title: 'Recipe search', author: { login: 'me' }, headRefName: 'wip/search' },
+    };
+    const ghCalls = [];
+    const fakeGh = async (...args) => {
+      ghCalls.push(args);
+      if (args[0] === 'api') return { code: 0, output: 'me\n' };
+      const pr = ghPrs[args[2]];
+      if (!pr) return { code: 1, output: 'no pull requests found' };
+      if (args[1] === 'close') pr.state = 'CLOSED';
+      return { code: 0, output: args[1] === 'view' ? JSON.stringify(pr) : '' };
+    };
+    const refusedWith = async (fn, pattern) => fn().then(() => false, error => pattern.test(error.message));
+    pr('close-me', { pullRequest: 'https://github.com/o/r/pull/61', branch: 'chiefmate/turned-down' });
+    const seen = await closeTarget({ run: 'close-me', reason: 'I am not going ahead with this design.' }, closeConfig, { gh: fakeGh });
+    expect(seen.kind === 'run' && seen.run === 'close-me' && seen.number === 61 && !seen.already && !ghCalls.some(c => c[1] === 'close'), `the close preview is wrong: ${JSON.stringify(seen)}`);
+    expect(await refusedWith(() => closeTarget({ run: 'close-me' }, closeConfig, { gh: fakeGh }), /--reason/), 'a pull request would be closed with no reason for its comment');
+    const said = [{ who: 'you', text: 'Pode fechar o PR 61, não vou seguir esse desenho.', at: new Date().toISOString() }];
+    const asManager = extra => ({ by: 'manager', gh: fakeGh, config: closeConfig, conversation: said, ...extra });
+    const body = { run: 'close-me', reason: 'I am not going ahead with this design.' };
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: false })), /while it answers/), 'the manager closed a pull request while not answering the owner');
+    expect(await refusedWith(() => closeUnreplaced(body, asManager({ answering: true })), /--owner-said/), "the manager closed a pull request without the owner's words");
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'close everything' }, asManager({ answering: true })), /not in the owner's messages/), "the manager closed a pull request on words the owner didn't write");
+    expect(!ghCalls.some(c => c[1] === 'close'), 'a refused close reached GitHub');
+    const closed = await closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true }));
+    const closedRun = JSON.parse(readFileSync(path.join(data, 'runs', 'close-me.json'), 'utf8'));
+    const closeCall = ghCalls.find(c => c[1] === 'close');
+    expect(closed.url.endsWith('/61') && closeCall?.[3] === '--comment' && closeCall[4] === body.reason && closedRun.discarded?.by === 'manager'
+      && closedRun.discarded.ownerSaid === 'fechar o PR 61' && closedRun.discarded.reason === body.reason, `the pull request was not closed as asked: ${JSON.stringify({ closeCall, discarded: closedRun.discarded })}`);
+    expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /already closed/), 'a pull request was closed twice');
+    // One that is no run's: by its address, only the account's own, of a project's repository.
+    expect((await closeTarget({ pr: 'o/r#62', reason: 'Not needed.' }, closeConfig, { gh: fakeGh })).kind === 'pr', 'a pull request that is no run\'s was not found by its address');
+    expect(await refusedWith(() => closeTarget({ pr: 'o/r#63', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /opened by other/), "someone else's pull request would be closed");
+    ghPrs['https://github.com/up/stream/pull/9'] = { state: 'OPEN', title: 'Fix typo', author: { login: 'me' }, isCrossRepository: true, headRefName: 'fix-typo' };
+    const upstream = await closeTarget({ pr: 'up/stream#9', reason: 'Not needed.' }, closeConfig, { gh: fakeGh });
+    expect(upstream.kind === 'pr' && upstream.project === null && upstream.projectName === 'up/stream', `the owner's own pull request from a fork was not found: ${JSON.stringify(upstream)}`);
+    expect(await refusedWith(() => closeTarget({ pr: 'up/stream#9', reason: 'Closed with Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a repository of no project');
+    expect(await refusedWith(() => closeTarget({ pr: 'o/q#7', reason: 'Closed through Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a project with no trace');
+    // The card path: a question whose first option closes it, never for a run's.
+    pr('close-card-run', { pullRequest: 'https://github.com/o/r/pull/62', branch: 'try-cards' });
+    expect(await refusedWith(() => askClose({ run: 'close-card-run', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /delivery card/), "a second card was put up for a run's pull request");
+    rmSync(path.join(data, 'runs', 'close-card-run.json'));
+    const q = await askClose({ pr: 'o/r#62', reason: 'Not needed any more.' }, closeConfig, { gh: fakeGh });
+    expect(q.close?.pr === 'https://github.com/o/r/pull/62' && q.options[0] === q.close.yes && q.recommend === q.close.yes, `the close card is wrong: ${JSON.stringify(q)}`);
+    expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'asking on a card closed the pull request');
+    const answered = await decide({ card: `question:${q.id}`, action: 'answer', option: q.close.yes }, [{ id: `question:${q.id}`, kind: 'question', question: q.id, label: 'PR #62', title: q.question }], { gh: fakeGh, config: closeConfig });
+    expect(answered.closed === 'https://github.com/o/r/pull/62' && ghPrs['https://github.com/o/r/pull/62'].state === 'CLOSED', `the owner's click on the close card did not close it: ${JSON.stringify(answered)}`);
+  }
   // Nor a pull request merged inside a step or by a live session.
   for (const who of [{ CHIEFMATE_RUN: 'x' }, { CHIEFMATE_RUN: '', CHIEFMATE_SESSION: 'x' }]) {
     let refused = false;
