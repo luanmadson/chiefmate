@@ -86,7 +86,8 @@ export function builderStatus(config) {
   };
 }
 
-const norm = s =>
+/** A name or text compared loosely: no accents, no emphasis marks, lower case, single spaces (also src/rules.mjs). */
+export const norm = s =>
   String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim();
 const values = raw => String(raw ?? '').split(/[,;]/).map(v => v.trim()).filter(Boolean);
 // "a, b | c": every comma-separated group must hold, and a group holds when any of its "|" items does.

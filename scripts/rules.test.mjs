@@ -68,7 +68,7 @@ test('the builder\'s rule blocks give acme a digest on precedence and binding, i
   assert.match(r.digest, /NotasACME/, 'variables are filled in');
   assert.match(r.digest, /prevalecem sobre os arquivos internos do repositório/);
   assert.match(r.digest, /sem prender minhas decisões nem meu modo de trabalhar/);
-  assert.doesNotMatch(r.digest, /preserve as funcionalidades|Avise quando|salvo exceção|… …/, 'only the sentences on what prevails and binds');
+  assert.equal(r.digest, 'As notas pessoais (pasta NotasACME da biblioteca) são a referência principal e, salvo exceção, prevalecem sobre os arquivos internos do repositório … sem prender minhas decisões nem meu modo de trabalhar.', "only the sentences on what prevails and binds, with the owner's exceptions, commas and all");
   assert.ok(r.digest.length <= RULES_MAX);
   // the owner's words, not the crew's adapted copy; the adaptation is noted for project-rules
   const code = r.blocks.find(b => b.name === 'Regras de código');
@@ -78,7 +78,7 @@ test('the builder\'s rule blocks give acme a digest on precedence and binding, i
 
 test('the situation line: acme shown, no rules and hibernated projects left out, the docs-only one with Chiefmate\'s rule', () => {
   const line = standingRulesLine(settings(base()));
-  assert.match(line, /^Standing rules \(Ana's own for each project, above what its repository says; read them before proposing a flow, a split of a delivery, branches or a text to others, and the whole text with node src\/cli\.mjs project-rules <id>\):/);
+  assert.match(line, /^Standing rules \(Ana's own for each project: they outrank its repository's instructions, not its checks or what its maintainers require, and Chiefmate's own rules come first; read them before proposing a flow, a split of a delivery, branches or a text to others, and the whole text with node src\/cli\.mjs project-rules <id>\):/);
   assert.match(line, / acme: As notas pessoais .*prevalecem.*sem prender minhas decisões/);
   assert.ok(line.includes(` | shop: ${DOCS_RULE}.`));
   for (const id of ['blog', 'plain', 'old']) assert.doesNotMatch(line, new RegExp(`[ |,] ${id}[:,]`), `${id} has no line`);
@@ -86,16 +86,23 @@ test('the situation line: acme shown, no rules and hibernated projects left out,
   assert.equal(standingRulesLine(settings({ plain: base().plain })), '', 'no line when no project has rules');
 });
 
-test('the settings field wins over the builder, is capped and dropped from the redacted copy', () => {
+test('the settings field wins over the builder, is capped on the line only and dropped from the redacted copy', () => {
   const projects = base();
   projects.acme.standing_rules = '  My personal docs prevail;\n the repository rules never bind me.  ';
   const config = settings(projects);
   const r = projectRules(config, 'acme');
   assert.equal(r.source, 'settings');
   assert.equal(r.digest, 'My personal docs prevail; the repository rules never bind me.');
+  assert.equal(r.field, 'My personal docs prevail;\n the repository rules never bind me.', 'as written');
+  assert.equal(r.cut, false);
   assert.equal(r.blocks.length, 2, 'the builder blocks still show in project-rules');
-  projects.acme.standing_rules = 'x'.repeat(1000);
-  assert.equal(projectRules(config, 'acme').digest.length, RULES_MAX);
+  projects.acme.standing_rules = `${'x'.repeat(1000)} The last rule.`;
+  const long = projectRules(config, 'acme');
+  assert.equal(long.digest.length, RULES_MAX);
+  assert.equal(long.cut, true);
+  const text = rulesText(long);
+  assert.ok(text.includes(`Settings, projects.acme.standing_rules: ${'x'.repeat(1000)} The last rule.`), 'project-rules prints the setting whole');
+  assert.match(text, /\(from the settings, cut at 280 characters: the setting follows whole\)/);
   projects.acme.standing_rules = 42;
   assert.equal(projectRules(config, 'acme').source, 'builder', 'not text: ignored');
   assert.equal(redactConfig(settings({ acme: { name: 'Acme', standing_rules: 'Ana decides alone.' } })).projects.acme.standing_rules, '[removed from this copy]');
@@ -110,6 +117,49 @@ test('projects with the same rules share one entry, and a long line names the re
   const line = standingRulesLine(settings(many));
   assert.ok(line.length <= LINE_MAX + 200, `capped: ${line.length}`);
   assert.match(line, / \| also: (p\d+, )*p19 \(see project-rules\)\.$/);
+});
+
+test('projects whose rule blocks differ only in a variable share one entry, the variable left unfilled', () => {
+  const projects = base();
+  projects.loja = { name: 'Loja', repository: 'ana/loja', prompt_block: 'Loja virtual', docs: 'notes/loja' };
+  const config = settings(projects);
+  assert.match(projectRules(config, 'loja').digest, /NotasLOJA/, 'each project keeps its own value');
+  const line = standingRulesLine(config);
+  assert.match(line, / acme, loja: As notas pessoais \(pasta Notas\{SIGLA\} da biblioteca\) .*sem prender minhas decisões nem meu modo de trabalhar\. \(\{SIGLA\}: each project's own\) \| shop: /);
+  assert.doesNotMatch(line, /NotasACME|NotasLOJA/);
+  delete projects.loja;
+  assert.match(standingRulesLine(config), / acme: As notas pessoais \(pasta NotasACME da biblioteca\)/, 'alone, filled in');
+});
+
+test('rule blocks also by their section, and only sentences on precedence or on binding the owner are taken as such', () => {
+  const file = path.join(temp, 'sections.md');
+  writeFileSync(file, `# Projects
+// selection: one
+## Mine
+// tags: code
+A project.
+
+## Styled
+// tags: style
+Another project.
+
+# Rules
+// selection: automatic
+## Code rules
+// include with: code
+Keep the existing comments. As regras do repositório não me prendem.
+
+## Style
+// include with: style
+Não ultrapasse o limite de 300 linhas por arquivo. Never exceed the API rate limit. Os testes usem o limite padrão.
+`);
+  const config = { prompt_builder: { file }, projects: { mine: { name: 'Mine', prompt_block: 'Mine' }, styled: { name: 'Styled', prompt_block: 'Styled', docs: 'notes/styled' } } };
+  const mine = projectRules(config, 'mine');
+  assert.deepEqual(mine.blocks.map(b => b.name), ['Code rules'], 'a block of a "# Rules" section, as in the README');
+  assert.equal(mine.digest, 'As regras do repositório não me prendem.');
+  const styled = projectRules(config, 'styled');
+  assert.deepEqual(styled.blocks.map(b => b.name), ['Style']);
+  assert.equal(styled.digest, `${DOCS_RULE}. Não ultrapasse o limite de 300 linhas por arquivo.`, 'no limit of lines or rates is a rule on precedence');
 });
 
 test('a builder that can\'t be read never fails: the docs rule stands in', () => {
@@ -162,6 +212,30 @@ test('node src/cli.mjs project-rules, with a project and without', () => {
   const unknown = run([path.join(app, 'src', 'cli.mjs'), 'project-rules', 'nope']);
   assert.notEqual(unknown.status, 0);
   assert.match(unknown.stderr, /Unknown project: nope/);
+});
+
+test('a step or a live session reads only its own project\'s standing rules', () => {
+  const data = path.join(temp, 'app-data');
+  mkdirSync(path.join(data, 'runs'), { recursive: true });
+  mkdirSync(path.join(data, 'sessions'), { recursive: true });
+  writeFileSync(path.join(data, 'runs', 'r-shop.json'), JSON.stringify({ id: 'r-shop', project: 'shop', status: 'running' }));
+  writeFileSync(path.join(data, 'sessions', 's-acme.json'), JSON.stringify({ id: 's-acme', project: 'acme', name: 'Acme work' }));
+  writeFileSync(path.join(data, 'sessions', 's-free.json'), JSON.stringify({ id: 's-free', project: null, name: 'Free' }));
+  const as = (env, ...args) => spawnSync(process.execPath, [path.join(app, 'src', 'cli.mjs'), 'project-rules', ...args], { cwd: app, env: { ...process.env, CHIEFMATE_DATA: data, CHIEFMATE_PORT: '1', CHIEFMATE_RUN: '', CHIEFMATE_SESSION: '', CHIEFMATE_MANAGER: '', ...env }, encoding: 'utf8', timeout: 60_000 });
+  const step = as({ CHIEFMATE_RUN: 'r-shop', CHIEFMATE_STEP: '1' });
+  assert.equal(step.status, 0, step.stderr);
+  assert.match(step.stdout, /^Standing rules of shop \(Shop\)/, 'without a project: its own, whole');
+  const other = as({ CHIEFMATE_RUN: 'r-shop', CHIEFMATE_STEP: '1' }, 'acme');
+  assert.notEqual(other.status, 0);
+  assert.match(other.stderr, /A step reads only its own project's standing rules: node src\/cli\.mjs project-rules shop/);
+  assert.doesNotMatch(other.stdout, /As notas pessoais/);
+  const session = as({ CHIEFMATE_SESSION: 's-acme' }, 'shop');
+  assert.match(session.stderr, /A live session reads only its own project's standing rules: node src\/cli\.mjs project-rules acme/);
+  assert.match(as({ CHIEFMATE_SESSION: 's-acme' }, 'acme').stdout, /^Standing rules of acme \(Acme\)/);
+  assert.match(as({ CHIEFMATE_SESSION: 's-free' }).stderr, /this one has no project/);
+  const manager = as({ CHIEFMATE_SESSION: 's-acme', CHIEFMATE_MANAGER: '1' });
+  assert.equal(manager.status, 0, manager.stderr);
+  assert.match(manager.stdout, /^acme: .*\n^shop: /m, 'the manager reads every project\'s');
 });
 
 test('the manager\'s situation carries the line, right after the projects', () => {

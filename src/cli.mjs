@@ -475,7 +475,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 changed since each member's last run. --short leaves the texts out
   node src/cli.mjs project-rules [<project>]    the owner's standing rules: with a project, its standing_rules setting,
                                                 personal docs and prompt builder rule blocks whole, as written; without
-                                                one, the line each active project has in the manager's situation
+                                                one, the line each active project has in the manager's situation. A step
+                                                or a live session reads only its own project's
   node src/cli.mjs instructions [--project <id>] [--agent <key>] [--global] [--limit n] [--json]
                                                 the changes to the agents' instructions, newest first: when, who, how,
                                                 why and a one-line summary (--global adds the whole installation's to a
@@ -2245,10 +2246,18 @@ async function main() {
       return;
     }
     case 'project-rules': {
-      // Read here from the settings and the prompt builder (src/rules.mjs): nothing runs or changes.
-      const { allRules, projectRules, rulesText } = await import('./rules.mjs');
+      // Read here from the settings and the prompt builder (src/rules.mjs): nothing runs or changes. A step or a live
+      // session reads only its own project's, as with "instructions": another project's may be a sensitive one's.
+      const { allRules, projectRules, rulesText, sourceText } = await import('./rules.mjs');
       const config = loadConfig();
-      const [project] = rest.filter(x => !x.startsWith('--'));
+      let [project] = rest.filter(x => !x.startsWith('--'));
+      const agent = process.env.CHIEFMATE_MANAGER ? null : process.env.CHIEFMATE_RUN ? 'step' : process.env.CHIEFMATE_SESSION ? 'session' : null;
+      if (agent) {
+        const own = agent === 'step' ? readRun(process.env.CHIEFMATE_RUN)?.project : (await import('./sessions.mjs')).readSession(process.env.CHIEFMATE_SESSION)?.project;
+        if (!own) throw new Error(`A ${agent === 'step' ? 'step' : 'live session'} reads only its own project's standing rules, and this one has no project.`);
+        if (project && project !== own) throw new Error(`A ${agent === 'step' ? 'step' : 'live session'} reads only its own project's standing rules: node src/cli.mjs project-rules ${own}`);
+        project = own;
+      }
       if (project) {
         const r = projectRules(config, project);
         if (!r) throw new Error(`Unknown project: ${project}. node src/cli.mjs project-rules [<project>]`);
@@ -2260,7 +2269,7 @@ async function main() {
         return;
       }
       const rules = allRules(config);
-      for (const r of rules) console.log(`${r.id}: ${r.digest} (from ${r.source === 'settings' ? 'the settings' : r.source === 'builder' ? 'the prompt builder' : 'the personal docs'})`);
+      for (const r of rules) console.log(`${r.id}: ${r.digest} (from ${sourceText(r)})`);
       const none = Object.keys(config.projects ?? {}).filter(id => !rules.some(r => r.id === id));
       if (!rules.length) console.log('No active project has standing rules.');
       if (none.length) console.log(`Without standing rules on the line (none set, or set aside): ${none.join(', ')}.`);
