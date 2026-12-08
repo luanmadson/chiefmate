@@ -25,6 +25,7 @@ import { choiceHtml, menuKey, profileItems } from './choose.js';
 import { tableViewHtml } from './charts.js';
 import { briefHtml, compareLinks, Deliveries, deliveriesProject } from './deliveries.js';
 import { Instructions, instructionsAddress, instructionsHash } from './instructions.js';
+import { AgentContext, historyFilter, rulesAddress } from './agentcontext.js';
 import { Audience, audienceAddress } from './audience.js';
 import { clearedFilters, NO_TRACK, RADAR_KEY, radarView, readRadarFilters, trackOf } from './radar.js';
 import { IMAGE_TYPES, imageUrl, MAX_IMAGE_BYTES, MAX_IMAGES, pastedImages, resizeTo } from './images.js';
@@ -921,7 +922,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project; the Crew section "#crew", or "#crew/<id>" opened on a project.
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'project', 'session', 'manager-page'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'project', 'session', 'manager-page'];
 // The manager's page, first in the project strip: "#manager-page", and each of its tabs "#manager-page/<tab>".
 const MANAGER_TABS = ['talk', 'decided', 'needs', 'queue', 'usage'];
 const managerPage = () => /^#manager-page(\/|$)/.test(location.hash);
@@ -982,7 +983,7 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
 const currentView = () => (pageProject() ? 'project' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
-  : audienceAddress(location.hash) ? 'audience' : VIEWS.includes(hashView()) ? hashView() : 'manager');
+  : audienceAddress(location.hash) ? 'audience' : rulesAddress(location.hash) !== undefined ? 'rules' : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the card on a project's At a glance (ui/deliveries.js); its list stays out of
 // the way while the section shows its Instructions tab.
 const deliveries = new Deliveries({
@@ -1008,6 +1009,23 @@ const instructions = new Instructions(instructionsUi, {
 });
 const contextInstructions = new Instructions(instructionsUi, {
   box: '#context-instructions', get project() { return pageProject(); }, shown: () => currentView() === 'project' && pageTab() === 'context' && !!$('#context-instructions'),
+});
+// The Context section (ui/agentcontext.js, #rules[/<agent>]): each agent's rules in force and, below the one open, its
+// changes in the instructions' history.
+const agentInstructions = new Instructions(instructionsUi, {
+  box: '#rules-changes',
+  get agent() { return historyFilter(agentContext.key()).agent; },
+  get project() { return historyFilter(agentContext.key()).project; },
+  get empty() { return t("No change to this agent's instructions yet: each one shows here, with the lines that changed."); },
+  shown: () => currentView() === 'rules' && !!$('#rules-changes'),
+});
+const agentContext = new AgentContext({
+  api, t, esc, locale, draw, relative, box: '#rules-view',
+  agentName: id => agentName(id, null),
+  forget: selector => delete signatures[selector],
+  narrow: () => narrowQuery.matches,
+  shown: () => currentView() === 'rules',
+  changes: () => state && agentInstructions.draw(state.instructions),
 });
 /** Both places of the instructions' history, and the Deliveries tab's own counter (the side nav's). */
 function drawInstructions() {
@@ -1181,6 +1199,8 @@ function showView() {
   }
   for (const v of VIEWS) $(`#view-${v}`).classList.toggle('active', v === view);
   audience.draw();
+  // in the app's language and with the agents' names: once the state is read
+  if (state) agentContext.draw();
   // A project's page lights Projects; a session's page and the Log, In progress (where the sessions are listed, and the
   // Log is its History tab); the manager's, Conversation.
   const section = navHome(view);
@@ -8837,6 +8857,7 @@ async function refresh() {
   deliveries.draw(state.deliveries);
   drawInstructions();
   audience.draw();
+  agentContext.draw(state.instructions);
   if (currentView() === 'builder') {
     if (builder.project !== builderProjectOf() || !builder.data) openBuilder(builderProjectOf());
     else drawBuilderTop();
@@ -9755,7 +9776,7 @@ document.addEventListener('submit', event => instructions.submit(event) || conte
 for (const query of [narrowQuery, phoneQuery]) query.addEventListener('change', drawInstructions);
 
 document.addEventListener('click', event => {
-  if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event) || audience.click(event)) return;
+  if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event) || agentInstructions.click(event) || audience.click(event)) return;
   const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root], [data-open-folder]');
   if (!el) return;
   event.preventDefault();

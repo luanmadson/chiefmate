@@ -59,6 +59,7 @@
       <a href="#radar" data-view="radar" class="nav-extra"><span data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span></a>
       <a href="#missions" data-view="missions" class="nav-extra"><span data-t="Missions">Missions</span></a>
       <a href="#crew" data-view="crew" class="nav-extra"><span data-t="Crew">Crew</span></a>
+      <a href="#rules" data-view="rules" class="nav-extra"><span data-t="Context">Context</span><span class="counter" id="counter-rules"></span></a>
       <a href="#builder" data-view="builder" class="nav-extra"><span data-t="Builder">Builder</span></a>
       <a href="#usage" data-view="usage" class="nav-extra"><span data-t="Usage">Usage</span></a>
       <button type="button" class="nav-more" id="nav-more" aria-expanded="false"><span data-t="More">More</span><span class="nav-attn" id="nav-more-attn"></span></button>
@@ -369,6 +370,16 @@
           <div id="log-list"></div>
           <div id="log-detail" class="panel detail"></div>
         </div>
+      </section>
+
+      <section class="view" id="view-rules">
+        <div class="view-header">
+          <div>
+            <h1 data-t="Context">Context</h1>
+            <details class="help"><summary><span class="help-line" data-t="The rules each agent gets, in the order they reach it, and what changed in them.">The rules each agent gets, in the order they reach it, and what changed in them.</span><span class="help-mark" aria-hidden="true">?</span></summary><div class="help-more" data-t="Each layer in the color of where it comes from: Chiefmate's base text, your settings, a project or what the agent keeps itself. A layer with a change you haven't seen opens by itself; the changes, lines added and removed, are below the layers.">Each layer in the color of where it comes from: Chiefmate's base text, your settings, a project or what the agent keeps itself. A layer with a change you haven't seen opens by itself; the changes, lines added and removed, are below the layers.</div></details>
+          </div>
+        </div>
+        <div id="rules-view"></div>
       </section>
 
       <section class="view" id="view-audience">

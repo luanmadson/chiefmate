@@ -24,6 +24,7 @@ import { confirmIdentity } from './identity.mjs';
 import { EFFORTS, faceSeed, loadAgents, loadConfig, projectCrew, projectEfforts, projectLead, saveConfig } from './config.mjs';
 import { effortHistory, effortSource, runEffortChanges, setEffort } from './effort.mjs';
 import { agentTool, runTools, toolModel, toolsUsage } from './tools.mjs';
+import { agentContext } from './agentcontext.mjs';
 import { previewChanges, projectContext, saveChanges } from './context.mjs';
 import { cleanReason, instructionCounts, instructionsView, markInstructionsRead, noteInstruction } from './instructions.mjs';
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
@@ -428,6 +429,19 @@ function instructionsRoute(req, res, url) {
   const view = instructionsView({ project, agent, global: q.get('global') === '1', limit: q.get('limit'), id });
   if (id && !view.entries.length) return reply(res, 404, { error: notEntry(id) });
   return reply(res, 200, view);
+}
+
+/**
+ * Each agent's rules in force (src/agentcontext.mjs), read only: GET /api/agent-context[?agent=<key>], the list, or one
+ * agent's layers. Free text of this computer (the notes, the memories): refused when another site asks.
+ */
+function agentContextRoute(req, res, url) {
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return reply(res, 403, { error: 'request refused' });
+  const agent = url.searchParams.get('agent') || null;
+  if (agent && !/^[a-z][\w.@-]{0,80}$/i.test(agent)) return reply(res, 400, { error: t('Unknown agent: {id}', { id: agent.slice(0, 64) }) });
+  const view = agentContext({ agent });
+  return view ? reply(res, 200, view) : reply(res, 404, { error: t('Unknown agent: {id}', { id: agent }) });
 }
 
 /**
@@ -1144,6 +1158,7 @@ export function startServer() {
         if (url.pathname === '/api/deliveries') return await deliveriesRoute(req, res, url);
         if (url.pathname === '/api/instructions') return instructionsRoute(req, res, url);
         if (url.pathname === '/api/audience') return audienceRoute(req, res, url);
+        if (url.pathname === '/api/agent-context') return agentContextRoute(req, res, url);
         // An image attached in a conversation (src/attachments.mjs): /api/attachments/manager/<id>, or session/<id>/<id>.
         const image = url.pathname.match(/^\/api\/attachments\/(manager|session\/[\w.-]+)\/([^/]+)$/);
         if (image) return serveImage(req, res, image[1], decodeURIComponent(image[2]));

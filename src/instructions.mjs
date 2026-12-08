@@ -551,6 +551,12 @@ export function instructionCounts(file = HISTORY_FILE) {
   return counted.value;
 }
 
+/** Every change, oldest first, each saying whether it is new for the owner ("new"): for the Context section (src/agentcontext.mjs). */
+export function changesSeen({ file = HISTORY_FILE, seen: seenFile = SEEN_FILE } = {}) {
+  const seen = readMark(seenFile);
+  return readEntries(file).map(e => ({ ...e, new: isNew(e, seen) }));
+}
+
 /**
  * The owner read them: with "ids" (entries' ids, at most 200), those entries, opened one by one; else what was recorded
  * until "until" (the newest entry by default), every one. Returns { seenAt }.

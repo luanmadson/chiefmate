@@ -3438,3 +3438,46 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
 /* Planning's archive: each project's items under a row of its name and badge */
 .table tr.archive-row > th { padding: 16px 10px 6px; font-size: 13px; font-weight: 600; color: var(--strong); white-space: normal; overflow-wrap: anywhere; }
 .table tbody tr.archive-row:first-child > th { padding-top: 6px; }
+
+/* ---------- Context (ui/agentcontext.js): each agent's rules in force ---------- */
+/* Where a layer comes from, in its word's color: Chiefmate's base text, your settings, a project, the agent's memory. */
+:root { --cat-base: #9d9d9d; --cat-settings: #ffcf70; --cat-project: #7cc4ff; --cat-memory: #c4b2ff; }
+.rules { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 24px; align-items: start; }
+.rules-list { position: sticky; top: 0; display: flex; flex-direction: column; gap: 16px; max-height: calc(100vh - 150px); overflow: auto; }
+.rules-group h2 { font: 600 var(--fs-sm)/1.4 var(--font); color: var(--muted); margin: 0 0 4px; }
+.rules-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 8px; padding: 6px 8px; border: 1px solid transparent; color: var(--text); text-decoration: none; }
+.rules-item:hover { background: var(--hover); }
+.rules-item.active { border-color: var(--strong); }
+.rules-name { grid-area: 1 / 1; font-weight: 600; color: var(--strong); overflow-wrap: anywhere; }
+.rules-role { grid-area: 2 / 1; font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rules-size { grid-area: 2 / 2; font-size: var(--fs-sm); color: var(--faint); text-align: right; align-self: end; }
+.rules-new { grid-area: 1 / 2; color: var(--needs); font-weight: 700; text-align: right; }
+.rules-off { font-weight: 400; color: var(--faint); }
+.rules-agent { min-width: 0; }
+.rules-head h2 { font: 600 var(--fs-xl)/1.3 var(--font-head); color: var(--strong); margin: 0; }
+.rules-line { color: var(--muted); margin: 2px 0 8px; }
+.rules-legend { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 0; font-size: var(--fs-sm); }
+.rules-cat { font-weight: 600; }
+.rules-cat[data-category="base"] { color: var(--cat-base); }
+.rules-cat[data-category="settings"] { color: var(--cat-settings); }
+.rules-cat[data-category="project"] { color: var(--cat-project); }
+.rules-cat[data-category="memory"] { color: var(--cat-memory); }
+.rules-part { margin: 22px 0 0; }
+.rules-part h3 { font: 600 var(--fs-md)/1.4 var(--font); color: var(--strong); margin: 0 0 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+.rules-project h4 { font: 600 var(--fs)/1.4 var(--font); color: var(--strong); margin: 14px 0 6px; }
+.rules-link { font-weight: 400; font-size: var(--fs-sm); margin-left: 8px; }
+.rules-layer { border: 1px solid var(--line); background: var(--panel); margin: 0 0 6px; }
+.rules-layer > summary { padding: 8px 10px; cursor: pointer; }
+.rules-layer[open] > summary { border-bottom: 1px solid var(--line); }
+.rules-layer .rules-cat { margin-right: 8px; }
+.rules-label { color: var(--strong); font-weight: 600; }
+.rules-fresh { color: var(--needs); font-weight: 700; margin-left: 8px; }
+.rules-meta { display: block; margin-top: 2px; font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.rules-meta code { font: var(--fs-xs)/1.4 var(--mono); color: var(--faint); }
+.rules-text { margin: 0; padding: 10px 12px; max-height: 60vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: var(--fs-sm)/1.55 var(--mono); color: var(--text); }
+.rules-layer .hint { margin: 8px 12px 0; }
+.rules-back { margin-bottom: 12px; }
+@media (max-width: 999px) {
+  .rules { grid-template-columns: minmax(0, 1fr); }
+  .rules-list { position: static; max-height: none; overflow: visible; }
+}

@@ -199,31 +199,41 @@ export class Instructions {
     }
   }
 
-  /** The filter and the change open: from the address (the Deliveries' tab), or its own (the Context tab's). */
+  /** The filter and the change open: from the address (the Deliveries' tab), or its own (a project's Context tab, an agent's in the Context section). */
   where() {
     if (this.place.routed) return instructionsAddress(location.hash) ?? { id: null, project: null, agent: null };
-    return { id: this.picked, project: this.place.project ?? null, agent: null };
+    return { id: this.picked, project: this.place.project ?? null, agent: this.place.agent ?? null };
+  }
+
+  /** What the list is read for: a project's (its Context tab), an agent's (the Context section; its project too for a project's member). */
+  scope() {
+    return { project: this.place.project ?? null, agent: this.place.routed ? null : this.place.agent ?? null };
+  }
+
+  /** Whether the list read is the one for the place's scope. */
+  inScope(data = this.data) {
+    const { project, agent } = this.scope();
+    return !!data && data.project === project && (data.agent ?? null) === agent;
   }
 
   /** Reads the list when it is on screen and missing, older than a minute, or with changes recorded since. */
   ensure() {
     if (!this.place.shown() || this.loading || this.noting) return;
-    const project = this.place.project ?? null;
-    const stale = !this.data || this.data.project !== project || Date.now() - this.readAt > FRESH_MS || (this.counts && this.counts.total !== this.data.seenTotal);
-    if (stale && !(this.error && Date.now() - this.readAt < FRESH_MS && this.data?.project === project)) this.load();
+    const stale = !this.inScope() || Date.now() - this.readAt > FRESH_MS || (this.counts && this.counts.total !== this.data.seenTotal);
+    if (stale && !(this.error && Date.now() - this.readAt < FRESH_MS && this.inScope())) this.load();
   }
 
   async load() {
-    const project = this.place.project ?? null;
+    const { project, agent } = this.scope();
     this.loading = true;
     try {
-      const data = await this.ui.api(`/api/instructions?limit=${LIMIT}${project ? `&project=${encodeURIComponent(project)}` : ''}`);
-      this.data = { ...data, project, seenTotal: this.counts?.total ?? null };
+      const data = await this.ui.api(`/api/instructions?limit=${LIMIT}${project ? `&project=${encodeURIComponent(project)}` : ''}${agent ? `&agent=${encodeURIComponent(agent)}` : ''}`);
+      this.data = { ...data, project, agent, seenTotal: this.counts?.total ?? null };
       this.error = null;
       this.read.clear();
     } catch (error) {
       this.error = error.message;
-      if (this.data && this.data.project !== project) this.data = null;
+      if (this.data && !this.inScope()) this.data = null;
     }
     this.readAt = Date.now();
     this.loading = false;
@@ -416,7 +426,7 @@ export class Instructions {
     const { t, esc } = this.ui;
     const box = this.place.box;
     if (!document.querySelector(box)) return;
-    if (!this.data || this.data.project !== (this.place.project ?? null)) return this.ui.draw(box, `wait-${this.error}`, this.statusHtml());
+    if (!this.inScope()) return this.ui.draw(box, `wait-${this.error}`, this.statusHtml());
     const { id, project, agent } = this.where();
     const filter = { project: this.place.project ? null : project, agent };
     const list = changesOf(this.data.entries, { ...filter, read: this.read });
@@ -453,9 +463,9 @@ export class Instructions {
     const head = c.total && !showing
       ? `<div class="deliveries-head instr-count"><p class="deliveries-line">${esc(changesLine(c, t))}</p>${c.new ? `<button type="button" class="button secondary small" data-instr-read-all>${esc(t('Mark all as read'))}</button>` : ''}</div>`
       : '';
-    const empty = this.place.project ? t('No change to the instructions of this project yet. Each change to its notes or its crew\'s instructions shows here, with the lines that changed.')
+    const empty = this.place.empty ?? (this.place.project ? t('No change to the instructions of this project yet. Each change to its notes or its crew\'s instructions shows here, with the lines that changed.')
       : project || agent ? t('No change with this filter.')
-        : t('No change to the instructions yet. Each change to what the agents are told (the projects\' notes, each agent\'s instructions, the missions\' steps, the base texts) shows here, with only the lines that changed.');
+        : t('No change to the instructions yet. Each change to what the agents are told (the projects\' notes, each agent\'s instructions, the missions\' steps, the base texts) shows here, with only the lines that changed.'));
     const rows = list.map(e => this.rowHtml(e, { open: open?.id === e.id, project: !this.place.project && !project })).join('');
     const body = !c.total && !asked ? `<div class="empty">${esc(empty)}</div>`
       : `<div class="instr-panes${showing ? ' showing' : ''}${narrow ? ' narrow' : ''}">
