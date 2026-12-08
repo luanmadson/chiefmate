@@ -354,6 +354,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 a run's pull request replaced by a newer run's (same board item, or the
                                                 newer instruction names the old run): shows both; with --yes, closes it
                                                 on GitHub with a comment naming the new one (the branch stays)
+  node src/cli.mjs close-pr <id> | --pr <account>/<name>#<n> --reason "<comment>" [--owner-said "<words>"] [--ask|--yes]
+                                                a pull request with nothing to replace it: a run's, or one that is no
+                                                run's opened by the account signed in to gh. Shows it; with --yes, closes
+                                                it on GitHub with the reason as its comment (the branch stays) and a
+                                                run's card leaves Needs you; the manager only on the owner's words in
+                                                its conversation (--owner-said, from their messages of the last day,
+                                                while it answers them). --ask: a card for the owner instead (only for
+                                                one that is no run's and has no card)
   node src/cli.mjs update-check                 looks for an approved update of Chiefmate now (after a merge), instead of
                                                 within 10 minutes; it then installs as "auto_update_mode" says
   node src/cli.mjs update-now [--yes] [--interrupt-manager]
@@ -2365,7 +2373,31 @@ async function main() {
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never closes pull requests.');
       const id = rest[0];
       const newer = option('--replaced-by');
-      if (!id || id.startsWith('--') || !newer) throw new Error('Which runs? node src/cli.mjs close-pr <run> --replaced-by <newer run> [--yes]');
+      if (!newer) {
+        // With nothing to replace it (src/decisions.mjs, closeUnreplaced): on the owner's say, checked by the server.
+        const usage = 'node src/cli.mjs close-pr <run> | --pr <account>/<name>#<n> --reason "<the comment, as the owner would write it>" [--owner-said "<the owner\'s words, as written to you>"] [--ask | --yes]';
+        const [run] = words();
+        const manager = !!process.env.CHIEFMATE_MANAGER;
+        if (!run === !option('--pr') || !option('--reason') || (has('--ask') && has('--yes'))) throw new Error(usage);
+        if (has('--yes') && manager && !option('--owner-said')) throw new Error(`Only on the owner's own words in your conversation (--owner-said), or ask them with --ask. ${usage}`);
+        const c = await api('/api/close-pr', {
+          run: run ?? null, pr: option('--pr') ?? null, reason: option('--reason'), ownerSaid: option('--owner-said') ?? null,
+          preview: !has('--yes') && !has('--ask'), ask: has('--ask'), by: manager ? 'manager' : 'owner',
+        });
+        if (has('--ask')) {
+          console.log(`Asked the owner on a card (question ${c.question.id}): "${c.question.question}". Its first option closes it; nothing is closed yet.`);
+          return;
+        }
+        if (!has('--yes')) {
+          console.log(`${c.title || c.url}${c.run ? ` [run ${c.run}]` : ''}, project ${c.project}: ${c.url}${c.already ? ' (already closed on GitHub: only settled here)' : ''}`);
+          console.log(`Comment it gets on GitHub: ${c.comment}`);
+          console.log(`Nothing was closed. Add --yes${manager ? ' with --owner-said "<their words>"' : ''} to close it; its branch ${c.branch || '-'} stays.`);
+          return;
+        }
+        console.log(`Closed: ${c.url}${c.already ? ' (it was already closed on GitHub)' : ''}. Its branch stays; it can be reopened on GitHub.${c.run ? ` Run ${c.run} is marked discarded: its card left Needs you.` : ''}${manager ? ' Tell the owner in one line.' : ''}`);
+        return;
+      }
+      if (!id || id.startsWith('--')) throw new Error('Which runs? node src/cli.mjs close-pr <run> --replaced-by <newer run> [--yes]');
       const c = await api('/api/close-pr', { run: id, replacedBy: newer, preview: !has('--yes'), by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
       if (!has('--yes')) {
         console.log(`${c.title} [${c.run}], project ${c.project}: ${c.url}`);

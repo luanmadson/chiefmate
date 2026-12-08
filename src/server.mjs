@@ -29,7 +29,7 @@ import { cleanReason, instructionCounts, instructionsView, markInstructionsRead,
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
-import { addQuestion, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -1563,10 +1563,22 @@ export function startServer() {
           recordMerge(body.run, { by, via: remote ? 'remote' : by === 'manager' ? 'cli' : 'app' });
           return reply(res, 200, merged);
         }
-        case '/api/close-pr':
+        case '/api/close-pr': {
           // Closes a run's pull request replaced by a newer run's (src/merge.mjs): "preview" only shows it.
-          if (body.preview) return reply(res, 200, previewClose(body.run, body.replacedBy));
-          return reply(res, 200, await closeReplaced(body.run, body.replacedBy, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          if (body.replacedBy) {
+            if (body.preview) return reply(res, 200, previewClose(body.run, body.replacedBy));
+            return reply(res, 200, await closeReplaced(body.run, body.replacedBy, { by: body.by === 'manager' ? 'manager' : 'owner' }));
+          }
+          // With nothing to replace it (src/decisions.mjs): on the owner's key, on the owner's words while the manager
+          // answers them, or on a question card of its own ("ask"). Never from afar nor from another site.
+          const site = req.headers['sec-fetch-site'];
+          if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
+          const close = { run: body.run ?? null, pr: body.pr ?? null, reason: body.reason, ownerSaid: body.ownerSaid ?? null };
+          if (body.preview) return reply(res, 200, await closeTarget(close, loadConfig()));
+          if (body.ask) return reply(res, 200, { question: await askClose(close, loadConfig()) });
+          const by = isOwner(req.headers) ? 'owner' : 'manager';
+          return reply(res, 200, await closeUnreplaced(close, { by, via: 'cli', conversation: readConversation(), answering: chat.responding, config: loadConfig() }));
+        }
         case '/api/manager': {
           // Accepted at any time: while the manager answers, the owner's message reaches it at its next safe point and
           // an agent's waits in the queue for the end of the answer. "from": an agent's
