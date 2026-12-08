@@ -264,9 +264,11 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 redoes one step of a run that failed, was canceled or paused (by
                                                 default the first one not done), with another agent, tool, model or effort if given;
                                                 the reviews after it run again; --parallel / --no-parallel as in edit
-  node src/cli.mjs gap "<what was missing>" [--example "<command>"]
+  node src/cli.mjs gap "<what was missing>" [--example "<command>"] [--same-as <n>]
                                                 records a tool the manager needed and Chiefmate lacks; the second time,
-                                                it becomes a proposal on the planning board. gap list; gap close <n>
+                                                it becomes a proposal on the planning board. --same-as <n>: one more case
+                                                of open gap n (in other words, or with none). gap list; gap close <n>;
+                                                gap merge <n> --into <m>: the same gap recorded twice joins the first
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
                             [--level 1|2|3] [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
@@ -1754,7 +1756,8 @@ async function retryCommand() {
 
 async function gapCommand() {
   const gaps = await import('./gaps.mjs');
-  const [first = 'list', ...more] = words();
+  // No words: the list, unless "--same-as <n>" says it is one more case of gap n.
+  const [first = has('--same-as') ? '' : 'list', ...more] = words();
   if (first === 'list') {
     const list = gaps.readGaps().filter(g => has('--all') || g.status !== 'closed');
     if (!list.length) console.log(has('--all') ? 'No gaps recorded.' : 'No open gap.');
@@ -1774,6 +1777,7 @@ async function gapCommand() {
     const body = { action: 'merge', id: more[0], into, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
     const g = (await apiOr('/api/gap', body, async () => ({ gap: await gaps.mergeGap(more[0], into) }))).gap;
     console.log(`Merged #${String(more[0]).replace(/^#/, '')} into #${g.id} ${g.what} (${g.count}x)${g.plan ? `, on the planning board as #${g.plan}` : ''}.`);
+    if (g.orphanPlan) console.log(`Board item #${g.orphanPlan}, the proposal of the gap merged, stays on the board: if it repeats #${g.plan}, discard it (node src/cli.mjs plan discard ${g.orphanPlan} --duplicate-of ${g.plan}).`);
     return;
   }
   // "gap <what was missing>": one more case; "--same-as <n>": one more case of open gap n, said in other words.

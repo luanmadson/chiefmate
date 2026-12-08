@@ -1299,7 +1299,9 @@ node src/cli.mjs retry <run> [--step n] [--agent ...] [--tool ...] [--model ...]
                                               reviews after it
 node src/cli.mjs gap "<what was missing>"     for the manager: records a tool Chiefmate lacks (a command it doesn't
                                               know is recorded by itself); the second time, it becomes a proposal on
-                                              the planning board. gap list; gap close <n>
+                                              the planning board. --same-as <n>: one more case of open gap n, in other
+                                              words or none. gap list; gap close <n>; gap merge <n> --into <m> (the
+                                              same gap recorded twice)
 node src/cli.mjs ask-owner "<question>" --options "Yes|No|Wait" [--context "..."] [--recommend <option>] [--project <id>] [--level 1|2|3]
                            [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
                                               for the manager: a question for you, as a card with one button per option (and a field to

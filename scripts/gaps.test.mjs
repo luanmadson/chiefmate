@@ -61,3 +61,30 @@ test('"gap merge" joins a gap recorded again in other words: its cases count, an
   await assert.rejects(mergeGap(c.id, a.id, { config }), /closed: merge into an open one/);
   await assert.rejects(recordGap({ what: 'y', same: a.id }, { config }), /closed: record this one on its own/);
 });
+
+test('words a gap took in a merge count on it, even once out of its "also"; "--same-as" needs no words', async () => {
+  const x = await recordGap({ what: 'Listar os pull requests abertos de um projeto pela linha de comando' }, { config });
+  const y = await recordGap({ what: 'Ver no terminal quais PRs seguem abertos em cada repositorio' }, { config });
+  await mergeGap(y.id, x.id, { config });
+  const again = await recordGap({ what: y.what }, { config });
+  assert.deepEqual([again.id, again.count], [x.id, 3], 'the words of the merged gap count on the one it joined');
+  for (const n of [1, 2, 3, 4, 5]) await recordGap({ what: `Outra forma de pedir a lista de PRs abertos, numero ${n}`, same: x.id }, { config });
+  assert.ok(!readGaps().find(g => g.id === x.id).also.includes(y.what), 'the oldest words leave "also"');
+  const later = await recordGap({ what: y.what }, { config });
+  assert.deepEqual([later.id, later.count], [x.id, 9], 'the closed gap still points to the one it joined');
+  const quiet = await recordGap({ what: '', same: x.id }, { config });
+  assert.deepEqual([quiet.id, quiet.count], [x.id, 10]);
+  assert.equal(readGaps().filter(g => g.status !== 'closed' && g.what === y.what).length, 0, 'no gap was made again');
+});
+
+test('merging two gaps already on the planning board points out the item left there', async () => {
+  const p = await recordGap({ what: 'Reabrir uma execucao cancelada por engano' }, { config });
+  await recordGap({ what: p.what }, { config });
+  const q = await recordGap({ what: 'Desfazer o cancelamento de uma tarefa' }, { config });
+  await recordGap({ what: q.what }, { config });
+  const [kept, left] = [p, q].map(g => readGaps().find(x => x.id === g.id).plan);
+  assert.ok(Number.isInteger(kept) && Number.isInteger(left) && kept !== left, 'two proposals on the board');
+  const joined = await mergeGap(q.id, p.id, { config });
+  assert.deepEqual([joined.id, joined.plan, joined.orphanPlan, joined.count], [p.id, kept, left, 4]);
+  assert.equal(readGaps().find(g => g.id === p.id).orphanPlan, undefined, 'the hint is not stored on the gap');
+});
