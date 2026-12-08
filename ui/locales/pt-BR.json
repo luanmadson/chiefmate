@@ -2539,6 +2539,7 @@
   "claude.ai: the reading needs you to sign in with this account.": "claude.ai: a leitura precisa que você entre com esta conta.",
   "claude.ai read {when}: session {session}, week {week}.": "claude.ai lido {when}: sessão {session}, semana {week}.",
   "Chiefmate queued the fix of the conflict: \"{title}\". Its card shows how it goes.": "O Chiefmate pôs a correção do conflito na fila: “{title}”. O cartão mostra o andamento.",
+  "It needs no fix: the work it replaced was merged already, so it can be closed.": "Não precisa de correção: o trabalho que ele substituía já foi juntado, então ele pode ser fechado.",
   "{project}: {what} ({title}) without conflict": "{project}: {what} ({title}) sem conflito",
   "Brings {what} up to date with {base} and solves its conflict, so it can be merged; this work replaces it.": "Atualiza o {what} com a {base} e resolve o conflito, para que possa ser juntado; este trabalho o substitui.",
   "In conflict with {base} since {time}: it no longer merges cleanly, so approving it would fail.": "Em conflito com a {base} desde {time}: não junta mais limpo, e aprovar agora falharia.",

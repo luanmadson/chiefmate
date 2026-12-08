@@ -153,6 +153,10 @@ const baseOf = (run, config, where = null) => where?.base ?? run.base
 
 /** What the news says of a conflict's fix: queued now, already there, or not queued (the manager then queues it). */
 function fixNews(fixed, conflict) {
+  if (fixed?.obsolete) {
+    const { run, url } = fixed.obsolete;
+    return ` It needs no fix: it was the fix of run ${run}'s conflict, and that run's work was merged since${url ? ` (${url})` : ''}, so it has nothing left to bring. Chiefmate queued nothing: ask the owner to close it (close-pr, on their word).`;
+  }
   const f = fixed?.fix;
   if (f) {
     const approved = f.ownerApproved ? ", marked as approved by the owner (merge it yourself after your review)" : '';
@@ -261,7 +265,8 @@ export async function mergeRun(id, { by = 'owner', savePending = false } = {}, c
     if (error.pending) error.conflict = false;
     const fixed = recordFailure(run, where, error, by, config);
     if (fixed.queued) nudgeQueue();
-    const fix = fixed.fix ? ` ${t('Chiefmate queued the fix of the conflict: "{title}". Its card shows how it goes.', { title: fixed.fix.title })}` : '';
+    const fix = fixed.fix ? ` ${t('Chiefmate queued the fix of the conflict: "{title}". Its card shows how it goes.', { title: fixed.fix.title })}`
+      : fixed.obsolete ? ` ${t('It needs no fix: the work it replaced was merged already, so it can be closed.')}` : '';
     // The manager knows when its own merge fails: only the owner's is news to it.
     if (by !== 'manager' && reportFailure(run, where, error, config, fixed)) {
       error.message += fix || ` ${error.conflict ? t('The manager was told and queues the fix.') : t('The manager was told and will say what to do.')}`;
@@ -582,9 +587,15 @@ function fixInstruction(old, { base, clone }) {
  * at the run's level and for its board item, with the model and effort of the settings' "conflict_fix" (conflictLevels).
  * "approved" ({ at }: the owner's Approve that failed on the conflict) goes with it ("ownerApproved"), so the manager
  * merges it after its review; Chiefmate's own fix already there and not ended gets it too, never a run found by its instruction naming the old one (the manager's, whose content may be anything).
- * Returns { fix, queued }, with "dropped" when a value of "conflict_fix" was left out.
+ * Returns { fix, queued }, with "dropped" when a value of "conflict_fix" was left out, or { fix: null, queued: false,
+ * obsolete: { run, url } } for a fix whose own old run was merged since.
  */
 export function queueFix(old, { base, approved = null, config = loadConfig(), runs = listRuns() } = {}) {
+  // The fix of a fix whose own old run was merged since (its conflict solved another way, the owner's merge outside
+  // Chiefmate): what it replaced is in, so it has nothing left to bring and gets no fix of its own, only the word that it
+  // can be closed ("obsolete", in fixNews and in the app's error).
+  const replaced = old.fixOf ? runs.find(r => r.id === old.fixOf) ?? readRun(old.fixOf) : null;
+  if (replaced?.merged) return { fix: null, queued: false, obsolete: { run: replaced.id, url: replaced.pullRequest ?? null } };
   const mark = approved ? { run: old.id, at: approved.at } : null;
   const existing = fixFor(old, runs);
   if (existing) {
