@@ -3905,5 +3905,7 @@
   "{count} set aside": "{count} fora da lista",
   "History": "Histórico",
   "In which project? The task goes to its form in Tasks and history, with this agent chosen.": "Em qual projeto? A tarefa vai para o formulário de Tarefas e histórico dele, com este agente escolhido.",
-  "Continue": "Continuar"
+  "Continue": "Continuar",
+  "The branch name \"{name}\" is not valid: use lowercase letters a-z, digits and single hyphens, at most {max} characters (such as checkout-pix-coupons).": "O nome de branch \"{name}\" não é válido: use letras minúsculas a-z, algarismos e hífens simples, no máximo {max} caracteres (como checkout-pix-cupons).",
+  "The branch name \"{name}\" names Chiefmate: the project's branches never do.": "O nome de branch \"{name}\" cita o Chiefmate: os branches do projeto nunca citam."
 }
