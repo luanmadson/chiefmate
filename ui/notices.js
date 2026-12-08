@@ -1,5 +1,5 @@
-// The notices' band at the top of the app (ui/app.js alertsHtml): which notices hold a place there, so it shows what
-// needs the owner now and nothing days old, one notice at a time; and what the bars say, each fact once. Pure:
+// The notices' band at the top of Usage (ui/app.js alertsHtml): which notices hold a place there, so it shows what
+// is current and nothing days old, one notice at a time; and what the bars say, each fact once. Pure:
 // scripts/unit.mjs tests it. The notices come
 // from src/attention.mjs, which already drops a notice whose cause ended and archives an info notice once seen or a day
 // old; a notice that leaves the band still shows in its section's list and in the menu's marks.
