@@ -416,6 +416,8 @@ export const SCRATCH_DAYS = 7;
 const SCRATCH_MARKER = 'chiefmate-scratch';
 export const scratchStore = (project, root = WORKSPACES) => path.join(root, '.scratch', String(project).replace(/[^\w.-]/g, '_'));
 const keptDir = (store, id) => path.join(store, String(id).replace(/[^\w.-]/g, '_'));
+/** A run's scratch kept aside in the store (takeScratch, scratchAside). */
+export const keptScratch = (store, id) => path.join(keptDir(store, id), 'tmp');
 const REAL_FS = { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync };
 
 /** The copy's own git dir: .git, or where a worktree's .git file points ("gitdir: <path>"). */
@@ -479,9 +481,10 @@ function moveScratch(from, to, fs, log, what) {
 
 /**
  * Deletes the kept scratch of runs ended for good (runOf(id) says "done": nothing resumes or retries it) and any kept
- * longer than SCRATCH_DAYS (a run unknown included); skip: the taking run's own. Never throws.
+ * longer than SCRATCH_DAYS (a run unknown included); skip: the taking run's own. keep(id, folder), first: a known run's
+ * final files copied out of it (src/artifacts.mjs); when it returns false, the folder stays for the next try. Never throws.
  */
-export function pruneScratch({ store, skip = null, runOf = () => null, log = () => {}, fs = REAL_FS, at = Date.now() }) {
+export function pruneScratch({ store, skip = null, runOf = () => null, keep = () => true, log = () => {}, fs = REAL_FS, at = Date.now() }) {
   let names;
   try {
     names = fs.existsSync(store) ? fs.readdirSync(store) : [];
@@ -494,7 +497,9 @@ export function pruneScratch({ store, skip = null, runOf = () => null, log = () 
     try {
       const run = name.startsWith('unknown-') ? null : runOf(name);
       const old = at - fs.statSync(place).mtimeMs > SCRATCH_DAYS * 86_400_000;
-      if (run?.status === 'done' || old) fs.rmSync(place, { recursive: true, force: true, maxRetries: 2 });
+      if (run?.status !== 'done' && !old) continue;
+      if (run && fs.existsSync(path.join(place, 'tmp')) && keep(name, path.join(place, 'tmp')) === false) continue;
+      fs.rmSync(place, { recursive: true, force: true, maxRetries: 2 });
     } catch (error) {
       log(t("Couldn't delete the old scratch folder kept aside ({name}): {error}. The run goes on.", { name, error: error.message }));
     }
@@ -505,9 +510,9 @@ export function pruneScratch({ store, skip = null, runOf = () => null, log = () 
  * A run (id) takes the copy in dir: a .tmp/ of another run (or of no known run) is kept aside in the store, then this
  * run's own kept scratch, if any, comes back, and the marker names it. A copy whose marker names this run already keeps
  * its .tmp/ as it is; so does an unmarked copy when adopt says the run resumes a copy it kept (the marker's first
- * install). Old kept scratch is pruned (pruneScratch). Returns { kept, restored }; never throws.
+ * install). Old kept scratch is pruned (pruneScratch, with keep). Returns { kept, restored }; never throws.
  */
-export function takeScratch({ dir, store, id, adopt = false, runOf = () => null, log = () => {}, fs = REAL_FS, at = Date.now() }) {
+export function takeScratch({ dir, store, id, adopt = false, runOf = () => null, keep, log = () => {}, fs = REAL_FS, at = Date.now() }) {
   const result = { kept: null, restored: false };
   try {
     const here = path.join(dir, SCRATCH);
@@ -523,7 +528,7 @@ export function takeScratch({ dir, store, id, adopt = false, runOf = () => null,
       }
     }
     fs.writeFileSync(path.join(ownGitDir(dir, fs), SCRATCH_MARKER), `${id}\n`);
-    pruneScratch({ store, skip: path.basename(keptDir(store, id)), runOf, log, fs, at });
+    pruneScratch({ store, skip: path.basename(keptDir(store, id)), runOf, keep, log, fs, at });
     result.restored = bringBack(dir, store, id, fs, log, t('bringing back the one of this run'));
   } catch (error) {
     failed(log, t('taking it for this run'), error);

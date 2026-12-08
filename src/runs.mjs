@@ -29,6 +29,7 @@ import { notify } from './notify.mjs';
 import { refreshProcesses, startedSince, stopLeftovers, SUPPORTED as PROCESSES_READABLE } from './machine.mjs';
 import { holdForQuarantine, lostFile, quarantinedBy, writtenSuspects } from './quarantine.mjs';
 import { afterNote, parseAfter, waitedBy } from './after.mjs';
+import { ARTIFACTS_MB, artifactsDir, artifactsLines, artifactsRecord, keepArtifacts } from './artifacts.mjs';
 import { builderSettings, projectInstructions, writtenInstructions } from './prompts.mjs';
 import {
   bringConversation, coldResume, coldRule, conversationFile, conversationLines, decisionLines, markTold, newestConversation, readAttempt, resumeSection, sessionEnd, stoppedText, unheardAnswers, untoldTalk, workLines,
@@ -47,6 +48,7 @@ import {
   advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, runCopy, scratchAside, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
+  keptScratch, SCRATCH, scratchOwner,
 } from './workspace.mjs';
 import { closeFront, inFront, mayJoin, noteClosed, openFront, reopenFront } from './fronts.mjs';
 import { continuedLines, continuesWork } from './leads.mjs';
@@ -107,7 +109,8 @@ function cliCommand() {
 }
 
 // self: the step's own member (its key), left out of the crew it may consult; null: no consultation (the final review).
-function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null) {
+// runId: the run whose kept files folder the steps are told of (src/artifacts.mjs).
+function crewRules(config, project, projectId, reportLang = config.language || 'en', self = null, runId = null) {
   const consult = self ? consultRule(config, projectId, cliCommand(), self) : '';
   const owner = languageName(config.language || 'en');
   const content = languageName(project.language || config.language || 'en');
@@ -115,7 +118,7 @@ function crewRules(config, project, projectId, reportLang = config.language || '
 - You are part of the Chiefmate crew, working on one step of a run. Work alone, step by step. Avoid subagents: start one only when it is truly necessary, and never several at once.
 - The current folder is a working copy of the project, already on the run's branch. Commit your work with clear messages that follow the project's convention (see \`git log\`); if there is none, write them in ${content}. Never push, switch branches or open pull requests: Chiefmate does that at the end.
 - If the project's playbook says to create a branch, push or open a pull request, skip that part.
-- \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them. The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
+- \`.tmp/\` (your scratch folder: it starts empty in each run and stays this run's own until the run ends, kept aside while another run uses the copy; Chiefmate's checks don't see it) and \`.playwright-mcp/\` are already kept out of git by the working copy's local exclude: don't add them to \`.git/info/exclude\` or \`.gitignore\`, and never commit them.${runId ? ` When the run ends, Chiefmate keeps a copy of the files left in \`.tmp/\` in the run's own folder, \`${artifactsDir(runId)}\` (a folder named \`final\` first, then the newest, up to ${ARTIFACTS_MB} MB; never \`node_modules\`, \`.env\` or other secret files), shown on the run's page: save the run's final files (a video, a PDF, a presentation) in \`.tmp/<topic>/final/\` and cite them in your report by that kept path (you don't open that folder: it is in Chiefmate's \`data/\`).` : ''} The pages the browser saves go to a folder of the run outside the working copy, emptied when your step ends: never copy them into the project.${noTrace(project) ? `
 - Others work on this project too and must not learn of Chiefmate or of AI agents from it: never write "Chiefmate", "Claude" or that an AI or agent did the work in commit messages, file or folder names (temporary ones too, such as no chiefmate_*.py), code, comments or documentation. Commit messages read as the owner's own, in the project's convention. Delete the temporary files and scripts you create before you finish, or keep them outside the project's folder.` : ''}
 - The project's documentation outranks your own preferences. Read what you need before changing anything.
 - Write project content in the language the project already uses.
@@ -1087,7 +1090,7 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     add('reports', 'The reports of the steps before', lines);
   }
   // A lead's final review writes the text that goes to the owner, in the project's language, as the manager's does.
-  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent)]);
+  add('rules', 'Chiefmate (src/runs.mjs, crewRules)', ['', crewRules(config, project, run.project, finalReview || step.final ? prLanguage : config.language || 'en', finalReview ? null : memberKey(config, run.project, step.agent) ?? step.agent, run.id)]);
   add('tool', 'Chiefmate (src/runs.mjs, toolLines)', toolLines(tool ?? stepTool(config, agents?.[step.agent], finalReview, { asked: askedTool(run, step), project }).tool));
   return parts;
 }
@@ -2019,6 +2022,51 @@ const returnsLine = run => {
   return fixes ? `, ${fixes} fix(es) by the crew` : '';
 };
 
+/**
+ * The final files a run left in its scratch folder (.tmp/ of its copy, when the copy's marker names it, and what was
+ * kept aside of it), copied to its own folder (src/artifacts.mjs) before anything cleans the copy: its record lists
+ * them (run.artifacts), its log says where they are and what was left out. Whether anything is kept. Never throws.
+ */
+export function keepFinalFiles(run, log = () => {}, { copy = runCopy(run), store = scratchStore(run.project), to = artifactsDir(run.id) } = {}) {
+  try {
+    const sources = [scratchOwner(copy) === run.id ? path.join(copy, SCRATCH) : null, keptScratch(store, run.id)].filter(Boolean);
+    const kept = keepArtifacts({ sources, to });
+    for (const line of artifactsLines(kept)) log(line);
+    if (!kept.files.length && !kept.skipped.length) return false;
+    run.artifacts = artifactsRecord(kept);
+    return true;
+  } catch (error) {
+    log(t("Couldn't keep the final files left in .tmp/: {error}", { error: error.message }));
+    return false;
+  }
+}
+
+/**
+ * Before the kept scratch of another run is dropped (pruneScratch): its final files copied to its own folder, its record
+ * updated when it has ended. False when that failed, so the scratch stays for the next try.
+ */
+function keepBeforeDrop(log) {
+  return (id, folder) => {
+    try {
+      const other = readRun(id);
+      if (!other) return true;
+      const kept = keepArtifacts({ sources: [folder], to: artifactsDir(id) });
+      if (kept.failed.length) return false;
+      if (kept.files.length || kept.skipped.length) {
+        log(t('Before its scratch folder was dropped, the final files of run {id} were kept in {path}.', { id, path: kept.dir }));
+        if (runEnded(other)) saveRun(Object.assign(other, { artifacts: artifactsRecord(kept) }));
+      }
+      return true;
+    } catch (error) {
+      log(t("Couldn't keep the final files of run {id}: {error}", { id, error: error.message }));
+      return false;
+    }
+  };
+}
+
+// The manager's news on a run's kept files (keepFinalFiles).
+const keptNews = run => (run.artifacts?.count ? ` Final files left in .tmp/ kept in ${run.artifacts.dir} (${run.artifacts.count}${run.artifacts.skippedCount ? `; ${run.artifacts.skippedCount} over the ${run.artifacts.limitMb} MB limit not kept` : ''}).` : '');
+
 /** Runs (or resumes) a run until the end, a pause for a limit, or a cancellation. */
 export async function execute(run, { front = false } = {}) {
   const config = loadConfig();
@@ -2059,6 +2107,7 @@ export async function execute(run, { front = false } = {}) {
   if (limitPass(run)?.step) delete run.limitPass;
   saveRun(run);
 
+  let keptFiles = false; // keepFinalFiles ran once the steps were over
   // Paused for an update of Chiefmate: back to the front of the queue, to resume as soon as the update is over. Always
   // "return await": the run stays in `live` (busy for the update, the power modes and the queue) until its work is put
   // aside and its record saved; a plain "return" would let the finally below drop it from `live` first.
@@ -2246,7 +2295,7 @@ export async function execute(run, { front = false } = {}) {
     }
     // The crew's scratch folder (.tmp/) is this run's own: another run's goes aside, this run's own comes back.
     const scratch = { dir, store: scratchStore(run.project), id: run.id, log };
-    const took = takeScratch({ ...scratch, runOf: readRun, adopt: adoptScratch });
+    const took = takeScratch({ ...scratch, runOf: readRun, adopt: adoptScratch, keep: keepBeforeDrop(log) });
     if (took.kept) log(took.kept === 'unknown' ? t('The scratch folder .tmp/ left in the working copy was kept aside: this run starts with an empty one.') : t('The scratch folder .tmp/ of run {id} was kept aside: this run starts with an empty one.', { id: took.kept }));
     if (took.restored) log(t("This run's scratch folder .tmp/ was put back."));
     // Chiefmate's checks never see the crew's scratch.
@@ -2327,6 +2376,9 @@ export async function execute(run, { front = false } = {}) {
       }
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
+    // The steps are over: the files they left in .tmp/ are kept in the run's own folder first.
+    if (keepFinalFiles(run, log)) saveRun(run);
+    keptFiles = true;
     const planning = run.steps.find(s => s.agent === LEAD && s.role === 'plan');
     if (planning?.status === 'failed' && !l.cancelRequest) {
       throw new Error(t("The team lead's planning failed: {error}", { error: clip(planning.error || t('no reason given'), 300) }));
@@ -2366,7 +2418,7 @@ export async function execute(run, { front = false } = {}) {
       Object.assign(run, { status: 'done', ended: now() });
       saveRun(run);
       notify(t('Chiefmate finished'), t('{title}: no changes to review.', { title: run.title }));
-      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}`, { routine: routineEnd(run, { changes: false }) });
+      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}${keptNews(run)}`, { routine: routineEnd(run, { changes: false }) });
       return;
     }
     const failed = run.checks.filter(c => !c.ok).length;
@@ -2410,7 +2462,7 @@ export async function execute(run, { front = false } = {}) {
       });
       saveRun(run);
       notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), 'chiefmate:log');
-      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
+      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }) });
       return;
     }
 
@@ -2425,7 +2477,7 @@ export async function execute(run, { front = false } = {}) {
     // Someone else reviews and merges this project's work: nothing waits for the owner's approval.
     const third = project.merge_by_owner === false;
     notify(third ? t('Sent for review by someone else') : t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
-    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}`, { routine: routineEnd(run, { failed }) });
+    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }) });
   } catch (error) {
     if (error?.name === 'AbortError' && l.pauseRequest && !l.cancelRequest) {
       log(t('Preparation stopped for the update: it starts over when the run resumes'));
@@ -2441,10 +2493,13 @@ export async function execute(run, { front = false } = {}) {
       saveRun(run);
       return;
     }
+    // its final files kept first, so the manager's news says where they are
+    if (run.prepared && !keptFiles) keepFinalFiles(run, log);
+    keptFiles = true;
     Object.assign(run, { status: 'failed', ended: now(), result: error.message });
     saveRun(run);
     notify(t('Chiefmate hit an error'), t('{title}: {error}', { title: run.title, error: clip(error.message, 180) }), 'chiefmate:log', { urgent: true });
-    reportEvent('run_failed', `${aboutRun(run)} failed: ${clip(error.message, 400)}${waitedBy(run.id, listRuns())}`);
+    reportEvent('run_failed', `${aboutRun(run)} failed: ${clip(error.message, 400)}${waitedBy(run.id, listRuns())}${keptNews(run)}`);
   } finally {
     live.delete(run.id);
     closeAfterRun();
@@ -2476,6 +2531,8 @@ export async function execute(run, { front = false } = {}) {
     }
     // A run that failed or was canceled gets its final summary too, in the background.
     if (['failed', 'canceled'].includes(run.status)) outcomeLater(run.id);
+    // An ended run that never got past its steps (a failure): its final files kept too, before a front's copy goes.
+    if (runEnded(run) && run.prepared && !keptFiles && keepFinalFiles(run, log)) saveRun(run);
     // A parallel front that ended: its own copy goes, when nothing in it is left uncommitted (its branch stays).
     if (runEnded(run) && inFront(run)) await settleFront(run, log);
   }

@@ -272,8 +272,9 @@ const blocked = [data];
 const check = p => checkPath(p, roots, { blocked });
 const refused = (p, status = 403) => assert.throws(() => check(p), e => e.code === status, `${p} was not refused with ${status}`);
 
-test('the roots are the working copy, the clone and the libraries', () => {
-  assert.deepEqual(roots.map(r => r.kind), ['workspace', 'clone', 'library']);
+test("the roots are the working copy, the clone, the libraries and the runs' kept files", () => {
+  assert.deepEqual(roots.map(r => r.kind), ['workspace', 'clone', 'library', 'kept']);
+  assert.ok(!rootsFor(config, 'demo').some(r => r.kind === 'kept'), "a project's Files tab lists the runs' records");
 });
 
 test('a file inside a root is allowed, with its real path', () => {
@@ -2816,6 +2817,84 @@ test('the scratch kept aside goes once its run is delivered or after a week, a r
   assert.deepEqual(readdirSync(store).sort(), ['failed', 'gone', 'mine', 'unknown-1']);
   assert.ok(has('.scratch/site/failed/tmp/a.txt'));
   assert.deepEqual(lines, []);
+});
+
+test("the scratch kept aside of a known run has its final files kept before it goes; a keep that fails leaves it for the next try", () => {
+  const { store } = scratchCopy();
+  const at = Date.now();
+  const runs = { delivered: { status: 'done' }, stuck: { status: 'done' }, oldPaused: { status: 'paused' }, waiting: { status: 'failed' } };
+  for (const name of ['delivered', 'stuck', 'oldPaused', 'waiting', 'unknown-1']) write(path.join(store, name, 'tmp', 'final', 'a.txt'));
+  const old = new Date(at - (SCRATCH_DAYS + 1) * 86_400_000);
+  for (const name of ['oldPaused', 'unknown-1']) utimesSync(path.join(store, name), old, old);
+  const asked = [];
+  const keep = (id, folder) => {
+    asked.push(id);
+    assert.ok(existsSync(path.join(folder, 'final', 'a.txt')), `keep was not given the run's kept scratch: ${folder}`);
+    return id !== 'stuck';
+  };
+  pruneScratch({ store, runOf: id => runs[id] ?? null, keep, at });
+  // Kept from the delivered run and the week-old paused one; none from a run unknown; "stuck" stays for the next try.
+  assert.deepEqual(asked.sort(), ['delivered', 'oldPaused', 'stuck']);
+  assert.deepEqual(readdirSync(store).sort(), ['stuck', 'waiting']);
+});
+
+test("a run's final files are copied out of .tmp/: a final folder first, within the size limit, never node_modules nor a secret", async () => {
+  const { keepArtifacts, artifactsRecord, artifactsLines } = await import('../src/artifacts.mjs');
+  const top = mkdtempSync(path.join(temp, 'artifacts-'));
+  const tmp = path.join(top, 'copy', '.tmp');
+  const aside = path.join(top, 'aside', 'tmp');
+  const to = path.join(top, 'runs', 'r1', 'artifacts');
+  const sized = (file, size, minutesAgo) => {
+    write(file, 'v'.repeat(size));
+    const when = new Date(Date.now() - minutesAgo * 60_000);
+    utimesSync(file, when, when);
+  };
+  sized(path.join(tmp, 'clip', 'final', 'cut.mp4'), 600, 30); // older, but final: first
+  sized(path.join(tmp, 'drafts', 'newest.txt'), 300, 1);
+  sized(path.join(tmp, 'drafts', 'big.log'), 500, 2); // doesn't fit once the others are in
+  sized(path.join(tmp, 'drafts', 'small.txt'), 50, 3); // fits after the big one is skipped
+  for (const f of ['node_modules/pkg/index.js', '.env', 'keys/server.pem', 'id_rsa', 'my-secret.json', '.git/config']) write(path.join(tmp, f));
+  sized(path.join(aside, 'clip', 'final', 'cut.mp4'), 10, 0); // the copy's own .tmp/ wins a name both have
+  sized(path.join(aside, 'earlier.txt'), 40, 60);
+  const kept = keepArtifacts({ sources: [tmp, aside], to, limit: 1000 });
+  assert.deepEqual(kept.files.map(f => f.file), ['clip/final/cut.mp4', 'drafts/newest.txt', 'drafts/small.txt', 'earlier.txt']);
+  assert.equal(readFileSync(path.join(to, 'clip', 'final', 'cut.mp4'), 'utf8').length, 600);
+  assert.deepEqual(kept.skipped, [{ file: 'drafts/big.log', size: 500 }]);
+  assert.equal(kept.bytes, 990);
+  assert.ok(!existsSync(path.join(to, 'node_modules')) && !existsSync(path.join(to, '.env')) && !existsSync(path.join(to, 'keys')) && !existsSync(path.join(to, 'id_rsa')));
+  const record = artifactsRecord(kept, '2026-12-07T10:00:00Z');
+  assert.deepEqual([record.dir, record.count, record.skippedCount, record.limitMb, record.more], [to, 4, 1, 0, false]);
+  const lines = artifactsLines(kept);
+  assert.ok(lines[0].includes(to) && lines[0].includes('4 files') && /not kept: over the limit/.test(lines[1]) && lines[1].includes('drafts/big.log'), lines.join(' | '));
+  // Kept again (the run's end, then its scratch dropped): what is there already is not copied twice nor counted twice.
+  const again = keepArtifacts({ sources: [tmp], to, limit: 1000 });
+  assert.equal(again.copied, 0);
+  assert.equal(again.bytes, 990);
+  // Nothing in .tmp/: nothing kept, nothing said.
+  const none = keepArtifacts({ sources: [path.join(top, 'missing')], to: path.join(top, 'runs', 'r2', 'artifacts') });
+  assert.deepEqual([none.files, none.skipped, artifactsLines(none)], [[], [], []]);
+  assert.ok(!existsSync(path.join(top, 'runs', 'r2')));
+});
+
+test("the viewer opens a run's kept files, and nothing else of Chiefmate's records", async () => {
+  const { RUNS } = await import('../src/util.mjs');
+  const { blockedPlaces } = await import('../src/files.mjs');
+  const kept = path.join(RUNS, 'viewer-run', 'artifacts');
+  write(path.join(kept, 'clip', 'final', 'cut.png'));
+  write(path.join(kept, '.env'));
+  write(path.join(RUNS, 'viewer-run.json'), '{}');
+  write(path.join(RUNS, 'viewer-run', '01-generalist.jsonl'));
+  const all = viewerRoots(config, { workspaces });
+  const guard = { blocked: blockedPlaces() };
+  assert.equal(checkPath(path.join(kept, 'clip', 'final', 'cut.png'), all, guard).root.kind, 'kept');
+  for (const p of [path.join(RUNS, 'viewer-run.json'), path.join(RUNS, 'viewer-run', '01-generalist.jsonl'), path.join(kept, '.env'), path.join(kept, '..', '01-generalist.jsonl'), RUNS]) {
+    assert.throws(() => checkPath(p, all, guard), e => e.code === 403, `${p} was opened`);
+  }
+  // Its folder is a root of its own: no way up into the run's records.
+  const list = listFolder(kept, all, guard);
+  assert.equal(list.parent, null);
+  assert.deepEqual(list.entries.map(e => e.name), ['clip']);
+  assert.equal(listFolder(path.join(kept, 'clip'), all, guard).parent.toLowerCase(), realpathSync.native(kept).toLowerCase());
 });
 
 test("a scratch folder that can't be moved or deleted (a file still open) never stops the run: one line in its log", async () => {

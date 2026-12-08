@@ -5377,7 +5377,7 @@ async function refreshDetail(force = false) {
     ${final}
     ${r.instruction ? `<details class="report-full"><summary>${esc(t('Full instruction'))}</summary><p class="hint">${esc(r.instruction)}</p></details>` : ''}
     ${inShort ? '' : actions}
-    ${runFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
+    ${runFilesHtml(r)}${keptFilesHtml(r)}${requests}${efforts}${reports.join('')}${checks}`;
   $('#log-detail').dataset.filesRun = r.id; // the paths in its reports are looked for in the run's files first
   draw('#log-detail', JSON.stringify([r.id, r.updated, r.status, runFilesCache.get(r.id)?.at, r.compare, r.brief]), html);
 }
@@ -9681,6 +9681,26 @@ function runFilesHtml(r) {
   return `<div class="report run-files"><div class="report-top"><strong>${esc(t('Files'))}</strong><span class="hint">${esc(t('{count} created or changed by this run', { count: files.length }))}</span></div>${thumbs}<ul class="file-list">${shown}</ul>${rest}${more}</div>`;
 }
 
+/**
+ * The final files the run left in .tmp/, kept in its own folder when it ended (run.artifacts, src/artifacts.mjs): each
+ * opens in the viewer, the folder on the computer; what passed the size limit is said, not listed as kept.
+ */
+function keptFilesHtml(r) {
+  const k = r.artifacts;
+  if (!k?.dir || (!k.files?.length && !k.skippedCount)) return '';
+  const sep = k.dir.includes('\\') ? '\\' : '/';
+  const row = f => `<li><a class="file-link" role="button" tabindex="0" data-file="${esc(`${k.dir}${sep}${f.file.split('/').join(sep)}`)}">${esc(f.file)}</a> <span class="hint num">${esc(fileSize(f.size))}</span></li>`;
+  const files = k.files ?? [];
+  const rest = files.length > 15 ? `<details><summary>${esc(t('{count} more', { count: files.length - 15 }))}</summary><ul class="file-list">${files.slice(15).map(row).join('')}</ul></details>` : '';
+  const more = k.more ? `<p class="hint">${esc(t('Only the first {count} files are listed.', { count: files.length }))}</p>` : '';
+  const skipped = k.skippedCount
+    ? `<p class="hint">${stateHtml([t('Not kept'), 'warn'])} ${esc(t('{count} {count:file|files} over the limit of {limit} MB per run, left out: {list}', { count: k.skippedCount, limit: k.limitMb, list: (k.skipped ?? []).map(f => `${f.file} (${fileSize(f.size)})`).join(', ') }))}</p>`
+    : '';
+  return `<div class="report run-kept"><div class="report-top"><strong>${esc(t('Final files kept'))}</strong><span class="hint">${esc(t('{count} {count:file|files} left in .tmp/, {size}', { count: k.count ?? files.length, size: fileSize(k.bytes) }))}</span></div>
+    <p class="hint">${esc(t('Kept in {path}', { path: k.dir }))} <button type="button" class="button secondary small" data-open-folder="${esc(k.dir)}">${esc(t('Open folder'))}</button></p>
+    <ul class="file-list">${files.slice(0, 15).map(row).join('')}</ul>${rest}${more}${skipped}</div>`;
+}
+
 const runImages = run => (runFilesCache.get(run)?.data?.files ?? []).filter(f => f.kind === 'image' && f.status !== 'D').map(f => ({ run, file: f.file, name: baseName(f.file) }));
 
 // A project's Files tab: its folders (the crew's working copy, your clone), the libraries and the extra folders.
@@ -9736,7 +9756,7 @@ for (const query of [narrowQuery, phoneQuery]) query.addEventListener('change', 
 
 document.addEventListener('click', event => {
   if (deliveries.click(event) || instructions.click(event) || contextInstructions.click(event) || audience.click(event)) return;
-  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root]');
+  const el = event.target.closest('.file-link, [data-run-file], [data-folder], [data-file-path], [data-viewer], [data-viewer-sheet], [data-viewer-mode], [data-viewer-related], [data-browse-root], [data-open-folder]');
   if (!el) return;
   event.preventDefault();
   const inViewer = !!el.closest('#viewer');
@@ -9746,6 +9766,8 @@ document.addEventListener('click', event => {
   } else if (el.dataset.viewerRelated) openFile(viewer.related[Number(el.dataset.viewerRelated)].ref);
   else if (el.dataset.viewer === 'prev' || el.dataset.viewer === 'next') stepGallery(el.dataset.viewer === 'next' ? 1 : -1);
   else if (el.dataset.viewer === 'computer') openOnComputer(viewer.info.ref.path);
+  // a run's kept files folder (keptFilesHtml): on the computer, or its path to copy on the phone
+  else if (el.dataset.openFolder) openOnComputer(el.dataset.openFolder);
   else if (el.dataset.viewer === 'zoom') {
     // Without drawing again: the image is not read a second time.
     viewer.zoom = !viewer.zoom;

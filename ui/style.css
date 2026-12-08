@@ -1536,6 +1536,7 @@ button.tab { background: transparent; border-top: 0; border-left: 0; border-righ
 .file-link code { color: inherit; }
 .file-list { list-style: none; margin: 4px 0 0; padding: 0; }
 .file-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; padding: 4px 0; }
+.run-kept .hint { overflow-wrap: anywhere; } /* the kept folder's long path breaks on a phone */
 .file-thumbs { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0 8px; }
 .file-thumb { width: 96px; height: 72px; padding: 0; overflow: hidden; border: 1px solid var(--line-strong); background: var(--face-tile); cursor: pointer; }
 .file-thumb:hover, .file-thumb:focus-visible { border-color: var(--accent); }

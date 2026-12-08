@@ -7208,6 +7208,90 @@ try {
   }
 }
 
+// A run's final files left in .tmp/ (src/artifacts.mjs), with a stand-in for Claude that commits nothing: kept in the
+// run's own folder when it ends with no changes to review, still there after the next run takes the same copy (even
+// when only the scratch kept aside had them), and kept from a parallel front whose own copy is removed. Never
+// node_modules nor a secret; its step is told where they go, and its record lists the folder.
+{
+  const fixture = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-smoke-artifacts-'));
+  const env = { CHIEFMATE_DATA: process.env.CHIEFMATE_DATA, CHIEFMATE_SMOKE: process.env.CHIEFMATE_SMOKE, CHIEFMATE_CLAUDE: process.env.CHIEFMATE_CLAUDE };
+  try {
+    for (const entry of ['src', 'agents', 'ui/locales', 'package.json']) cpSync(path.join(root, entry), path.join(fixture, entry), { recursive: true });
+    const repo = path.join(fixture, 'repo');
+    mkdirSync(repo);
+    const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, stdio: 'pipe', encoding: 'utf8' });
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Smoke', '-c', 'user.email=smoke@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'Start');
+    const fake = path.join(fixture, 'fake-claude.mjs');
+    const records = path.join(fixture, 'records');
+    Object.assign(process.env, { CHIEFMATE_DATA: records, CHIEFMATE_SMOKE: '1', CHIEFMATE_CLAUDE: fake });
+    // The stand-in leaves a final video, a draft, installed packages and an environment file in .tmp/, and commits nothing.
+    writeFileSync(fake, [
+      "import { mkdirSync, writeFileSync } from 'node:fs';",
+      READ_PROMPT + "() => {",
+      "  const id = process.env.CHIEFMATE_RUN;",
+      "  for (const dir of ['.tmp/clip/final', '.tmp/drafts', '.tmp/node_modules/pkg']) mkdirSync(dir, { recursive: true });",
+      "  writeFileSync('.tmp/clip/final/cut.mp4', `video of ${id}`);",
+      "  writeFileSync('.tmp/drafts/notes.txt', `notes of ${id}`);",
+      "  writeFileSync('.tmp/node_modules/pkg/index.js', 'x');",
+      "  writeFileSync('.tmp/.env', 'TOKEN=x');",
+      "  console.log(JSON.stringify({ type: 'result', subtype: 'success', result: 'Done: nothing to change.', num_turns: 1 }));",
+      "});",
+    ].join('\n'));
+    const load = name => import(pathToFileURL(path.join(fixture, 'src', `${name}.mjs`)).href);
+    const { saveConfig } = await load('config');
+    const { execute } = await load('runs');
+    const { readRun, recordUsage, saveRun } = await load('store');
+    const { frontDir, projectDir } = await load('workspace');
+    const { artifactsDir } = await load('artifacts');
+    saveConfig({ quick_model: false, max_parallel: 2, projects: { demo: { repository: repo, main_branch: 'main' } }, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 } });
+    recordUsage({ unifiedWindows: { five_hour: { utilization: 0.01, resetsAt: Math.floor(Date.now() / 1000) + 3600 }, seven_day: { utilization: 0.01, resetsAt: Math.floor(Date.now() / 1000) + 90000 } } });
+    const makeRun = id => saveRun({
+      id, kind: 'task', project: 'demo', title: id, created: new Date().toISOString(), status: 'queued', branch: `work/${id}`,
+      steps: [{ agent: 'generalist', status: 'pending', instruction: 'Smoke test.' }],
+    });
+    const video = id => path.join(artifactsDir(id), 'clip', 'final', 'cut.mp4');
+    const read = file => (existsSync(file) ? readFileSync(file, 'utf8') : null);
+    const left = id => ['node_modules', '.env'].filter(name => existsSync(path.join(artifactsDir(id), name)));
+
+    await execute(makeRun('first'));
+    const first = readRun('first');
+    expect(first.status === 'done' && /no changes to review/.test(first.result ?? ''), `the run with nothing to commit did not finish: ${first.status} ${first.result ?? ''}`);
+    expect(read(video('first')) === 'video of first' && read(path.join(artifactsDir('first'), 'drafts', 'notes.txt')) === 'notes of first',
+      `the final files of a run with no changes were not kept: ${JSON.stringify(first.artifacts)}`);
+    expect(!left('first').length, `node_modules or an environment file was kept: ${left('first')}`);
+    expect(first.artifacts?.dir === artifactsDir('first') && first.artifacts.files[0]?.file === 'clip/final/cut.mp4' && first.artifacts.count === 2,
+      `the run's record does not list where its final files are, the final one first: ${JSON.stringify(first.artifacts)}`);
+    const prompt = readFileSync(path.join(records, 'runs', 'first', '01-generalist.context.md'), 'utf8');
+    expect(prompt.includes(artifactsDir('first')) && prompt.includes('.tmp/<topic>/final/'), "the step was not told where its final files are kept");
+
+    // The next run takes the same copy: the first one's .tmp/ goes aside and is dropped (that run is done), its kept
+    // files stay; with them gone (a run that ended before they were kept), they are kept from the scratch before it goes.
+    rmSync(artifactsDir('first'), { recursive: true, force: true });
+    await execute(makeRun('second'));
+    expect(readRun('second').status === 'done' && read(video('second')) === 'video of second', `the next run's final files were not kept: ${readRun('second').result ?? ''}`);
+    expect(read(video('first')) === 'video of first' && readRun('first').artifacts?.count === 2,
+      `a run's final files were lost when the next run took the copy: ${JSON.stringify(readRun('first').artifacts)}`);
+    expect(!existsSync(path.join(fixture, 'workspaces', '.scratch', 'demo', 'first')), "the scratch kept aside of a run already done was not dropped");
+    expect(read(path.join(projectDir('demo'), '.tmp', 'clip', 'final', 'cut.mp4')) === 'video of second', "the copy's .tmp/ is not the run's own");
+
+    // A parallel front: its own copy is removed once it ended, its final files kept before.
+    await execute(makeRun('front'), { front: true });
+    const front = readRun('front');
+    expect(front.status === 'done' && front.front?.removed && !existsSync(frontDir('demo', 'front')), `the parallel front's copy was not removed: ${front.status} ${front.result ?? ''} ${JSON.stringify(front.front)}`);
+    expect(read(video('front')) === 'video of front' && !left('front').length && front.artifacts?.dir === artifactsDir('front'),
+      `the final files of a parallel front were not kept: ${JSON.stringify(front.artifacts)}`);
+  } catch (error) {
+    failures.push(`final files kept from .tmp: ${error.stack ?? error.message}`);
+  } finally {
+    for (const [name, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(fixture, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
+
 // A run parked in the middle of a step while it waits for the owner, with a stand-in for Claude: its work is committed
 // on its branch and it leaves the working copy, so the project's next run starts and finishes; once the owner answers,
 // the parked run resumes on its own branch, in the same session, without what another run left in the copy.
