@@ -9,9 +9,8 @@
 // ("merge_by_owner": false) stays theirs. The text is the delivery's summary and its final review's report, without the
 // "Done by Chiefmate" footer of src/runs.mjs; with no trace on (noTrace, src/workspace.mjs), the branch's name, its
 // commits, the title and the text are checked for traces of Chiefmate first, and nothing goes while one is left.
-// The manager may also send on the owner's own words in its conversation ("open-pr ... --owner-said", sendOnWords,
-// through the server, which alone knows that conversation and whether the manager is answering): a run's delivery, or
-// a branch already on GitHub that is no run's ("--branch --repo", never pushed from here), with a title and a text the
+// The manager may also send on the owner's own words ("open-pr ... --owner-said", sendOnWords, through the server):
+// a run's delivery, or a branch already on GitHub that is no run's ("--branch --repo", never pushed from here), with a title and a text the
 // manager wrote; "--dry-run" checks everything and only shows what would go.
 // In the smoke test and the tests, GitHub's command line is a stand-in (CHIEFMATE_GH, a .mjs run with this Node.js).
 import { execFile } from 'node:child_process';
@@ -25,7 +24,7 @@ import { finalStep } from './leads.mjs';
 import { notOwnerWords, ownerWordsFound } from './needs.mjs';
 import { reportEvent } from './news.mjs';
 import { repoOf } from './pushes.mjs';
-import { readDecisionLog, readRun, recordDecision, runDir, saveRun } from './store.mjs';
+import { readDecisionLog, readRun, readState, recordDecision, runDir, saveRun, saveState } from './store.mjs';
 import { clip, now } from './util.mjs';
 import { baseBranch, namesChiefmate, noTrace, projectDir, run as exec, traces } from './workspace.mjs';
 
@@ -273,13 +272,17 @@ const REPO_NAME = /^[\w-]{1,39}\/(?!\.\.?$)[\w.-]{1,100}$/;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const chars = text => [...text].length;
 
-// The dry runs the manager showed the owner, by repository and branch ({ tip, base, digest, at }): a send on the owner's
-// words goes only after one, with the same tip, base, title and text (what they saw), on a message of theirs written after it,
-// within the hour (SHOWN_MS); each send uses its dry run up, whatever comes of it, so another yes needs another.
-const shown = new Map();
+// The dry runs the manager showed the owner, by repository and branch ({ tip, base, digest, at }), kept in the state
+// ("prShown", data/state.json) so a restart keeps them: a send on the owner's words goes only after one, with the same
+// tip, base, title and text (what they saw). A failed send keeps it, so the manager tries again without a new dry run.
 const SHOWN_MAX = 50;
-const SHOWN_MS = 60 * 60_000;
 const shownKey = p => `${String(p.repo).toLowerCase()}#${p.branch}`;
+const shownOf = p => readState().prShown?.[shownKey(p)] ?? null;
+function remember(p) {
+  const state = readState();
+  const others = Object.entries(state.prShown ?? {}).filter(([key]) => key !== shownKey(p)).slice(-(SHOWN_MAX - 1));
+  saveState({ ...state, prShown: Object.fromEntries([...others, [shownKey(p), { tip: p.tip, base: p.base, digest: p.digest, at: now() }]]) });
+}
 
 /** A title or a text the manager gives: plain text within GitHub's limits (a text's byte order mark dropped). */
 export function givenText(value, what, max, { line = false } = {}) {
@@ -411,9 +414,9 @@ async function onBranch(ask, config, api) {
 }
 
 /**
- * The manager's open-pr on the owner's words (src/server.mjs, /api/open-pr): only while the manager answers the owner,
- * with words of the messages of theirs it is answering, written after its dry run of the same tip, title and text
- * (shown, of the last hour, used up by the send): their yes to what they saw. Only in a project's repository. input: { run } (a finished local delivery, pushed with a
+ * The manager's open-pr on the owner's words (src/server.mjs, /api/open-pr): with words of their messages of the last
+ * day (ownerWordsFound), after its dry run of the same tip, title and text (remember): what they saw. Only in a
+ * project's repository. input: { run } (a finished local delivery, pushed with a
  * plain push) or { branch, repo } (already on GitHub, never pushed); title, body, base: the manager's own; ownerSaid;
  * dryRun (every check, nothing sent nor recorded, no words needed). The base, main and default branches are never
  * sent; with no trace on (always for a branch that is no run's), the branch's name, its commits, the title and the
@@ -421,37 +424,25 @@ async function onBranch(ask, config, api) {
  * words. An open pull request for the branch is taken, never a second; nothing here ever merges. Answers as
  * sendByOwner, or { dryRun: true, run, repo, base, branch, tip, pushes, checked, existing, title, body }.
  */
-export async function sendOnWords(input = {}, { config, conversation = [], answering = false, gh = ghIn, api = ghApi } = {}) {
+export async function sendOnWords(input = {}, { config, conversation, gh = ghIn, api = ghApi } = {}) {
   const ask = askOf(input ?? {});
   const dryRun = input?.dryRun === true;
   let said = null;
-  let found = null;
   if (!dryRun) {
-    if (!answering) throw new Error("Only the manager, while it answers the owner, opens a pull request on the owner's word: nothing was sent.");
     said = typeof input.ownerSaid === 'string' ? input.ownerSaid.trim() : '';
     if (!said) throw new Error("Give the owner's own words with --owner-said, or look first with --dry-run: nothing was sent.");
     if (chars(said) > WORDS_MAX || CONTROL.test(said)) throw new Error(`Quote only the owner's words that say to open it (plain text, at most ${WORDS_MAX} characters): nothing was sent.`);
-    found = ownerWordsFound(said, conversation);
-    if (!found) throw new Error(notOwnerWords());
+    if (!ownerWordsFound(said, conversation)) throw new Error(notOwnerWords());
   }
   const p = ask.run ? await onRun(ask, config, api) : await onBranch(ask, config, api);
   const existing = await openFor(p, gh);
   if (dryRun) {
-    shown.delete(shownKey(p));
-    shown.set(shownKey(p), { tip: p.tip, base: p.base, digest: p.digest, at: Date.now() });
-    if (shown.size > SHOWN_MAX) shown.delete(shown.keys().next().value);
+    remember(p);
     return { dryRun: true, run: p.run?.id ?? null, repo: p.repo, base: p.base, branch: p.branch, tip: p.tip, pushes: !!p.run, checked: p.checked, existing, title: p.title, body: p.body };
   }
-  const key = shownKey(p);
-  const seen = shown.get(key);
-  if (!seen) throw new Error('Run it with --dry-run first and show the owner what goes: send only on their yes after it. Nothing was sent.');
-  if (Date.now() - seen.at > SHOWN_MS) {
-    shown.delete(key);
-    throw new Error('Your dry run is over an hour old: run it again and show the owner what goes now. Nothing was sent.');
-  }
+  const seen = shownOf(p);
+  if (!seen) throw new Error('Run it with --dry-run first and show the owner what goes. Nothing was sent.');
   if (seen.tip !== p.tip || seen.base !== p.base || seen.digest !== p.digest) throw new Error('The branch, its base, the title or the text changed since your dry run: run it again and show the owner what goes now. Nothing was sent.');
-  if (!(Date.parse(found.at) >= seen.at)) throw new Error("These words of the owner's came before your dry run: show them what goes, and send only on their yes after it. Nothing was sent.");
-  shown.delete(key); // their yes was for this one send, whatever comes of it: another needs another dry run
   const label = t('Branch {branch} of {project}', { branch: p.branch, project: p.run ? config.projects?.[p.run.project]?.name ?? p.run.project : p.repo });
   const record = () => recordDecision({
     kind: 'send', ref: p.run ? p.run.id : `${p.repo}:${p.branch}`, label, title: p.title, from: 'pending', to: 'allowed', by: 'owner', via: 'manager', answer: said,

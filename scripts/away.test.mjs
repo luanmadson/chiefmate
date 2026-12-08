@@ -101,17 +101,16 @@ test('using the app again brings the owner back, not in the first minute, and th
   assert.deepEqual(backOnUse(config, later()), { away: null, back: false });
 });
 
-test("the manager's switch: on only on the owner's words while it answers them, off freely", () => {
+test("the manager's switch: on only on the owner's words of the last day, off freely", () => {
   // in away mode the manager's restart of the computer skips the owner's card: on needs the owner's own words
   const at = new Date().toISOString();
   const conversation = [{ who: 'you', text: 'Vou dormir, liga o modo ausente', at }, { who: 'manager', text: 'Ligo o modo ausente?', at }];
   const old = [{ who: 'you', text: 'liga o modo ausente', at: new Date(Date.now() - 25 * 3_600_000).toISOString() }];
-  assert.throws(() => awayByManager(true, config, { ownerSaid: 'liga o modo ausente', conversation }), /Only the manager, while it answers the owner/);
-  assert.throws(() => awayByManager(true, config, { conversation, answering: true }), /Give the owner's own words with --owner-said/);
-  assert.throws(() => awayByManager(true, config, { ownerSaid: 'Ligo o modo ausente', conversation: conversation.slice(1), answering: true }), /not in the owner's messages/);
-  assert.throws(() => awayByManager(true, config, { ownerSaid: 'liga o modo ausente', conversation: old, answering: true }), /not in the owner's messages/);
+  assert.throws(() => awayByManager(true, config, { conversation }), /Give the owner's own words with --owner-said/);
+  assert.throws(() => awayByManager(true, config, { ownerSaid: 'Ligo o modo ausente', conversation: conversation.slice(1) }), /not in the owner's messages/);
+  assert.throws(() => awayByManager(true, config, { ownerSaid: 'liga o modo ausente', conversation: old }), /not in the owner's messages/);
   assert.equal(awayInfo(), null);
-  const away = awayByManager(true, config, { ownerSaid: '"vou dormir, liga o modo ausente."', conversation, answering: true });
+  const away = awayByManager(true, config, { ownerSaid: '"vou dormir, liga o modo ausente."', conversation });
   assert.equal(away.by, 'manager');
   assert.equal(readState().away.said, '"vou dormir, liga o modo ausente."');
   assert.match(awayLine('Ana'), /You turned it on, on Ana's words: it ends when Ana clicks the app's button or tells you they are back\./);
