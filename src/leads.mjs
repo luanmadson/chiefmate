@@ -276,12 +276,19 @@ export function settleDelegation(run, { delegated, checks = [] }) {
     escalate(run, 'checks', failed.map(c => c.command).join(', '));
     // The last lines of each failed check, for the manager's review and the run's log: with the command's name alone, a
     // flaky failure could not be told from a real one (defects 113 and 122). "retried": it failed again when run once more.
+    // A check that failed twice for different reasons (a port the first run left busy, say) shows both runs' lines.
     const each = Math.floor(1600 / failed.length);
+    const tail = (text, room) => (text.length > room ? `…${text.slice(-(room - 1))}` : text);
     run.lead.escalated.output = failed.map(c => {
       const head = `$ ${c.command}${c.retried ? ' (failed twice)' : ''}`;
       const out = String(c.output ?? '').trim();
+      const first = c.retried ? String(c.first ?? '').trim() : '';
       const room = Math.max(each - head.length - 1, 80);
-      return out ? `${head}\n${out.length > room ? `…${out.slice(-(room - 1))}` : out}` : head;
+      if (first && first !== out) {
+        const half = Math.max(Math.floor((room - 24) / 2), 40);
+        return `${head}\nfirst run:\n${tail(first, half)}\nsecond run:\n${tail(out, half) || '(no output)'}`;
+      }
+      return out ? `${head}\n${tail(out, room)}` : head;
     }).join('\n\n');
   } else {
     Object.assign(run.review, { status: 'skipped', delegated: true });

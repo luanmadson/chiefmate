@@ -2234,6 +2234,7 @@
   "The manager reviews the work after all: {why}": "O gerente revisa o trabalho mesmo assim: {why}",
   "the project's checks failed": "as verificações do projeto falharam",
   "A check failed ({commands}): it runs once more before the manager is called in": "Uma verificação falhou ({commands}): ela roda mais uma vez antes de chamar o gerente",
+  "A check failed ({commands}) and left files changed in the working copy ({files}): it does not run again, and the manager reviews the work": "Uma verificação falhou ({commands}) e deixou arquivos alterados na cópia de trabalho ({files}): ela não roda de novo, e o gerente revisa o trabalho",
   "{command} passed the second time. Its first failure: {output}": "{command} passou na segunda vez. A primeira falha: {output}",
   "The failed checks, last lines: {output}": "As verificações que falharam, últimas linhas: {output}",
   "the team lead's review failed": "a revisão do chefe falhou",

@@ -2359,7 +2359,13 @@ export async function execute(run, { front = false } = {}) {
         // its first failure kept on the check ("first") and in the run's log; one failing again escalates the review
         // with its last lines (settleDelegation).
         const failedFirst = checks.filter(c => !c.ok).map(c => c.command);
-        if (failedFirst.length) {
+        // Not on a cancel or an update's pause (the loop's next turn takes it, the delegation left as it was), nor for a
+        // check that left files changed in the copy (a formatter that fixes and fails, say): its pass the second time
+        // would deliver the branch without those changes.
+        if (failedFirst.length && (l.cancelRequest || l.pauseRequest)) continue;
+        const changed = failedFirst.length ? await pendingChanges(dir).catch(() => []) : [];
+        if (changed.length) log(t('A check failed ({commands}) and left files changed in the working copy ({files}): it does not run again, and the manager reviews the work', { commands: failedFirst.join(', '), files: clip(changed.join(', '), 200) }));
+        else if (failedFirst.length) {
           log(t('A check failed ({commands}): it runs once more before the manager is called in', { commands: failedFirst.join(', ') }));
           const again = await withoutScratch(scratch, () => runChecks(dir, failedFirst));
           checks = checks.map(c => {

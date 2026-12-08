@@ -21,15 +21,29 @@ const approved = () => ({ id: 'r1', kind: 'task', lead: { verdict: 'approve', re
 test('a check that failed twice escalates the review with its last lines, for the manager and the run', () => {
   const run = approved();
   const checks = [
-    { command: 'npm run smoke', ok: false, retried: true, first: 'FAIL first', output: 'FAIL: the server did not answer\n    at smoke.mjs:120' },
+    { command: 'npm run smoke', ok: false, retried: true, first: 'FAIL: the server did not answer\n    at smoke.mjs:120\n', output: 'FAIL: the server did not answer\n    at smoke.mjs:120' },
     { command: 'npm run check', ok: true, output: 'OK: 154 scripts' },
   ];
   assert.equal(settleDelegation(run, { delegated: true, checks }), false);
   assert.deepEqual([run.lead.escalated.why, run.lead.escalated.note], ['checks', 'npm run smoke']);
-  assert.equal(run.lead.escalated.output, '$ npm run smoke (failed twice)\nFAIL: the server did not answer\n    at smoke.mjs:120');
+  assert.equal(run.lead.escalated.output, '$ npm run smoke (failed twice)\nFAIL: the server did not answer\n    at smoke.mjs:120', 'the same failure twice: its lines once');
   const lines = finalReviewLines(run, { name: 'Rafael' }).join('\n');
   assert.match(lines, /the project's checks failed after the team lead approved it \(npm run smoke\)/);
   assert.match(lines, /The last lines of the failed checks[^\n]*\n```\n\$ npm run smoke \(failed twice\)\nFAIL: the server did not answer/);
+});
+
+test('a check that failed twice for different reasons shows the lines of both runs', () => {
+  const run = approved();
+  settleDelegation(run, { delegated: true, checks: [{ command: 'npm run smoke', ok: false, retried: true, first: 'Error: listen EADDRINUSE :::5173', output: 'FAIL: the server did not answer' }] });
+  assert.equal(run.lead.escalated.output, '$ npm run smoke (failed twice)\nfirst run:\nError: listen EADDRINUSE :::5173\nsecond run:\nFAIL: the server did not answer');
+  const quiet = approved();
+  settleDelegation(quiet, { delegated: true, checks: [{ command: 'npm test', ok: false, retried: true, first: 'FAIL first' }] });
+  assert.equal(quiet.lead.escalated.output, '$ npm test (failed twice)\nfirst run:\nFAIL first\nsecond run:\n(no output)');
+  const long = approved();
+  settleDelegation(long, { delegated: true, checks: [{ command: 'npm test', ok: false, retried: true, first: `${'a'.repeat(3000)}END1`, output: `${'b'.repeat(3000)}END2` }] });
+  const text = long.lead.escalated.output;
+  assert.ok(text.length <= 1600, `both runs fit the room (${text.length})`);
+  assert.match(text, /first run:\n…a+END1\nsecond run:\n…b+END2$/, 'each run keeps its last lines');
 });
 
 test('a check that passed the second time lets the review be skipped; a long output is clipped', () => {
