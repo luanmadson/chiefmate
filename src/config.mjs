@@ -16,7 +16,26 @@ export function loadConfig() {
 
 export function saveConfig(config) {
   writeJson(CONFIG_FILE, config);
+  languageKept = null;
   backupConfig(config);
+}
+
+// The settings' language for t() (src/i18n.mjs), read again at most once a second, and at once after a save in this
+// process: t() runs hundreds of times for each state the app asks for, and reading the whole settings file each time
+// was most of the server's work. A change made by another process (the command line) shows within a second.
+let languageKept = null;
+const LANGUAGE_KEPT_MS = 1000;
+
+export function settingsLanguage() {
+  if (languageKept && Date.now() - languageKept.at < LANGUAGE_KEPT_MS) return languageKept.code;
+  let code = 'en';
+  try {
+    code = loadConfig().language || 'en';
+  } catch {
+    // no settings yet, or invalid ones: English, as before
+  }
+  languageKept = { code, at: Date.now() };
+  return code;
 }
 
 /** Where the full copy of the settings stays: Chiefmate's own data folder, on this computer only and never in git. */
@@ -226,6 +245,15 @@ function parseValue(raw) {
  */
 export const LEAD_BASE = 'lead';
 
+// "Needs you" in each language, read once from ui/locales: the dictionary is large, and the crew is read many times
+// for each state of the app (src/i18n.mjs keeps its dictionaries the same way).
+const needsYouIn = new Map();
+const needsYouOf = lang => {
+  if (lang.startsWith('en')) return 'Needs you';
+  if (!needsYouIn.has(lang)) needsYouIn.set(lang, readJson(path.join(ROOT, 'ui', 'locales', `${lang}.json`), {})['Needs you'] ?? 'Needs you');
+  return needsYouIn.get(lang);
+};
+
 /**
  * One agent of agents/ (file: its name there), with the installation's settings for it ("crew.<id>"); null when the file
  * has no header.
@@ -235,7 +263,7 @@ export const LEAD_BASE = 'lead';
  */
 function readAgent(file, config) {
   const lang = config.language || 'en';
-  const needsYou = (lang.startsWith('en') ? null : readJson(path.join(ROOT, 'ui', 'locales', `${lang}.json`), {})['Needs you']) ?? 'Needs you';
+  const needsYou = needsYouOf(lang);
   const fill = text =>
     text.replaceAll('{{owner}}', config.owner || 'the owner').replaceAll('{{language}}', languageName(lang)).replaceAll('{{needs_you}}', needsYou);
   let text;

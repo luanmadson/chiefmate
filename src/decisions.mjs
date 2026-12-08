@@ -39,7 +39,7 @@ import { sendByOwner, sendOffer } from './localpr.mjs';
 import { closePr, discardRun, fixFor, fixState, mergePr, mergeRun, prNumber, prRef, verdictOf } from './merge.mjs';
 import { reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
-import { newsPending, reportEvent, withdrawNews } from './news.mjs';
+import { newsPending, pendingNewsRefs, reportEvent, withdrawNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { mergedPrs, notePr, prKey, prState, rereadPr, settlePr } from './openprs.mjs';
 import { decideItem, itemUndoBlock, planItems, undoItemDecision } from './planning.mjs';
@@ -116,6 +116,8 @@ function projectOf(project, config) {
 
 /** The questions still open, oldest first. */
 export const openQuestions = () => readQuestions().filter(q => q.status === 'open');
+/** One question on record, open or not (cli.mjs ask-owner show), or null. */
+export const findQuestion = id => readQuestions().find(q => q.id === Number(String(id ?? '').replace(/^#/, ''))) ?? null;
 
 /**
  * Closes a question: answered with one of its options, what the owner wrote ("note": an explanation with the option,
@@ -1202,14 +1204,15 @@ const HISTORY_HOURS = 24; // the decisions the app lists
  * anything else that can't; "undone"; "read": the manager or the agent already has it; "started", "used", "expired",
  * "ended", "changed", "gone").
  */
-export function undoBlock(entry) {
+export function undoBlock(entry, { pending = null, state = null } = {}) {
   if (entry.final) return 'final';
   if (entry.undone) return 'undone';
-  // No news on record (the manager's updates off): nobody read it.
-  const unread = entry.news ? newsPending(entry.news) : true;
+  // No news on record (the manager's updates off): nobody read it. "pending" and "state", read once for many entries
+  // (recentDecisions): the news still waiting (pendingNewsRefs) and data/state.json.
+  const unread = entry.news ? (pending ? pending.has(entry.news) : newsPending(entry.news)) : true;
   switch (entry.kind) {
     case 'seen':
-      return readState().attention_seen?.[entry.ref] ? null : 'changed';
+      return (state ?? readState()).attention_seen?.[entry.ref] ? null : 'changed';
     case 'plan':
       return itemUndoBlock(entry);
     case 'request':
@@ -1241,10 +1244,21 @@ export function undoBlock(entry) {
 /** The owner's decisions of the last day, newest first, each with whether it can still be undone ("canUndo"). */
 export function recentDecisions(max = 20) {
   const since = Date.now() - HISTORY_HOURS * 3600_000;
-  return readDecisionLog().filter(e => Date.parse(e.at) >= since).reverse().slice(0, max).map(e => {
+  const entries = readDecisionLog().filter(e => Date.parse(e.at) >= since).reverse().slice(0, max);
+  // data/state.json and the news waiting, read once for all the entries rather than once for each
+  let known = {};
+  try {
+    if (entries.length) {
+      const state = readState();
+      known = { state, pending: pendingNewsRefs(state) };
+    }
+  } catch {
+    known = {};
+  }
+  return entries.map(e => {
     let block;
     try {
-      block = undoBlock(e);
+      block = undoBlock(e, known);
     } catch {
       block = 'gone';
     }

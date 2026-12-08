@@ -2331,9 +2331,23 @@ export async function execute(run, { front = false } = {}) {
           log(t("Running the project's checks"));
           l.doing = t("running the project's checks");
         }
-        const checks = delegated ? await checksRun() : [];
+        let checks = delegated ? await checksRun() : [];
+        // A failed check runs once more before the manager is called in (defects 113 and 122): a flaky one then passes,
+        // its first failure kept on the check ("first") and in the run's log; one failing again escalates the review
+        // with its last lines (settleDelegation).
+        const failedFirst = checks.filter(c => !c.ok).map(c => c.command);
+        if (failedFirst.length) {
+          log(t('A check failed ({commands}): it runs once more before the manager is called in', { commands: failedFirst.join(', ') }));
+          const again = await withoutScratch(scratch, () => runChecks(dir, failedFirst));
+          checks = checks.map(c => {
+            const second = !c.ok && again.find(a => a.command === c.command);
+            return second ? { ...second, retried: true, first: c.output } : c;
+          });
+          for (const c of checks.filter(c => c.retried && c.ok)) log(t('{command} passed the second time. Its first failure: {output}', { command: c.command, output: clip(c.first, 600) }));
+        }
         const skipped = settleDelegation(run, { delegated, checks });
         saveRun(run);
+        if (run.lead?.escalated?.output) log(t('The failed checks, last lines: {output}', { output: run.lead.escalated.output }));
         if (skipped) {
           checked = checks;
           log(t('Reviewed by {lead}: the manager gets only its verdict, to decide the merge', { lead: t(agents[LEAD]?.name ?? LEAD) }));

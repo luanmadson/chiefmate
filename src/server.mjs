@@ -62,7 +62,7 @@ import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spe
 import { changeExpense, projectCosts } from './costs.mjs';
 import { activeRun, createRun, describeLater, doingNow, liveRuns, liveSpeech, needsBrief, outcomeLater, pauseLive, retryRun, setRunLevel, stepSays } from './runs.mjs';
 import { speechView } from './speech.mjs';
-import { chiefmateProject, closeGap, recordGap } from './gaps.mjs';
+import { chiefmateProject, closeGap, mergeGap, recordGap } from './gaps.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
 import { markArchived, missionStanding, standingOf } from './standing.mjs';
 import { changeSteer, steerView } from './steer.mjs';
@@ -711,7 +711,7 @@ function buildState() {
     // The calls' settings (src/needs.mjs): the longest a step waits for the owner, the waits offered, the on-call.
     calls: callsView(config),
     prompts: { ...builderStatus(config), syncing: isSyncing(), cdp: !!config.browser_cdp },
-    focus: focus(config),
+    focus: focus(config, { runs }),
     // The owner's focus (src/steer.mjs): the mode, its line, the latest changes and each project's control and hold.
     steer: steerView(config),
     // Every run going on (one per project, up to "max_parallel"); "current" is the oldest, for older readers of the API.
@@ -1331,9 +1331,11 @@ export function startServer() {
           return reply(res, 200, await withOverlap(run));
         }
         case '/api/gap':
-          // The manager's tool gaps (src/gaps.mjs): "record" one more case, or "close" one.
+          // The manager's tool gaps (src/gaps.mjs): "record" one more case (of an open one with "same"), "merge" one
+          // recorded again in other words into the one it repeats ("into"), or "close" one.
           if (body.action === 'close') return reply(res, 200, { gap: closeGap(body.id, body.note) });
-          return reply(res, 200, { gap: await recordGap({ what: body.what, example: body.example, by: body.by ?? 'manager' }) });
+          if (body.action === 'merge') return reply(res, 200, { gap: await mergeGap(body.id, body.into) });
+          return reply(res, 200, { gap: await recordGap({ what: body.what, example: body.example, by: body.by ?? 'manager', same: body.same ?? null }) });
         case '/api/session': {
           // With "dryRun": the folder and the first message it would open with, and nothing opens.
           if (body.dryRun) {

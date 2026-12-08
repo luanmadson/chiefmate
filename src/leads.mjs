@@ -272,8 +272,18 @@ export const awaitsDelegation = run => !!run.lead?.verdict && !run.lead?.escalat
 export function settleDelegation(run, { delegated, checks = [] }) {
   const failed = checks.filter(c => !c.ok);
   if (!delegated) escalate(run, 'level');
-  else if (failed.length) escalate(run, 'checks', failed.map(c => c.command).join(', '));
-  else {
+  else if (failed.length) {
+    escalate(run, 'checks', failed.map(c => c.command).join(', '));
+    // The last lines of each failed check, for the manager's review and the run's log: with the command's name alone, a
+    // flaky failure could not be told from a real one (defects 113 and 122). "retried": it failed again when run once more.
+    const each = Math.floor(1600 / failed.length);
+    run.lead.escalated.output = failed.map(c => {
+      const head = `$ ${c.command}${c.retried ? ' (failed twice)' : ''}`;
+      const out = String(c.output ?? '').trim();
+      const room = Math.max(each - head.length - 1, 80);
+      return out ? `${head}\n${out.length > room ? `…${out.slice(-(room - 1))}` : out}` : head;
+    }).join('\n\n');
+  } else {
     Object.assign(run.review, { status: 'skipped', delegated: true });
     return true;
   }
@@ -580,6 +590,7 @@ export function finalReviewLines(run, lead) {
   }
   if (escalated) {
     lines.push('', `This run is level 1, so its team lead did the final review, but it comes to you because ${ESCALATIONS[escalated.why] ?? escalated.why}${escalated.note ? ` (${escalated.note})` : ''}. Review it fully, as usual.`);
+    if (escalated.output) lines.push('', 'The last lines of the failed checks (each one already failed twice when it says so):', '```', escalated.output, '```');
   }
   const name = lead?.name ?? LEAD;
   if (run.lead.opinion) lines.push('', reviews.length ? `## The team lead's last review (by ${name})` : `## The team lead's opinion (first review, by ${name})`, run.lead.opinion);

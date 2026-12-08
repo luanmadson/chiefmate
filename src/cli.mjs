@@ -20,7 +20,7 @@ const option = name => {
 };
 const has = name => rest.includes(name);
 // The words of a command that are not options nor their values ("--title <text>").
-const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since'];
+const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since', '--same-as', '--into'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
 const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
@@ -1767,15 +1767,31 @@ async function gapCommand() {
     console.log(`Closed: #${g.id} ${g.what}`);
     return;
   }
-  // "gap <what was missing>": one more case.
+  // "gap merge <n> --into <m>": the same gap recorded again in other words joins the one it repeats.
+  if (first === 'merge') {
+    const into = option('--into');
+    if (!more[0] || !into) throw new Error('Use: node src/cli.mjs gap merge <n> --into <m> (gap list shows them)');
+    const body = { action: 'merge', id: more[0], into, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
+    const g = (await apiOr('/api/gap', body, async () => ({ gap: await gaps.mergeGap(more[0], into) }))).gap;
+    console.log(`Merged #${String(more[0]).replace(/^#/, '')} into #${g.id} ${g.what} (${g.count}x)${g.plan ? `, on the planning board as #${g.plan}` : ''}.`);
+    return;
+  }
+  // "gap <what was missing>": one more case; "--same-as <n>": one more case of open gap n, said in other words.
   const what = [first, ...more].join(' ');
-  const g = await recordGapNow(what, option('--example'));
+  const same = option('--same-as');
+  if (has('--same-as') && !same) throw new Error('Which gap? --same-as <n> (gap list shows them)');
+  const g = await recordGapNow(what, option('--example'), same);
   console.log(`Recorded: #${g.id} ${g.what} (${g.count}x)${g.plan ? `. Proposed on the planning board as #${g.plan}.` : g.count < gaps.PROPOSE_AT ? '. If it comes up again, it becomes a proposal.' : ''}`);
+  // A new gap that looks like an open one: most likely the same tool, said in other words.
+  if (g.count === 1 && !same) {
+    const like = gaps.similarGaps(g.what, gaps.readGaps(), { except: g.id }).slice(0, 3);
+    if (like.length) console.log(`It looks like ${like.map(x => `#${x.gap.id} (${clip(x.gap.what, 90)})`).join(', ')}. If it is the same tool: node src/cli.mjs gap merge ${g.id} --into ${like[0].gap.id}`);
+  }
 }
 
-/** Records a tool gap through the running Chiefmate, else here. */
-async function recordGapNow(what, example) {
-  const body = { action: 'record', what, example, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
+/** Records a tool gap through the running Chiefmate, else here. same: an open gap this one repeats. */
+async function recordGapNow(what, example, same = null) {
+  const body = { action: 'record', what, example, same, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' };
   return (await apiOr('/api/gap', body, async () => ({ gap: await (await import('./gaps.mjs')).recordGap(body) }))).gap;
 }
 
@@ -2021,6 +2037,21 @@ async function main() {
         }
         return;
       }
+      if (rest[0] === 'show') {
+        const id = words()[1];
+        if (!id) throw new Error('Which question? node src/cli.mjs ask-owner show <id> (ask-owner list shows the open ones)');
+        const { findQuestion } = await import('./decisions.mjs');
+        const q = findQuestion(id);
+        if (!q) throw new Error(`Question ${id} not found (ask-owner list shows the open ones).`);
+        console.log(`#${q.id}  ${String(q.at ?? '').slice(0, 16).replace('T', ' ')}  ${q.project ?? '-'}  level ${q.level ?? '?'}  ${q.status}: ${q.question} ${choices(q)}`);
+        if (q.context) console.log(`Context: ${q.context}`);
+        const link = q.link ? [q.link.plan ? `item #${q.link.plan}` : '', q.link.run ? `run ${q.link.run}` : '', q.link.pr ?? ''].filter(Boolean).join(', ') : '';
+        if (link) console.log(`About: ${link}`);
+        const when = at => String(at ?? '').slice(0, 16).replace('T', ' ');
+        if (q.answered_at) console.log(`The owner's answer (${when(q.answered_at)}): ${q.answer ?? '(none of the options)'}${q.note ? `; wrote: ${q.note}` : ''}`);
+        if (q.closed) console.log(`Closed (${when(q.closed.at)}, by ${q.closed.by ?? '?'}): ${q.closed.reason ?? ''}`);
+        return;
+      }
       if (['edit', 'close'].includes(rest[0])) {
         // Its own questions: never another agent's to change. The owner answers or discards them on their cards.
         if (process.env.CHIEFMATE_SESSION && !process.env.CHIEFMATE_MANAGER) throw new Error("Only the manager edits or closes its questions: tell it with \"chat say\".");
@@ -2038,6 +2069,10 @@ async function main() {
       }
       const question = words()[0];
       if (!question) throw new Error('Which question? node src/cli.mjs ask-owner "<question>" --context "<explanation>" --options "Yes|No|Wait"');
+      // A single word is a subcommand mistyped, not a question ("ask-owner show 35" made a card called "show"): refused.
+      if (!/\s/.test(question.trim()) && !question.includes('?')) {
+        throw new Error(`"${clip(question, 40)}" is not a question. Use: ask-owner "<question>" --context "<explanation>" --options "Yes|No|Wait" | list | show <id> | edit <id> | close <id>`);
+      }
       const q = (await api('/api/ask-owner', { question, ...told, plan: option('--plan'), run: option('--run'), pr: option('--pr'), todo: has('--todo') })).question;
       console.log(`Question #${q.id} is waiting for the owner in the app: ${q.question} ${choices(q)}`);
       console.log('The answer comes back to you as "owner_decided" news. Do not ask it again in the conversation: one line pointing to the card.');
