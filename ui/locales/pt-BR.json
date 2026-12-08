@@ -3916,5 +3916,10 @@
   "{count} set aside": "{count} fora da lista",
   "History": "Histórico",
   "In which project? The task goes to its form in Tasks and history, with this agent chosen.": "Em qual projeto? A tarefa vai para o formulário de Tarefas e histórico dele, com este agente escolhido.",
-  "Continue": "Continuar"
+  "Continue": "Continuar",
+  "The own copy of the parallel front in {path} is not a worktree of the project: Chiefmate does not remove it. Delete the folder once nothing in it is wanted.": "A cópia própria da frente paralela em {path} não é um worktree do projeto: o Chiefmate não a remove. Apague a pasta quando nada nela for necessário.",
+  "A check failed ({commands}): it runs once more before the manager is called in": "Uma verificação falhou ({commands}): ela roda mais uma vez antes de chamar o gerente",
+  "{command} passed the second time. Its first failure: {output}": "{command} passou na segunda vez. A primeira falha: {output}",
+  "The failed checks, last lines: {output}": "As verificações que falharam, últimas linhas: {output}",
+  "The parallel front “{title}” ({project}) left a folder that is not a worktree of the project in {dir}: Chiefmate does not remove it. Delete it once nothing in it is wanted.": "A frente paralela “{title}” ({project}) deixou em {dir} uma pasta que não é um worktree do projeto: o Chiefmate não a remove. Apague-a quando nada nela for necessário."
 }

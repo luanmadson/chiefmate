@@ -686,7 +686,7 @@ function busyProjects() {
  * The project in focus: the oldest run going on now (with the others in "others") or, when nothing runs, the next
  * run in the queue (the first one ready to start, else the one that waits the least). Null when there is neither.
  */
-export function focus(config = loadConfig()) {
+export function focus(config = loadConfig(), { runs: known = null } = {}) {
   const about = run => ({
     project: run.project, projectName: config.projects?.[run.project]?.name ?? run.project,
     run: run.id, title: run.title, summary: run.summary ?? null, kind: run.kind, mission: run.mission ?? null,
@@ -703,7 +703,7 @@ export function focus(config = loadConfig()) {
   // one that waits for another run's work (src/after.mjs), nor one of a project waiting for a quarantined file, for the owner's free terminal (src/terminal.mjs) or for its
   // account's sign-in (src/identity.mjs)
   const steer = readSteer();
-  const runs = listRuns();
+  const runs = known ?? listRuns();
   const holders = copyHolders(runs);
   const holds = accountHolds(config);
   const d = doNowNow(runs, undefined, { holds, config });

@@ -1,6 +1,6 @@
 // What Chiefmate keeps: runs, account usage, the conversation with the manager, notifications and the schedule state.
 import { randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { accountData, defaultAccount } from './accounts.mjs';
 import { DATA, ensureDir, now, readJson, RUNS, writeJson } from './util.mjs';
@@ -82,10 +82,47 @@ export function settleRunOutside(listed, reason, url) {
   return saveRun(run);
 }
 
+// The runs' files as last read, by name: { mtimeMs, size, ino, readAt, text }. listRuns() reads a file again only when
+// its date, size or identity changed, or when it changed too close to the last reading to tell (two writes within one
+// tick of the clock can leave the same date): the app lists every run every few seconds, and reading all of them each
+// time was much of the server's work. Each call parses its own copy, so what a caller changes in a run reaches no other.
+const runTexts = new Map();
+const SETTLED_MS = 2000;
+
+function runText(file, readAt) {
+  const full = path.join(RUNS, file);
+  let info;
+  try {
+    info = statSync(full);
+  } catch {
+    return null; // gone, or not readable right now: left out, as before
+  }
+  const kept = runTexts.get(file);
+  if (kept && kept.mtimeMs === info.mtimeMs && kept.size === info.size && kept.ino === info.ino && info.mtimeMs < kept.readAt - SETTLED_MS) return kept.text;
+  try {
+    const text = readFileSync(full, 'utf8');
+    runTexts.set(file, { mtimeMs: info.mtimeMs, size: info.size, ino: info.ino, readAt, text });
+    return text;
+  } catch {
+    runTexts.delete(file);
+    return null;
+  }
+}
+
 export function listRuns() {
-  return readdirSync(RUNS)
-    .filter(f => f.endsWith('.json'))
-    .map(f => readRun(f.slice(0, -5)))
+  const files = readdirSync(RUNS).filter(f => f.endsWith('.json'));
+  const listed = new Set(files);
+  for (const file of runTexts.keys()) if (!listed.has(file)) runTexts.delete(file);
+  const readAt = Date.now();
+  return files
+    .map(file => {
+      const text = runText(file, readAt);
+      try {
+        return text === null ? null : closeRunRequests(JSON.parse(text));
+      } catch {
+        return null;
+      }
+    })
     .filter(Boolean)
     .sort((a, b) => (b.created ?? '').localeCompare(a.created ?? ''));
 }

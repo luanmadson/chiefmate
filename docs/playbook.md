@@ -114,7 +114,8 @@ Chiefmate improves itself: the crew works on a copy of this repository and every
    Any change in these places must be explained in the pull request, under a "Security" heading.
 6. **The look**: dark and formal, with thin lines, square corners and brass as the only accent color. No rounded, generic web look. The crew's faces are illustrated busts, lit from the upper left, with the state in the expression. The other colors only say a state (the attention levels, the kinds of message in the conversation) and never decorate; a new one comes with a word or an icon that says the same.
 7. **Windows scripts** (`.ps1`, `.vbs`) are ASCII-only, with CRLF line endings. A launcher starts Chiefmate with `node src/cli.mjs server --log` and never redirects its output (`>> dataserver.log`): cmd keeps a redirected file locked while Chiefmate runs, and the self-update could not restart it.
-8. **One improvement at a time, unless the task asks for more**, small and complete. Small, safe fixes in the same place go with it, listed in the pull request; larger ones are changes of their own. Update the README and this playbook when your change makes them outdated.
+8. **One improvement at a time, unless the task asks for more**, small and complete. Small, safe fixes in the same place go with it, listed in the pull request; larger ones are changes of their own. Update the README and this playbook when your change makes them outdated, and only the lines it makes outdated: no new section, rewording or reorganization of either file as part of another change (a reorganization is a change of its own, when asked). Every run going on touches these two files, and each edit there is a likely conflict with the others.
+9. **New tests go in their module's own test file**: `scripts/<module>.test.mjs`, added to the `test` script in `package.json`. `scripts/unit.mjs` and `scripts/smoke.mjs` are touched by every run and make most of the conflicts between runs: change them only to fix or extend a test that is already there.
 
 ## What waits for the owner
 
@@ -147,14 +148,14 @@ The owner decided it in November 2026: six emergency lockdowns in six days, all 
 ## Where the work comes from
 
 1. The open issues of this repository (`gh issue list --state open`), oldest first, unless one is labeled `priority`.
-2. If there are none: what you can see is weak. A bug, an unclear text, a confusing screen, a missing piece of documentation.
+2. If there are none: what you can see is weak. A bug, an unclear text, a confusing screen, a missing piece of documentation. An improvement nobody asked for goes to the planning board as a proposal for the owner to decide, not straight into a change: Chiefmate's own work competes with the owner's projects for the same plan.
 
 Pick one thing and finish it. Say in your report which issue it closes, if any.
 
 ## How to test
 
 - `npm run check`: the syntax of every script, and the translations.
-- `npm test`: the unit tests (`scripts/unit.mjs` and `scripts/energy.test.mjs`, `node:test`), with made-up files in a temporary folder.
+- `npm test`: the unit tests (`scripts/unit.mjs` and the modules' own `scripts/*.test.mjs`, `node:test`), with made-up files in a temporary folder.
   - `scripts/unit.mjs` runs in a temporary data folder (`scripts/unit-data.mjs`, imported first; `CHIEFMATE_DATA` is kept when given) and still sets `CHIEFMATE_TEST` as a second safety, so that: `reportEvent` (`src/news.mjs`) then drops every news and `notify` (`src/notify.mjs`) shows and records nothing, so no test reaches the manager or the owner. A function that tells someone takes its teller as an option (the assisted sign-in's `tell` and `alarm`, the identity alarm passed on to `changeRecords`): give the tests a recorder.
   - `scripts/needs-cards.test.mjs` (the cards of the pull requests with no run, the manager's questions) uses a made-up GitHub, and passes again on the same data folder.
   - `scripts/actions.test.mjs` (the cards of what only the owner can do) does too, with made-up runs and notices.

@@ -26,7 +26,7 @@ import { closingState, closingTurn, closingWatch, compactCommand, compactWarn, N
 import { liveTurn } from '../src/runs.mjs';
 import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
-import { agentMessage, answerText, composeMessage, LOUD_MARKS, midAnswerMessage, newsMessage, quietEvents, quietItems, renewShare, RENEW_TOKENS, situationChanges, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
+import { agentMessage, answerText, composeMessage, LOUD_MARKS, midAnswerMessage, newsMessage, quietEvents, quietItems, renewShare, RENEW_TOKENS, situationChanges, WHOLE_SITUATION_MS, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
 import { backupAlerts, backupLine, backupText, loginText } from '../src/plan.mjs';
 import { backupCause, backupConfig, backupProblems, explicitAgent, faceSeed, loadAgents, memberId, projectCrew, redactConfig } from '../src/config.mjs';
@@ -8139,18 +8139,29 @@ test("an answer to quiet news or agents' messages alone stays out of the convers
 });
 
 test('a notice gets only what changed in the situation; the whole one after a new session or a compaction (item 383)', () => {
-  const base = { at: '2026-11-30T12:00:00Z', text: 'Now: 12:00.\nRunning: nothing.\nQueue: empty.\nDefects: 2 open.', session: 's1', compactions: 0 };
+  const base = { at: '2026-11-30T12:00:00Z', text: 'Now: 12:00.\nRunning: nothing.\nQueue: empty.\nDefects: 2 open.', session: 's1', compactions: 0, whole: '2026-11-30T11:00:00Z' };
   const now = 'Now: 12:30.\nRunning: run A.\nQueue: empty.';
-  const changes = situationChanges(now, base, { session: 's1', compactions: 0 });
+  const at = Date.parse('2026-11-30T12:30:00Z');
+  const changes = situationChanges(now, base, { session: 's1', compactions: 0, at });
   assert.match(changes, /^<situation changes-since=/);
   assert.match(changes, /Running: run A\./);
   assert.match(changes, /Now: 12:30\./);
   assert.doesNotMatch(changes, /Queue: empty/, 'an unchanged line went again');
   assert.match(changes, /No longer in the situation:\n- Defects: 2 open\./);
   assert.doesNotMatch(changes, /- Running: nothing/, 'a changed line is not also listed as gone');
-  assert.equal(situationChanges(now, base, { session: 's2', compactions: 0 }), null, 'another session');
-  assert.equal(situationChanges(now, base, { session: 's1', compactions: 1 }), null, 'compacted since');
-  assert.equal(situationChanges(now, null, { session: 's1' }), null, 'nothing to compare with');
+  assert.equal(situationChanges(now, base, { session: 's2', compactions: 0, at }), null, 'another session');
+  assert.equal(situationChanges(now, base, { session: 's1', compactions: 1, at }), null, 'compacted since');
+  assert.equal(situationChanges(now, null, { session: 's1', at }), null, 'nothing to compare with');
+});
+
+test('the whole situation goes again every 4 hours, also within one conversation', () => {
+  const base = { at: '2026-12-07T12:00:00Z', text: 'Now: 12:00.\nQueue: empty.', session: 's1', compactions: 0, whole: '2026-12-07T09:00:00Z' };
+  const now = 'Now: 12:30.\nQueue: empty.';
+  assert.equal(WHOLE_SITUATION_MS, 4 * 3600_000);
+  assert.match(situationChanges(now, base, { session: 's1', at: Date.parse('2026-12-07T12:59:00Z') }), /^<situation changes-since=/, 'within 4 hours of the whole one');
+  assert.equal(situationChanges(now, base, { session: 's1', at: Date.parse('2026-12-07T13:00:00Z') }), null, '4 hours after the whole one');
+  assert.equal(situationChanges(now, { ...base, whole: undefined }, { session: 's1', at: Date.parse('2026-12-07T12:30:00Z') }), null, 'a base saved before "whole"');
+  assert.equal(situationChanges(now, { ...base, whole: 'not a date' }, { session: 's1', at: Date.parse('2026-12-07T12:30:00Z') }), null, 'an unreadable "whole"');
 });
 
 test('the conversation renews near 250k tokens, or at 75% of a smaller window (item 384)', () => {
