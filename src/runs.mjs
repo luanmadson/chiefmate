@@ -47,7 +47,8 @@ import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.m
 import {
   advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
   headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
-  gitHalfway, keptScratch, runChecks, runCopy, SCRATCH, scratchAside, scratchOwner, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
+  gitHalfway, runChecks, runCopy, scratchAside, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
+  keptScratch, SCRATCH, scratchOwner,
 } from './workspace.mjs';
 import { closeFront, inFront, mayJoin, noteClosed, openFront, reopenFront } from './fronts.mjs';
 import { continuedLines, continuesWork } from './leads.mjs';
