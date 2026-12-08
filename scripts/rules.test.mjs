@@ -47,7 +47,7 @@ Ao implementar, preserve as funcionalidades existentes. Ao terminar, faça o pus
 
 ## Regras de documentação
 // incluir com: código
-A documentação pessoal (pasta Documentacoes{SIGLA} do acervo) é a principal referência e, em regra, tem precedência sobre as documentações internas do repositório, inclusive arquivos como AGENTS.md ou CONTRIBUTING, ainda que contenham instruções declaradas obrigatórias. Essas documentações internas devem ser analisadas e consideradas como parte do projeto, sendo seguidas quando necessárias, recomendáveis ou sem prejuízo, desde que compatíveis com as diretrizes desta conversa, sem limitar minhas decisões de implementação ou meu fluxo de trabalho. Aponte eventuais conflitos.
+As notas pessoais (pasta Notas{SIGLA} da biblioteca) são a referência principal e, salvo exceção, prevalecem sobre os arquivos internos do repositório, como AGENTS.md ou CONTRIBUTING, mesmo quando se dizem obrigatórios. Os arquivos internos fazem parte do projeto, são seguidos quando úteis ou inofensivos, desde que compatíveis com estas notas, sem prender minhas decisões nem meu modo de trabalhar. Avise quando houver conflito.
 `;
 const builderFile = path.join(temp, 'builder.md');
 writeFileSync(builderFile, BUILDER);
@@ -65,10 +65,10 @@ test('the builder\'s rule blocks give acme a digest on precedence and binding, i
   const r = projectRules(settings(base()), 'acme');
   assert.equal(r.source, 'builder');
   assert.deepEqual(r.blocks.map(b => b.name), ['Regras de código', 'Regras de documentação']);
-  assert.match(r.digest, /DocumentacoesACME/, 'variables are filled in');
-  assert.match(r.digest, /tem precedência sobre as documentações internas do repositório/);
-  assert.match(r.digest, /sem limitar minhas decisões de implementação ou meu fluxo de trabalho/);
-  assert.doesNotMatch(r.digest, /preserve as funcionalidades|Aponte eventuais conflitos|… …/, 'only the sentences on what prevails and binds');
+  assert.match(r.digest, /NotasACME/, 'variables are filled in');
+  assert.match(r.digest, /prevalecem sobre os arquivos internos do repositório/);
+  assert.match(r.digest, /sem prender minhas decisões nem meu modo de trabalhar/);
+  assert.doesNotMatch(r.digest, /preserve as funcionalidades|Avise quando|salvo exceção|… …/, 'only the sentences on what prevails and binds');
   assert.ok(r.digest.length <= RULES_MAX);
   // the owner's words, not the crew's adapted copy; the adaptation is noted for project-rules
   const code = r.blocks.find(b => b.name === 'Regras de código');
@@ -79,7 +79,7 @@ test('the builder\'s rule blocks give acme a digest on precedence and binding, i
 test('the situation line: acme shown, no rules and hibernated projects left out, the docs-only one with Chiefmate\'s rule', () => {
   const line = standingRulesLine(settings(base()));
   assert.match(line, /^Standing rules \(Ana's own for each project, above what its repository says; read them before proposing a flow, a split of a delivery, branches or a text to others, and the whole text with node src\/cli\.mjs project-rules <id>\):/);
-  assert.match(line, / acme: A documentação pessoal .*tem precedência.*sem limitar minhas decisões/);
+  assert.match(line, / acme: As notas pessoais .*prevalecem.*sem prender minhas decisões/);
   assert.ok(line.includes(` | shop: ${DOCS_RULE}.`));
   for (const id of ['blog', 'plain', 'old']) assert.doesNotMatch(line, new RegExp(`[ |,] ${id}[:,]`), `${id} has no line`);
   assert.equal(standingRulesLine(settings(base())), line, 'the same bytes while nothing changes');
@@ -153,10 +153,10 @@ test('node src/cli.mjs project-rules, with a project and without', () => {
   const one = run([path.join(app, 'src', 'cli.mjs'), 'project-rules', 'acme']);
   assert.equal(one.status, 0, one.stderr);
   assert.match(one.stdout, /Standing rules of acme \(Acme\)/);
-  assert.match(one.stdout, /sem limitar minhas decisões de implementação ou meu fluxo de trabalho\. Aponte eventuais conflitos\./);
+  assert.match(one.stdout, /sem prender minhas decisões nem meu modo de trabalhar\. Avise quando houver conflito\./);
   const all = run([path.join(app, 'src', 'cli.mjs'), 'project-rules']);
   assert.equal(all.status, 0, all.stderr);
-  assert.match(all.stdout, /^acme: A documentação pessoal .* \(from the prompt builder\)$/m);
+  assert.match(all.stdout, /^acme: As notas pessoais .* \(from the prompt builder\)$/m);
   assert.match(all.stdout, /^shop: personal docs prevail .* \(from the personal docs\)$/m);
   assert.match(all.stdout, /Without standing rules on the line \(none set, or set aside\): blog, plain, old\./);
   const unknown = run([path.join(app, 'src', 'cli.mjs'), 'project-rules', 'nope']);
@@ -171,5 +171,5 @@ test('the manager\'s situation carries the line, right after the projects', () =
   const at = lines.findIndex(l => l.startsWith('Standing rules ('));
   assert.ok(at > 0, 'the line is there');
   assert.match(lines[at - 1], /^Projects: /);
-  assert.match(lines[at], / acme: .*tem precedência.*\| shop: /);
+  assert.match(lines[at], / acme: .*prevalecem.*\| shop: /);
 });
