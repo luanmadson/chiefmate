@@ -4,10 +4,10 @@
 // server and the owner's command line read the file themselves. The app gets it when its window opens: the server
 // opens it with a one-time pairing code, which the app trades for the key and keeps in this browser's storage for the
 // app's own address.
-import { spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { defaultBrowser, openInBrowser, startDetached } from './defaultbrowser.mjs';
 import { DATA, ensureDir } from './util.mjs';
 
 export const SECURITY_DIR = path.join(DATA, 'security');
@@ -93,19 +93,17 @@ const WINDOW_GAP_MS = 15_000;
 let lastWindow = 0;
 
 /**
- * Opens the app in a window of its own on this computer (Edge or Chrome, "browser"), with a pairing code, at most once
- * every 15 seconds. "section": the app's section to show (letters only). Without a browser it opens nothing, and
- * scripts/open.vbs opens the app as before. The smoke test's temporary Chiefmate opens nothing: { dryRun: true }.
+ * Opens the app on this computer in the owner's default browser (src/defaultbrowser.mjs: an app window in a Chromium
+ * browser, a new window in Firefox), with a pairing code, at most once every 15 seconds. "section": the app's section to
+ * show (letters only). The smoke test's temporary Chiefmate opens nothing: { dryRun: true }. "browser" and "start" stand
+ * in for the default browser and the launch in the tests.
  */
-export function openAppWindow({ port, section = '', browser = null, at = Date.now(), dryRun = !!process.env.CHIEFMATE_SMOKE } = {}) {
+export function openAppWindow({ port, section = '', browser = undefined, start = startDetached, at = Date.now(), dryRun = !!process.env.CHIEFMATE_SMOKE } = {}) {
   if (at - lastWindow < WINDOW_GAP_MS) return { opened: false, wait: true };
   const hash = /^[a-z]{1,20}$/.test(section) ? `#${section}` : '';
   if (dryRun) return { opened: false, dryRun: true };
-  if (!browser) return { opened: false };
   lastWindow = at;
   const url = `http://localhost:${port}/?pair=${pairingCode(at)}${hash}`;
-  const child = spawn(browser, [`--app=${url}`, '--window-size=1480,940'], { detached: true, stdio: 'ignore' });
-  child.on('error', () => {});
-  child.unref();
-  return { opened: true };
+  const how = openInBrowser(url, { mode: 'app', browser: browser === undefined ? defaultBrowser() : browser, size: '1480,940', start });
+  return { opened: true, how };
 }

@@ -6,12 +6,11 @@
 // Playwright does underneath), so Chiefmate keeps having no dependencies.
 // The sign-in window never stays open for good: past LOGIN_MINUTES the server closes it (data/usage-login.json keeps
 // which one it is), reads once more, and the app keeps a single "Sign in to claude.ai" card with a button to reopen it.
-// A page a step asks the owner to see (needs-you, src/needs.mjs) opens in a window on the same profile, with the same
-// time limit while the reading is on: both warn WARN_MINUTES before closing, and wait while the owner is using them.
+// It warns WARN_MINUTES before closing, and waits while the owner is using it. A page a step asks the owner to see
+// (needs-you) opens in the owner's default browser instead (src/defaultbrowser.mjs), never on this profile.
 // Each Claude account (src/accounts.mjs) is read on a profile of its own, signed in to that account: the account whose
 // records predate accounts (legacyAccount, also once it has a folder of its own) on the profile from before accounts
-// (data/browser-profile), another account in data/accounts/<id>, each with its own status and sign-in window. A
-// request's page always opens on the first profile.
+// (data/browser-profile), another account in data/accounts/<id>, each with its own status and sign-in window.
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -23,7 +22,6 @@ import { readState } from './store.mjs';
 import { DATA, ensureDir, now, readJson, writeJson } from './util.mjs';
 
 export const PROFILE_DIR = path.join(DATA, 'browser-profile');
-const OWNER_FILE = path.join(DATA, 'owner-window.json');
 
 /**
  * The account read when none is given: the one whose records predate accounts (legacyAccount), whose profile is the
@@ -158,7 +156,6 @@ function windowInUse(win) {
 
 const WINDOWS = {
   login: { file: account => filesOf(account).login, profile: account => filesOf(account).profile, target: 'chiefmate:usage', title: () => t('The claude.ai sign-in window closes soon') },
-  owner: { file: () => OWNER_FILE, profile: () => PROFILE_DIR, target: 'chiefmate:operations', title: () => t("The window opened for a step's request closes soon") },
 };
 
 const warnOwner = kind => () =>
@@ -197,22 +194,16 @@ export const openLogin = (config = loadConfig(), stand = {}, account = null) => 
 /** Claude Code's sign-in page on an account's claude.ai reading profile (src/signin.mjs, place "profile"), as its sign-in window. */
 export const openOnProfile = (url, config = loadConfig(), account = null, stand = {}) => openWindow('login', url, config, { ...stand, account: account ?? readerAccount(config), restart: true });
 
-/** A page a step asks you to see (needs-you): each new one gives the window the full time again. */
-export const openOwnerPage = (url, config = loadConfig(), stand = {}) => openWindow('owner', url, config, { ...stand, restart: true });
-
-/** The page window opened last for a step's request: { pid, image, opened, warned, closed, timed_out }. */
-export const ownerWindowState = () => readJson(OWNER_FILE, {});
-
 const minding = new Map();
 
 /**
  * Called by the watch: notes a window closed by you; WARN_MINUTES before its time limit, tells you it will close; past
  * the limit, and at least WARN_MINUTES after that warning, closes it, unless you are using it right now (then it waits
- * for the next check). Not "timed" (a request's page while the reading is off), it only notes the window closed.
+ * for the next check).
  * Returns "open", "warned", "closed" or "timed_out", or null with no window open.
  * "alive", "close", "inUse" and "warn" stand in for Windows and its notifications in the tests.
  */
-function mindWindow(kind, { at = Date.now(), timed = true, alive = windowAlive, close = closeWindow, inUse = windowInUse, warn = warnOwner(kind), account = null } = {}) {
+function mindWindow(kind, { at = Date.now(), alive = windowAlive, close = closeWindow, inUse = windowInUse, warn = warnOwner(kind), account = null } = {}) {
   const file = WINDOWS[kind].file(account);
   const profile = WINDOWS[kind].profile(account);
   const key = `${kind}:${file}`;
@@ -225,7 +216,6 @@ function mindWindow(kind, { at = Date.now(), timed = true, alive = windowAlive, 
       writeJson(file, { ...win, closed: when, timed_out: false });
       return 'closed';
     }
-    if (!timed) return 'open';
     const limit = Date.parse(win.opened) + LOGIN_MINUTES * 60_000;
     const warned = Date.parse(win.warned ?? '') || 0;
     if (!warned) {
@@ -247,7 +237,6 @@ function mindWindow(kind, { at = Date.now(), timed = true, alive = windowAlive, 
 }
 
 export const checkLogin = (stand, account = null) => mindWindow('login', { ...stand, account });
-export const checkOwnerWindow = stand => mindWindow('owner', stand);
 
 /**
  * The reading needs you to sign in: never signed in, signed out, or the sign-in window closed by its time limit with
@@ -671,11 +660,7 @@ export function readingDue({ status = {}, login = {}, everyHours, away = false, 
 export function readWhenDue(config) {
   const { enabled, everyHours } = readerSettings(config);
   const accounts = readerAccounts(config);
-  // A request's page only gives way to the reading: with the reading off, it stays open until you close it.
-  const open = [
-    ...accounts.map(account => loginOpen(loginState(account)) && checkLogin({}, account)),
-    loginOpen(ownerWindowState()) && checkOwnerWindow({ timed: enabled }),
-  ].filter(Boolean);
+  const open = accounts.map(account => loginOpen(loginState(account)) && checkLogin({}, account)).filter(Boolean);
   for (const check of open) check.catch(error => console.error('Browser window:', error.message));
   if (open.length || !enabled || reading) return;
   // one account at a time, each on its own profile, when its time has come

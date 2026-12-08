@@ -45,7 +45,7 @@ import { chooseTool, GROK_DENY, LOGIN_COMMAND, parseTool, recordQuality, runTool
 import { clip, languageName, now, parseLevel, ROOT, slug, stamp } from './util.mjs';
 import {
   advanceClone, baseBranch, bringBase, changedFiles, checkoutBranch, commitPending, commitsSince, commitSubjects, createBranch, deliverToClone, discardSince, freeBranch, freshenBranch, frontDir,
-  headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
+  headCommit, installSetup, keepOutOfGit, newCommits, noTrace, openPullRequest, parseBranchName, pendingChanges, prepareLibrary, prepareWorkspace, projectDir, restoreShelf, runBranch,
   gitHalfway, runChecks, runCopy, scratchAside, scratchStore, shelfRef, shelveWork, takeScratch, traces, withoutScratch,
 } from './workspace.mjs';
 import { closeFront, inFront, mayJoin, noteClosed, openFront, reopenFront } from './fronts.mjs';
@@ -147,13 +147,16 @@ export const missionLevel = mission => parseLevel(mission?.level);
 
 /**
  * Queues a run. title and summary: given by whoever queues it (the manager's --title and --summary); what is missing
- * comes from the instruction's first sentence at once and from the quick model a moment later (describeLater).
+ * comes from the instruction's first sentence at once and from the quick model a moment later (describeLater). branchName:
+ * the short name of its branch in a project with no trace (parseBranchName), instead of one from the title.
  */
 export function createRun({
   kind, missionId, projectId, agent, instruction, review = false, origin = 'app', notBefore = null, modules = [], plan = null, prompt = null,
   title: givenTitle = null, summary: givenSummary = null, level = null, request = null, tool: givenTool = null, model: givenModel = null, effort: givenEffort = null, area: givenArea = null, due = null,
-  fixOf = null, ownerApproved = null, after: givenAfter = null,
+  fixOf = null, ownerApproved = null, after: givenAfter = null, branchName: givenBranchName = null,
 }, config = loadConfig()) {
+  // The branch's own short name (--branch-name), in a project with no trace: checked, and it names the branch instead of the title.
+  const branchName = parseBranchName(givenBranchName);
   // The tool chosen for the run's crew steps (--tool); none: each member's own (src/tools.mjs).
   const tool = parseTool(givenTool);
   // The model and effort chosen for them (--model, --effort); none: each member's own (src/effort.mjs, taskLevels).
@@ -221,7 +224,7 @@ export function createRun({
   for (let n = 2; existsSync(runFile(id)); n++) id = `${base}-${n}`;
   const run = saveRun({
     id, kind, mission: missionId ?? null, project, title, summary, briefBy, instruction: instruction ?? null, origin,
-    status: 'queued', created: now(), notBefore, branch: runBranch(config.projects[project], id, title), steps, review: finalReview,
+    status: 'queued', created: now(), notBefore, branch: runBranch(config.projects[project], id, title, branchName), steps, review: finalReview,
     modules: (Array.isArray(modules) ? modules : String(modules ?? '').split(',')).map(m => String(m).trim()).filter(Boolean),
     ...(tool ? { tool } : {}),
     ...(model ? { model } : {}),

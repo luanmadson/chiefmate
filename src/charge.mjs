@@ -24,6 +24,7 @@ import { repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, parseLevel, readJson, WORKSPACES, writeJson } from './util.mjs';
+import { parseBranchName } from './workspace.mjs';
 
 /** The profile id of a project's conversation with its agent in charge. */
 export const chargeProfileId = projectId => `project-${projectId}-charge`;
@@ -148,9 +149,10 @@ const describe = r => `request #${r.id} of ${r.project} ("${clip(r.plan, 120)}")
  * The level (1 to 3) is the approval level its decision card shows; kept on the request, so the owner's "Authorize" passes it on.
  * The answer goes back to the conversation with the agent in charge. Returns { request, run, question }.
  */
-export async function answerRequest(id, action, { note = '', by = 'manager', recommend = null, title = null, summary = null, level = null, project = null, run: runId = null } = {}, config = loadConfig()) {
+export async function answerRequest(id, action, { note = '', by = 'manager', recommend = null, title = null, summary = null, level = null, project = null, run: runId = null, branchName = null } = {}, config = loadConfig()) {
   if (!Object.hasOwn(ACTIONS, action)) throw new Error(t('Answer with approve, hold, ask-owner, forward, in-progress or reject.'));
   const status = ACTIONS[action];
+  branchName = parseBranchName(branchName); // checked before anything changes
   // Resolve imports before reading the requests so concurrent answers cannot use the same snapshot.
   const [{ noteSession }, runs, decisions] = await Promise.all([
     import('./sessions.mjs'),
@@ -190,7 +192,7 @@ export async function answerRequest(id, action, { note = '', by = 'manager', rec
       `What ${owner} asked the agent in charge of the project (request #${r.id}): ${r.asked}`,
       ...(why ? [`The manager's note: ${why}`] : []),
     ].join('\n\n');
-    const work = { projectId, instruction, origin: 'owner-request', request: r.id, title, summary, level: approval };
+    const work = { projectId, instruction, origin: 'owner-request', request: r.id, title, summary, level: approval, branchName };
     run = runs.createRun(who.lead ? { ...work, kind: 'ask' } : { ...work, kind: 'task', agent: who.member.id, review: true }, config);
     r.run = run.id;
   } else if (action === 'ask-owner') {

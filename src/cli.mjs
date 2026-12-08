@@ -23,9 +23,10 @@ const has = name => rest.includes(name);
 const VALUED = ['--limit', '--origin', '--plan', '--modules', '--title', '--summary', '--level', '--note', '--recommend', '--project', '--run', '--tool', '--from', '--description', '--for', '--until', '--before', '--instruction-append', '--agent', '--step', '--example', '--reason', '--model', '--effort', '--area', '--by', '--days', '--purpose', '--after', '--hours', '--restart', '--owner-said', '--question', '--context', '--options', '--pr', '--head', '--audit', '--since'];
 const words = () => rest.filter((x, i) => !x.startsWith('--') && !VALUED.includes(rest[i - 1]));
 /** The title and summary given with --title and --summary: nothing is generated for them. */
-const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after') });
-// open-pr's options with a value (a branch that is no run's, its repository, the text's file and the base).
-VALUED.push('--branch', '--repo', '--body-file', '--base');
+const brief = () => ({ title: option('--title'), summary: option('--summary'), level: option('--level'), tool: option('--tool'), model: option('--model'), effort: option('--effort'), area: option('--area'), after: option('--after'), branchName: option('--branch-name') });
+// open-pr's options with a value (a branch that is no run's, its repository, the text's file and the base), and a
+// queued run's own branch name.
+VALUED.push('--branch', '--repo', '--body-file', '--base', '--branch-name');
 /** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
 const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
 const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
@@ -112,7 +113,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 and --area product|app|accounts|security|continuity|conflicts|routine:
                                                 what the run is for, for costs --by area; --parallel [--reason
                                                 "<why>"]: marked as a parallel front, it may start while another
-                                                run of its project goes on (see edit);
+                                                run of its project goes on (see edit); --branch-name <name>: in a
+                                                project with no trace, its branch's short technical name after the
+                                                prefix (a-z, 0-9 and hyphens, at most 40) instead of one from the title;
                                                 docs/effort.md; never the final review's, the leads' or a sensitive
                                                 project's)
                                                 queues a request for the project's team lead ("lead" in its settings):
@@ -1868,8 +1871,7 @@ async function main() {
             try {
               for (let i = 0; i < 20 && !(await answers()); i++) await sleep(500);
               const { openAppWindow } = await import('./owner.mjs');
-              const { browserPath } = await import('./usagepage.mjs');
-              openAppWindow({ port: p, browser: browserPath(loadConfig()) });
+              openAppWindow({ port: p });
             } catch (error) {
               console.error('Power:', error.message);
             }
@@ -2648,13 +2650,15 @@ async function main() {
       return;
     }
     case 'signin-browser': {
-      // Claude Code's BROWSER in the assisted sign-in's window (scripts/signin-browser.cmd): the page in a private window only.
-      const { openSignInPage } = await import('./signin.mjs');
+      // Claude Code's BROWSER in the assisted sign-in's window (scripts/signin-browser.cmd): the page in a private window
+      // of the owner's default browser only (src/signin.mjs signInBrowser).
+      const { openSignInPage, signInBrowser } = await import('./signin.mjs');
       const { browserPath, openOnProfile, readerAccount } = await import('./usagepage.mjs');
       const config = loadConfig();
       const place = process.env.CHIEFMATE_SIGNIN_PLACE === 'profile' ? 'profile' : 'private';
       const account = readerAccount(config, process.env.CHIEFMATE_SIGNIN_ACCOUNT ?? null);
-      const where = openSignInPage(rest[0], { place, browser: browserPath(config), profile: account.missing ? null : url => openOnProfile(url, config, account) });
+      const browser = signInBrowser({ fallback: () => browserPath(config) });
+      const where = openSignInPage(rest[0], { place, browser, profile: account.missing ? null : url => openOnProfile(url, config, account) });
       console.log(where === 'profile' ? "Sign-in page opened on the account's claude.ai reading profile." : 'Sign-in page opened in a private browser window.');
       return;
     }

@@ -18,6 +18,7 @@
 // holds its step parks its run by itself (parkWaitingWhileAway). The on-call outside the app (callOnDuty) is off.
 import { randomUUID } from 'node:crypto';
 import { loadConfig, saveConfig } from './config.mjs';
+import { openInBrowser, webAddress } from './defaultbrowser.mjs';
 import { t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
@@ -25,7 +26,6 @@ import { activeRun, liveOf, liveRuns, noteLive, pauseLive } from './runs.mjs';
 import { listRuns, readRun, readState, recordDecision, runEnded, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { addSpeech } from './speech.mjs';
 import { agentSays } from './talk.mjs';
-import { openOwnerPage } from './usagepage.mjs';
 import { clip, clipLines, now } from './util.mjs';
 
 const OPTIONS_MAX = 6; // as the manager's questions (src/decisions.mjs)
@@ -60,17 +60,18 @@ const runFor = id => activeRun(id) ?? readRun(id);
 /**
  * Opens an address for the owner, without touching the tabs already open:
  * with "browser_cdp" (your own browser, signed in, with remote debugging on), in a new tab of it;
- * without it, in a visible Edge or Chrome on the browser's reading profile (which the crew can't read). With the usage
- * reading on, that window has the sign-in window's time limit (src/usagepage.mjs), so it never keeps the reading out for long.
+ * without it, in your default browser (src/defaultbrowser.mjs), never Edge unless it is the default. "open" stands in for
+ * the browser in the tests.
  */
-export async function openForOwner(url, config = loadConfig()) {
+export async function openForOwner(url, config = loadConfig(), { open = openInBrowser } = {}) {
+  webAddress(url);
   if (config.browser_cdp) {
     const base = String(config.browser_cdp).replace(/\/+$/, '');
     const r = await fetch(`${base}/json/new?${encodeURIComponent(url)}`, { method: 'PUT' });
     if (!r.ok) throw new Error(t("Your browser at {address} didn't open the tab ({status}).", { address: base, status: r.status }));
     return 'browser_cdp';
   }
-  openOwnerPage(url, config);
+  open(url);
   return 'browser';
 }
 

@@ -77,7 +77,7 @@ import { endTalk, interruptTalk, openTalk, talkState, talkTargets, talkTo, talkV
 import { ownerMention, startConsult, waitConsult } from './consult.mjs';
 import { listRuns, readConversation, readNotifications, readPending, readRun, readUsage, runDir, runEnded, shownUsage, stepsOf } from './store.mjs';
 import { checkNow, updateInfo, updateMode, updateNow } from './update.mjs';
-import { browserPath, isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
+import { isReading, loginState, openLogin, readerAccount, readerSettings, readerStates, readerStatus, readUsagePage, signedIn, signInNeeded } from './usagepage.mjs';
 import { clip, now, ROOT, VERSION } from './util.mjs';
 import { changeWindowReset, resetFacts, resetNotices, resetView, useWindowReset, whyText } from './windowreset.mjs';
 import { runCopy } from './workspace.mjs';
@@ -475,6 +475,8 @@ async function projectPage(id) {
 /** The title and summary given with a new run ("title", "summary"): nothing is generated for what is given. */
 const brief = body => ({
   title: typeof body.title === 'string' && body.title.trim() ? body.title : null,
+  // The branch's own short name in a project with no trace (--branch-name), checked by createRun.
+  branchName: typeof body.branchName === 'string' && body.branchName.trim() ? body.branchName : null,
   summary: typeof body.summary === 'string' && body.summary.trim() ? body.summary : null,
   // The manager's approval level (1 to 3) for the owner's decision card.
   level: body.level ?? null,
@@ -1622,7 +1624,7 @@ export function startServer() {
         case '/api/owner/window':
           // The app's window, opened here with a pairing code (scripts/open.vbs, or the app without the key).
           if (remote) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') });
-          return reply(res, 200, openAppWindow({ port, section: String(body.section ?? ''), browser: browserPath(loadConfig()) }));
+          return reply(res, 200, openAppWindow({ port, section: String(body.section ?? '') }));
         case '/api/owner/pair': {
           // The app trades its window's pairing code for the key, once.
           const key = remote ? null : redeemCode(body.code);

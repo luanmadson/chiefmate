@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, openSync, readdirSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { insteadOfEdge } from './defaultbrowser.mjs';
 import { t } from './i18n.mjs';
 import { protectedFolders } from './owner.mjs';
 import { projectClone } from './sessions.mjs';
@@ -601,9 +602,14 @@ export function homePath(input, { home = os.homedir(), blocked = [...blockedPlac
   return { real, dir: !!statOf(real)?.isDirectory() };
 }
 
-/** How a file opens on this computer: { how: 'app' | 'folder' | 'reveal', command, args, verbatim }. */
-export function opening(real, dir, platform = process.platform) {
+/**
+ * How a file opens on this computer: { how: 'app' | 'folder' | 'reveal', command, args, verbatim }. "browser" (Windows):
+ * a type Windows gives to Edge (an .svg, a .pdf...) opens in the owner's default browser instead (insteadOfEdge).
+ */
+export function opening(real, dir, platform = process.platform, { browser = ext => (platform === 'win32' ? insteadOfEdge(ext) : null) } = {}) {
   const how = dir ? 'folder' : OPENS_WITH_APP.has(extension(real)) ? 'app' : 'reveal';
+  const instead = how === 'app' ? browser(extension(real)) : null;
+  if (instead) return { how, command: instead, args: [real] };
   // explorer.exe reads its own command line: a path goes in quotes, or a comma in it would cut it.
   if (platform === 'win32') return { how, command: 'explorer.exe', args: [how === 'reveal' ? `/select,"${real}"` : `"${real}"`], verbatim: true };
   if (how !== 'reveal') return { how, command: platform === 'darwin' ? 'open' : 'xdg-open', args: [real] };
@@ -617,12 +623,13 @@ function launch({ command, args, verbatim }) {
 }
 
 /**
- * Opens a file of your user folder on this computer (homePath): a document with its own app, a folder in the file
- * manager, anything else shown in its folder. With "dryRun", only says which file it is and how it would open.
+ * Opens a file of your user folder on this computer (homePath): a document with its own app (one Windows gives to Edge
+ * in your default browser), a folder in the file manager, anything else shown in its folder. With "dryRun", only says
+ * which file it is and how it would open.
  */
-export function openOnComputer(input, { dryRun = false, home, blocked, start = launch } = {}) {
+export function openOnComputer(input, { dryRun = false, home, blocked, start = launch, platform = process.platform, browser } = {}) {
   const { real, dir } = homePath(input, { home, blocked });
-  const how = opening(real, dir);
+  const how = opening(real, dir, platform, browser ? { browser } : undefined);
   if (!dryRun) start(how);
   return { path: real, dir, how: how.how, ...(dryRun ? { dryRun: true } : {}) };
 }

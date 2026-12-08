@@ -13,7 +13,7 @@ Everything the crew produces reaches you as a **pull request**. Nothing goes liv
 
 ## What you get
 
-- **An app window**, with no browser bar, and nine sections:
+- **An app window** in your default browser (with no browser bar in Chrome, Edge or Brave; a window of its own in Firefox), and nine sections:
 
   | Section | What it is for |
   |---|---|
@@ -193,7 +193,7 @@ node <chiefmate>/src/cli.mjs needs-you "<what to do>" [--url <address>] [--wait]
 
 Chiefmate records the request in the run and calls you at once: the call bar at the top of every page (see "The call bar" below), a red mark on the window's icon and title, the app's taskbar badge and a Windows notification that stays until you see it. The request's text reaches you whole, its lines kept, up to 4000 characters; past it, the command tells the agent that you see only the start. With `--url`, the address opens for you:
 - with `browser_cdp` set (the address of your own browser started with remote debugging, such as `http://127.0.0.1:9333`), in a new tab of that browser, where you are already signed in. Mind the risk: while remote debugging is on, any program on this computer, the crew's shell commands included, can drive that browser and its signed-in sessions. Prefer a separate browser profile for it (recent Chrome versions only allow remote debugging with their own `--user-data-dir`);
-- without it, in a visible browser with Chiefmate's own profile in `data/browser-profile`, which the crew can never read, by starting Edge or Chrome on that profile. That is the profile the optional claude.ai reading uses, so, with the reading on, the window has the sign-in window's time limit (see "Reading claude.ai" below): 2 minutes before it closes, a Windows notification tells you, and while you are using it (in front, with you typing or moving the mouse) it waits. Each new request's page gives it the full time again. With the reading off, it stays open until you close it.
+- without it, in your default browser (see "Which browser opens" below), where you are already signed in to your sites.
 
 When the step needs you to choose rather than act, it asks a question instead:
 
@@ -414,7 +414,7 @@ Where it opens from: the file paths in the conversation with the manager, the ne
 
 What it may open (its roots): each project's working copy (`workspaces/<id>`), your own clone of it, the reference libraries (`workspaces/.library`) and the folders you add in `viewer.extra_roots`. Nothing else, and never, even inside them, Chiefmate's `data/` and `config/chiefmate.json`, `.git`, `node_modules`, `.env` files, keys (`*.pem`, `*.key`, `id_rsa`…) or anything named for secrets. Each file is at most 50 MB. See "Security".
 
-A path outside those folders, in your user folder (`C:\Users\<you>\…`, `~\…`, or relative to it, such as `Documents\reports\summary.html`, with `/` or `\`), **opens on the computer** with its own app: a document, picture, PDF, page or video opens; a program, script, shortcut or unknown type is only shown in its folder, so a click never runs anything. The viewer also has **Open on the computer**, to see an HTML page as a page. On the phone (the remote access) nothing opens: the path shows with **Copy the path** and a line saying it opens on the computer. A path found nowhere shows the path tried. Never opened this way: anything outside your user folder (links and junctions followed), Chiefmate's `data/`, `config/chiefmate.json` and the protected names above.
+A path outside those folders, in your user folder (`C:\Users\<you>\…`, `~\…`, or relative to it, such as `Documents\reports\summary.html`, with `/` or `\`), **opens on the computer** with its own app: a document, picture, PDF, page or video opens (a type Windows gives to Edge, such as an `.svg`, in your default browser when that is another one); a program, script, shortcut or unknown type is only shown in its folder, so a click never runs anything. The viewer also has **Open on the computer**, to see an HTML page as a page. On the phone (the remote access) nothing opens: the path shows with **Copy the path** and a line saying it opens on the computer. A path found nowhere shows the path tried. Never opened this way: anything outside your user folder (links and junctions followed), Chiefmate's `data/`, `config/chiefmate.json` and the protected names above.
 
 ### Deliveries
 
@@ -563,6 +563,12 @@ Open one with its **Open** button in the In progress section, from the project's
 
 In progress lists the sessions open: in the app or in a window, their state, memory, since when, a link to the conversation and an **End** button. The sessions also count in the Projects section (in their project's memory, or in a row of their own for a library folder), where they are never offered for stopping. The manager gets one line per session in its situation (where it is, its state, its last action or its permission request, and the last thing the agent said) and reads a session's history with `session log <id>`. They are yours: the manager doesn't end them or write to them unless you ask, and the self-update doesn't wait for them.
 
+## Which browser opens
+
+What Chiefmate opens for you to see opens in Windows' default browser (Settings > Apps > Default apps, its choice for `https`): the app's window (an app window with no browser bar in Chrome, Edge or Brave; a window of its own in Firefox, which has no app windows), a step's page (`needs-you --url`, unless `browser_cdp` is set), a file Windows would give to Edge while your default is another browser, and the private window of a Claude account's sign-in (Firefox's private window, Chrome's incognito...: private on purpose, since your usual profile may be signed in to another account; only when Windows' default can't be read, or has no private window, it falls back to the reading's browser). Edge opens only when it is your default. Only `http(s)` addresses and files of your user folder are handed on, as arguments, never through a command line.
+
+Chiefmate's own browsers stay on Edge or Chrome, because they are driven through the DevTools protocol on profiles of their own, which Firefox can't stand in for: the claude.ai usage reading and the window resets (on each account's reading profile, `usage_reader.browser` to choose the program), that profile's sign-in window (`claude-login`, **Open the sign-in window** in Usage, and the assisted sign-in with `--in-profile`), the crew's Playwright browser and the phone tests. `src/defaultbrowser.mjs` lists them (`INTERNAL_BROWSERS`).
+
 ## Requirements
 
 - Windows 10 or 11. Scheduling, notifications and shortcuts are Windows-only. The server and the command line should run wherever Node.js does, but that is untested.
@@ -650,7 +656,7 @@ The libraries are read from a copy that Chiefmate refreshes from GitHub before u
 - `repository` may be your clone's folder itself, which makes copying instant and includes commits you haven't pushed;
 - `clone_filter` (such as `"blob:none"`) makes a partial copy of a very large repository;
 - with `local_clone` set, the first copy borrows the objects your clone already has (`git clone --reference-if-able`), so only what it lacks is downloaded. The copy then depends on that clone: don't delete or move it;
-- `no_trace` (on by default with local delivery; `false` turns it off) keeps Chiefmate out of what others see: the branch gets a neutral name from the run's title, `wip/<title>` (another prefix with `"deliver_branch": "work/"`, and `-2`, `-3`... when your clone or the working copy already has that name: neither your branch nor another run's is ever overwritten), the commits Chiefmate makes carry the run's title, and the crew is told never to name Chiefmate or an AI in commits, file names (temporary ones too), code or documentation. Before the final review and again before the handover, the run's commits, file names and added lines are searched for traces (only the run's own: commits already on a branch of the repository, such as the main branch's merged in during the run, and the lines they brought are left alone): the review must remove them, and while any is left the branch is not handed over;
+- `no_trace` (on by default with local delivery; `false` turns it off) keeps Chiefmate out of what others see: the branch gets a short technical name, `wip/<name>` (another prefix with `"deliver_branch": "work/"`): the run's own when the manager gives one (`--branch-name checkout-pix-coupons`: a-z, digits and hyphens, at most 40, never naming Chiefmate), else one made from the title, with no accents nor linking words ("de", "para", "the", "for"...) and whole words up to about 30 characters ("Atlas publico: uma entrada so para buscar" gives `wip/atlas-publico-entrada-buscar`); a branch already made keeps its name (and `-2`, `-3`... when your clone or the working copy already has that name: neither your branch nor another run's is ever overwritten), the commits Chiefmate makes carry the run's title, and the crew is told never to name Chiefmate or an AI in commits, file names (temporary ones too), code or documentation. Before the final review and again before the handover, the run's commits, file names and added lines are searched for traces (only the run's own: commits already on a branch of the repository, such as the main branch's merged in during the run, and the lines they brought are left alone): the review must remove them, and while any is left the branch is not handed over;
 - `"deliver_branch": "current"` hands the work straight onto the branch checked out in your clone, by a fast forward, without switching branches: only when the clone is still on the branch the run started from and has no changes to tracked files. The run is then already merged; otherwise the work stays on its neutral branch for you to merge;
 - `returns` lists the files you may return by attaching them to a conversation (see "Returning a file you edited elsewhere"); it needs a clone with a GitHub `origin`;
 - `"main_push": "card"` lets the manager send your clone's main branch to GitHub once you allow that push on its card, so you don't push it by hand (see "Waiting for your decision").
@@ -1198,7 +1204,9 @@ node src/cli.mjs ask <project> "..."          queues a request for the project's
                                               and --level 1|2|3, the approval level its decision card shows;
                                               and --tool claude|codex|grok, the tool of its crew's steps (see "A tool
                                               for one task"); and --model, --effort for its crew's steps; and
-                                              --parallel [--reason "<why>"], a parallel front (see "How a mission runs")
+                                              --parallel [--reason "<why>"], a parallel front (see "How a mission runs");
+                                              and --branch-name <name>, in a project with no trace, its branch's short
+                                              technical name instead of one from the title
 node src/cli.mjs tools [--json] [--from <day>]
                                               how Codex and Grok did on the crew's steps, by tool and kind of task,
                                               and every crew step by model and effort (tokens too)
