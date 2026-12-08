@@ -9,7 +9,7 @@ import { t } from './i18n.mjs';
 import { protectedFolders } from './owner.mjs';
 import { projectClone } from './sessions.mjs';
 import { decodeText, parseCsv, readXlsx } from './sheets.mjs';
-import { DATA, ROOT, WORKSPACES } from './util.mjs';
+import { DATA, ROOT, RUNS, WORKSPACES } from './util.mjs';
 import { behindOrigin, projectLibraries } from './workspace.mjs';
 
 export const MAX_FILE = 50 * 1024 ** 2; // the largest file read or sent
@@ -167,7 +167,19 @@ const statOf = p => {
 const BLOCKED_NAME = /^(\.git|node_modules|\.ssh|\.gnupg|\.aws|\.azure|\.kube|\.npmrc|\.netrc|\.pypirc|\.git-credentials|\.env(\..*)?|.*\.env)$|\.(pem|key|p12|pfx|kdbx|keystore|jks|ppk)$|^id_(rsa|dsa|ecdsa|ed25519)|secret|segredo/i;
 export const blockedName = name => BLOCKED_NAME.test(String(name).replace(/[. ]+$/, ''));
 
-/** Chiefmate's own records and settings: never opened, even inside a root (such as Chiefmate's own clone). */
+/**
+ * A run's kept files (src/artifacts.mjs: what its steps left in .tmp/, copied to data/runs/<id>/artifacts), or a path
+ * inside them: the one place of Chiefmate's records the viewer opens. keptTop: that folder itself.
+ */
+const keptRel = p => [RUNS, realOf(RUNS)].filter(Boolean).map(root => path.relative(root, path.resolve(p)))
+  .find(rel => rel && !rel.startsWith('..') && !path.isAbsolute(rel)) ?? null;
+export function keptPlace(p) {
+  const parts = keptRel(p)?.split(/[\\/]/) ?? [];
+  return parts.length >= 2 && /^[\w.-]+$/.test(parts[0]) && parts[1].toLowerCase() === 'artifacts';
+}
+export const keptTop = p => keptPlace(p) && keptRel(p).split(/[\\/]/).length === 2;
+
+/** Chiefmate's own records and settings: never opened, even inside a root (such as Chiefmate's own clone), but a run's kept files (keptPlace). */
 export function blockedPlaces() {
   const list = [DATA, path.join(ROOT, 'data'), path.join(ROOT, 'config', 'chiefmate.json')];
   return [...new Set([...list, ...list.map(realOf).filter(Boolean)])];
@@ -195,6 +207,8 @@ export function viewerRoots(config, { workspaces = WORKSPACES } = {}) {
     add(projectClone(p), 'clone', p.name ?? id, id);
   }
   add(path.join(workspaces, '.library'), 'library', '.library');
+  // the runs' kept files (keptPlace): only data/runs/<id>/artifacts opens there
+  add(RUNS, 'kept', 'runs');
   for (const dir of viewerSettings(config).extra_roots) add(dir, 'extra', path.basename(dir) || dir);
   return roots;
 }
@@ -221,7 +235,7 @@ const guarded = () => new Refused(t('This file is protected: the viewer never op
 /** Whether a path (inside "root") goes through a protected name or place. */
 function protectedPath(p, root, blocked) {
   const rel = path.relative(root, p);
-  return rel.split(/[\\/]/).some(n => n && blockedName(n)) || blocked.some(b => within(p, b));
+  return rel.split(/[\\/]/).some(n => n && blockedName(n)) || (blocked.some(b => within(p, b)) && !keptPlace(p));
 }
 
 /**
@@ -294,7 +308,7 @@ export function listFolder(input, roots, { blocked = blockedPlaces() } = {}) {
       } catch {
         continue;
       }
-    } else if (blocked.some(b => within(full, b))) continue;
+    } else if (blocked.some(b => within(full, b)) && !keptPlace(full)) continue;
     const s = statOf(target);
     if (!s) continue;
     if (entries.length >= MAX_ENTRIES) {
@@ -304,7 +318,8 @@ export function listFolder(input, roots, { blocked = blockedPlaces() } = {}) {
     entries.push({ name: d.name, path: full, dir: s.isDirectory(), size: s.isDirectory() ? null : s.size, mtime: s.mtime.toISOString(), kind: s.isDirectory() ? 'folder' : kindOf(d.name) });
   }
   entries.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-  const atRoot = key(real) === key(root.real);
+  // a run's kept files folder is a root of its own: its run's records above it never open
+  const atRoot = key(real) === key(root.real) || keptTop(real);
   return { path: real, root: { path: root.real, kind: root.kind, label: root.label, project: root.project }, parent: atRoot ? null : path.dirname(real), entries, more };
 }
 
@@ -400,7 +415,7 @@ export function projectPlaces(config, project, roots, { workspaces = WORKSPACES 
   }
   const library = roots.find(r => r.kind === 'library');
   const ids = library ? readdirSync(library.real, { withFileTypes: true }).filter(d => d.isDirectory() && !blockedName(d.name)).map(d => d.name) : [];
-  return [...roots.filter(r => r.kind !== 'library').map(r => ({ dir: r.real, kind: r.kind, label: r.label, project: r.project, branch: r.project ? main(r.project) : null })), ...libraries(ids)];
+  return [...roots.filter(r => r.kind !== 'library' && r.kind !== 'kept').map(r => ({ dir: r.real, kind: r.kind, label: r.label, project: r.project, branch: r.project ? main(r.project) : null })), ...libraries(ids)];
 }
 
 /**
@@ -563,7 +578,7 @@ export async function viewFile(what, params, { config, readRun, dest = '' }) {
  * local delivery, your clone comes first: the work lands there, and the crew's working copy is only a scratch copy.
  */
 export function rootsFor(config, project, { workspaces = WORKSPACES } = {}) {
-  const roots = viewerRoots(config, { workspaces }).filter(r => !r.project || r.project === project);
+  const roots = viewerRoots(config, { workspaces }).filter(r => r.kind !== 'kept' && (!r.project || r.project === project));
   const local = config?.projects?.[project]?.deliver === 'local';
   const rank = r => (r.project !== project ? 2 : local && r.kind === 'clone' ? 0 : 1);
   return roots.sort((a, b) => rank(a) - rank(b)).map(r => ({ path: r.real, kind: r.kind, label: r.label, project: r.project }));
