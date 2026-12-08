@@ -319,8 +319,8 @@ const HELP = `Chiefmate: a command center for AI agents
   node src/cli.mjs calls                        for the manager: the owner's open calls (needs-you) of the runs, oldest
                                                 first, with the parked runs
   node src/cli.mjs calls done <run> <request> --owner-said "<the owner's words>"
-                                                for the manager, in its conversation only: marks a call done on what the
-                                                owner told it (their words, as written to the manager), recorded in the
+                                                for the manager: marks a call done on what the owner told it (their
+                                                words, as written, from their messages of the last day), recorded in the
                                                 request, the step's log and the run's conversation
   node src/cli.mjs calls done <run> <request> --resolved "<what you did or decided>" --as data|action|choice [--level 1]
                                                 for the manager: settles a call itself when it asks for data the manager
@@ -346,14 +346,14 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 to try again after that click's push or gh failed. Never merges
   node src/cli.mjs open-pr <run> | --branch <name> --repo <account>/<name> --owner-said "<the owner's words>"
                             [--title "<title>"] [--body-file <file.md>] [--base <branch>] [--dry-run]
-                                                for the manager, on the owner's words in your conversation (quoted as
-                                                written, from their messages of the last day, only while you answer
-                                                them): opens the pull request of a run's local delivery (a plain push
-                                                first) or of a branch already on GitHub that is no run's (never pushed;
-                                                --title and --body-file required), with your own neutral title and
-                                                text (--body-file: plain text, at most 65536 characters; required for
-                                                someone else's repository, merge_by_owner false). Never the base, main
-                                                or default branch; no trace of Chiefmate in the branch's name, its
+                                                for the manager, on the owner's words (quoted as written, from their
+                                                messages of the last day), after a --dry-run of the same branch, title
+                                                and text: opens the pull request of a run's local delivery (a plain
+                                                push first) or of a branch already on GitHub that is no run's (never
+                                                pushed; --title and --body-file required), with your own neutral title
+                                                and text (--body-file: plain text, at most 65536 characters; required
+                                                for someone else's repository, merge_by_owner false). Never the base,
+                                                main or default branch; no trace of Chiefmate in the branch's name, its
                                                 commits, the title or the text; an open pull request for the branch is
                                                 taken. The owner's OK is recorded with their words. --dry-run checks
                                                 everything and prints what would go (no words needed): show it to the
@@ -379,10 +379,9 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 a pull request with nothing to replace it: a run's, or one that is no
                                                 run's opened by the account signed in to gh. Shows it; with --yes, closes
                                                 it on GitHub with the reason as its comment (the branch stays) and a
-                                                run's card leaves Needs you; the manager only on the owner's words in
-                                                its conversation (--owner-said, from their messages of the last day,
-                                                while it answers them). --ask: a card for the owner instead (only for
-                                                one that is no run's and has no card)
+                                                run's card leaves Needs you; the manager only on the owner's words
+                                                (--owner-said, from their messages of the last day). --ask: a card for
+                                                the owner instead (only for one that is no run's and has no card)
   node src/cli.mjs update-check                 looks for an approved update of Chiefmate now (after a merge), instead of
                                                 within 10 minutes; it then installs as "auto_update_mode" says
   node src/cli.mjs update-now [--yes] [--interrupt-manager]
@@ -2470,7 +2469,7 @@ async function main() {
         const [run] = words();
         const manager = !!process.env.CHIEFMATE_MANAGER;
         if (!run === !option('--pr') || !option('--reason') || (has('--ask') && has('--yes'))) throw new Error(usage);
-        if (has('--yes') && manager && !option('--owner-said')) throw new Error(`Only on the owner's own words in your conversation (--owner-said), or ask them with --ask. ${usage}`);
+        if (has('--yes') && manager && !option('--owner-said')) throw new Error(`Only on the owner's own words (--owner-said), or ask them with --ask. ${usage}`);
         const c = await api('/api/close-pr', {
           run: run ?? null, pr: option('--pr') ?? null, reason: option('--reason'), ownerSaid: option('--owner-said') ?? null,
           preview: !has('--yes') && !has('--ask'), ask: has('--ask'), by: manager ? 'manager' : 'owner',
@@ -2520,8 +2519,8 @@ async function main() {
       // manager (src/localpr.mjs). Never from a step of a run, and never with an OK of the manager's own.
       if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never pushes nor opens pull requests: Chiefmate does that at the end of a run.');
       const [id] = words();
-      // On the owner's words in the manager's conversation, or its dry run: checked by Chiefmate's server, which alone
-      // knows that conversation and whether the manager is answering (src/localpr.mjs, sendOnWords).
+      // On the owner's words, or its dry run: checked by Chiefmate's server, which reads their messages (src/localpr.mjs,
+      // sendOnWords).
       if (['--owner-said', '--branch', '--repo', '--title', '--body-file', '--base'].some(o => option(o) !== undefined) || has('--dry-run')) {
         const usage = 'node src/cli.mjs open-pr <run> | --branch <name> --repo <account>/<name> --owner-said "<the owner\'s words, as written to you>" [--title "..."] [--body-file <file.md>] [--base <branch>] [--dry-run]';
         const dryRun = has('--dry-run');
@@ -2537,7 +2536,7 @@ async function main() {
           console.log(previewText(r));
           return;
         }
-        if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} The owner's words were for that send: once the cause is fixed, run the same command again while you answer them. Never force a push.`);
+        if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} Once the cause is fixed, run the same command again. Never force a push.`);
         console.log(`${r.reused ? 'The pull request already open for the branch was taken' : 'Opened'}: ${r.url}. The owner's OK is on record with their words. Tell the owner in one line, with its address. Never merge it.`);
         return;
       }

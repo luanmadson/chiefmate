@@ -23,7 +23,7 @@ import { t } from './i18n.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { activeRun, liveOf, liveRuns, noteLive, pauseLive } from './runs.mjs';
-import { listRuns, readRun, readState, recordDecision, runEnded, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
+import { listRuns, readConversation, readRun, readState, recordDecision, runEnded, saveRun, stepsOf, UNDO_GRACE_MS } from './store.mjs';
 import { addSpeech } from './speech.mjs';
 import { agentSays } from './talk.mjs';
 import { clip, clipLines, now } from './util.mjs';
@@ -313,64 +313,43 @@ export function finishRequest(runId, id, by = 'owner', answer = null, note = nul
 
 // ---------- The manager's handling of the calls ----------
 
-// The owner's words are looked for in the messages of theirs that the manager is answering (answeredOwner in
-// src/manager.mjs, given by src/server.mjs), of the last day at most.
+// What the manager does on the owner's word (a call done, away mode, energy saving, a pull request opened or closed)
+// needs the words it quotes in one of the owner's own messages of the last day (ownerMessages): what they wrote to the
+// manager, at any moment, or to a step at work. The manager judges what the words mean; the check only keeps it from
+// quoting words the owner never wrote.
 const WORDS_HOURS = 24;
 const plain = text => String(text ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ')
   .replace(/^[\s"'\u201c\u201d\u2018\u2019\u00ab\u00bb]+|[\s"'\u201c\u201d\u2018\u2019\u00ab\u00bb.!?\u2026]+$/g, '');
-// A "no" (never the Portuguese "no", "in the"), and a "but" that turns the sentence after it.
-const NO = /(?:^|[^\p{L}])(?:n[a\u00e3]o|nem|nunca|jamais|don.?t|do not|never|not)(?![\p{L}])/u;
-const NOS = new RegExp(NO.source, 'gu');
-const BUT = /(?:^|[^\p{L}])(?:mas|por[e\u00e9]m|contudo|entretanto|todavia|but|however)(?![\p{L}])/u;
-const SENTENCE = /[.!?;\u2026\n]/;
 const wordChar = /[\p{L}\p{N}]/u;
 
-/**
- * Whether a "no" governs the words, from the text before them (plain): one in their part of the sentence ("não quero que
- * abra"), or anywhere before in the sentence when they are in a "que", "that" or "to" part, which goes on from it ("não
- * quero, por enquanto, que abra"); not one a "but" turned ("não sei se dá tempo, mas pode abrir"), nor a "no" in another
- * part ("Não, pode abrir"; "não precisa esperar, pode abrir").
- */
-function noBefore(before) {
-  const sentence = before.split(SENTENCE).at(-1);
-  const part = sentence.split(/[,:]/).at(-1);
-  const scope = /^\s*(?:que|that|to)(?![\p{L}])/u.test(part) ? sentence : part;
-  let last = -1;
-  for (const m of scope.matchAll(NOS)) last = m.index + m[0].length;
-  return last >= 0 && !BUT.test(scope.slice(last));
-}
-
-/** Whether a "no" comes right after the words ("pode abrir não, espera") or a "but not" later in their sentence. */
-function noAfter(after) {
-  const rest = after.split(SENTENCE)[0];
-  if (/^\s*(?:n[a\u00e3]o|nem|nunca|jamais|not|never)(?![\p{L}])/u.test(rest)) return true;
-  const but = BUT.exec(rest);
-  return !!but && NO.test(rest.slice(but.index + but[0].length).split(/[,:]/)[0]);
-}
-
-/**
- * Whether a message (plain) has the words (plain) whole, once at least with no "no" going with them (noBefore, noAfter).
- * Words that hold a "no" themselves are never a yes: the manager quotes the yes alone.
- */
+/** Whether a message (plain) has the words (plain) whole, not as a piece of a longer word. */
 function saysThem(text, wanted) {
-  if (NO.test(wanted)) return false;
   for (let i = text.indexOf(wanted); i >= 0; i = text.indexOf(wanted, i + 1)) {
-    const before = text.slice(0, i);
-    const after = text.slice(i + wanted.length);
-    if (wordChar.test(wanted[0]) && wordChar.test(before.at(-1) ?? '')) continue; // it starts inside a word
-    if (wordChar.test(wanted.at(-1)) && wordChar.test(after[0] ?? '')) continue; // it ends inside a word
-    if (!noBefore(before) && !noAfter(after)) return true;
+    if (wordChar.test(wanted[0]) && wordChar.test(text[i - 1] ?? '')) continue; // it starts inside a word
+    if (wordChar.test(wanted.at(-1)) && wordChar.test(text[i + wanted.length] ?? '')) continue; // it ends inside a word
+    return true;
   }
   return false;
 }
 
 /**
- * The owner's message (of the last day) where the words the manager quotes appear whole with no "no" going with them
- * (saysThem: "don't open the pull request" or "open the pull request, but not now" does not say "open the pull
- * request"), or null.
- * conversation: [{ who, text, at }] as kept by src/store.mjs ("you" is the owner): the messages the answer is about.
+ * The owner's own messages of the last day, oldest first, as { who: 'you', text, at }: theirs in the conversation with
+ * the manager (never Chiefmate's news nor an agent's message, which it keeps apart) and what they wrote to a step at
+ * work (a run's talk).
  */
-export function ownerWordsFound(words, conversation, at = Date.now()) {
+export function ownerMessages(at = Date.now()) {
+  const since = at - WORDS_HOURS * 3_600_000;
+  const recent = m => typeof m.text === 'string' && Date.parse(m.at) >= since;
+  const chat = readConversation().filter(m => m.who === 'you' && recent(m));
+  const talk = listRuns().flatMap(run => (run.talk ?? []).filter(m => m.who === 'owner' && recent(m)));
+  return [...chat, ...talk].map(m => ({ who: 'you', text: m.text, at: m.at })).sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/**
+ * The owner's latest message of the last day where the words the manager quotes appear whole, or null.
+ * conversation: [{ who, text, at }] ("you" is the owner), ownerMessages() by default.
+ */
+export function ownerWordsFound(words, conversation = ownerMessages(), at = Date.now()) {
   const wanted = plain(words);
   if (wanted.length < 2) return null;
   const since = at - WORDS_HOURS * 3_600_000;
@@ -378,15 +357,13 @@ export function ownerWordsFound(words, conversation, at = Date.now()) {
 }
 
 /** The refusal of words that ownerWordsFound did not find. */
-export const notOwnerWords = () => t('These words are not in the owner\'s messages you are answering now, or a "no" goes with them there (before them in their sentence, right after them, or in the words themselves): quote the owner\'s yes alone, as they wrote it.');
+export const notOwnerWords = () => t("These words are not in the owner's messages of the last day: quote them as they wrote them.");
 
 /**
- * The manager marks a call done on the owner's word in its conversation ("calls done <run> <id> --owner-said"): only
- * while the manager is answering, never for a step, and only with words the owner actually wrote to it. Recorded in the
- * request, the step's log and the run's conversation.
+ * The manager marks a call done on the owner's word ("calls done <run> <id> --owner-said"), never for a step, with words
+ * the owner wrote (ownerWordsFound). Recorded in the request, the step's log and the run's conversation.
  */
-export function confirmByOwnerWords(runId, id, words, { conversation = [], answering = false } = {}) {
-  if (!answering) throw new Error(t("Only the manager, while it answers the owner, marks a call done on the owner's word."));
+export function confirmByOwnerWords(runId, id, words, { conversation = ownerMessages() } = {}) {
   const said = clip(String(words ?? '').trim(), 500);
   if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
   const { run, request } = findRequest(runId, id);

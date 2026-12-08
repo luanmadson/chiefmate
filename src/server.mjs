@@ -36,7 +36,7 @@ import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeF
 import { engineeringBrief, findProblems, readWatch } from './watch.mjs';
 import { closeBrowser, focusBrowser, openBrowsers } from './browsers.mjs';
 import { computer, latestProcesses, processes, stoppable, stopProject } from './machine.mjs';
-import { agentSender, answeredOwner, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
+import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait, managerContext, managerFailing, managerIncident, newConversation, reachesNow, removePending, retryWait, sendToManager } from './manager.mjs';
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
@@ -927,13 +927,6 @@ export function fromAfar(route, body) {
   }
 }
 
-// What the manager does on the owner's say (a call done, energy saving, away mode, a pull request opened or closed):
-// only while it answers the owner, and only with words of the owner's messages that answer is about (answeredOwner):
-// not an older message of theirs, nor an answer woken by news or agents' messages alone.
-const ownerWords = () => {
-  const conversation = answeredOwner();
-  return { conversation, answering: conversation.length > 0 };
-};
 
 // What a command without the owner's key may do on this computer: what the command line lets an agent (a step, a live
 // session, the manager, the watchdog) do, and never as the owner. Anything else is the owner's: the
@@ -1245,15 +1238,15 @@ export function startServer() {
           // The longest a step waits for the owner (the owner's, from the Crew section's Calls panel).
           return reply(res, 200, setMaxWait(body.max_wait_minutes));
         case '/api/calls': {
-          // The manager's handling of the open calls (cli.mjs calls): list them, mark one done on the owner's words in
-          // its conversation (only while it answers, src/needs.mjs), settle one itself, or park a run that waits for the owner.
+          // The manager's handling of the open calls (cli.mjs calls): list them, mark one done on the owner's words
+          // (src/needs.mjs), settle one itself, or park a run that waits for the owner.
           const action = String(body.action ?? 'list');
           if (action === 'list') return reply(res, 200, { calls: openCalls() });
           if (action === 'done') {
-            if (body.by !== 'manager') return reply(res, 403, { error: t("Only the manager, while it answers the owner, marks a call done on the owner's word.") });
+            if (body.by !== 'manager') return reply(res, 403, { error: t("Only the manager marks a call done on the owner's word.") });
             // Settled by the manager itself (data, an action it did, a level 1 choice), not on the owner's word.
             if (body.resolved != null) return reply(res, 200, settleByManager(body.run, String(body.id ?? ''), { what: body.resolved, as: body.as, level: body.level ?? null }));
-            return reply(res, 200, confirmByOwnerWords(body.run, String(body.id ?? ''), body.ownerSaid, ownerWords()));
+            return reply(res, 200, confirmByOwnerWords(body.run, String(body.id ?? ''), body.ownerSaid));
           }
           if (action === 'park') {
             const parked = parkRun(body.run, { by: body.by === 'owner' ? 'owner' : 'manager', request: body.id ? String(body.id) : null });
@@ -1567,8 +1560,8 @@ export function startServer() {
           // nor from another site.
           const site = req.headers['sec-fetch-site'];
           if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
-          if (body.dryRun !== true && body.by !== 'manager') return reply(res, 403, { error: "Only the manager, while it answers the owner, opens a pull request on the owner's word: the owner clicks \"Send and open the pull request\" on the delivery's card." });
-          return reply(res, 200, await sendOnWords(body, { config: loadConfig(), ...ownerWords() }));
+          if (body.dryRun !== true && body.by !== 'manager') return reply(res, 403, { error: "Only the manager opens a pull request on the owner's word: the owner clicks \"Send and open the pull request\" on the delivery's card." });
+          return reply(res, 200, await sendOnWords(body, { config: loadConfig() }));
         }
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization
@@ -1602,7 +1595,7 @@ export function startServer() {
           if (body.preview) return reply(res, 200, await closeTarget(close, loadConfig()));
           if (body.ask) return reply(res, 200, { question: await askClose(close, loadConfig()) });
           const by = isOwner(req.headers) ? 'owner' : 'manager';
-          return reply(res, 200, await closeUnreplaced(close, { by, via: 'cli', ...ownerWords(), config: loadConfig() }));
+          return reply(res, 200, await closeUnreplaced(close, { by, via: 'cli', config: loadConfig() }));
         }
         case '/api/manager': {
           // Accepted at any time: while the manager answers, the owner's message reaches it at its next safe point and
@@ -1667,11 +1660,11 @@ export function startServer() {
         case '/api/away':
           // The owner stepped out or is back: the manager is told at once (src/news.mjs). "use": the owner used the app
           // again, which ends only the away mode energy saving turned on (backOnUse). by "manager": its switch (cli.mjs away),
-          // even with the key: off freely, on only on the owner's words while it answers them (awayByManager), since in
-          // away mode its restart of the computer skips the owner's card.
+          // even with the key: off freely, on only on the owner's words (awayByManager), since in away mode its restart
+          // of the computer skips the owner's card.
           {
             if (body.by === 'manager') {
-              return reply(res, 200, { away: awayByManager(!!body.on, loadConfig(), { ownerSaid: body.ownerSaid, ...ownerWords() }) });
+              return reply(res, 200, { away: awayByManager(!!body.on, loadConfig(), { ownerSaid: body.ownerSaid }) });
             }
             const before = modeBefore('away');
             if (body.use === true) {
@@ -1724,7 +1717,7 @@ export function startServer() {
           const manager = body.by === 'manager';
           if (action === 'cancel') return reply(res, 200, cancelEnergy(manager ? 'manager' : 'owner'));
           if (action !== 'set') return reply(res, 400, { error: t('Unknown action: {action}', { action }) });
-          if (manager) changeByManager(body, ownerWords());
+          if (manager) changeByManager(body);
           else changeEnergy({ enabled, hours, restart }, { by: remote ? `remote:${String(req.headers['tailscale-user-login'] ?? '').trim().toLowerCase()}` : body.by === 'cli' ? 'cli' : 'app' });
           return reply(res, 200, energyInfo());
         }

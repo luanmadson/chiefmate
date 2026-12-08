@@ -81,7 +81,7 @@ Object.assign(process.env, {
 
 const decisions = await import('../src/decisions.mjs');
 const { attentionItems, checkPullRequests, pullRequestTargets } = await import('../src/attention.mjs');
-const { readDecisionLog, readRun, saveRun } = await import('../src/store.mjs');
+const { readDecisionLog, readRun, readState, saveRun } = await import('../src/store.mjs');
 const { planItems } = await import('../src/planning.mjs');
 const localpr = await import('../src/localpr.mjs');
 const { cardOutcomes } = await import('../ui/outcomes.js');
@@ -370,21 +370,21 @@ test("open-pr is refused inside a run's step", () => {
   assert.match(`${r.stdout}${r.stderr}`, /The crew never pushes nor opens pull requests/);
 });
 
-// ---------- On the owner's words in the manager's conversation (open-pr --owner-said) ----------
+// ---------- On the owner's words (open-pr --owner-said) ----------
 
 const said = 'Pode abrir o pull request da loja';
 const talk = (text = `Ok. ${said}, com o texto que você escreveu.`, at = new Date().toISOString()) => [
   { who: 'manager', text: 'Abro o pull request da Loja virtual?', at },
   { who: 'you', text, at },
 ];
-const answering = { config, conversation: talk(), answering: true };
+const onWords = { config, conversation: talk() };
 const creates = () => ghCalls().filter(c => c.args[0] === 'pr' && c.args[1] === 'create');
 
-/** The dry run of an input, then the owner's yes written after it: the context its send goes with. */
+/** The dry run of an input, then the owner's yes: the context its send goes with. */
 async function yesAfterDryRun(input, text = `Ok. ${said}, com o texto que você escreveu.`) {
   const { ownerSaid, ...look } = input;
   await localpr.sendOnWords({ ...look, dryRun: true }, { config });
-  return { config, conversation: talk(text), answering: true };
+  return { config, conversation: talk(text) };
 }
 
 /** A branch sent to a repository on GitHub that is no run's: only on GitHub, not in the owner's clone. Its tip. */
@@ -401,7 +401,7 @@ function pushedOnly(bare, branch, { message = 'Catalog pages for the store', fil
 }
 
 /** A refusal that sends nothing, pushes nothing and records nothing. */
-async function refusedOnWords(input, pattern, ctx = answering, bare = null, branch = null) {
+async function refusedOnWords(input, pattern, ctx = onWords, bare = null, branch = null) {
   const [log, made, tip] = [sends().length, creates().length, bare && remoteTip(bare, branch)];
   await assert.rejects(localpr.sendOnWords(input, ctx), pattern);
   assert.equal(sends().length, log, 'nothing recorded');
@@ -409,24 +409,20 @@ async function refusedOnWords(input, pattern, ctx = answering, bare = null, bran
   if (bare) assert.equal(remoteTip(bare, branch), tip, 'nothing pushed');
 }
 
-test("open-pr on the owner's words is refused without them, with words they never wrote, or outside the manager's answer", async () => {
+test("open-pr on the owner's words is refused without them, or with words they never wrote", async () => {
   const run = track(delivered('shop'));
   const input = { run: run.id, title: 'Header fits small screens', body: 'The header now fits small screens.' };
-  await refusedOnWords(input, /Give the owner's own words/, answering, shop.bare, run.branch);
-  await refusedOnWords({ ...input, ownerSaid: '   ' }, /Give the owner's own words/, answering, shop.bare, run.branch);
-  await refusedOnWords({ ...input, ownerSaid: 'Pode abrir e juntar tudo' }, /not in the owner's messages/, answering, shop.bare, run.branch);
-  // A "no" right before the words: "não abra" does not say "abra".
-  await refusedOnWords({ ...input, ownerSaid: 'abra o pull request da loja' }, /not in the owner's messages/, { ...answering, conversation: talk('Não abra o pull request da loja ainda.') }, shop.bare, run.branch);
+  await refusedOnWords(input, /Give the owner's own words/, onWords, shop.bare, run.branch);
+  await refusedOnWords({ ...input, ownerSaid: '   ' }, /Give the owner's own words/, onWords, shop.bare, run.branch);
+  await refusedOnWords({ ...input, ownerSaid: 'Pode abrir e juntar tudo' }, /not in the owner's messages/, onWords, shop.bare, run.branch);
   // The manager's own message is not the owner's; nor is a message older than a day.
-  await refusedOnWords({ ...input, ownerSaid: 'Abro o pull request da Loja virtual' }, /not in the owner's messages/, answering, shop.bare, run.branch);
-  const old = { ...answering, conversation: talk(undefined, new Date(Date.now() - 26 * 3600_000).toISOString()) };
+  await refusedOnWords({ ...input, ownerSaid: 'Abro o pull request da Loja virtual' }, /not in the owner's messages/, onWords, shop.bare, run.branch);
+  const old = { ...onWords, conversation: talk(undefined, new Date(Date.now() - 26 * 3600_000).toISOString()) };
   await refusedOnWords({ ...input, ownerSaid: said }, /not in the owner's messages/, old, shop.bare, run.branch);
-  // Outside the manager's answer to the owner (the server's chat.responding), even with the right words.
-  await refusedOnWords({ ...input, ownerSaid: said }, /while it answers the owner/, { ...answering, answering: false }, shop.bare, run.branch);
   // The same for a branch that is no run's.
   const branch = `feature/catalog-${next()}`;
   pushedOnly(loja.bare, branch);
-  await refusedOnWords({ branch, repo: 'acme/loja', title: 'Catalog', body: 'Text.', ownerSaid: said }, /while it answers the owner/, { ...answering, answering: false });
+  await refusedOnWords({ branch, repo: 'acme/loja', title: 'Catalog', body: 'Text.', ownerSaid: 'Pode abrir o catálogo' }, /not in the owner's messages/);
   await refusedOnWords({ branch, repo: 'acme/loja', title: 'Catalog', body: 'Text.' }, /Give the owner's own words/);
   assert.equal(readRun(run.id).prGrant, undefined, 'no OK on the run');
 });
@@ -451,14 +447,10 @@ test("on the owner's words the manager opens a run's delivery with its own title
   assert.equal(ghCalls().some(c => c.args.includes('merge')), false, 'never merged');
 });
 
-test("the owner's yes comes after the dry run of exactly what goes, in a project's repository", async () => {
+test("a send on the owner's words goes only after a dry run of exactly what goes, in a project's repository", async () => {
   const run = track(delivered('shop', { title: 'Fix the menu' }));
   const input = { run: run.id, ownerSaid: said, title: 'Menu fits small screens', body: 'The menu now fits small screens.' };
-  await refusedOnWords(input, /--dry-run first/, answering, shop.bare, run.branch);
-  // Their words written before the dry run (the request it answers, say) are not their yes to what it shows.
-  const before = { config, conversation: talk(undefined, new Date(Date.now() - 60_000).toISOString()), answering: true };
-  await yesAfterDryRun(input);
-  await refusedOnWords(input, /came before your dry run/, before, shop.bare, run.branch);
+  await refusedOnWords(input, /--dry-run first/, onWords, shop.bare, run.branch);
   // Another text, title or base than the one shown.
   const yes = await yesAfterDryRun(input);
   await refusedOnWords({ ...input, body: 'Another text.' }, /changed since your dry run/, yes, shop.bare, run.branch);
@@ -470,28 +462,27 @@ test("the owner's yes comes after the dry run of exactly what goes, in a project
   assert.equal(r.done, 'pr_opened', JSON.stringify(r));
 });
 
-test('a dry run holds for an hour and for one send: an older one goes, and another yes needs another', async () => {
+test('a dry run stays in the state with no time limit: hours later, after a restart, the yes to it still sends', async () => {
   const run = track(delivered('shop', { title: 'Fix the footer' }));
   const input = { run: run.id, ownerSaid: said, title: 'Footer fits small screens', body: 'The footer now fits small screens.' };
   const yes = await yesAfterDryRun(input);
+  assert.equal(readState().prShown?.[`acme/shop#${run.branch}`]?.tip, run.deliveredCommit, 'kept in data/state.json');
+  // A fresh copy of the module, as after a restart, five hours later.
+  const restarted = await import(`../src/localpr.mjs?restart=${next()}`);
   const realNow = Date.now;
-  Date.now = () => realNow() + 61 * 60_000;
+  Date.now = () => realNow() + 5 * 3_600_000;
   try {
-    await refusedOnWords(input, /over an hour old/, yes, shop.bare, run.branch);
+    const r = await restarted.sendOnWords(input, yes);
+    assert.equal(r.done, 'pr_opened', JSON.stringify(r));
   } finally {
     Date.now = realNow;
   }
-  // The old dry run is gone, not just set aside: even the same yes now needs a new one.
-  await refusedOnWords(input, /--dry-run first/, yes, shop.bare, run.branch);
-  assert.equal(readRun(run.id).prGrant, undefined, 'no OK on the run');
-  const r = await localpr.sendOnWords(input, await yesAfterDryRun(input));
-  assert.equal(r.done, 'pr_opened', JSON.stringify(r));
 });
 
 test("someone else's repository takes only the manager's own text: without --body-file the review's report never goes", async () => {
   const run = track(delivered('site', { report: 'Risks: the cache may hide the change. Recommendation: approve.' }));
-  await refusedOnWords({ run: run.id, ownerSaid: said }, /someone else's repository.*--body-file/s, answering, site.bare, run.branch);
-  await refusedOnWords({ run: run.id, dryRun: true }, /someone else's repository.*--body-file/s, answering, site.bare, run.branch);
+  await refusedOnWords({ run: run.id, ownerSaid: said }, /someone else's repository.*--body-file/s, onWords, site.bare, run.branch);
+  await refusedOnWords({ run: run.id, dryRun: true }, /someone else's repository.*--body-file/s, onWords, site.bare, run.branch);
   const preview = await localpr.sendOnWords({ run: run.id, dryRun: true, body: 'The header fits small screens.' }, { config });
   assert.deepEqual([preview.dryRun, preview.repo, preview.branch, preview.title, preview.body, preview.pushes], [true, 'acme/site', run.branch, 'Fix the header', 'The header fits small screens.', true]);
 });
@@ -502,12 +493,12 @@ test('never the base, the main or the default branch, in both modes', async () =
   const run = track(delivered('shop', { branch: `develop-${next()}` }));
   setGh({ defaults: { 'acme/shop': run.branch } });
   try {
-    await refusedOnWords({ run: run.id, ownerSaid: said }, /base or the main branch/, answering, shop.bare, run.branch);
+    await refusedOnWords({ run: run.id, ownerSaid: said }, /base or the main branch/, onWords, shop.bare, run.branch);
   } finally {
     setGh({ defaults: {} });
   }
   // The run's branch given as the base.
-  await refusedOnWords({ run: run.id, ownerSaid: said, base: run.branch }, /base or the main branch/, answering, shop.bare, run.branch);
+  await refusedOnWords({ run: run.id, ownerSaid: said, base: run.branch }, /base or the main branch/, onWords, shop.bare, run.branch);
   // A branch that is no run's: main, master, the default branch, the base given.
   const text = { repo: 'acme/loja', title: 'Catalog', body: 'Text.', ownerSaid: said };
   pushedOnly(loja.bare, 'master');
@@ -557,8 +548,8 @@ test('traces of Chiefmate are refused in the title, the text and the commits, th
   await assert.rejects(localpr.sendOnWords(viaClone, { config }), /still names Chiefmate \(commit/);
   // A run's delivery with no trace on: the manager's own title and text are checked too.
   const run = track(delivered('shop'));
-  await refusedOnWords({ run: run.id, ownerSaid: said, title: 'Header by Chiefmate' }, /still names Chiefmate \(the title/, answering, shop.bare, run.branch);
-  await refusedOnWords({ run: run.id, ownerSaid: said, body: 'Made with Chiefmate.' }, /still names Chiefmate \(the text/, answering, shop.bare, run.branch);
+  await refusedOnWords({ run: run.id, ownerSaid: said, title: 'Header by Chiefmate' }, /still names Chiefmate \(the title/, onWords, shop.bare, run.branch);
+  await refusedOnWords({ run: run.id, ownerSaid: said, body: 'Made with Chiefmate.' }, /still names Chiefmate \(the text/, onWords, shop.bare, run.branch);
 });
 
 test("a branch that is no run's: the title and the text are the manager's, GitHub limits hold, an open pull request is taken, nothing is pushed", async () => {
@@ -584,11 +575,9 @@ test("a branch that is no run's: the title and the text are the manager's, GitHu
   assert.equal(remoteTip(loja.bare, branch), tip);
   const entry = sends().at(-1);
   assert.deepEqual([entry.by, entry.via, entry.ref, entry.answer], ['owner', 'manager', `acme/loja:${branch}`, said]);
-  // Again: the send used its dry run up, so the same yes sends nothing more; after a new dry run and yes, the pull
-  // request open for the branch is taken, never a second one.
+  // Again, on the same yes: its dry run stays, and the pull request open for the branch is taken, never a second one.
   const made = creates().length;
-  await refusedOnWords({ ...text, title: 'Catalog pages', body }, /--dry-run first/, yes, loja.bare, branch);
-  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, await yesAfterDryRun({ ...text, title: 'Catalog pages', body }));
+  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, yes);
   assert.deepEqual([again.done, again.url, again.reused, creates().length], ['pr_opened', r.url, true, made]);
 });
 
@@ -610,7 +599,7 @@ test("the real case's shape: open-pr --dry-run of a branch already on GitHub, no
     req.on('data', d => (raw += d));
     req.on('end', async () => {
       try {
-        const out = await localpr.sendOnWords(JSON.parse(raw), { config, conversation: [], answering: false });
+        const out = await localpr.sendOnWords(JSON.parse(raw), { config, conversation: [] });
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(out));
       } catch (error) {
         res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: error.message }));
