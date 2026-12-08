@@ -68,7 +68,6 @@ const held = () => updating() || stopping();
  */
 export const chat = {
   responding: false, renewing: false, interrupting: false, since: null, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, configDir: null, quiet: false,
-  answered: null,
 };
 
 // Above this share of the context window, or past "manager_renew_tokens" (RENEW_TOKENS by default; "off": the share
@@ -480,18 +479,6 @@ export function sendToManager(text, { sender = null, images = null, replyTo = nu
  * renewal (short: they go right after it) or an interruption.
  */
 export const reachesNow = () => chat.responding && !chat.renewing && !chat.interrupting;
-
-/**
- * The owner's messages the answer going on is about: its own items (an answer cut off by the usage limit that it
- * finishes included) and the ones that reached it on the way, as { who: 'you', text, at }. Only their words count as the
- * owner's for what the manager does on their say (ownerWordsFound in src/needs.mjs): an answer woken by news or by
- * agents' messages alone has none, nor the renewal of the conversation, nor an answer the owner is interrupting (a
- * command that lands after their Interrupt), and an older message of theirs is not a yes.
- */
-export function answeredOwner() {
-  if (!chat.responding || chat.renewing || chat.interrupting) return [];
-  return (chat.answered ?? []).filter(m => !isNews(m) && !isAgent(m) && typeof m.text === 'string').map(m => ({ who: 'you', text: m.text, at: m.at }));
-}
 
 /** Asks the answer going on to stop at its next safe point for the owner's messages. Returns whether they reach it there. */
 function pauseAnswer() {
@@ -1080,9 +1067,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
   // Set before anything else, so a message sent meanwhile goes to the queue.
   Object.assign(chat, { responding: true, interrupting: false, partial: '', partialAt: null, actions: [], cancel: null, pause: null, pausing: false, since: now(), quiet: false });
   let state = null;
-  // What the answer is about: the items it was given and the owner's messages it gets on the way (answeredOwner).
+  // What the answer is about: the items it was given and the owner's messages it gets on the way.
   const answered = [...items];
-  chat.answered = answered;
   let asked = false; // whether Claude Code got its first turn
   // The manager's own part (quietItems): the app shows neither what it writes nor the agents' messages it answers,
   // unless it turns out to be for the owner (loud).
@@ -1316,7 +1302,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
   } finally {
     // The turn's window, for the instructions' history: a hand edit of the settings in it was likely the manager's.
     noteManagerTurn(chat.since);
-    Object.assign(chat, { responding: false, interrupting: false, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, since: null, quiet: false, answered: null });
+    Object.assign(chat, { responding: false, interrupting: false, partial: '', partialAt: null, actions: [], context: null, cancel: null, pause: null, pausing: false, since: null, quiet: false });
     // The messages sent meanwhile go first; the renewal waits for a quiet moment.
     if (!deliverPending()) setImmediate(() => renewIfFull().catch(error => console.error('Renewal:', error.message)));
   }

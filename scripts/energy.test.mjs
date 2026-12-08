@@ -562,14 +562,14 @@ test('energy saving: off removes the alarm, and every change is kept with who ma
 test("energy saving: the manager turns it off freely, and on only with the owner's words", () => {
   const pc = computer({ config: { energy: { enabled: false } } });
   const conversation = [{ who: 'you', text: 'Please turn energy saving on tonight, from 23:00', at: new Date().toISOString() }, { who: 'manager', text: 'I will turn energy saving on', at: new Date().toISOString() }];
-  const change = (body, answering = true) => energy.changeByManager(body, { conversation, answering });
-  for (const [body, answering] of [[{ enabled: true }], [{ enabled: true, ownerSaid: 'something never said' }], [{ enabled: true, ownerSaid: 'I will turn energy saving on' }], [{ enabled: true, ownerSaid: 'turn energy saving on' }, false], [{ restart: true }], [{ hours: '23:00-07:00' }], [{ enabled: false, restart: false }]]) {
-    assert.throws(() => change(body, answering), undefined, JSON.stringify(body));
+  const change = body => energy.changeByManager(body, { conversation });
+  for (const body of [{ enabled: true }, { enabled: true, ownerSaid: 'something never said' }, { enabled: true, ownerSaid: 'I will turn energy saving on' }, { restart: true }, { hours: '23:00-07:00' }, { enabled: false, restart: false }]) {
+    assert.throws(() => change(body), undefined, JSON.stringify(body));
   }
   assert.equal(pc.config.energy.enabled, false);
   change({ enabled: true, ownerSaid: 'turn energy saving on tonight' });
   assert.equal(pc.config.energy.enabled, true);
-  change({ enabled: false }, false);
+  change({ enabled: false });
   assert.equal(pc.config.energy.enabled, false);
   assert.deepEqual(kept().changes.map(c => c.by), ['manager', 'manager']);
 });
