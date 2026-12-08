@@ -380,6 +380,13 @@ const talk = (text = `Ok. ${said}, com o texto que você escreveu.`, at = new Da
 const answering = { config, conversation: talk(), answering: true };
 const creates = () => ghCalls().filter(c => c.args[0] === 'pr' && c.args[1] === 'create');
 
+/** The dry run of an input, then the owner's yes written after it: the context its send goes with. */
+async function yesAfterDryRun(input, text = `Ok. ${said}, com o texto que você escreveu.`) {
+  const { ownerSaid, ...look } = input;
+  await localpr.sendOnWords({ ...look, dryRun: true }, { config });
+  return { config, conversation: talk(text), answering: true };
+}
+
 /** A branch sent to a repository on GitHub that is no run's: only on GitHub, not in the owner's clone. Its tip. */
 function pushedOnly(bare, branch, { message = 'Catalog pages for the store', file = `catalog-${next()}.html`, text = '<h1>Catálogo</h1>\n' } = {}) {
   const work = path.join(scene, `pushed-${next()}`);
@@ -408,6 +415,8 @@ test("open-pr on the owner's words is refused without them, with words they neve
   await refusedOnWords(input, /Give the owner's own words/, answering, shop.bare, run.branch);
   await refusedOnWords({ ...input, ownerSaid: '   ' }, /Give the owner's own words/, answering, shop.bare, run.branch);
   await refusedOnWords({ ...input, ownerSaid: 'Pode abrir e juntar tudo' }, /not in the owner's messages/, answering, shop.bare, run.branch);
+  // A "no" right before the words: "não abra" does not say "abra".
+  await refusedOnWords({ ...input, ownerSaid: 'abra o pull request da loja' }, /not in the owner's messages/, { ...answering, conversation: talk('Não abra o pull request da loja ainda.') }, shop.bare, run.branch);
   // The manager's own message is not the owner's; nor is a message older than a day.
   await refusedOnWords({ ...input, ownerSaid: 'Abro o pull request da Loja virtual' }, /not in the owner's messages/, answering, shop.bare, run.branch);
   const old = { ...answering, conversation: talk(undefined, new Date(Date.now() - 26 * 3600_000).toISOString()) };
@@ -425,7 +434,8 @@ test("open-pr on the owner's words is refused without them, with words they neve
 test("on the owner's words the manager opens a run's delivery with its own title and text, recorded as the owner's OK through the manager", async () => {
   const run = track(delivered('shop', { title: 'Fix the header' }));
   const body = 'The header now fits small screens.\n\n- Tested on phones.\n';
-  const r = await localpr.sendOnWords({ run: run.id, ownerSaid: said, title: 'Header fits small screens', body }, answering);
+  const input = { run: run.id, ownerSaid: said, title: 'Header fits small screens', body };
+  const r = await localpr.sendOnWords(input, await yesAfterDryRun(input));
   assert.equal(r.done, 'pr_opened');
   const create = creates().at(-1);
   const at = name => create.args[create.args.indexOf(name) + 1];
@@ -439,6 +449,25 @@ test("on the owner's words the manager opens a run's delivery with its own title
   // The card now follows the pull request: nothing left to send.
   assert.equal(cardOf(after)?.send ?? null, null);
   assert.equal(ghCalls().some(c => c.args.includes('merge')), false, 'never merged');
+});
+
+test("the owner's yes comes after the dry run of exactly what goes, in a project's repository", async () => {
+  const run = track(delivered('shop', { title: 'Fix the menu' }));
+  const input = { run: run.id, ownerSaid: said, title: 'Menu fits small screens', body: 'The menu now fits small screens.' };
+  await refusedOnWords(input, /--dry-run first/, answering, shop.bare, run.branch);
+  // Their words written before the dry run (the request it answers, say) are not their yes to what it shows.
+  const before = { config, conversation: talk(undefined, new Date(Date.now() - 60_000).toISOString()), answering: true };
+  await yesAfterDryRun(input);
+  await refusedOnWords(input, /came before your dry run/, before, shop.bare, run.branch);
+  // Another text, title or base than the one shown.
+  const yes = await yesAfterDryRun(input);
+  await refusedOnWords({ ...input, body: 'Another text.' }, /changed since your dry run/, yes, shop.bare, run.branch);
+  await refusedOnWords({ ...input, title: 'Another title' }, /changed since your dry run/, yes, shop.bare, run.branch);
+  assert.equal(readRun(run.id).prGrant, undefined, 'no OK on the run');
+  // A repository of no project: never from here, not even a dry run.
+  await refusedOnWords({ branch: 'feature/x', repo: 'stranger/tool', title: 'Tool', body: 'Text.', dryRun: true }, /repository of no project/, { config });
+  const r = await localpr.sendOnWords(input, yes);
+  assert.equal(r.done, 'pr_opened', JSON.stringify(r));
 });
 
 test("someone else's repository takes only the manager's own text: without --body-file the review's report never goes", async () => {
@@ -528,7 +557,8 @@ test("a branch that is no run's: the title and the text are the manager's, GitHu
   await refusedOnWords({ ...text, branch: `feature/never-sent-${next()}`, title: 'Catalog', body: 'Text.' }, /not on acme\/loja on GitHub: this mode never pushes/);
   // Sent: the pull request opens with exactly that title and text; the branch on GitHub is as it was.
   const body = 'Catalog pages for the store.\n';
-  const r = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, answering);
+  const yes = await yesAfterDryRun({ ...text, title: 'Catalog pages', body });
+  const r = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, yes);
   assert.deepEqual([r.done, r.reused], ['pr_opened', false]);
   const create = creates().at(-1);
   const at = name => create.args[create.args.indexOf(name) + 1];
@@ -538,7 +568,7 @@ test("a branch that is no run's: the title and the text are the manager's, GitHu
   assert.deepEqual([entry.by, entry.via, entry.ref, entry.answer], ['owner', 'manager', `acme/loja:${branch}`, said]);
   // Again: the pull request open for the branch is taken, never a second one.
   const made = creates().length;
-  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, answering);
+  const again = await localpr.sendOnWords({ ...text, title: 'Catalog pages', body }, yes);
   assert.deepEqual([again.done, again.url, again.reused, creates().length], ['pr_opened', r.url, true, made]);
 });
 

@@ -22,7 +22,7 @@ import path from 'node:path';
 import { outcomeMarkdown } from './digest.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { finalStep } from './leads.mjs';
-import { ownerWordsFound } from './needs.mjs';
+import { notOwnerWords, ownerWordsFound } from './needs.mjs';
 import { reportEvent } from './news.mjs';
 import { repoOf } from './pushes.mjs';
 import { readDecisionLog, readRun, recordDecision, runDir, saveRun } from './store.mjs';
@@ -273,6 +273,12 @@ const REPO_NAME = /^[\w-]{1,39}\/(?!\.\.?$)[\w.-]{1,100}$/;
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
 const chars = text => [...text].length;
 
+// The dry runs the manager showed the owner, by repository and branch ({ tip, base, digest, at }): a send on the owner's
+// words goes only after one, with the same tip, base, title and text (what they saw), on a message of theirs written after it.
+const shown = new Map();
+const SHOWN_MAX = 50;
+const shownKey = p => `${String(p.repo).toLowerCase()}#${p.branch}`;
+
 /** A title or a text the manager gives: plain text within GitHub's limits (a text's byte order mark dropped). */
 export function givenText(value, what, max, { line = false } = {}) {
   if (value == null) return null;
@@ -386,6 +392,7 @@ async function onBranch(ask, config, api) {
   const named = [...(namesChiefmate(title) ? [t('the title')] : []), ...(namesChiefmate(body) ? [t('the text')] : [])];
   if (named.length) throw new Error(t('Not sent: the delivery still names Chiefmate ({list}).', { list: named.join('; ') }));
   const projects = Object.entries(config?.projects ?? {}).filter(([, project]) => githubRepo(project) === repo);
+  if (!projects.length) throw new Error(`${repo} is the repository of no project in the settings: a pull request opens from here only in a project's repository. Nothing was sent.`);
   const dir = projects.flatMap(([id, project]) => [project.local_clone, projectDir(id)]).filter(Boolean).find(d => existsSync(d)) ?? os.tmpdir();
   const fallback = await defaultBranchOf(repo, dir, api);
   const base = ask.base ?? fallback;
@@ -403,7 +410,8 @@ async function onBranch(ask, config, api) {
 
 /**
  * The manager's open-pr on the owner's words (src/server.mjs, /api/open-pr): only while the manager answers the owner,
- * and only with words the owner wrote to it in the last day. input: { run } (a finished local delivery, pushed with a
+ * with words of the messages of theirs it is answering, written after its dry run of the same tip, title and text
+ * (shown): their yes to what they saw. Only in a project's repository. input: { run } (a finished local delivery, pushed with a
  * plain push) or { branch, repo } (already on GitHub, never pushed); title, body, base: the manager's own; ownerSaid;
  * dryRun (every check, nothing sent nor recorded, no words needed). The base, main and default branches are never
  * sent; with no trace on (always for a branch that is no run's), the branch's name, its commits, the title and the
@@ -415,37 +423,51 @@ export async function sendOnWords(input = {}, { config, conversation = [], answe
   const ask = askOf(input ?? {});
   const dryRun = input?.dryRun === true;
   let said = null;
+  let found = null;
   if (!dryRun) {
     if (!answering) throw new Error("Only the manager, while it answers the owner, opens a pull request on the owner's word: nothing was sent.");
     said = typeof input.ownerSaid === 'string' ? input.ownerSaid.trim() : '';
     if (!said) throw new Error("Give the owner's own words with --owner-said, or look first with --dry-run: nothing was sent.");
     if (chars(said) > WORDS_MAX || CONTROL.test(said)) throw new Error(`Quote only the owner's words that say to open it (plain text, at most ${WORDS_MAX} characters): nothing was sent.`);
-    if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
+    found = ownerWordsFound(said, conversation);
+    if (!found) throw new Error(notOwnerWords());
   }
   const p = ask.run ? await onRun(ask, config, api) : await onBranch(ask, config, api);
   const existing = await openFor(p, gh);
   if (dryRun) {
+    shown.delete(shownKey(p));
+    shown.set(shownKey(p), { tip: p.tip, base: p.base, digest: p.digest, at: Date.now() });
+    if (shown.size > SHOWN_MAX) shown.delete(shown.keys().next().value);
     return { dryRun: true, run: p.run?.id ?? null, repo: p.repo, base: p.base, branch: p.branch, tip: p.tip, pushes: !!p.run, checked: p.checked, existing, title: p.title, body: p.body };
   }
+  const seen = shown.get(shownKey(p));
+  if (!seen) throw new Error('Run it with --dry-run first and show the owner what goes: send only on their yes after it. Nothing was sent.');
+  if (seen.tip !== p.tip || seen.base !== p.base || seen.digest !== p.digest) throw new Error('The branch, its base, the title or the text changed since your dry run: run it again and show the owner what goes now. Nothing was sent.');
+  if (!(Date.parse(found.at) >= seen.at)) throw new Error("These words of the owner's came before your dry run: show them what goes, and send only on their yes after it. Nothing was sent.");
   const label = t('Branch {branch} of {project}', { branch: p.branch, project: p.run ? config.projects?.[p.run.project]?.name ?? p.run.project : p.repo });
-  const entry = recordDecision({
+  const record = () => recordDecision({
     kind: 'send', ref: p.run ? p.run.id : `${p.repo}:${p.branch}`, label, title: p.title, from: 'pending', to: 'allowed', by: 'owner', via: 'manager', answer: said,
   });
   if (p.run) {
+    const entry = record();
     const fresh = readRun(p.run.id);
     fresh.prGrant = { at: entry.at, by: 'owner', via: 'manager', decision: entry.id, ownerSaid: said, repo: p.repo, branch: p.branch, base: p.base, tip: p.tip, digest: p.digest, used: null };
     delete fresh.prSendFailed;
     saveRun(fresh);
     return attempt(fresh, p, { by: 'manager', gh, config, words: true });
   }
+  // A branch that is no run's: the OK goes on record once its pull request is open (a failed send leaves nothing).
   const temp = mkdtempSync(path.join(os.tmpdir(), 'pr-text-'));
+  let opened;
   try {
-    return { done: 'pr_opened', ...(await openOrTake(p, gh, path.join(temp, 'body.md'))) };
+    opened = await openOrTake(p, gh, path.join(temp, 'body.md'));
   } catch (error) {
     return { done: 'send_failed', why: error.message };
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+  record();
+  return { done: 'pr_opened', ...opened };
 }
 
 /** What a dry run of sendOnWords would send, for the manager to show the owner: the title and the text exactly. */

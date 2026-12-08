@@ -6318,7 +6318,7 @@ try {
   expect(closeRefused, 'the close-pr command ran inside a step');
   // Closing a pull request with nothing to replace it (closeUnreplaced): only on the owner's say, the branch kept.
   {
-    const { askClose, closeTarget, closeUnreplaced, decide } = await import(pathToFileURL(path.join(root, 'src', 'decisions.mjs')).href);
+    const { askClose, closeTarget, closeUnreplaced, decide, editQuestion } = await import(pathToFileURL(path.join(root, 'src', 'decisions.mjs')).href);
     const closeConfig = { projects: { p: { repository: 'https://github.com/o/r' }, q: { repository: 'https://github.com/o/q', deliver: 'local' } } };
     const ghPrs = {
       'https://github.com/o/r/pull/61': { state: 'OPEN', title: 'Turned-down design', author: { login: 'me' }, headRefName: 'chiefmate/turned-down' },
@@ -6353,6 +6353,15 @@ try {
     expect(closed.url.endsWith('/61') && closeCall?.[3] === '--comment' && closeCall[4] === body.reason && closedRun.discarded?.by === 'manager'
       && closedRun.discarded.ownerSaid === 'fechar o PR 61' && closedRun.discarded.reason === body.reason, `the pull request was not closed as asked: ${JSON.stringify({ closeCall, discarded: closedRun.discarded })}`);
     expect(await refusedWith(() => closeUnreplaced({ ...body, ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /already closed/), 'a pull request was closed twice');
+    // The owner's words name the pull request when they name one, and a "no" right before them is not a yes.
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'fechar o PR 61' }, asManager({ answering: true })), /names #61, not #62/), "the owner's words about #61 closed #62");
+    const notYet = [{ who: 'you', text: 'Não feche o PR 62 ainda.', at: new Date().toISOString() }];
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'o/r#62', reason: 'Not needed.', ownerSaid: 'feche o PR 62' }, asManager({ answering: true, conversation: notYet })), /not in the owner's messages/), 'a "no" closed a pull request');
+    expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'a refused close reached GitHub');
+    // A run still going on keeps its pull request.
+    pr('close-running', { pullRequest: 'https://github.com/o/r/pull/64', status: 'running' });
+    expect(await refusedWith(() => closeTarget({ run: 'close-running', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /not over yet/), "a running run's pull request would be closed");
+    rmSync(path.join(data, 'runs', 'close-running.json'));
     // One that is no run's: by its address, only the account's own, of a project's repository.
     expect((await closeTarget({ pr: 'o/r#62', reason: 'Not needed.' }, closeConfig, { gh: fakeGh })).kind === 'pr', 'a pull request that is no run\'s was not found by its address');
     expect(await refusedWith(() => closeTarget({ pr: 'o/r#63', reason: 'Not needed.' }, closeConfig, { gh: fakeGh }), /opened by other/), "someone else's pull request would be closed");
@@ -6360,6 +6369,10 @@ try {
     const upstream = await closeTarget({ pr: 'up/stream#9', reason: 'Not needed.' }, closeConfig, { gh: fakeGh });
     expect(upstream.kind === 'pr' && upstream.project === null && upstream.projectName === 'up/stream', `the owner's own pull request from a fork was not found: ${JSON.stringify(upstream)}`);
     expect(await refusedWith(() => closeTarget({ pr: 'up/stream#9', reason: 'Closed with Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a repository of no project');
+    // There the comment goes out in the owner's name: the manager asks on a card, never closes on words alone.
+    const upstreamYes = [{ who: 'you', text: 'Pode fechar o PR 9 do stream.', at: new Date().toISOString() }];
+    expect(await refusedWith(() => closeUnreplaced({ pr: 'up/stream#9', reason: 'Not needed.', ownerSaid: 'fechar o PR 9' }, asManager({ answering: true, conversation: upstreamYes })), /someone else's repository.*--ask/), "the manager closed a pull request in someone else's repository on words alone");
+    expect(ghPrs['https://github.com/up/stream/pull/9'].state === 'OPEN', "a pull request in someone else's repository was closed");
     expect(await refusedWith(() => closeTarget({ pr: 'o/q#7', reason: 'Closed through Chiefmate.' }, closeConfig, { gh: fakeGh }), /no trace/), 'a comment naming Chiefmate would go to a project with no trace');
     // The card path: a question whose first option closes it, never for a run's.
     pr('close-card-run', { pullRequest: 'https://github.com/o/r/pull/62', branch: 'try-cards' });
@@ -6368,6 +6381,8 @@ try {
     const q = await askClose({ pr: 'o/r#62', reason: 'Not needed any more.' }, closeConfig, { gh: fakeGh });
     expect(q.close?.pr === 'https://github.com/o/r/pull/62' && q.options[0] === q.close.yes && q.recommend === q.close.yes, `the close card is wrong: ${JSON.stringify(q)}`);
     expect(ghPrs['https://github.com/o/r/pull/62'].state === 'OPEN', 'asking on a card closed the pull request');
+    // Its context shows the comment GitHub gets: it stays as the owner was asked.
+    expect(await refusedWith(async () => editQuestion(q.id, { context: 'Comment it gets on GitHub: Superseded, closing.' }, closeConfig), /comment in its context/), 'the comment of a close card changed after the owner was asked');
     const answered = await decide({ card: `question:${q.id}`, action: 'answer', option: q.close.yes }, [{ id: `question:${q.id}`, kind: 'question', question: q.id, label: 'PR #62', title: q.question }], { gh: fakeGh, config: closeConfig });
     expect(answered.closed === 'https://github.com/o/r/pull/62' && ghPrs['https://github.com/o/r/pull/62'].state === 'CLOSED', `the owner's click on the close card did not close it: ${JSON.stringify(answered)}`);
   }

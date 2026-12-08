@@ -5,6 +5,7 @@
 // (never through a command line), and Edge opens only when it is the default.
 // Chiefmate's own browsers stay apart, on Edge or Chrome on purpose (INTERNAL_BROWSERS).
 import { spawn, spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 
 /** The browsers Chiefmate drives itself, which never open for the owner to browse: where they are and why. */
@@ -56,7 +57,9 @@ export function defaultBrowser({ read = readRegistry, at = Date.now() } = {}) {
   const fresh = read === readRegistry;
   if (fresh && known && at - known.at < 60_000) return known.browser;
   const progId = read(USER_CHOICE, 'ProgId');
-  const exe = progId ? progExe(progId, read) : null;
+  // A program the registry still names after it was removed (or moved) is none: Windows opens the address itself.
+  const named = progId ? progExe(progId, read) : null;
+  const exe = named && (!fresh || existsSync(named)) ? named : null;
   const browser = progId ? { progId, exe, kind: exe ? browserKind(exe) : /^MSEdge/i.test(progId) ? 'edge' : 'other' } : null;
   if (fresh) known = { at, browser };
   return browser;

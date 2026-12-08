@@ -313,21 +313,41 @@ export function finishRequest(runId, id, by = 'owner', answer = null, note = nul
 
 // ---------- The manager's handling of the calls ----------
 
-// The owner's words are looked for in their messages to the manager of the last day.
+// The owner's words are looked for in the messages of theirs that the manager is answering (answeredOwner in
+// src/manager.mjs, given by src/server.mjs), of the last day at most.
 const WORDS_HOURS = 24;
 const plain = text => String(text ?? '').normalize('NFC').toLowerCase().replace(/\s+/g, ' ')
   .replace(/^[\s"'\u201c\u201d\u2018\u2019\u00ab\u00bb]+|[\s"'\u201c\u201d\u2018\u2019\u00ab\u00bb.!?\u2026]+$/g, '');
+// A "no" shortly before the words, in the same part of the sentence: "don't open it yet" does not say "open it".
+const NEGATED = /(?:^|[^\p{L}])(?:n[a\u00e3]o|nem|nunca|jamais|don.?t|do not|never|not)(?: [^ ]+){0,3} ?$/u;
+const wordChar = /[\p{L}\p{N}]/u;
+
+/** Whether a message (plain) has the words (plain) whole, once at least with no "no" just before them (NEGATED). */
+function saysThem(text, wanted) {
+  for (let i = text.indexOf(wanted); i >= 0; i = text.indexOf(wanted, i + 1)) {
+    const before = text.slice(0, i);
+    const after = text.slice(i + wanted.length);
+    if (wordChar.test(wanted[0]) && wordChar.test(before.at(-1) ?? '')) continue; // it starts inside a word
+    if (wordChar.test(wanted.at(-1)) && wordChar.test(after[0] ?? '')) continue; // it ends inside a word
+    if (!NEGATED.test(before.split(/[.!?;:,\u2026]/).at(-1))) return true;
+  }
+  return false;
+}
 
 /**
- * The owner's message (of the last day) where the words the manager quotes appear, or null.
- * conversation: [{ who, text, at }] as kept by src/store.mjs ("you" is the owner).
+ * The owner's message (of the last day) where the words the manager quotes appear whole and not right after a "no"
+ * ("don't open the pull request" does not say "open the pull request"), or null.
+ * conversation: [{ who, text, at }] as kept by src/store.mjs ("you" is the owner): the messages the answer is about.
  */
 export function ownerWordsFound(words, conversation, at = Date.now()) {
   const wanted = plain(words);
   if (wanted.length < 2) return null;
   const since = at - WORDS_HOURS * 3_600_000;
-  return [...conversation].reverse().find(m => m.who === 'you' && Date.parse(m.at) >= since && plain(m.text).includes(wanted)) ?? null;
+  return [...conversation].reverse().find(m => m.who === 'you' && Date.parse(m.at) >= since && saysThem(plain(m.text), wanted)) ?? null;
 }
+
+/** The refusal of words that ownerWordsFound did not find. */
+export const notOwnerWords = () => t('These words are not in the owner\'s messages you are answering now, or a "no" comes right before them there: quote the owner\'s yes as they wrote it.');
 
 /**
  * The manager marks a call done on the owner's word in its conversation ("calls done <run> <id> --owner-said"): only
@@ -340,7 +360,7 @@ export function confirmByOwnerWords(runId, id, words, { conversation = [], answe
   if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
   const { run, request } = findRequest(runId, id);
   if (request.status !== 'open') throw new Error(t('This call is no longer open.'));
-  if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
+  if (!ownerWordsFound(said, conversation)) throw new Error(notOwnerWords());
   return { run: run.id, ...finishRequest(run.id, request.id, 'manager', null, null, { ownerSaid: said }) };
 }
 

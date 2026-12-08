@@ -5414,7 +5414,7 @@ test("Claude Code's sign-in: only its expiry is read, warned 3 days before its e
   assert.ok(loginLine('the owner', info, at(0.5), bare).endsWith('remind them now.'));
 });
 
-test("the owner's words for a call: found only in their own messages of the last day, however quoted", async () => {
+test("the owner's words: found only in the messages of theirs the manager answers, whole and not after a \"no\", however quoted", async () => {
   const { needsSettings, ownerWordsFound } = await import('../src/needs.mjs');
   const at = Date.parse('2026-11-27T10:00:00Z');
   const conversation = [
@@ -5429,6 +5429,38 @@ test("the owner's words for a call: found only in their own messages of the last
   assert.equal(ownerWordsFound('I did it myself', conversation, at), null, "an agent's message is not the owner's");
   assert.equal(ownerWordsFound('old yes', conversation, at), null, 'older than a day');
   assert.equal(ownerWordsFound('"', conversation, at), null, 'no words');
+  // Whole words, and not right after a "no" in the same part of the sentence.
+  const said = text => [{ who: 'you', text, at: '2026-11-27T09:55:00Z' }];
+  assert.equal(ownerWordsFound('de', said('Pode fechar o PR 61'), at), null, 'a piece of a word');
+  assert.equal(ownerWordsFound('ok', said('Vou ler o book depois'), at), null);
+  assert.ok(ownerWordsFound('ok', said('Ok, pode abrir'), at));
+  assert.equal(ownerWordsFound('abra o PR', said('Não abra o PR ainda'), at), null, 'a "no" right before the words');
+  assert.equal(ownerWordsFound('abra o PR', said('nao quero que abra o PR'), at), null);
+  assert.equal(ownerWordsFound('open the pull request', said("Don't open the pull request yet"), at), null);
+  assert.ok(ownerWordsFound('pode abrir o PR', said('Não, pode abrir o PR'), at), 'a "no" in another part of the sentence');
+  assert.ok(ownerWordsFound('Abra o PR', said('Abra o PR. Não feche o 61.'), at));
+  // Only the owner's messages the manager's answer is about (answeredOwner): never the news, an agent's message or an older one.
+  const { answeredOwner, chat } = await import('../src/manager.mjs');
+  const before = { responding: chat.responding, renewing: chat.renewing, answered: chat.answered };
+  try {
+    const yes = { text: 'Pode abrir o PR', at: '2026-12-08T10:00:00Z' };
+    Object.assign(chat, { responding: true, renewing: false, answered: [
+      yes,
+      { from: 'chiefmate', events: [{ kind: 'pr_ready', text: 'Abra o PR' }], at: '2026-12-08T10:01:00Z' },
+      { from: 'agent', sender: 'lead', text: 'Abra o PR', at: '2026-12-08T10:02:00Z' },
+    ] });
+    assert.deepEqual(answeredOwner(), [{ who: 'you', ...yes }], "neither the news nor an agent's message is the owner's");
+    chat.answered.push({ text: 'E feche o 61', at: '2026-12-08T10:03:00Z' });
+    assert.equal(answeredOwner().length, 2, 'a message that reached the answer on the way counts');
+    chat.renewing = true;
+    assert.deepEqual(answeredOwner(), [], 'not in the renewal of the conversation');
+    Object.assign(chat, { renewing: false, answered: [{ from: 'chiefmate', events: [], at: '2026-12-08T10:04:00Z' }] });
+    assert.deepEqual(answeredOwner(), [], 'an answer to news alone has none');
+    chat.responding = false;
+    assert.deepEqual(answeredOwner(), [], 'not outside an answer');
+  } finally {
+    Object.assign(chat, before);
+  }
   assert.deepEqual(needsSettings({}), { maxWaitMinutes: 30, parkAfterMinutes: 15, onCall: false }, 'a step waits 30 minutes at most; the on-call is off');
   assert.equal(needsSettings({ needs_you: { max_wait_minutes: 120 } }).maxWaitMinutes, 120, 'a longer wait of the settings stays');
   assert.equal(needsSettings({ needs_you: { on_call: 'yes' } }).onCall, false, 'only true turns the on-call on');

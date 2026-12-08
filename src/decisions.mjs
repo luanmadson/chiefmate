@@ -37,7 +37,7 @@ import { compareCached, runBrief } from './deliveries.mjs';
 import { formatDateTime, locale, t } from './i18n.mjs';
 import { sendByOwner, sendOffer } from './localpr.mjs';
 import { closePr, discardRun, fixFor, fixState, ghLogin, ghRun, mergePr, mergeRun, prNumber, prRef, verdictOf, viewPr } from './merge.mjs';
-import { ownerWordsFound, reopenRequest, requestUndoBlock } from './needs.mjs';
+import { notOwnerWords, ownerWordsFound, reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
 import { newsPending, pendingNewsRefs, reportEvent, withdrawNews } from './news.mjs';
 import { notify } from './notify.mjs';
@@ -339,8 +339,9 @@ export function editQuestion(id, fields = {}, config = loadConfig()) {
   const q = openOne(id);
   if (q.todo && (given(fields.options) || given(fields.recommend))) throw new Error(`Question ${q.id} asks the owner to do something (--todo): it has no options. Change its words, context, level or project, or close it.`);
   const starts = q.reboot ? 'restarts the computer' : q.request ? `answers request #${q.request}` : q.rank ? "applies an agent's rank" : q.close ? `closes ${q.close.pr}` : null;
-  if (starts && (given(fields.question) || given(fields.options))) {
-    throw new Error(`An option of question ${q.id} ${starts}, so its words and options stay as they are: the owner must answer exactly what would happen. Close it (ask-owner close ${q.id} --reason "...") and ask again instead.`);
+  // A close's context shows the comment GitHub gets (askClose): it stays too, or the owner would approve another one.
+  if (starts && (given(fields.question) || given(fields.options) || (q.close && given(fields.context)))) {
+    throw new Error(`An option of question ${q.id} ${starts}, so its words and options${q.close ? ' (and the comment in its context)' : ''} stay as they are: the owner must answer exactly what would happen. Close it (ask-owner close ${q.id} --reason "...") and ask again instead.`);
   }
   const next = { ...q };
   if (given(fields.question)) next.question = clip(fields.question, 300);
@@ -399,6 +400,9 @@ const staleReboot = (q, at = Date.now()) => at - Date.parse(q.at) > REBOOT_CONFI
 // question card of its own), and no newer run replaces it (that is closeReplaced, src/merge.mjs). GitHub closes it with
 // the reason as its comment; the branch stays and it can be reopened there. A run's leaves "Needs you" at once.
 
+/** The pull requests a message names by number ("#61", "PR 61", "pull request #61", an address's /pull/61). */
+export const prNumbersIn = text => [...new Set([...String(text ?? '').matchAll(/(?:#|\bPRs?\s*#?|\bpull requests?\s*#?|\/pull\/)(\d{1,7})\b/gi)].map(m => Number(m[1])))];
+
 /** A project of Chiefmate whose repository is this one ("owner/name", lowercase), or null. */
 const repoProject = (repo, config) => Object.entries(config.projects ?? {}).find(([, p]) => typeof p?.repository === 'string' && repoOf(p.repository) === repo)?.[0] ?? null;
 
@@ -422,6 +426,7 @@ export async function closeTarget({ run, pr, reason } = {}, config = loadConfig(
   }) ?? null;
   const project = found?.project ?? repoProject(ref.repo, config);
   if (found?.merged) throw new Error(t('This run was already merged.'));
+  if (found && ['queued', 'running', 'waiting', 'paused'].includes(found.status)) throw new Error(t('The run {run} is not over yet: its pull request closes once it is.', { run: found.id }));
   if (found?.discarded) throw new Error(t('The pull request of {run} was already closed.', { run: found.id }));
   if ((!project || noTrace(config.projects?.[project])) && namesChiefmate(comment)) throw new Error(t('This project carries no trace of Chiefmate: the comment must not name it.'));
   const view = await viewPr(ref.url, gh);
@@ -440,21 +445,35 @@ export async function closeTarget({ run, pr, reason } = {}, config = loadConfig(
 }
 
 /**
- * Closes it (closeTarget) on the owner's say: "owner" (their key, or their click on the question card), or "manager"
- * only while it answers them and with their own words of the last day (ownerSaid, ownerWordsFound). A run is marked
- * discarded, so its card leaves "Needs you"; one that is no run's settles its card (settlePr). On record with the
- * owner's decisions; it can't be undone here (GitHub reopens it).
+ * Closes it (closeTarget) on the owner's say: "owner" (their key, or their click on the question card: fromCard), or
+ * "manager" only while it answers them and with their own words (ownerSaid, ownerWordsFound): when the message they are
+ * in names pull requests by number, this one must be among them. A run is marked discarded, so its card leaves "Needs
+ * you"; one that is no run's settles its card (settlePr). On record with the owner's decisions (a card's answer by
+ * decide); it can't be undone here (GitHub reopens it).
  */
-export async function closeUnreplaced({ run, pr, reason, ownerSaid } = {}, { by = 'owner', via = 'cli', conversation = [], answering = false, gh = ghRun, config = loadConfig() } = {}) {
+export async function closeUnreplaced({ run, pr, reason, ownerSaid } = {}, { by = 'owner', via = 'cli', fromCard = false, conversation = [], answering = false, gh = ghRun, config = loadConfig() } = {}) {
   const who = by === 'manager' ? 'manager' : 'owner';
   let said = null;
+  let found = null;
   if (who === 'manager') {
     if (!answering) throw new Error(t("Only the manager, while it answers the owner, closes a pull request on the owner's word."));
     said = clip(String(ownerSaid ?? '').trim(), 500);
     if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
-    if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
+    found = ownerWordsFound(said, conversation);
+    if (!found) throw new Error(notOwnerWords());
   }
   const p = await closeTarget({ run, pr, reason }, config, { gh });
+  const named = found ? prNumbersIn(found.text) : [];
+  if (named.length && !named.includes(p.number)) {
+    throw new Error(t("The owner's message names {list}, not #{number}: ask them which pull request to close.", { list: named.map(n => `#${n}`).join(', '), number: p.number }));
+  }
+  // In a repository someone else reviews, or of no project, the comment goes out there in the owner's name: they read it
+  // first, on the run's delivery card or a question card of its own (askClose), never on words alone.
+  if (who === 'manager' && !p.already && (!p.project || !mergedByOwner(config, p.project))) {
+    throw new Error(p.kind === 'run'
+      ? t("{url} is in a repository someone else reviews: the comment goes there in the owner's name, so the owner discards it on its delivery card in Needs you.", { url: p.url })
+      : t("{url} is in someone else's repository: the comment goes there in the owner's name, so ask them on a card (--ask), where they read it before it goes.", { url: p.url }));
+  }
   if (!p.already) {
     const r = await gh('pr', 'close', p.url, '--comment', p.comment);
     // What counts is GitHub's state, as in closePr.
@@ -469,11 +488,11 @@ export async function closeUnreplaced({ run, pr, reason, ownerSaid } = {}, { by 
   }
   settlePr(p.url, 'closed', config);
   // A card's answer is on record and told by decide; the manager knows what it closed itself.
-  if (via !== 'app') {
+  if (!fromCard) {
     const label = t('PR #{number} of {project}', { number: p.number, project: p.projectName });
     recordDecision({ kind: 'merge', ref: p.run ?? p.url, label, title: p.title || p.url, from: 'pending', to: 'discarded', answer: said ?? p.comment, by: who, via });
   }
-  if (who === 'owner' && via !== 'app') reportEvent('owner_decided', `The owner closed pull request ${p.url}${p.run ? ` of run ${p.run}` : ''} "${p.title}" (project ${p.project}) with nothing to replace it: ${p.comment}`, { config });
+  if (who === 'owner' && !fromCard) reportEvent('owner_decided', `The owner closed pull request ${p.url}${p.run ? ` of run ${p.run}` : ''} "${p.title}" (${p.project ? `project ${p.project}` : p.projectName}) with nothing to replace it: ${p.comment}`, { config });
   return { ...p, discarded };
 }
 
@@ -1209,9 +1228,10 @@ export async function decide({ card, action, option, note, reason, rev, head, vi
     }
     // A pull request the manager asked to close (askClose): closed first, so a refusal of GitHub's leaves the card open.
     if (action === 'answer' && closeYes(asked, option)) {
-      const closed = await closeUnreplaced({ pr: asked.close.pr, reason: asked.close.reason }, { by: 'owner', via, gh: ask.gh, config: ask.config });
+      const closed = await closeUnreplaced({ pr: asked.close.pr, reason: asked.close.reason }, { by: 'owner', via, fromCard: true, gh: ask.gh, config: ask.config });
       const q = closeQuestion(c.question, option, note);
-      const news = tell(`${questionNews(q)} Chiefmate closed ${closed.url} on GitHub with your comment; its branch ${closed.branch || '-'} stays.`, ref);
+      const how = closed.already ? `${closed.url} was already closed on GitHub: nothing was posted, it is settled here` : `Chiefmate closed ${closed.url} on GitHub with your comment`;
+      const news = tell(`${questionNews(q)} ${how}; its branch ${closed.branch || '-'} stays.`, ref);
       log({ to: q.status, answer: [q.answer, q.note].filter(Boolean).join(' — ') || null }, news);
       return { card: c.id, done: 'answered', answer: q.answer, note: q.note ?? null, run: null, closed: closed.url };
     }

@@ -8,7 +8,7 @@
 import { inQuietHours, parseQuietHours, quietHoursEnd } from './autopilot.mjs';
 import { loadConfig, saveConfig } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
-import { ownerWordsFound } from './needs.mjs';
+import { notOwnerWords, ownerWordsFound } from './needs.mjs';
 import { reportEvent, setAway } from './news.mjs';
 import { notify } from './notify.mjs';
 import { beat, bootTime, cancelStop, held, holdForNap, powerInfo, powerLog, stopSystem } from './power.mjs';
@@ -109,7 +109,7 @@ export function changeByManager(body, { conversation = [], answering = false, ..
     if (!answering) throw new Error(t("Only the manager, while it answers the owner, changes energy saving on the owner's word."));
     const said = clip(String(body.ownerSaid ?? '').trim(), 500);
     if (!said) throw new Error(t("Give the owner's own words with --owner-said."));
-    if (!ownerWordsFound(said, conversation)) throw new Error(t("These words are not in the owner's messages to you of the last day: quote them as the owner wrote them."));
+    if (!ownerWordsFound(said, conversation)) throw new Error(notOwnerWords());
   }
   return changeEnergy({ enabled, hours, restart }, { ...options, by: 'manager' });
 }
