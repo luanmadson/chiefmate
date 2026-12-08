@@ -915,13 +915,14 @@ export function stepApiError(result) {
 
 /**
  * Why the run stops after a step, with nothing delivered, or null: a step ended by an error of the API (the following
- * ones would fail as well, and its partial work would go out as done). The owner's retry (resume in src/queue.mjs)
- * goes on from that step.
+ * ones would fail as well, and its partial work would go out as done), or the manager's final review that failed (the
+ * work would go out without its verdict). The owner's retry (resume in src/queue.mjs) goes on from that step.
  */
-export function stopAfterStep(step, { name = step.agent } = {}) {
+export function stopAfterStep(step, { name = step.agent, finalReview = false } = {}) {
   if (step.status !== 'failed') return null;
   const error = clip(step.error || t('no reason given'), 300);
   if (step.apiError) return t('{agent} stopped on an error of the AI service: the run stopped there and delivered nothing; resume it once the connection is back. {error}', { agent: name, error });
+  if (finalReview) return t("The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. {error}", { error });
   return null;
 }
 
@@ -2396,8 +2397,9 @@ export async function execute(run, { front = false } = {}) {
         const on = stepAccount(run, config).account;
         return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? on.id, ...(step.account === on.id && creditHold(on) ? { window: 'credit' } : {}) });
       }
-      // A step that the API cut stops the run: nothing is delivered as done (the steps after it keep their place).
-      const stop = !l.cancelRequest && stopAfterStep(step, { name: t(agents[step.agent]?.name ?? step.agent) });
+      // A step that the API cut, or a failed final review, stops the run: nothing is delivered as done (the steps after
+      // it keep their place).
+      const stop = !l.cancelRequest && stopAfterStep(step, { name: t(agents[step.agent]?.name ?? step.agent), finalReview });
       if (stop) throw new Error(stop);
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }

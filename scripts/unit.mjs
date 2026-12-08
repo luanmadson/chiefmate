@@ -9434,4 +9434,9 @@ test("a step ended by an error of the API stops the run: never delivered as done
   assert.equal(stopAfterStep({ ...failed, status: 'done' }), null);
   assert.equal(stopAfterStep({ ...failed, status: 'pending' }), null, 'a step paused by the usage limit');
   assert.ok(stopAfterStep({ ...failed, error: 'x'.repeat(2000) }).length < 500, 'the error is clipped');
+  // the manager's final review that failed for any reason: the work never goes out without its verdict
+  const review = { agent: 'manager', status: 'failed', error: 'went over the time limit (60 min)' };
+  assert.equal(stopAfterStep(review, { finalReview: true }), "The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. went over the time limit (60 min)");
+  assert.equal(stopAfterStep({ ...review, status: 'done' }, { finalReview: true }), null);
+  assert.equal(stopAfterStep(review), null, "a crew member's step that failed is not the final review");
 });
