@@ -6858,8 +6858,8 @@ test("a local delivery's branch: short and technical, whole words, no linking wo
   const { BRANCH_WORDS_MAX, branchSlug, parseBranchName, runBranch } = await import('../src/workspace.mjs');
   const local = { deliver: 'local' };
   // The bad example of before: cut at 40 characters with its linking words; now the words that say what it is.
-  assert.equal(runBranch(local, 'id1', 'Atlas publico: uma entrada so para buscar'), 'wip/atlas-publico-entrada-buscar');
-  assert.equal(runBranch({ ...local, deliver_branch: 'ana' }, 'id1', 'Concursos: VUNESP e AOCP como bancas acompanhadas'), 'ana/concursos-vunesp-aocp-bancas');
+  assert.equal(runBranch(local, 'id1', 'Loja virtual: uma pagina so para buscar'), 'wip/loja-virtual-pagina-buscar');
+  assert.equal(runBranch({ ...local, deliver_branch: 'ana' }, 'id1', 'Pedidos: PIX e boleto como pagamentos aceitos'), 'ana/pedidos-pix-boleto-pagamentos');
   assert.equal(branchSlug('Página de preços é nova, com cupom para a loja'), 'pagina-precos-nova-cupom-loja');
   assert.equal(branchSlug('Fix the login page for the mobile app'), 'fix-login-page-mobile-app');
   for (const title of ['Loja virtual: cupom de desconto no checkout com Pix e boleto parcelado', 'Item #12, approved by the manager: fix the login page for mobile']) {
@@ -6876,7 +6876,7 @@ test("a local delivery's branch: short and technical, whole words, no linking wo
   assert.equal(runBranch(local, '2026-12-07-1841-generalist', '!!!'), 'wip/2026-12-07-1841');
 
   // The run's own short name wins over the title; a project with a trace keeps chiefmate/<id>.
-  assert.equal(runBranch(local, 'id1', 'Atlas publico: uma entrada so para buscar', 'busca-unica'), 'wip/busca-unica');
+  assert.equal(runBranch(local, 'id1', 'Loja virtual: uma pagina so para buscar', 'busca-unica'), 'wip/busca-unica');
   assert.equal(runBranch({}, 'id1', 'Anything', 'busca-unica'), 'chiefmate/id1');
   assert.equal(parseBranchName('  checkout-pix-2  '), 'checkout-pix-2');
   for (const empty of [null, undefined, '', '   ']) assert.equal(parseBranchName(empty), null);

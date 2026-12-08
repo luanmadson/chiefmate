@@ -702,7 +702,7 @@ const BRANCH_NAME_MAX = 40;
 
 /**
  * A short technical name from a title: no accents, no linking words, whole words up to BRANCH_WORDS_MAX characters
- * ("Atlas publico: uma entrada so para buscar" -> "atlas-publico-entrada-buscar"), never cut inside a word: a first word
+ * ("Loja virtual: uma pagina so para buscar" -> "loja-virtual-pagina-buscar"), never cut inside a word: a first word
  * already longer is kept alone, up to BRANCH_NAME_MAX. A word naming Chiefmate never goes in (no trace).
  */
 export function branchSlug(text) {
