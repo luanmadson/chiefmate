@@ -50,7 +50,7 @@ import { offMainText, updateInfo, updating } from './update.mjs';
 import { stopping } from './power.mjs';
 import { sessionLine } from './spending.mjs';
 import { projectCosts } from './costs.mjs';
-import { archivedLine } from './standing.mjs';
+import { archivedLine, missionStanding } from './standing.mjs';
 import { steerManagerLine } from './steer.mjs';
 import { clip, DATA, ensureDir, languageName, now, readJson, ROOT, VERSION, writeJson } from './util.mjs';
 import { windowResetLines } from './windowreset.mjs';
@@ -329,8 +329,10 @@ export function situation(libraries = []) {
     if (lead) lines.push(leadSituation(id, lead, projectRun(id), queue.find(r => r.project === id) ?? null, undefined, { delegated: leadReviews(config, id), open: openInbox(id) }));
   }
   for (const [id, m] of Object.entries(config.missions ?? {})) {
-    const next = nextRun(m.schedule);
-    lines.push(`Mission ${id} ("${m.name}", project ${m.project}, ${missionLevelText(m)}): ${describeSchedule(m.schedule)}${next ? `, next on ${formatDateTime(next)}` : ''}.`);
+    // suspended, or its project set aside (src/standing.mjs): the schedule skips it, so no next time
+    const standing = missionStanding(config, id);
+    const next = standing === 'active' ? nextRun(m.schedule) : null;
+    lines.push(`Mission ${id} ("${m.name}", project ${m.project}, ${missionLevelText(m)}): ${describeSchedule(m.schedule)}${standing !== 'active' ? `, ${standing}: the schedule skips it` : next ? `, next on ${formatDateTime(next)}` : ''}.`);
   }
   return lines.join('\n');
 }

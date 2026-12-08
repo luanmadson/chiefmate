@@ -180,6 +180,9 @@ test('energy saving: the missions and the focus', () => {
   assert.deepEqual(ahead({ schedule: { check: new Date(clockAt(6, 0, 1)).toISOString() }, free: () => clockAt(4) }), { overdue: 0, work: [{ at: clockAt(4), what: 'Morning check' }] }, 'missed while held: it runs when the focus ends');
   assert.deepEqual(ahead({ blocked: () => true }).work, [], 'waits for a person');
   assert.deepEqual(facts.missionsAhead({ missions: { asked: { name: 'Asked', project: 'site' } }, at }).work, [], 'a mission with no schedule');
+  const suspended = { ...daily, suspended: { at: new Date(clockAt(1)).toISOString(), by: 'owner', reason: null, cause: 'mission' } };
+  assert.deepEqual(ahead({ missions: { check: suspended } }), { overdue: 0, work: [] }, 'a mission suspended keeps its schedule but is no work ahead');
+  assert.deepEqual(ahead({ missions: { check: suspended }, schedule: { check: new Date(clockAt(6, 0, 1)).toISOString() } }), { overdue: 0, work: [] }, 'nor overdue');
   const until = new Date(clockAt(5)).toISOString();
   const focus = { mode: 'focus', only: ['site'], paused: [], until, previous: { mode: 'free', only: [], paused: ['shop'] } };
   assert.deepEqual(['site', 'blog', 'shop'].map(p => facts.freeAt(p, focus)), [0, clockAt(5), Infinity]);
