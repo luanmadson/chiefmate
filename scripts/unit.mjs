@@ -23,8 +23,8 @@ import {
 } from '../src/browsers.mjs';
 import { askYield, browserSessionOf, hostEnds, KEEP_MS, profileOpen, program, relay } from '../src/browserhost.mjs';
 import { closingState, closingTurn, closingWatch, compactCommand, compactWarn, NEARLY_DONE } from '../src/compaction.mjs';
-import { liveTurn } from '../src/runs.mjs';
-import { COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
+import { liveTurn, stepApiError, stopAfterStep } from '../src/runs.mjs';
+import { apiErrorKind, COMPACT_WINDOW, compactEnv, compactTokens, compactWindow, describeDoing, environment, isWaitAction, limitWarning, LOGIN_RENEW, loginDue, loginLine, loginRead, loginWarning, parseLoginStatus, readFeed } from '../src/claude.mjs';
 import { fill as serverFill, formatDateTime, locale, t as serverT } from '../src/i18n.mjs';
 import { agentMessage, answerText, composeMessage, LOUD_MARKS, midAnswerMessage, newsMessage, quietEvents, quietItems, renewShare, RENEW_TOKENS, situationChanges, WHOLE_SITUATION_MS, cutDue, cutNotice, failurePlace, limitCut, limitWait, managerFailing, managerIncident, noteAnswered, noteFailure, outOfUsage } from '../src/manager.mjs';
 import { accountHold, crewLeft, engineeringBrief, findProblems, listener, queueHold, wentDown } from '../src/watch.mjs';
@@ -9417,4 +9417,37 @@ test('parallel fronts in the app: the tag with who marked it, the waits, the men
   assert.match(keptHtml([{ id: 'k', title: 'A <b>', project: 'shop', dir: 'C:/w/.fronts/shop/k' }], { ...ui, projectName: () => 'Shop' }), /title="C:\/w\/\.fronts\/shop\/k">The parallel front “A &lt;b&gt;” \(Shop\) ended with work not committed/);
   assert.notEqual(frontsKey([plain, owner], fronts), frontsKey([plain, { ...owner, front: { by: 'manager' } }], fronts));
   assert.equal(frontsKey([plain], null), frontsKey([plain], null));
+});
+
+test("a step ended by an error of the API stops the run: never delivered as done; the usage limit and the agent's own errors don't", () => {
+  // Claude Code's result with no connection (its own words, from a real call to a host that does not resolve)
+  const offline = { type: 'result', subtype: 'success', is_error: true, api_error: 'connection_failed', result: "API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)" };
+  assert.equal(apiErrorKind(offline), 'connection_failed');
+  assert.equal(apiErrorKind({ ...offline, api_error: undefined }), 'api_error', 'the "API Error" message without its kind');
+  assert.equal(apiErrorKind({ ...offline, api_error: undefined, result: 'Claude AI usage limit reached|1764370800' }), null);
+  assert.equal(apiErrorKind({ type: 'result', subtype: 'error_during_execution', is_error: true }), null, 'an interrupted turn');
+  assert.equal(apiErrorKind({ ...offline, is_error: false }), null, 'a result that ended well');
+
+  // the step's call: Claude Code's kind, else a connection error in its words (another tool, or no result at all)
+  assert.equal(stepApiError({ ok: false, apiError: 'connection_failed', error: 'Ended with an error (success).' }), 'connection_failed');
+  assert.equal(stepApiError({ ok: false, error: 'Claude Code ended without a result (exit code 1). getaddrinfo ENOTFOUND api.example.com' }), 'network');
+  assert.equal(stepApiError({ ok: false, error: 'Ended with an error (Grok). API Error: 503 Service Unavailable' }), 'network');
+  assert.equal(stepApiError({ ok: false, error: 'Ended with an error (error_max_turns).' }), null, "the agent's own end");
+  assert.equal(stepApiError({ ok: false, canceled: true, error: 'went over the time limit (60 min)' }), null);
+  assert.equal(stepApiError({ ok: false, interrupted: true, apiError: 'connection_failed' }), null);
+  assert.equal(stepApiError({ ok: true, apiError: 'connection_failed' }), null);
+
+  // the run stops after a failed step only when the API ended it
+  const failed = { agent: 'generalist', status: 'failed', apiError: 'connection_failed', error: "Ended with an error (success). API Error: Can't reach the API server (ENOTFOUND)" };
+  const stop = stopAfterStep(failed, { name: 'Ana' });
+  assert.equal(stop, "Ana stopped on an error of the AI service: the run stopped there and delivered nothing; resume it once the connection is back. Ended with an error (success). API Error: Can't reach the API server (ENOTFOUND)");
+  assert.equal(stopAfterStep({ ...failed, apiError: undefined }), null, 'a crew step that failed for another reason still goes to the review');
+  assert.equal(stopAfterStep({ ...failed, status: 'done' }), null);
+  assert.equal(stopAfterStep({ ...failed, status: 'pending' }), null, 'a step paused by the usage limit');
+  assert.ok(stopAfterStep({ ...failed, error: 'x'.repeat(2000) }).length < 500, 'the error is clipped');
+  // the manager's final review that failed for any reason: the work never goes out without its verdict
+  const review = { agent: 'manager', status: 'failed', error: 'went over the time limit (60 min)' };
+  assert.equal(stopAfterStep(review, { finalReview: true }), "The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. went over the time limit (60 min)");
+  assert.equal(stopAfterStep({ ...review, status: 'done' }, { finalReview: true }), null);
+  assert.equal(stopAfterStep(review), null, "a crew member's step that failed is not the final review");
 });

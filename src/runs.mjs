@@ -8,7 +8,7 @@ import { citedDocs, citedLibraries, instructionFiles, stepAccess, stepMcp } from
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
 import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
-import { compactEnv, compactWindow, contextWindow, runClaude, signInBeforeStep } from './claude.mjs';
+import { compactEnv, compactWindow, contextWindow, NETWORK_ERROR, runClaude, signInBeforeStep } from './claude.mjs';
 import { closingState, closingTurn, closingWatch } from './compaction.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
 import { AREAS, parseArea, runArea, stepPurpose } from './consumption.mjs';
@@ -907,6 +907,25 @@ export function limitWaitCleared(run, all, usage, account = null, legacy = null)
     && !blockingWindow(limits, usage);
 }
 
+/** Whether a step's call ended on an error of the API rather than of its work: the kind, or null. */
+export function stepApiError(result) {
+  if (result.ok || result.canceled || result.interrupted) return null;
+  return result.apiError ?? (NETWORK_ERROR.test(result.error ?? '') ? 'network' : null);
+}
+
+/**
+ * Why the run stops after a step, with nothing delivered, or null: a step ended by an error of the API (the following
+ * ones would fail as well, and its partial work would go out as done), or the manager's final review that failed (the
+ * work would go out without its verdict). The owner's retry (resume in src/queue.mjs) goes on from that step.
+ */
+export function stopAfterStep(step, { name = step.agent, finalReview = false } = {}) {
+  if (step.status !== 'failed') return null;
+  const error = clip(step.error || t('no reason given'), 300);
+  if (step.apiError) return t('{agent} stopped on an error of the AI service: the run stopped there and delivered nothing; resume it once the connection is back. {error}', { agent: name, error });
+  if (finalReview) return t("The manager's final review failed: nothing was delivered without its verdict; resume the run to review it again. {error}", { error });
+  return null;
+}
+
 /** If the account the step ran on ran out in the middle of it, when it resets: the step goes on in its session then (src/resume.mjs). */
 function limitHit(result, account) {
   if (result.ok || result.canceled) return null;
@@ -1796,6 +1815,10 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
     context: r.context ? { ...r.context, compactions: l.context?.compactions ?? r.context.compactions, ...(l.context?.manual ? { manual: l.context.manual } : {}) } : null,
     outcome: outcome ? { ...outcome, lang: reportLang } : null,
   });
+  // Ended by an error of the API (no connection, the service failing), not by the agent: the run stops after it (stopAfterStep).
+  const apiError = !waitUntil && !r.ok && !r.canceled && !r.interrupted && !l.cancelRequest ? stepApiError(r) : null;
+  if (apiError) step.apiError = apiError;
+  else delete step.apiError;
   // The step is over: a live conversation still open with it ends, said in the app and to the manager (src/talk.mjs).
   if (!waitUntil && talkOn(run, index + 1)) endTalk(run.id, 'ended', { config });
   // Cut by the account's usage limit: the session is kept, and the step resumes it once the account has room again.
@@ -2388,6 +2411,10 @@ export async function execute(run, { front = false } = {}) {
         const on = stepAccount(run, config).account;
         return wait(waitUntil, t('Your account reached its limit in the middle of a step'), { account: step.account ?? on.id, ...(step.account === on.id && creditHold(on) ? { window: 'credit' } : {}) });
       }
+      // A step that the API cut, or a failed final review, stops the run: nothing is delivered as done (the steps after
+      // it keep their place).
+      const stop = !l.cancelRequest && stopAfterStep(step, { name: t(agents[step.agent]?.name ?? step.agent), finalReview });
+      if (stop) throw new Error(stop);
       if (step.agent === LEAD) afterLead(run, step, agents, log, !!l.cancelRequest);
     }
     // The steps are over: the files they left in .tmp/ are kept in the run's own folder first.

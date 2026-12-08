@@ -1685,6 +1685,12 @@ try {
       "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'a.md is committed; b.md comes next.' }] } });",
       "    writeFileSync(hung, id); return setTimeout(() => {}, 120000);",
       "  }",
+      "  if (action === 'offline') {",
+      "    writeFileSync('half.md', 'Half\\n'); use('w3', 'Write', { file_path: path.resolve('half.md') });",
+      "    const text = 'API Error: Cannot reach the API server (ENOTFOUND)';",
+      "    say({ type: 'assistant', error: 'server_error', api_error: 'connection_failed', message: { model: '<synthetic>', content: [{ type: 'text', text }] } });",
+      "    return say({ type: 'result', subtype: 'success', is_error: true, api_error: 'connection_failed', result: text, session_id: id, num_turns: 1 });",
+      "  }",
       "  say({ type: 'result', subtype: 'success', result: 'Done', session_id: id, num_turns: 1 });",
       "});",
     ].join('\n'));
@@ -1825,6 +1831,24 @@ try {
     }
     const newDone = readRun('resume-new');
     expect(newDone.status === 'done' && newDone.requests[0].read, `the resumed step did not finish with the owner's answer read: ${newDone.status}`);
+
+    // No connection in the middle of the first of two steps: the run fails there, nothing delivered and the second step
+    // not run; resumed, it goes on from that step and finishes.
+    writeFileSync(plan, JSON.stringify(['offline', 'done', 'done']));
+    const callsBefore = madeCalls().length;
+    await execute({ ...makeRun('resume-offline'), steps: [{ agent: 'generalist', status: 'pending', instruction: 'First part.' }, { agent: 'generalist', status: 'pending', instruction: 'Second part.' }] });
+    const offline = readRun('resume-offline');
+    expect(offline.status === 'failed' && !offline.delivered && offline.steps[0].status === 'failed' && offline.steps[0].apiError === 'connection_failed'
+      && offline.steps[1].status === 'pending' && madeCalls().length === callsBefore + 1 && /error of the AI service.*delivered nothing.*ENOTFOUND/.test(offline.result ?? ''),
+    `the run whose step lost the connection was not stopped there, undelivered: ${JSON.stringify({ status: offline.status, delivered: offline.delivered ?? null, steps: offline.steps.map(s => [s.status, s.apiError ?? null]), result: offline.result })}`);
+    for (const s of offline.steps) if (s.status === 'failed') s.status = 'pending';
+    saveRun(Object.assign(offline, { status: 'queued', ended: null }));
+    await execute(readRun('resume-offline'));
+    const online = readRun('resume-offline');
+    // the half done before the cut is on the branch (committed with the failed step), not lost
+    git(copy, 'cat-file', '-e', 'chiefmate/resume-offline:half.md');
+    expect(online.status === 'done' && online.steps.every(s => s.status === 'done' && !s.apiError),
+      `the run resumed after the connection came back did not finish: ${JSON.stringify({ status: online.status, steps: online.steps.map(s => [s.status, s.apiError ?? null]), result: online.result })}`);
   } catch (error) {
     failures.push(`resumed step: ${error.message}`);
   } finally {
