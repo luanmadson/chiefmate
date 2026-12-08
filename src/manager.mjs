@@ -36,6 +36,7 @@ import { planItems, planningLine } from './planning.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
+import { standingRulesLine } from './rules.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
@@ -307,6 +308,13 @@ export function situation(libraries = []) {
     + (noTrace(p) ? ', no trace: others work on it, so its branch names (from the run titles), commits and files never name Chiefmate' : '')
     + (p.main_push === 'card' ? ', its main branch goes to GitHub through the owner\'s card (main_push): a plain "git -C <folder> push <remote> <main branch>" when the owner asks' : '');
   lines.push(`Projects: ${Object.entries(config.projects ?? {}).map(([id, p]) => `${id} (${p.name}, ${p.repository}${delivery(p)}${p.docs ? `, personal docs in ${p.docs}` : ''})`).join('; ') || 'none'}.`);
+  // the owner's standing rules of each active project (src/rules.mjs); a builder that can't be read never fails the situation
+  try {
+    const rules = standingRulesLine(config);
+    if (rules) lines.push(rules);
+  } catch (error) {
+    lines.push(`Standing rules: not available (${error.message}); node src/cli.mjs project-rules <id> shows them.`);
+  }
   for (const l of libraries) lines.push(`Reference library ${l.id} (${l.name}), read only, a copy refreshed from GitHub: ${l.dir}. ${l.about}`.trim());
   lines.push(`Crew: ${Object.values(agents).map(a => `${a.id} (${a.name}, ${a.model ?? config.default_model}, effort ${a.effort ?? 'default'}${a.id === 'manager' ? `, conversation ${a.chat_effort ?? a.effort ?? 'default'}` : ''})`).join(', ')}.`);
   const efforts = Object.entries(config.projects ?? {}).filter(([id]) => Object.keys(projectEfforts(config, id)).length);
