@@ -1,7 +1,7 @@
-' Opens Chiefmate in an app window (no browser bar), starting Chiefmate first if needed.
+' Opens Chiefmate in the default browser (an app window, with no browser bar, when it can), starting Chiefmate first if needed.
 ' Accepts "chiefmate:<section>", which comes from the Windows notifications: for example, chiefmate:operations.
 Option Explicit
-Dim fso, shell, folder, address, section, pattern, browser, candidate, i
+Dim fso, shell, folder, address, section, pattern, browser, name, i
 section = ""
 
 Set fso = CreateObject("Scripting.FileSystemObject")
@@ -62,16 +62,21 @@ End If
 
 If OpenedByChiefmate() Then WScript.Quit
 
-browser = ""
-For Each candidate In Array( _
-    shell.ExpandEnvironmentStrings("%ProgramFiles(x86)%") & "\Microsoft\Edge\Application\msedge.exe", _
-    shell.ExpandEnvironmentStrings("%ProgramFiles%") & "\Microsoft\Edge\Application\msedge.exe", _
-    shell.ExpandEnvironmentStrings("%ProgramFiles%") & "\Google\Chrome\Application\chrome.exe", _
-    shell.ExpandEnvironmentStrings("%LocalAppData%") & "\Google\Chrome\Application\chrome.exe")
-  If browser = "" And fso.FileExists(candidate) Then browser = candidate
-Next
+' Chiefmate did not answer: the app opens in Windows' default browser (an app window in Chrome, Edge or Brave), never
+' another browser installed beside it.
+Function DefaultBrowser()
+  Dim progId, command
+  DefaultBrowser = ""
+  On Error Resume Next
+  progId = shell.RegRead("HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice\ProgId")
+  If progId <> "" Then command = shell.RegRead("HKCR\" & progId & "\shell\open\command\")
+  On Error GoTo 0
+  If Left(command, 1) = """" And InStr(2, command, """") > 2 Then DefaultBrowser = Mid(command, 2, InStr(2, command, """") - 2)
+End Function
 
-If browser <> "" Then
+browser = DefaultBrowser()
+name = LCase(fso.GetFileName(browser))
+If browser <> "" And (name = "chrome.exe" Or name = "msedge.exe" Or name = "brave.exe" Or name = "vivaldi.exe") And fso.FileExists(browser) Then
   shell.Run """" & browser & """ --app=" & address & " --window-size=1480,940", 1, False
 Else
   shell.Run address, 1, False

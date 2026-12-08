@@ -704,15 +704,55 @@ export async function localBranchState(delivery, config) {
 /** Whether the project's work must not show Chiefmate to others: its branch names, commits and files. */
 export const noTrace = project => !!(project?.no_trace ?? project?.deliver === 'local');
 
+// Words that only link others, in Portuguese and English: a branch's name keeps the ones that say what the work is.
+const LINKING = new Set(('a o as os ao aos à às um uma uns umas de da do das dos em no na nos nas num numa e ou para pra pro por pelo pela ' +
+  'pelos pelas com como sem so só que se mais muito the an of for and or to in on at by with from into onto via is are be its').split(' ').map(w => slug(w)));
+/** The length a branch's name from a title keeps to, in whole words. */
+export const BRANCH_WORDS_MAX = 30;
+const BRANCH_NAME_MAX = 40;
+
 /**
- * The run's branch: chiefmate/<id>, or, with no trace, a neutral name from the title after the "deliver_branch"
- * prefix ("wip/" by default; "current" delivers onto your clone's branch, through a branch with that default name).
+ * A short technical name from a title: no accents, no linking words, whole words up to BRANCH_WORDS_MAX characters
+ * ("Loja virtual: uma pagina so para buscar" -> "loja-virtual-pagina-buscar"), never cut inside a word: a first word
+ * already longer is kept alone, up to BRANCH_NAME_MAX. A word naming Chiefmate never goes in (no trace).
  */
-export function runBranch(project, id, title) {
+export function branchSlug(text) {
+  const all = String(text ?? '').split(/\s+/).map(w => slug(w)).flatMap(w => w.split('-')).filter(w => w && !TRACE.test(w));
+  const words = all.filter(w => !LINKING.has(w));
+  const list = words.length ? words : all;
+  let name = '';
+  for (const word of list) {
+    const next = name ? `${name}-${word}` : word;
+    if (next.length > BRANCH_WORDS_MAX) break;
+    name = next;
+  }
+  return name || (list[0] ?? '').slice(0, BRANCH_NAME_MAX);
+}
+
+/**
+ * A run's own short name for its branch (--branch-name, "branchName"), checked: letters a-z, digits and single
+ * hyphens, at most BRANCH_NAME_MAX characters, never naming Chiefmate. Empty: null (the title gives the name).
+ */
+export function parseBranchName(value) {
+  const name = String(value ?? '').trim();
+  if (!name) return null;
+  if (name.length > BRANCH_NAME_MAX || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name)) {
+    throw new Error(t('The branch name "{name}" is not valid: use lowercase letters a-z, digits and single hyphens, at most {max} characters (such as checkout-pix-coupons).', { name: clip(name, 60), max: BRANCH_NAME_MAX }));
+  }
+  if (namesChiefmate(name)) throw new Error(t('The branch name "{name}" names Chiefmate: the project\'s branches never do.', { name }));
+  return name;
+}
+
+/**
+ * The run's branch: chiefmate/<id>, or, with no trace, a neutral name after the "deliver_branch" prefix ("wip/" by
+ * default; "current" delivers onto your clone's branch, through a branch with that default name): the run's own short
+ * name when given ("name"), else one from the title (branchSlug).
+ */
+export function runBranch(project, id, title, name = null) {
   if (!noTrace(project)) return `chiefmate/${id}`;
   const given = project.deliver_branch && project.deliver_branch !== 'current' ? String(project.deliver_branch) : 'wip/';
   const prefix = /[/_-]$/.test(given) ? given : `${given}/`;
-  return `${prefix}${slug(title) || id.slice(0, 15)}`;
+  return `${prefix}${name || branchSlug(title) || id.slice(0, 15)}`;
 }
 
 /** The name itself, or with -2, -3... when one of these repositories already has a branch of that name. */
@@ -798,7 +838,7 @@ export async function traces(dir, base, branch = null) {
   const head = branch ? `refs/heads/${branch}` : 'HEAD';
   branch ??= await git(dir, 'branch', '--show-current');
   // The run's branch itself may already be on origin (a pull request that failed after the push).
-  const own = [head, '--not', ...(branch ? [`--exclude=refs/remotes/origin/${branch}`] : []), '--remotes', `origin/${base}`];
+  const own = [head, '--not', ...(branch ? [`--exclude=origin/${branch}`] : []), '--remotes', `origin/${base}`];
   const found = [];
   const log = await git(dir, 'log', '--format=%h %an <%ae> %cn <%ce>%n%B%x00', ...own);
   for (const entry of log.split('\0').map(e => e.trim()).filter(Boolean)) {
