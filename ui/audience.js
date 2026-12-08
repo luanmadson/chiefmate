@@ -228,7 +228,7 @@ export function exitPages(b, n = 10) {
 
 /**
  * The daily visits of a range as inline SVG, at its real width (so its text never shrinks on a phone): the last 7 days
- * in brass, the days before in gray, today (still counting) outlined; above, a bracket over each 7-day window with its
+ * in white, the days before in gray, today (still counting) outlined; above, a bracket over each 7-day window with its
  * total; one axis, a hairline grid, a tooltip on every day. Above LINE_FROM days, a line instead of columns.
  */
 export function dayChartSvg(days, { width = 640, today = null, todayNote = null, weeks = null, t, esc, locale }) {
@@ -277,7 +277,7 @@ export function dayChartSvg(days, { width = 640, today = null, todayNote = null,
     out.push(`<text class="chart-axis" x="${(x(i) + step / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle">${esc(label)}</text>`);
   }
   if (line) {
-    // a gray line for the whole range, broken where a day is missing, and the last 7 days over it in brass
+    // a gray line for the whole range, broken where a day is missing, and the last 7 days over it in white
     const path = keep => {
       let d = '';
       let pen = false;

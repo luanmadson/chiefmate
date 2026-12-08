@@ -891,7 +891,6 @@ const nextMission = () => state.missions.filter(m => m.next).sort((x, y) => x.ne
 /** The queue in the order it runs, as the server keeps it (the owner's moves included); a run waiting for a time says so. */
 const queueOrder = () => state.queue ?? [];
 
-const liveDot = () => '<span class="live-dot" aria-hidden="true"></span>';
 
 /** A mission run missed while Chiefmate was off or on standby (src/schedule.mjs): "late, runs now", with when it was due. */
 const lateTag = r => (r?.due ? `<span class="tag late" title="${esc(t('Due at {when}', { when: shortDate(r.due) }))}">${esc(t('Late, runs now'))}</span>` : '');
@@ -902,7 +901,7 @@ function passText(p) {
   const what = p.step ? t('only step {n} runs past the limits', { n: p.step }) : t('only the step it resumes runs past the limits');
   return [who, p.at ? shortDate(p.at) : '', what].filter(Boolean).join(' · ');
 }
-/** A run whose agent is in a live conversation with you (src/talk.mjs), in a line of its own: brass while it waits for your message. */
+/** A run whose agent is in a live conversation with you (src/talk.mjs), in a line of its own: white while it waits for your message. */
 function liveTalkLine(r) {
   if (!r?.liveTalk) return '';
   const [words, level] = liveTalkLook(r.liveTalk.state) ?? [t('Working on the task'), 'info'];
@@ -1139,7 +1138,7 @@ function drawFocusBar() {
  * mode, the sections of its line; otherwise the notices of the band, which the nav's marks don't cover). Never hidden.
  */
 function drawChatTop() {
-  const marks = focusMode() ? focusSections().map(x => x.mark).join('') : attnMark(bandItems('manager'), t('Conversation'), true);
+  const marks = focusMode() ? focusSections().map(x => x.mark).join('') : attnMark(bandItems('manager'), t('Conversation'));
   const html = `<span class="chat-top-state">${stateHtml(presence().slice(0, 2))}</span><span class="chat-top-marks">${marks}</span>
     <span class="chat-top-toggle">${FOLD_DOWN}</span><span class="visually-hidden">${esc(t('Show the header'))}</span>`;
   draw('#chat-top', html, html);
@@ -1341,7 +1340,7 @@ function drawManagerPage() {
   const queued = queuedCount();
   const runs = going().length;
   const status = [
-    `<span class="project-status-run">${look === 'working' || look === 'thinking' ? liveDot() : ''} ${stateHtml([text, kind])}</span>`,
+    `<span class="project-status-run">${stateHtml([text, kind])}</span>`,
     `<span>${esc(t('Model'))} <span class="num">${esc(shortModel(manager.model))}</span></span>`,
     runs ? `<span>${esc(t('{count} running', { count: runs }))}</span>` : '',
   ].filter(Boolean).join('<span class="sep" aria-hidden="true">·</span>');
@@ -1814,7 +1813,7 @@ function drawFocus() {
   }
   const others = f.others ?? [];
   if (others.length) parts.push(t('and {count} more: {list}', { count: others.length, list: others.map(o => o.projectName).join(', ') }));
-  const html = `${label}${f.state === 'running' ? liveDot() : ''}<span class="focus-project">${projectLink(f.project, f.projectName)}</span><span class="focus-detail">${parts.map(esc).join(' · ')}</span>`;
+  const html = `${label}<span class="focus-project">${projectLink(f.project, f.projectName)}</span><span class="focus-detail">${parts.map(esc).join(' · ')}</span>`;
   $('#focus').title = [f.projectName, ...parts, f.summary].filter(Boolean).join(' · ');
   draw('#focus', html, html);
 }
@@ -1888,8 +1887,8 @@ function steerCard(p) {
   const who = act.runs.map(a => {
     const m = member(a.agent, p.id);
     const role = a.agent && m.title ? ` (${t(m.title)})` : '';
-    return `<div class="steer-who"${opensPanel(a.id)}>${liveDot()}${faceChip(a.agent, p.id, 36)}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
-  }).concat(act.live.map(s => `<div class="steer-who">${agentsTurn(s) ? liveDot() : ''}<a href="${esc(sessionHash({ ...s, project: p.id }))}">${esc(liveLine(s))}</a><span class="hint"> · ${esc(s.name)}</span></div>`))
+    return `<div class="steer-who"${opensPanel(a.id)}>${faceChip(a.agent, p.id, 36)}<strong>${esc(a.agent ? agentName(a.agent, p.id) : t('preparing'))}</strong>${esc(role)}<span class="hint"> · ${esc(a.title)}</span></div>`;
+  }).concat(act.live.map(s => `<div class="steer-who"><a href="${esc(sessionHash({ ...s, project: p.id }))}">${esc(liveLine(s))}</a><span class="hint"> · ${esc(s.name)}</span></div>`))
     .join('') || `<div class="steer-who hint">${esc(t('Nobody working'))}</div>`;
   const meta = [];
   // what waits behind the work going on, and what happens to it
@@ -2043,7 +2042,7 @@ function drawCounters() {
   const runs = going().length;
   const count = queuedCount();
   const waiting = count ? t('{count} in the queue', { count }) : '';
-  draw('#counter-operations', `${runs}-${count}`, runs ? `${liveDot()}${count ? `<span>${count}</span>` : ''}` : count ? String(count) : '');
+  draw('#counter-operations', `${runs}-${count}`, count ? String(count) : '');
   const link = $('#counter-operations').parentElement;
   link.classList.toggle('running', !!runs);
   link.title = [runs ? t('{count} running', { count: runs }) : '', waiting].filter(Boolean).join(' · ');
@@ -2069,8 +2068,8 @@ function drawFavicon(mode) {
     g.drawImage(baseIcon, 0, 0, 32, 32);
     g.fillStyle = '#0b0d10';
     g.fillRect(17, 17, 15, 15);
-    // The colors of the attention levels (style.css): urgent red, important lit brass, info grey.
-    g.fillStyle = g.strokeStyle = mode === 'urgent' ? '#ff5c52' : mode === 'important' ? '#e8bd5f' : mode === 'info' ? '#8a93a0' : '#c9a45d';
+    // The colors of the attention levels (style.css): urgent red, important amber, info grey; work going on in white.
+    g.fillStyle = g.strokeStyle = mode === 'urgent' ? '#ff4438' : mode === 'important' ? '#ffb224' : mode === 'info' ? '#9d9d9d' : '#ffffff';
     if (mode === 'running') g.fillRect(19, 19, 11, 11);
     else if (mode === 'info') g.fillRect(21, 21, 7, 7);
     else if (mode === 'urgent' || mode === 'important') {
@@ -2136,7 +2135,7 @@ function drawTitle() {
 }
 
 /**
- * A step's request, answered from the app: a question has one button per option (the recommended one in brass), an
+ * A step's request, answered from the app: a question has one button per option (the recommended one filled in white), an
  * action the owner takes outside the app has "I did it".
  */
 function requestButtons(run, q, size = '') {
@@ -2206,7 +2205,7 @@ function permissionFacts(x, id = '') {
 
 // ---------- Attention: what needs you, in three levels ----------
 // One component for the whole app (the mark and the notice, styled by "data-level"): urgent (bright red, a soft
-// pulse), important (lit brass) and info (discreet). The server decides the level (src/attention.mjs).
+// pulse), important (amber) and info (discreet). The server decides the level (src/attention.mjs).
 
 const LEVELS = ['urgent', 'important', 'info'];
 const levelName = level => ({ urgent: t('Urgent'), important: t('Important'), info: t('For your information') })[level] ?? '';
@@ -2219,13 +2218,13 @@ const unseen = list => list.filter(i => !i.seen);
 const topLevel = list => LEVELS.find(l => list.some(i => i.level === l && !i.seen)) ?? null;
 const ofProject = (id, name) => i => i.project === id || (name && i.project === name);
 
-/** The mark: a square in the level's color, with a count when there is more than one ("count": always, as in the menu). */
-function attnMark(list, label = '', count = false) {
+/** The mark: how many notices wait, in the color of the highest level. */
+function attnMark(list, label = '') {
   const level = topLevel(list);
   if (!level) return '';
   const n = unseen(list).length;
   const text = [levelName(level), label, n > 1 ? t('{count} notices', { count: n }) : ''].filter(Boolean).join(' · ');
-  return `<span class="attn-mark" data-level="${level}" role="img" aria-label="${esc(text)}" title="${esc(text)}">${n > 1 || count ? n : ''}</span>`;
+  return `<span class="attn-mark" data-level="${level}" role="img" aria-label="${esc(text)}" title="${esc(text)}">${n}</span>`;
 }
 
 /** A notice's assisted sign-in of its account: in its own folder, or in a folder of its own for one on the terminal's. */
@@ -2299,7 +2298,7 @@ function attnFold(list, label, key) {
     .filter(([, items]) => items.length)
     .map(([name, items]) => `<div class="attn-group"><span class="label">${esc(t('{label} ({count})', { label: name, count: items.length }))}</span></div>${items.map(i => attnNotice(i)).join('')}`).join('');
   const fold = `<details class="attn-list attn-fold" data-keep-open="${esc(key)}">
-      <summary class="attn-head">${attnMark(list, '', true)}<span class="label">${esc(label)}</span><span class="attn-counts">${counts}</span><span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></summary>
+      <summary class="attn-head">${attnMark(list)}<span class="label">${esc(label)}</span><span class="attn-counts">${counts}</span><span class="attn-toggle"><span class="when-closed">${esc(t('See all'))}</span><span class="when-open">${esc(t('Hide'))}</span></span></summary>
       ${groups}
     </details>`;
   // The alert goes around it: a details element takes no other role.
@@ -2559,7 +2558,7 @@ function navSections() {
     // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls
     // and a live session's requests, discreet or not. The board's items waiting for your action count in Planning.
     const items = view === 'decisions' ? needsItems() : list.filter(i => (i.view === 'log' ? 'operations' : i.view) === view && !ownerNeed(i));
-    return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name, true) };
+    return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name) };
   });
 }
 
@@ -2581,7 +2580,7 @@ function drawNavAttention() {
     else delete a.dataset.level;
   }
   // On phones, "More" carries the marks of the sections it holds.
-  const more = attnMark(sections.filter(x => x.a.classList.contains('nav-extra')).flatMap(x => x.items), t('More'), true);
+  const more = attnMark(sections.filter(x => x.a.classList.contains('nav-extra')).flatMap(x => x.items), t('More'));
   if ($('#nav-more-attn').innerHTML !== more) $('#nav-more-attn').innerHTML = more;
   drawFocusBar();
 }
@@ -2713,12 +2712,12 @@ function actButton(c, act, kind) {
 
 /**
  * A card's outcomes (ui/outcomes.js): one row per button, with its line of what happens beside it; the recommended one
- * in brass with its tag. "button(row, kind)" draws a row's button; a question's free options share one row and line.
+ * filled in white, with its tag. "button(row, kind)" draws a row's button; a question's free options share one row and line.
  */
 function outcomesHtml(rows, button, top = '') {
   const tag = `<span class="need-choice-tag">${esc(t('Recommended'))}</span>`;
   const kindOfStyle = style => ({ primary: '', danger: ' danger' })[style] ?? ' secondary';
-  // An action card's main button the app can't draw here (a sign-in not offered) hands its brass to the next one.
+  // An action card's main button the app can't draw here (a sign-in not offered) hands its fill to the next one.
   let carry = false;
   const html = rows.map(r => {
     if (r.options) {
@@ -2848,7 +2847,7 @@ function decisionCardHtml(c) {
   // The click carries what the card showed (a question's revision, a pull request's commit): an old one is refused.
   const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
   const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
-  // One row per outcome (ui/outcomes.js), each with its line of what happens; the recommended one in brass, tagged.
+  // One row per outcome (ui/outcomes.js), each with its line of what happens; the recommended one filled in white, tagged.
   // A merge card with no Approve shows where its fix stands first, in the place of the button.
   const outcomes = outcomesHtml(cardOutcomes(c, t), (r, kind) => {
     if (r.act) return actButton(c, r.act, kind);
@@ -3873,7 +3872,7 @@ document.addEventListener('click', async event => {
   }
 });
 
-// Dragging a row of the queue by its place (a mouse or a pen): a brass line shows where it goes, and the drop moves it.
+// Dragging a row of the queue by its place (a mouse or a pen): a white line shows where it goes, and the drop moves it.
 const dropMarks = () => document.querySelectorAll('[data-queue-row][data-drop]');
 
 function endQueueDrag() {
@@ -3936,7 +3935,7 @@ function liveCard(a, key) {
   return `<div class="panel live${online ? '' : ' stalled'}"${a.agent ? opensPanel(a.id) : ''}>
       ${face(working, look, 72, `${who}: ${t('Running')}`)}
       <div class="live-main">
-        <div class="live-label">${online ? liveDot() : ''}<span class="label">${esc(t('Running now'))}</span>${lateTag(a)}${passTag(a)}</div>
+        <div class="live-label"><span class="label">${esc(t('Running now'))}</span>${lateTag(a)}${passTag(a)}</div>
         <div class="live-title" title="${esc(a.title)}">${esc(a.title)}</div>
         ${a.summary ? `<div class="live-summary" title="${esc(a.summary)}">${esc(a.summary)}</div>` : ''}
         <div class="hint">${esc([projectName(a.project), kindLabel(a.kind), ...runToolsLabel(a), t('started at {time}', { time: clockTime(a.started) })].join(' · '))}</div>
@@ -6120,14 +6119,14 @@ function drawProjectStatus(id, info) {
   const work = workSession(id);
   // the live sessions open, but "Work now" (its own line): who works there and whose turn it is
   const live = liveOf(id).filter(s => s.id !== work?.id);
-  const status = runs.length ? `${liveDot()} ${stateHtml([t('Running: {task}', { task: runs[0].title }), 'info'])}`
-    : live.length ? `${live.some(agentsTurn) ? liveDot() : ''} ${stateHtml([liveLine(live.find(agentsTurn) ?? live[0]), 'accent'])}`
+  const status = runs.length ? stateHtml([t('Running: {task}', { task: runs[0].title }), 'info'])
+    : live.length ? stateHtml([liveLine(live.find(agentsTurn) ?? live[0]), 'accent'])
     : queued ? stateHtml([t('In the queue ({count})', { count: queued }), 'info'])
     : work ? ''
     : stateHtml([t('Stopped'), 'neutral']);
   const branch = info?.branch ? (info.branch === 'HEAD' ? t('no branch (detached)') : info.branch) : null;
   const html = [
-    ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${work.phase === 'working' ? liveDot() : ''} ${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
+    ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
     ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
     // its processes are listed in Projects, on its row opened (#projects/<id>)
     c?.processes.length
@@ -6305,8 +6304,8 @@ function drawProjectSummary(id, p, info) {
   // no crew at work but a live session open: the session, with whose turn it is (its pulse), never "no one working"
   const liveNow = liveOf(id)[0];
   const crewNow = runs.length
-    ? `<span class="primary">${liveDot()} ${esc(runs[0].title)}</span><span class="hint">${esc(stepLine(runs[0]))}</span>`
-    : `<span class="primary">${liveNow ? `${agentsTurn(liveNow) ? `${liveDot()} ` : ''}${esc(liveLine(liveNow))}` : esc(t('No one working on it'))}</span><span class="hint">${esc(queued ? t('{count} in the queue', { count: queued }) : t('Nothing in the queue'))}</span>`;
+    ? `<span class="primary">${esc(runs[0].title)}</span><span class="hint">${esc(stepLine(runs[0]))}</span>`
+    : `<span class="primary">${esc(liveNow ? liveLine(liveNow) : t('No one working on it'))}</span><span class="hint">${esc(queued ? t('{count} in the queue', { count: queued }) : t('Nothing in the queue'))}</span>`;
   const result = last
     ? `<span class="primary">${esc(last.title)}</span><span class="hint">${stateHtml(runLabel(last))} · <span class="num">${shortDate(last.created)}</span></span>`
     : `<span class="primary">${esc(info ? t('No runs yet') : t('Loading…'))}</span>`;
@@ -6382,7 +6381,7 @@ function drawProjectRuns(id) {
   const queue = online ? queueOrder().filter(r => r.project === id) : [];
   const live = runs.map(a => `<div class="project-run"${a.agent ? opensPanel(a.id) : ''}>
       ${face(a.agent ? member(a.agent, a.project) : member('manager'), a.agent ? faceState(member(a.agent, a.project)) : 'working', 44)}
-      <div style="min-width:0"><div class="name">${liveDot()} ${esc(a.title)}</div><div class="hint">${esc(stepLine(a))} · ${ticking(a.started)}</div>${a.agent && a.speech?.now ? speechBubble({ run: a, line: a.speech.now, quiet: false }) : a.doing ? `<div class="hint">${esc(t('Now: {what}', { what: a.doing }))}</div>` : ''}</div>
+      <div style="min-width:0"><div class="name">${esc(a.title)}</div><div class="hint">${esc(stepLine(a))} · ${ticking(a.started)}</div>${a.agent && a.speech?.now ? speechBubble({ run: a, line: a.speech.now, quiet: false }) : a.doing ? `<div class="hint">${esc(t('Now: {what}', { what: a.doing }))}</div>` : ''}</div>
       <button type="button" class="button danger small" data-cancel="${esc(a.id)}">${esc(t('Cancel run'))}</button>
     </div>`);
   // Each with its place in the whole queue, what holds it and why, and the controls (▲ ▼ within the project's runs).
@@ -7142,7 +7141,7 @@ async function markLeaving(names) {
   return true;
 }
 
-/** Marks the parts that came into the prompt in brass, fading in about 2 seconds, and scrolls to them. */
+/** Marks the parts that came into the prompt with a lighter background, fading in about 2 seconds, and scrolls to them. */
 function markEntering(names) {
   const parts = names.map(builderPart).filter(Boolean);
   if (!parts.length || $('#builder-view').hidden) return;
@@ -7161,7 +7160,7 @@ function scrollToPart(el) {
   if (top < view.scrollTop || bottom > view.scrollTop + view.clientHeight) view.scrollTo({ top, behavior: calm() ? 'auto' : 'smooth' });
 }
 
-// A color per block, the same on its checkbox and in the margin of its part of the prompt; muted, so brass stays the accent.
+// A color per block, the same on its checkbox and in the margin of its part of the prompt; muted, so white stays the accent.
 function blockColor(name) {
   const names = builderSections().flatMap(sec => sec.blocks.map(b => b.name));
   const i = Math.max(0, names.findIndex(n => sameName(n, name)));
@@ -8129,7 +8128,7 @@ function drawAgentHead(f) {
 
 /**
  * A live conversation's state (src/talk.mjs) at a glance: [words, level, face]. Waiting for your message is the one
- * that needs you, in brass; the rest are the agent's.
+ * that needs you, in white; the rest are the agent's.
  */
 const liveTalkLook = state => ({
   starting: [t('Resuming the task'), 'info', 'working'],
@@ -8144,7 +8143,7 @@ const liveTalkLook = state => ({
  * The live conversation's strip (src/talk.mjs): its state at a glance (the task resuming, your message waiting for a
  * safe point, the agent answering, the agent waiting for you, the task going on), one line of what happens next and
  * its one button: "Talk live" to open it, "Let the task go on" to end it. Why there is none (a Codex or Grok step, a
- * team lead's) in one line. Send stays the panel's one brass button: these are secondary.
+ * team lead's) in one line. Send stays the panel's one filled button: these are secondary.
  */
 function drawAgentLive(f) {
   const lt = f.liveTalk;
@@ -8491,7 +8490,7 @@ function costWeek(row) {
   }));
 }
 
-// The weeks' agent and app turn hours on the common scale, oldest first; the current week in full brass.
+// The weeks' agent and app turn hours on the common scale, oldest first; the current week in full white.
 function costChart(weeks, max) {
   const bars = weeks.map((w, i) => {
     const hours = w.agentHours + w.liveHours;

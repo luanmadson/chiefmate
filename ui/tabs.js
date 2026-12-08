@@ -12,7 +12,7 @@ export const TAB_MARKS = {
   cooled: '<path d="M1.8 3.2 4.8 6l-3 2.8M6.4 9.2h4" fill="none" stroke="currentColor" stroke-width="1.2"/>',
   idle: '<rect x="3" y="3" width="6" height="6" fill="none" stroke="currentColor" stroke-width="1.2"/>',
 };
-/** In an urgent count: a triangle, so it is not told from a brass one by the color alone. */
+/** In an urgent count: a triangle, so it is not told from another by the color alone. */
 const URGENT_MARK = '<svg viewBox="0 0 12 12" width="10" height="10"><path d="M6 1 11.4 10.8H.6Z" fill="currentColor"/><path d="M6 4.4v3.1M6 8.5v1" stroke="var(--urgent)" stroke-width="1.3"/></svg>';
 
 /** How long the tabs keep their places after the owner's last move over them. */
