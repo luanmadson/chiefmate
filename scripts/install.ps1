@@ -35,6 +35,11 @@ $triggers = @()
 foreach ($mission in $config.missions.PSObject.Properties) {
   $schedule = $mission.Value.schedule
   if (-not $schedule -or -not $schedule.days) { continue }
+  # Suspended, on its own or with its project (src/standing.mjs): it keeps its schedule but never runs, so no wake-up.
+  if ($mission.Value.suspended) {
+    Write-Host ("Mission {0}: suspended, no wake-up" -f $mission.Name)
+    continue
+  }
   $days = @($schedule.days | ForEach-Object { $dayNames[$_.Substring(0, 3).ToLower()] } | Where-Object { $_ })
   if ($days.Count -eq 0) { continue }
   $time = [datetime]::ParseExact($schedule.time, 'HH:mm', $null).AddMinutes(-3)

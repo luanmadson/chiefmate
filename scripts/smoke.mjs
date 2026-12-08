@@ -1436,7 +1436,12 @@ try {
     saveConfig({
       quick_model: false, max_parallel: 1, limits: { pause_at_5h_window: 0.99, pause_at_plan_week: 0.99 },
       projects: { demo: { name: 'Demo', repository: repo, main_branch: 'main' } },
-      missions: { weekly: mission('Weekly', 1), open: mission('Open'), wrong: mission('Wrong', 5) },
+      missions: {
+        weekly: mission('Weekly', 1), open: mission('Open'), wrong: mission('Wrong', 5),
+        // with days: an active one shows its next time; a suspended one keeps its schedule, which skips it
+        daily: { ...mission('Daily', 1), schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], time: '09:00' } },
+        paused: { ...mission('Paused', 1), schedule: { days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], time: '09:00' }, suspended: { at: new Date().toISOString(), by: 'owner', reason: null, cause: 'mission' } },
+      },
     });
     const scheduled = createRun({ kind: 'mission', missionId: 'weekly', origin: 'schedule' });
     const given = createRun({ kind: 'mission', missionId: 'weekly', origin: 'manager', level: '2' });
@@ -1452,6 +1457,8 @@ try {
     const missions = situation().split('\n').filter(l => l.startsWith('Mission '));
     expect(missions.some(l => l.startsWith('Mission weekly ("Weekly", project demo, level 1)')) && missions.some(l => l.includes('Mission open ("Open", project demo, no level set'))
       && missions.some(l => l.includes('level "5" not valid')), `the manager's situation does not show each mission's level: ${missions.join(' | ')}`);
+    expect(missions.some(l => l.startsWith('Mission daily (') && l.includes(', next on ')) && missions.some(l => l.startsWith('Mission paused (') && l.includes(', suspended: the schedule skips it') && !l.includes('next on')),
+      `the manager's situation gives a suspended mission a next time: ${missions.filter(l => /^Mission (daily|paused) /.test(l)).join(' | ')}`);
   } catch (error) {
     failures.push(`agents at work: ${error.message}`);
   } finally {
