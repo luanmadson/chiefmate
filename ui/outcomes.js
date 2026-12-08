@@ -1,5 +1,5 @@
 // The outcomes of a card in Needs you (src/decisions.mjs, ui/app.js): one button for each thing the owner can choose,
-// each with its line in plain words of what happens, and the one the manager recommends marked (in brass, with a small
+// each with its line in plain words of what happens, and the one the manager recommends marked (filled in white, with a small
 // "Recommended" tag). "Not now" and a proposal's "Later" never look alike: Not now leaves the card here, Later sends the
 // item back to Planning. Pure: ui/app.js draws the rows; scripts/unit.mjs tests that every recommendation has its button.
 
@@ -59,7 +59,7 @@ export function cardOutcomes(c, t) {
   } else if (c.kind === 'merge') {
     if (c.hold?.retry) add({ action: 'retry', label: t('Try again'), line: t('Tries the merge again now: once its cause is fixed.') });
     else if (c.approve) {
-      // Failed checks never make Approve the main button: with no recommendation, none is in brass.
+      // Failed checks never make Approve the main button: with no recommendation, none is filled.
       add({
         action: 'approve', label: t('Approve'), main: !c.checksFailed,
         line: c.url ? t("Merges the pull request on GitHub now; a merge can't be undone from here.") : t("Merges the branch into your clone now (nothing goes to GitHub); it can't be undone from here."),
@@ -102,14 +102,14 @@ export function cardOutcomes(c, t) {
     if (c.action === 'spare' && !c.seen) add({ act: 'spare-later', label: t('Not now'), line: t('No more offers until the session renews.') });
     else if (c.later) later();
   }
-  // With a recommendation, its button alone in brass; else the main one, as before.
+  // With a recommendation, its button alone filled; else the main one, as before.
   const advised = recommendedAction(c);
   for (const r of rows) if (advised && r.action === advised) r.recommended = true;
   const any = rows.some(r => r.recommended || r.options?.some(o => o.recommended));
   let first = true;
   for (const r of rows) {
     if (r.options) continue;
-    // A quiet button (a reminder) never takes the brass unless recommended.
+    // A quiet button (a reminder) is never filled unless recommended.
     const primary = any ? r.recommended : r.act ? first && !r.quiet : r.main;
     if (r.act) first = false;
     r.style = primary ? 'primary' : r.danger ? 'danger' : 'secondary';
