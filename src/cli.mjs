@@ -1320,7 +1320,7 @@ async function effortCommand() {
 async function agentsCommand() {
   const agents = await import('./agents.mjs');
   const { openQuestions } = await import('./decisions.mjs');
-  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--rank', '--why', '--max-minutes', '--projects']);
+  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--rank', '--why', '--max-minutes', '--projects', '--remove']);
   const [first, key] = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
   const action = first ?? 'list';
   const config = loadConfig();
@@ -1369,12 +1369,52 @@ async function agentsCommand() {
     console.log(m.text || `${a.name} has no memory in ${project} yet.`);
     return;
   }
+  // The lessons Chiefmate keeps for an agent in a project (src/agents.mjs): anyone reads them; only the manager or the
+  // owner adds or removes one. A step learns from the review and the owner by itself; a live session's agent keeps its
+  // own memory.
+  if (action === 'lessons' || action === 'lesson') {
+    const positional = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
+    const runId = option('--run');
+    const fromRun = runId ? readRun(runId) : null;
+    if (runId && !fromRun) throw new Error(`Unknown run: ${runId}`);
+    const where = project ?? fromRun?.project ?? null;
+    if (action === 'lesson' && (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) {
+      throw new Error('Only the manager or the owner records a lesson: a step learns from its review by itself, and a live session keeps its own memory.');
+    }
+    if (action === 'lesson' && runId) {
+      // Every crew member of the run, in its project: the owner's words on the whole work.
+      const text = positional.slice(1).join(' ').trim();
+      if (!text) throw new Error('Use: node src/cli.mjs agents lesson --run <id> "<the lesson>"');
+      const keys = agents.addRunLesson(config, fromRun, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
+      console.log(keys.length ? `Lesson recorded in ${fromRun.project} for ${keys.join(', ')}.` : 'Nothing recorded: the run has no crew member, the lesson is already there, or the crew\'s memory is off.');
+      return;
+    }
+    const a = agents.findAgent(config, key, where);
+    if (!a || !where || !config.projects?.[where]) throw new Error('Use: node src/cli.mjs agents lessons <key> --project <id> [--remove <n>] | agents lesson <key> --project <id> "<the lesson>" | agents lesson --run <id> "<the lesson>"');
+    if (action === 'lessons') {
+      if (option('--remove')) {
+        if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager or the owner removes a lesson.');
+        const gone = agents.removeAgentLesson(a.key, where, option('--remove'));
+        if (!gone) throw new Error(`${a.name} has no lesson #${option('--remove')} in ${where}.`);
+        console.log(`Removed: ${gone}`);
+        return;
+      }
+      const lines = agents.readAgentLessons(a.key, where).split('\n').filter(Boolean);
+      console.log(lines.map((l, i) => `${String(i + 1).padStart(2)}. ${l.replace(/^- /, '')}`).join('\n') || `${a.name} has no lesson in ${where} yet.`);
+      return;
+    }
+    const text = positional.slice(2).join(' ').trim();
+    if (!text) throw new Error('Use: node src/cli.mjs agents lesson <key> --project <id> "<the lesson>"');
+    const done = agents.addAgentLesson(a.key, where, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
+    console.log(done.added ? `Lesson recorded for ${a.name} in ${where} (${done.chars} of ${agents.LESSONS_MAX} characters).` : 'That lesson is already there.');
+    return;
+  }
   if (action === 'history') {
     const list = agents.agentHistory(key ? { agent: agents.findAgent(config, key, project)?.key ?? key } : {}).slice(-30);
     console.log(list.map(e => `${formatDateTime(e.at)} ${e.by}: ${e.agent} ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`).join('\n') || 'No change recorded.');
     return;
   }
-  if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
+  if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | lessons <key> --project <id> [--remove <n>] | lesson <key> --project <id> "<lesson>" | lesson --run <id> "<lesson>" | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step only reads the agents: propose a change for the planning board.');
   if (!key) throw new Error(`Use: node src/cli.mjs agents ${action} <key>`);
   // Only the owner's terminal is the owner: a live session adjusts at most, as the manager does.

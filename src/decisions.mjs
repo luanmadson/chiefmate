@@ -30,7 +30,7 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { actionCard, isAction } from './actions.mjs';
-import { settleRank } from './agents.mjs';
+import { addRunLesson, settleRank } from './agents.mjs';
 import { attentionArchive, mainPushNotice, markSeen, pullRequestReview, unmarkSeen } from './attention.mjs';
 import { ownerAnswered, requestBack } from './charge.mjs';
 import { cleanupCard, cleanupFile, cleanupNews, gh, gitIn, openCleanups } from './cleanup.mjs';
@@ -1228,6 +1228,16 @@ export async function decide({ card, action, option, note, reason, rev, head, pr
       // owner's key, so the manager never closes it from here.
       const result = await discardRun(c.run);
       if (c.item) await decideItem(c.item, 'discard', { reason: clip(reason, 200) || 'Discarded by the owner', by: 'owner', via, undoable: false }).catch(() => null);
+      // The owner's own words on why: a lesson for the crew members of the run, read at their next steps in the project.
+      const why = String(reason ?? '').trim();
+      if (why) {
+        try {
+          const run = readRun(c.run);
+          addRunLesson(ask.config ?? loadConfig(), run, `${run?.title ? `"${clip(run.title, 60)}" discarded by the owner: ` : 'Discarded by the owner: '}${why}`, { source: 'owner' });
+        } catch (error) {
+          console.error('Lesson:', error.message);
+        }
+      }
       const closed = result.kind === 'pr' ? `pull request ${result.url} closed on GitHub` : `branch ${result.branch} left unmerged`;
       tell(c.thirdParty ? `The owner closed ${about} (run ${c.run}) from the app, though someone else reviews this project's work: ${closed}.`
         : `The owner discarded ${about} (run ${c.run}) from the app: ${closed}.`);
