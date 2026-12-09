@@ -23,21 +23,10 @@
           <span id="power" class="power" hidden></span>
           <button type="button" id="away" class="away" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M8 4.6V8l2.3 1.5" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="away-label" data-t="Away mode">Away mode</span><span id="away-since" aria-hidden="true" hidden></span></button>
           <button type="button" id="energy" class="energy" aria-haspopup="dialog" aria-pressed="false" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13.4 9.7A5.9 5.9 0 1 1 6.3 2.6a4.7 4.7 0 0 0 7.1 7.1Z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg><span class="energy-label" data-t="Save energy">Save energy</span><span id="energy-when" class="energy-when"></span></button>
-          <div id="presence" class="presence"></div>
+          <a id="presence" class="presence" href="#manager-page"></a>
           <span id="clock" class="clock"></span>
         </div>
       </div>
-      <!-- The projects in focus, each a tab with its pulse (src/pulse.mjs), then the queued ones; the others in "More" (drawProjectStrip in ui/app.js) -->
-      <nav id="project-strip" class="pstrip" aria-label="Projects" data-t-label="Projects" hidden>
-        <!-- The manager's own page, first and set apart from the projects (drawStripManager in ui/app.js) -->
-        <a id="pstrip-manager" class="pstrip-manager" href="#manager-page"></a>
-        <div id="pstrip-tabs" class="pstrip-tabs"></div>
-        <div id="pstrip-more" class="pstrip-more" hidden>
-          <button type="button" id="pstrip-more-button" class="pstrip-more-button" aria-expanded="false" aria-controls="pstrip-list"></button>
-          <ul id="pstrip-list" class="pstrip-list" hidden></ul>
-        </div>
-        <a id="pstrip-all" class="pstrip-all" href="#projects"><span class="long" data-t="All projects">All projects</span><span class="short" data-t="All">All</span></a>
-      </nav>
       <div id="away-notice" class="away-notice" hidden>
         <label id="away-pace-label" for="away-pace"></label>
         <select id="away-pace">
@@ -49,22 +38,16 @@
       </div>
     </header>
 
+    <!-- The menu's four places (navHome and drawNavProjects in ui/app.js): Today (what waits for you, what runs now and
+         what ended since yesterday), the Manager (the conversation), the projects (each one's page, with what of it
+         waits for you) and System (the other sections and the appearance). On a phone, a bar at the bottom: Today,
+         Projects, Manager and System. -->
     <nav class="nav" aria-label="Sections" data-t-label="Sections">
-      <a href="#manager" data-view="manager"><span data-t="Conversation">Conversation</span><span class="counter" id="counter-manager"></span></a>
-      <a href="#decisions" data-view="decisions"><span data-t="Needs you" data-t-short="For you" data-short="For you">Needs you</span><span class="counter" id="counter-decisions"></span></a>
-      <a href="#operations" data-view="operations"><span data-t="In progress" data-t-short="Ongoing" data-short="Ongoing">In progress</span><span class="counter" id="counter-operations"></span></a>
-      <a href="#planning" data-view="planning" class="nav-extra"><span data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span></a>
-      <a href="#projects" data-view="projects"><span data-t="Projects">Projects</span><span class="counter" id="counter-projects"></span></a>
-      <a href="#deliveries" data-view="deliveries"><span data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span></a>
-      <div class="nav-group" data-t="More">More</div>
-      <a href="#audience" data-view="audience" class="nav-extra"><span data-t="Site audience">Site audience</span></a>
-      <a href="#radar" data-view="radar" class="nav-extra"><span data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span></a>
-      <a href="#missions" data-view="missions" class="nav-extra"><span data-t="Missions">Missions</span></a>
-      <a href="#crew" data-view="crew" class="nav-extra"><span data-t="Crew">Crew</span></a>
-      <a href="#rules" data-view="rules" class="nav-extra"><span data-t="Context">Context</span><span class="counter" id="counter-rules"></span></a>
-      <a href="#builder" data-view="builder" class="nav-extra"><span data-t="Builder">Builder</span></a>
-      <a href="#usage" data-view="usage" class="nav-extra"><span data-t="Usage">Usage</span></a>
-      <button type="button" class="nav-more" id="nav-more" aria-expanded="false"><span data-t="More">More</span><span class="nav-attn" id="nav-more-attn"></span></button>
+      <a href="#decisions" data-view="decisions"><span data-t="Today">Today</span><span class="counter" id="counter-decisions"></span></a>
+      <a href="#manager" data-view="manager"><span data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span></a>
+      <a href="#projects" data-view="projects" class="nav-projects-head"><span data-t="Projects">Projects</span></a>
+      <div id="nav-projects" class="nav-projects"></div>
+      <a href="#system" data-view="system" class="nav-system"><span data-t="System">System</span></a>
       <div class="nav-footer" id="version">Chiefmate</div>
     </nav>
 
@@ -74,7 +57,7 @@
       <section class="view" id="view-manager">
         <div class="view-header">
           <div>
-            <h1 data-t="Conversation">Conversation</h1>
+            <h1 data-t="Manager">Manager</h1>
             <p data-t="Talk to Chiefmate. It answers you, hands work to the crew and reports back.">Talk to Chiefmate. It answers you, hands work to the crew and reports back.</p>
             <!-- The manager's context (drawChatContext in app.js); on a phone, in In progress's block instead -->
             <p id="chat-context" class="progress-usage chat-context"></p>
@@ -109,15 +92,27 @@
         </div>
       </section>
 
+      <!-- Today: what waits for you (its cards in #decisions), and beside it what runs now, what ended since yesterday and
+           the next missions (drawToday in ui/app.js); on a phone, one under the other. -->
       <section class="view" id="view-decisions">
         <div class="view-header">
           <div>
-            <h1 data-t="Needs you">Needs you</h1>
-            <details class="help"><summary><span class="help-line" data-t="Everything that waits for you, the most urgent first.">Everything that waits for you, the most urgent first.</span><span class="help-mark" aria-hidden="true">?</span></summary><div class="help-more" data-t="Deliveries to approve, proposals, questions, calls and requests, in one place.">Deliveries to approve, proposals, questions, calls and requests, in one place.</div></details>
+            <h1 data-t="Today">Today</h1>
+            <p id="today-date" class="today-date"></p>
           </div>
         </div>
-        <p id="needs-line" class="needs-line" role="status" tabindex="-1"></p>
-        <section id="decisions" class="decisions" aria-label="Needs you" data-t-label="Needs you"></section>
+        <div class="today">
+          <div class="today-main">
+            <h2 class="section-title" data-t="Needs you">Needs you</h2>
+            <p id="needs-line" class="needs-line" role="status" tabindex="-1"></p>
+            <section id="decisions" class="decisions" aria-label="Needs you" data-t-label="Needs you"></section>
+          </div>
+          <div class="today-side">
+            <section class="today-part" aria-labelledby="today-now-title"><h2 class="section-title" id="today-now-title"></h2><div id="today-now"></div></section>
+            <section class="today-part" aria-labelledby="today-done-title"><h2 class="section-title" id="today-done-title"></h2><div id="today-done"></div></section>
+            <section class="today-part" aria-labelledby="today-missions-title"><h2 class="section-title" id="today-missions-title"></h2><div id="today-missions"></div></section>
+          </div>
+        </div>
       </section>
 
       <section class="view" id="view-operations">
@@ -211,13 +206,18 @@
         <div id="calls-settings"></div>
       </section>
 
+      <!-- Projects: each project with what of it waits for you, what runs and its matters (drawProjectsList in ui/app.js);
+           below, which of them run on this computer and their memory (drawComputer). -->
       <section class="view" id="view-projects">
         <div class="view-header">
           <div>
             <h1 data-t="Projects">Projects</h1>
-            <details class="help"><summary><span class="help-line" data-t="Which projects are running on this computer, and how much memory each one uses.">Which projects are running on this computer, and how much memory each one uses.</span><span class="help-mark" aria-hidden="true">?</span></summary><div class="help-more" data-t="Started by you or by the crew.">Started by you or by the crew.</div></details>
+            <p data-t="Each project with what waits for you, what runs now and its matters.">Each project with what waits for you, what runs now and its matters.</p>
           </div>
         </div>
+        <div id="projects-list" class="projects-list"></div>
+        <h2 class="section-title" data-t="On this computer">On this computer</h2>
+        <p class="hint computer-about" data-t="Which projects are running on this computer, and how much memory each one uses.">Which projects are running on this computer, and how much memory each one uses.</p>
         <div id="computer"></div>
       </section>
 
@@ -502,6 +502,29 @@
           </div>
           <div class="actions"><button type="submit" class="button" data-t="Record">Record</button></div>
         </form>
+      </section>
+
+      <!-- System (#system): what keeps Chiefmate going, out of the day's way: the other sections, each with what of it
+           needs you (navSections in ui/app.js), and the appearance. -->
+      <section class="view" id="view-system">
+        <div class="view-header">
+          <div>
+            <h1 data-t="System">System</h1>
+            <p data-t="Everything that keeps Chiefmate going, in one place and out of the day's way.">Everything that keeps Chiefmate going, in one place and out of the day's way.</p>
+          </div>
+        </div>
+        <nav class="system-places" aria-label="System" data-t-label="System">
+          <a href="#operations" data-view="operations"><span class="system-name" data-t="In progress">In progress</span><span class="counter" id="counter-operations"></span><span class="system-about" data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</span></a>
+          <a href="#planning" data-view="planning"><span class="system-name" data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span><span class="system-about" data-t="Each project's board, by priority.">Each project's board, by priority.</span></a>
+          <a href="#deliveries" data-view="deliveries"><span class="system-name" data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span><span class="system-about" data-t="What the crew delivered, newest first.">What the crew delivered, newest first.</span></a>
+          <a href="#missions" data-view="missions"><span class="system-name" data-t="Missions">Missions</span><span class="system-about" data-t="Complete jobs for the crew, each with its own schedule.">Complete jobs for the crew, each with its own schedule.</span></a>
+          <a href="#crew" data-view="crew"><span class="system-name" data-t="Crew">Crew</span><span class="system-about" data-t="Who is on board, by project.">Who is on board, by project.</span></a>
+          <a href="#rules" data-view="rules"><span class="system-name" data-t="Context">Context</span><span class="counter" id="counter-rules"></span><span class="system-about" data-t="The rules each agent gets, in the order they reach it, and what changed in them.">The rules each agent gets, in the order they reach it, and what changed in them.</span></a>
+          <a href="#builder" data-view="builder"><span class="system-name" data-t="Builder">Builder</span><span class="system-about" data-t="Put a prompt together from your document of blocks.">Put a prompt together from your document of blocks.</span></a>
+          <a href="#usage" data-view="usage"><span class="system-name" data-t="Usage">Usage</span><span class="system-about" data-t="The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.">The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.</span></a>
+          <a href="#audience" data-view="audience"><span class="system-name" data-t="Site audience">Site audience</span><span class="system-about" data-t="Visits to the projects' sites, read by Chiefmate on its own.">Visits to the projects' sites, read by Chiefmate on its own.</span></a>
+          <a href="#radar" data-view="radar"><span class="system-name" data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span><span class="system-about" data-t="Ideas for new systems and sites with high potential.">Ideas for new systems and sites with high potential.</span></a>
+        </nav>
         <!-- The color bases, the choice kept on this device (ui/bases.js) -->
         <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
       </section>
