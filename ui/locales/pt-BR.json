@@ -2630,6 +2630,7 @@
   "The manager's proposal: {name}'s rank (Crew section)": "Proposta do gerente: cargo de {name} (seção Equipe)",
   "{agent} updated its memory of this project, cut to its ceiling": "{agent} atualizou a memória deste projeto, cortada no teto",
   "{agent} updated its memory of this project": "{agent} atualizou a memória deste projeto",
+  "{agent} dropped {count} lines of its memory at once: Chiefmate keeps them apart and shows them to it again at its next steps": "{agent} tirou {count} linhas da memória de uma vez: o Chiefmate as guarda à parte e as mostra de novo nas próximas etapas",
   "Couldn't save the agent's memory: {error}": "Não foi possível salvar a memória do agente: {error}",
   "Deactivated": "Desativado",
   "Reactivate": "Reativar",

@@ -8,7 +8,7 @@ import path from 'node:path';
 import { citedDocs, citedLibraries, instructionFiles, stepAccess, stepMcp } from './access.mjs';
 import { accountHome, knownHomes, projectAccount, sameFolder, sessionAccount } from './accounts.mjs';
 import { browserOutput, browserServers, closeAfterRun, dropBrowserOutput, takeBrowser } from './browsers.mjs';
-import { agentKey, agentMemoryLines, memoryOn, readAgentMemory, saveAgentMemory, takeAgentMemory } from './agents.mjs';
+import { addAgentLesson, agentKey, agentMemoryLines, memoryOn, readAgentLessons, readAgentMemory, readDroppedLines, saveAgentMemory, takeAgentMemory } from './agents.mjs';
 import { compactEnv, compactWindow, contextWindow, NETWORK_ERROR, runClaude, signInBeforeStep } from './claude.mjs';
 import { closingState, closingTurn, closingWatch } from './compaction.mjs';
 import { loadConfig, memberId, projectCrew } from './config.mjs';
@@ -1135,8 +1135,10 @@ export function promptParts({ run, step, project, previous, finalReview, changes
   // Each crew member's own memory in this project (src/agents.mjs): read here, returned updated at the end of its step.
   const keeper = memoryKeeper(config, run, step, finalReview);
   if (keeper) {
+    const memory = readAgentMemory(keeper, run.project);
     add('agent-memory', `data/agents/${keeper}/memory/${run.project}.md`, agentMemoryLines({
-      memory: readAgentMemory(keeper, run.project), name: agents?.[step.agent]?.name ?? step.agent, projectName: project.name ?? run.project,
+      memory, name: agents?.[step.agent]?.name ?? step.agent, projectName: project.name ?? run.project,
+      lessons: readAgentLessons(keeper, run.project), dropped: readDroppedLines(keeper, run.project, { memory }),
     }));
   }
   if (project.playbook && run.kind === 'mission') {
@@ -1897,6 +1899,7 @@ async function runStep({ l, run, step, index, dir, project, config, agents, libr
         logAction(l, { type: 'action', text: step.agentMemory.trimmed
           ? t('{agent} updated its memory of this project, cut to its ceiling', { agent: t(agent.name ?? step.agent) })
           : t('{agent} updated its memory of this project', { agent: t(agent.name ?? step.agent) }) });
+        if (step.agentMemory.dropped) logAction(l, { type: 'action', text: t('{agent} dropped {count} lines of its memory at once: Chiefmate keeps them apart and shows them to it again at its next steps', { agent: t(agent.name ?? step.agent), count: step.agentMemory.dropped }) });
       } catch (error) {
         logAction(l, { type: 'action', text: t("Couldn't save the agent's memory: {error}", { error: error.message }) });
       }
@@ -2707,6 +2710,12 @@ export async function execute(run, { front = false } = {}) {
         const records = stepRecords(run, run.review?.commits ?? [], { who: id => agentKey(config, run.project, id), names, only: fresh });
         if (records.length) {
           recordQuality(records);
+          // What the review had to correct in each member's work becomes a lesson it reads at its next steps there.
+          if (memoryOn(config)) {
+            for (const r of records) {
+              if (r.who && r.corrected && r.note && !r.unclear) addAgentLesson(r.who, run.project, r.note, { source: `review of "${clip(run.title, 60)}"` });
+            }
+          }
           for (const s of run.steps) if (fresh(s) && stepDue(run, s)) s.recorded = true;
           if (records.some(r => r.tool !== 'claude')) run.qualityRecorded = true;
           saveRun(run);
