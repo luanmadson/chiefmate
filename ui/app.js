@@ -34,7 +34,7 @@ import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf,
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
-import { matterGroupsHtml, matterHash, matterKey, matterList, matterOfHash, matterOptions, matterParts, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
+import { matterGroupsHtml, matterHash, matterKey, matterList, matterOfHash, matterOptions, matterParts, matterSentHtml, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -6653,8 +6653,10 @@ function drawMatterPage() {
   const cards = decisionsNow().filter(c => !c.standing && !managerSettles(c) && !c.thirdParty && mine(c));
   // Its deliveries to send, in one group as in Sua vez (toSend).
   const sending = decisionsNow().filter(c => !c.standing && toSend(c) && mine(c));
+  // Its pull requests someone else reviews, as their cards follow them (read with the thread: "On GitHub").
+  const followed = decisionsNow().filter(c => c.thirdParty && mine(c)).map(c => [c.id, c.followUp?.state ?? null]);
   // Read again when what the state says of it changes: a message, the queue, its tasks, its cards.
-  const seen = JSON.stringify([here, state.manager.messages.at(-1)?.id ?? null, state.manager.pending?.length ?? 0, own.map(i => [i.id, i.status, i.updated]), [...cards, ...sending].map(c => [c.id, c.rev])]);
+  const seen = JSON.stringify([here, state.manager.messages.at(-1)?.id ?? null, state.manager.pending?.length ?? 0, own.map(i => [i.id, i.status, i.updated]), [...cards, ...sending].map(c => [c.id, c.rev]), followed]);
   if (seen !== matterPage.seen) {
     matterPage.seen = seen;
     refreshMatter();
@@ -6669,6 +6671,10 @@ function drawMatterPage() {
   if (!draw('#matter-needs', JSON.stringify([cards, sending, language()]), needs)) agesNow($('#matter-needs'));
   const tasks = m ? `<h2 class="section-title">${esc(t('Tasks'))} <span class="num">${own.length}</span></h2><div class="matter-body">${matterGroupsHtml(m, h)}</div>` : '';
   draw('#matter-tasks', tasks, tasks);
+  // Its pull requests on GitHub, in a project someone else reviews: what each waits for, the closed ones folded.
+  const byId = new Map(items.map(i => [i.id, i]));
+  const sent = data?.sent?.length ? matterSentHtml(data.sent, { t, esc, ref: id => (byId.has(id) ? itemRef(byId.get(id)) : ''), reviewer: data.reviewer ?? null, project: here.project, key: matterKey(name) }) : '';
+  draw('#matter-github', JSON.stringify([data?.sent, data?.reviewer, language()]), sent);
   // The thread, kept at its end while you read its end.
   const manager = member('manager');
   const th = {

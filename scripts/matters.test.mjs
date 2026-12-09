@@ -264,6 +264,42 @@ test("a matter's closed tasks fold apart, the latest 20 listed", () => {
   assert.match(html, /1 to do · Last activity hoje/, 'the parts count the open ones');
 });
 
+test("a matter's pull requests on GitHub: the open ones with what they wait for, the closed and replaced folded", () => {
+  const h = { t: tr, esc: escape, ref: id => (id === 7 ? 'AP-7' : ''), reviewer: null, project: 'p', key: 'capa' };
+  assert.equal(ui.matterSentHtml([], h), '', 'none, no section');
+  const pr = (n, state, more = {}) => ({ url: `https://github.com/acme/site/pull/${n}`, number: n, title: `Capa ${n} <b>`, item: 7, run: `r${n}`, state, review: null, reviewers: [], accepted: null, replacedBy: null, at: null, ...more });
+  const list = [
+    pr(12, 'open'), pr(11, 'open', { review: 'changes_requested' }), pr(10, 'open', { reviewers: ['bia'], item: 8 }), pr(9, 'accepted', { accepted: { by: 'rui', how: 'comment' } }),
+    pr(8, 'merged'), pr(7, 'closed'), pr(6, 'replaced', { replacedBy: { url: 'https://github.com/acme/site/pull/12', number: 12 } }), pr(5, 'replaced'),
+  ];
+  const html = ui.matterSentHtml(list, h);
+  assert.match(html, /^<h2 class="section-title">On GitHub <span class="num">3<\/span><\/h2>/, 'counts the open ones');
+  assert.ok(html.includes('Capa 12 &lt;b&gt;') && !html.includes('<b>'), 'its title escaped');
+  assert.match(html, /<a class="num matter-ref" href="https:\/\/github\.com\/acme\/site\/pull\/12" target="_blank" rel="noopener" aria-label="Open the pull request #12">#12<\/a>/);
+  // What each open one waits for: whoever reviews it (no one named: "the reviewer"; GitHub's, by login), or its review.
+  assert.match(html, /AP-7 · Waiting for the reviewer</);
+  assert.match(html, /AP-7 · Changes requested on GitHub</);
+  assert.match(html, /"hint matter-task-line">Waiting for @bia</, 'a task with no reference: only the line');
+  // The rest folded under the open ones, each with how it ended.
+  const fold = html.indexOf('<details');
+  assert.ok(fold > html.indexOf('#10<') && fold < html.indexOf('#9<'));
+  assert.match(html, /<details class="matter-group matter-closed" data-group="sent" data-keep-open="matter-sent:p:capa"><summary class="label">Closed and replaced <span class="num">5<\/span><\/summary>/);
+  assert.match(html, /Accepted by @rui, still outside GitHub&#39;s main</);
+  assert.match(html, /In GitHub&#39;s main</);
+  assert.match(html, /Closed without going in</);
+  assert.match(html, /Replaced by #12</);
+  assert.match(html, /Replaced by a newer pull request</);
+  assert.deepEqual([...html.matchAll(/data-state="(\w+)"/g)].map(m => m[1]), ['open', 'open', 'open', 'accepted', 'merged', 'closed', 'replaced', 'replaced']);
+  // The settings' name, when there is one, for every one of them.
+  const named = ui.matterSentHtml(list, { ...h, reviewer: 'Rui' });
+  assert.match(named, /Waiting for Rui</);
+  assert.match(named, /Accepted by Rui, still/);
+  assert.ok(!named.includes('Waiting for @bia'));
+  // Only closed ones: no open list, its count 0.
+  const closed = ui.matterSentHtml([pr(8, 'merged')], h);
+  assert.match(closed, /On GitHub <span class="num">0<\/span><\/h2><div class="matter-body"><details/);
+});
+
 test("Sua vez's card by its item's reference, with its project's code", () => {
   assert.equal(refOf({ kind: 'decision', item: 7, project: 'site' }, { site: 'MS' }), 'MS-7');
   assert.equal(refOf({ kind: 'decision', item: 7, project: 'other' }, { site: 'MS' }), '#7');

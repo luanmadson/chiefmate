@@ -8,7 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
-import { attentionArchive, attentionItems, attentionSummary, markSeen, readAgain } from './attention.mjs';
+import { attentionArchive, attentionItems, attentionSummary, markSeen, pullRequestReview, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
@@ -30,7 +30,7 @@ import { cleanReason, instructionCounts, instructionsView, markInstructionsRead,
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
-import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, projectReviewer, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -41,7 +41,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
-import { linkByHand, markAccepted, setWait } from './ongithub.mjs';
+import { linkByHand, markAccepted, matterSent, setWait } from './ongithub.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayByManager, awayInfo, backOnUse, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -420,17 +420,25 @@ async function deliveriesRoute(req, res, url) {
 
 /**
  * A matter's thread, read only: GET /api/matter?project=<id>&matter=<name> (any spelling of it), for its page in the
- * app. Its tasks' runs are read whole (their merge and discard are not in the state's list).
+ * app. Its tasks' runs are read whole (their merge and discard are not in the state's list). In a project someone else
+ * reviews, also its pull requests on GitHub ("sent", src/ongithub.mjs matterSent: every run of its tasks, a replaced
+ * one too) and who reviews them by the settings ("reviewer", or null).
  */
 function matterRoute(res, url) {
+  const config = loadConfig();
   const project = String(url.searchParams.get('project') ?? '');
-  if (!Object.hasOwn(loadConfig().projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  if (!Object.hasOwn(config.projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
   const matter = matterName(url.searchParams.get('matter'));
   if (!matter) return reply(res, 400, { error: t('Which matter?') });
   const items = planItems();
   const key = matterKey(matter);
-  const runs = items.filter(i => i.project === project && i.run && i.matter && matterKey(i.matter) === key).map(i => readRun(i.run)).filter(Boolean);
-  return reply(res, 200, matterThread({ project, matter }, { items, runs, conversation: readConversation(), pending: readPending(), questions: allQuestions() }));
+  const own = items.filter(i => i.project === project && i.matter && matterKey(i.matter) === key);
+  const runs = own.filter(i => i.run).map(i => readRun(i.run)).filter(Boolean);
+  const thread = matterThread({ project, matter }, { items, runs, conversation: readConversation(), pending: readPending(), questions: allQuestions() });
+  if (config.projects[project]?.merge_by_owner !== false) return reply(res, 200, thread);
+  const ids = new Set(own.map(i => i.id));
+  const tried = listRuns().filter(r => r.project === project && r.plan != null && ids.has(Number(r.plan)));
+  return reply(res, 200, { ...thread, sent: matterSent({ project, runs: tried, items: own }, config, pullRequestReview), reviewer: projectReviewer(config, project) });
 }
 
 /**

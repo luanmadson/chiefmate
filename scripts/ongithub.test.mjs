@@ -25,7 +25,7 @@ Object.assign(process.env, { CHIEFMATE_SMOKE: '1', CHIEFMATE_GH: noGh });
 
 const decisions = await import('../src/decisions.mjs');
 const { attentionItems, checkPullRequests, pullRequestReview, pullRequestTargets, readAgain, waitTargets } = await import('../src/attention.mjs');
-const { acceptanceOf, findSent, linkByHand, linkRun, markAccepted, mergeCommitIn, setWait, withAcceptance } = await import('../src/ongithub.mjs');
+const { acceptanceOf, findSent, linkByHand, linkRun, markAccepted, matterSent, mergeCommitIn, setWait, withAcceptance } = await import('../src/ongithub.mjs');
 const { NEWS_CLASSES, NEWS_EVENTS } = await import('../src/news.mjs');
 const { ownerOnly } = await import('../src/server.mjs');
 const { readRun, saveRun } = await import('../src/store.mjs');
@@ -227,11 +227,11 @@ test('a delivery sent another way: found on GitHub and linked, at most every hal
   const gh = async args => ({
     code: 0,
     output: args.includes('--head')
-      ? JSON.stringify([{ url: url(20), number: 20, headRefOid: 'tip1' }, { url: url(21), number: 21, headRefOid: 'tip1' }, { url: url(22), number: 22, headRefOid: 'old' }])
-      : JSON.stringify([{ url: url(30), number: 30 }, { url: url(25), number: 25 }]),
+      ? JSON.stringify([{ url: url(20), number: 20, headRefOid: 'tip1' }, { url: url(21), number: 21, headRefOid: 'tip1', title: 'Fit the header' }, { url: url(22), number: 22, headRefOid: 'old' }])
+      : JSON.stringify([{ url: url(30), number: 30 }, { url: url(25), number: 25, title: '  Fit   the header ' }]),
   });
-  assert.deepEqual(await findSent(lone, config, { gh, home: async () => ({ tip: 'tip1' }) }), { url: url(21), number: 21, how: 'branch' });
-  assert.deepEqual(await findSent(lone, config, { gh, home: async () => ({ tip: 'tip2' }) }), { url: url(25), number: 25, how: 'commit' });
+  assert.deepEqual(await findSent(lone, config, { gh, home: async () => ({ tip: 'tip1' }) }), { url: url(21), number: 21, how: 'branch', title: 'Fit the header' });
+  assert.deepEqual(await findSent(lone, config, { gh, home: async () => ({ tip: 'tip2' }) }), { url: url(25), number: 25, how: 'commit', title: 'Fit the header' });
   const elsewhere = async () => ({ code: 0, output: JSON.stringify([{ url: 'https://github.com/acme/shop/pull/4', number: 4, headRefOid: 'tip1' }]) });
   assert.equal(await findSent(lone, config, { gh: elsewhere, home: async () => ({ tip: 'tip1' }) }), null);
   assert.equal(await findSent(lone, config, { gh, home: async () => null }), null);
@@ -293,6 +293,44 @@ test("a send that waits for another pull request: not the owner's until that one
   // Only a delivery not sent yet waits.
   await assert.rejects(setWait({ run: delivered('site', { pullRequest: url(42) }).id, pr: url(43) }, config, { gh: viewGh }), /has no send waiting/);
   await assert.rejects(setWait({ run: delivered('site').id, clear: true }, config, { gh: viewGh }), /waits for no pull request/);
+});
+
+test("a matter's pull requests on GitHub, for its page: one per address, the newest first, each with how it stands", () => {
+  const at = h => new Date(Date.now() - h * 3600_000).toISOString();
+  const runOf = (fields) => readRun(delivered('site', fields).id);
+  const open = runOf({ plan: 40, pullRequest: url(50), ended: at(30), prLink: { at: at(20), by: 'chiefmate', how: 'branch', number: 50, title: 'Header, as sent' } });
+  const accepted = runOf({ plan: 40, pullRequest: url(51), ended: at(29), prAccepted: { by: 'rui', at: at(10), commit: '3c4d5e6', how: 'comment', said: 'merge 3c4d5e6' } });
+  const merged = runOf({ plan: 41, pullRequest: url(52), ended: at(40), merged: { at: at(5), by: 'outside', how: 'pr' } });
+  const newer = runOf({ plan: 41, pullRequest: url(54), ended: at(3) });
+  const replaced = runOf({ plan: 41, pullRequest: url(53), ended: at(50), discarded: { at: at(4), by: 'owner', how: 'pr', replacedBy: newer.id } });
+  const closed = runOf({ plan: 42, pullRequest: url(55), ended: at(60), discarded: { at: at(2), by: 'outside', how: 'pr' } });
+  // Two runs that went out in one pull request: once, as the newest.
+  const twin = runOf({ plan: 42, pullRequest: url(50), ended: at(70) });
+  // Another repository's address, and a delivery not sent: left out.
+  const stray = runOf({ plan: 42, pullRequest: 'https://github.com/acme/shop/pull/3', ended: at(1) });
+  const unsent = runOf({ plan: 42, ended: at(1) });
+  const runs = [open, accepted, merged, newer, replaced, closed, twin, stray, unsent];
+  const items = [
+    { id: 40, project: 'site', title: 'Header', status: 'in_progress', pr: url(50), updated: at(1) },
+    // A task's pull request that is no run's, closed on GitHub, and one with nothing read.
+    { id: 43, project: 'site', title: 'Footer by hand', status: 'in_progress', pr: url(56), updated: at(6) },
+    { id: 44, project: 'site', title: 'Old menu', status: 'discarded', pr: url(57), updated: at(80) },
+  ];
+  const reads = { [url(50)]: { state: 'open', review: 'changes_requested', reviewers: ['bia'] }, [url(54)]: { state: 'open', review: null, reviewers: [] }, [url(56)]: { state: 'closed', review: null, reviewers: [] } };
+  const list = matterSent({ project: 'site', runs, items }, config, u => reads[u] ?? null);
+  assert.deepEqual(list.map(d => [d.number, d.state]), [[55, 'closed'], [54, 'open'], [53, 'replaced'], [52, 'merged'], [56, 'closed'], [51, 'accepted'], [50, 'open'], [57, 'closed']]);
+  const of = n => list.find(d => d.number === n);
+  assert.deepEqual([of(50).title, of(50).item, of(50).run, of(50).review, of(50).reviewers], ['Header, as sent', 40, open.id, 'changes_requested', ['bia']]);
+  // Accepted, not read since (a restart): as the run keeps it.
+  assert.deepEqual([of(51).accepted.by, of(51).accepted.commit, of(51).review], ['rui', '3c4d5e6', null]);
+  // As the reading saw it, when it did.
+  const seen = { state: 'accepted', review: null, reviewers: [], accepted: { by: 'bia', at: at(9), commit: '4d5e6f7', how: 'manager' } };
+  assert.deepEqual(matterSent({ project: 'site', runs: [accepted], items: [] }, config, () => seen).map(d => [d.state, d.accepted.by, d.accepted.commit]), [['accepted', 'bia', '4d5e6f7']]);
+  assert.deepEqual(of(53).replacedBy, { url: url(54), number: 54 });
+  assert.equal(of(55).accepted, null);
+  assert.deepEqual([of(56).title, of(56).item, of(56).run], ['Footer by hand', 43, null]);
+  // The owner's own project: nothing (its pull requests are its cards).
+  assert.deepEqual(matterSent({ project: 'shop', runs: [readRun(delivered('shop', { plan: 45, pullRequest: 'https://github.com/acme/shop/pull/9' }).id)], items: [] }, config), []);
 });
 
 test("the commands are the manager's without the owner's key, and its two news are quiet", () => {

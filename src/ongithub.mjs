@@ -154,8 +154,8 @@ export function noteAccepted(id, accepted, config) {
 }
 
 /**
- * Where a delivery not sent from its card went out on GitHub, if it did: { url, number, how: "branch" | "commit" },
- * or null. A pull request of its branch whose last commit is the branch's tip (the newest), else the oldest that
+ * Where a delivery not sent from its card went out on GitHub, if it did: { url, number, how: "branch" | "commit",
+ * title }, or null. A pull request of its branch whose last commit is the branch's tip (the newest), else the oldest that
  * holds that tip. Reads only; the tip from the owner's clone or the working copy (branchHome).
  */
 export async function findSent(run, config, { gh = ghIn, home = branchHome } = {}) {
@@ -168,11 +168,12 @@ export async function findSent(run, config, { gh = ghIn, home = branchHome } = {
     const data = r.code === 0 ? jsonIn(r.output, '[') : null;
     return Array.isArray(data) ? data.filter(p => p && Number.isInteger(p.number) && typeof p.url === 'string' && prRef(p.url)?.repo === repo) : [];
   };
-  const own = (await list(['--head', run.branch, '--json', 'url,number,headRefOid'])).filter(p => p.headRefOid === at.tip);
+  const own = (await list(['--head', run.branch, '--json', 'url,number,headRefOid,title'])).filter(p => p.headRefOid === at.tip);
   const mine = own.sort((a, b) => b.number - a.number)[0];
-  if (mine) return { url: mine.url, number: mine.number, how: 'branch' };
-  const first = (await list(['--search', at.tip, '--json', 'url,number'])).sort((a, b) => a.number - b.number)[0];
-  return first ? { url: first.url, number: first.number, how: 'commit' } : null;
+  const title = p => (typeof p.title === 'string' && p.title.trim() ? { title: clip(p.title, 256) } : {});
+  if (mine) return { url: mine.url, number: mine.number, how: 'branch', ...title(mine) };
+  const first = (await list(['--search', at.tip, '--json', 'url,number,title'])).sort((a, b) => a.number - b.number)[0];
+  return first ? { url: first.url, number: first.number, how: 'commit', ...title(first) } : null;
 }
 
 /** Links a run to the pull request its delivery went out in, found by the reading (findSent). Returns the run, or null. */
@@ -180,7 +181,7 @@ export function linkRun(id, found, by = 'chiefmate') {
   const run = readRun(String(id ?? ''));
   if (!run || run.pullRequest || run.prLink || run.merged || run.discarded) return null;
   run.pullRequest = found.url;
-  run.prLink = { at: now(), by, how: found.how, number: found.number };
+  run.prLink = { at: now(), by, how: found.how, number: found.number, ...(found.title ? { title: found.title } : {}) };
   return saveRun(run);
 }
 
@@ -237,7 +238,7 @@ export async function linkByHand({ run: id, pr, clear = false, by = 'manager' } 
   if (run.pullRequest) throw new Error(`Run ${run.id} already follows ${run.pullRequest}${run.prLink?.at ? ` (linked ${run.prLink.how === 'hand' ? 'by hand' : 'by the reading'}; --clear undoes it)` : ''}. Nothing was changed.`);
   const seen = await viewOf(prOf(pr, repo).url, gh);
   run.pullRequest = seen.url;
-  run.prLink = { at: now(), by, how: 'hand', number: seen.number };
+  run.prLink = { at: now(), by, how: 'hand', number: seen.number, ...(seen.title ? { title: clip(seen.title, 256) } : {}) };
   delete run.waitsFor;
   saveRun(run);
   return { run: run.id, done: 'linked', url: seen.url, number: seen.number, state: seen.state, title: seen.title };
@@ -326,4 +327,53 @@ export function waitsRead(url, state, ids, config) {
       ? `${url}, which the send of ${about} waited for, is in its base on GitHub. Bring the delivery up to date with it, then write its preview: node src/cli.mjs open-pr ${run.id} --title "<title>" --body-file <file.md> --dry-run. From that preview on, the send is the owner's.`
       : `${url}, which the send of ${about} waits for, was closed on GitHub without going in. Decide what the send waits for now: node src/cli.mjs pr-wait ${run.id} --clear, or pr-accepted ${url} --commit <sha> if the reviewer took it in.`, { config });
   }
+}
+
+// ---------- A matter's deliveries on GitHub (its page, src/server.mjs) ----------
+
+/**
+ * A matter's pull requests in a project someone else reviews: those of its tasks' runs (sent from a card, found by the
+ * reading or linked by hand) and those of its tasks that are no run's, one per address, the newest first:
+ * { url, number, title, item, run, state, review, reviewers, accepted, replacedBy, at }. state: "open" (review:
+ * "approved", "changes_requested" or null), "accepted" (taken in by the reviewer's own flow, still outside GitHub's
+ * main; accepted: { by, at, commit, how }), "merged" (in its base branch on GitHub), "closed" (without going in) or
+ * "replaced" (closed for a newer run's pull request; replacedBy: { url, number }). Only the project's own repository's.
+ * review: what the background reading last saw of an address (src/attention.mjs pullRequestReview); GitHub is never
+ * asked here. [] for a project whose work the owner merges.
+ */
+export function matterSent({ project, runs = [], items = [] }, config, review = () => null) {
+  const repo = githubRepo(config?.projects?.[project]);
+  if (config?.projects?.[project]?.merge_by_owner !== false || !repo) return [];
+  const ours = url => typeof url === 'string' && prRef(url)?.repo === repo;
+  const when = r => r.merged?.at ?? r.discarded?.at ?? r.prAccepted?.at ?? r.prLink?.at ?? r.ended ?? r.created ?? '';
+  const rows = new Map();
+  for (const r of [...runs].filter(r => r?.project === project && ours(r.pullRequest)).sort((a, b) => String(when(b)).localeCompare(String(when(a))))) {
+    if (rows.has(r.pullRequest)) continue;
+    const read = review(r.pullRequest);
+    const newer = r.discarded?.replacedBy ? readRun(String(r.discarded.replacedBy)) : null;
+    const state = r.merged ? 'merged' : r.discarded ? (r.discarded.replacedBy ? 'replaced' : 'closed')
+      : ['merged', 'closed', 'accepted'].includes(read?.state) ? read.state : !read?.state && r.prAccepted ? 'accepted' : 'open';
+    const accepted = read?.accepted ?? r.prAccepted ?? null;
+    rows.set(r.pullRequest, {
+      url: r.pullRequest, number: Number(prNumber(r.pullRequest)) || null,
+      title: clip(r.prLink?.title || r.prPreview?.title || r.prOutcome?.title || r.title || '', 256),
+      item: r.plan != null && Number.isInteger(Number(r.plan)) ? Number(r.plan) : null, run: r.id, state,
+      review: state === 'open' ? read?.review ?? null : null, reviewers: read?.reviewers ?? [],
+      accepted: accepted && ['accepted', 'merged'].includes(state) ? { by: accepted.by ?? null, at: accepted.at ?? null, commit: accepted.commit ?? null, how: accepted.how ?? null } : null,
+      replacedBy: newer?.pullRequest ? { url: newer.pullRequest, number: Number(prNumber(newer.pullRequest)) || null } : null,
+      at: when(r) || null,
+    });
+  }
+  // A task's pull request that is no run's: as the reading saw it, else as the task stands.
+  for (const i of items.filter(i => i?.project === project && ours(i.pr) && !rows.has(i.pr))) {
+    const read = review(i.pr);
+    const state = ['merged', 'closed', 'accepted'].includes(read?.state) ? read.state : i.status === 'done' ? 'merged' : i.status === 'discarded' ? 'closed' : 'open';
+    rows.set(i.pr, {
+      url: i.pr, number: Number(prNumber(i.pr)) || null, title: clip(i.title ?? '', 256), item: i.id ?? null, run: null, state,
+      review: state === 'open' ? read?.review ?? null : null, reviewers: read?.reviewers ?? [],
+      accepted: read?.accepted && state === 'accepted' ? { by: read.accepted.by ?? null, at: read.accepted.at ?? null, commit: read.accepted.commit ?? null, how: read.accepted.how ?? null } : null,
+      replacedBy: null, at: i.updated ?? i.created ?? null,
+    });
+  }
+  return [...rows.values()].sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
 }
