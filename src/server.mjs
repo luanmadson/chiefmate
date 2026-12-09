@@ -30,7 +30,7 @@ import { cleanReason, instructionCounts, instructionsView, markInstructionsRead,
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
-import { addQuestion, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -54,7 +54,8 @@ import { alerts, changeResets, planResets, weekPace } from './plan.mjs';
 import { isOwner, OWNER_HEADER, openAppWindow, redeemCode } from './owner.mjs';
 import { describePr, openPrs, settlePr } from './openprs.mjs';
 import { changePlan, parseStatus, planItem, planItems, PRIORITIES, setMatter, STATUSES } from './planning.mjs';
-import { projectCodes, taskRef } from './matters.mjs';
+import { matterKey, matterName, projectCodes, taskRef } from './matters.mjs';
+import { matterThread } from './thread.mjs';
 import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './radar.mjs';
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
@@ -414,6 +415,21 @@ async function deliveriesRoute(req, res, url) {
   const project = url.searchParams.get('project') || null;
   if (project && !Object.hasOwn(config.projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
   return reply(res, 200, await deliveriesView({ project, onlyNew: url.searchParams.get('new') === '1', config }));
+}
+
+/**
+ * A matter's thread, read only: GET /api/matter?project=<id>&matter=<name> (any spelling of it), for its page in the
+ * app. Its tasks' runs are read whole (their merge and discard are not in the state's list).
+ */
+function matterRoute(res, url) {
+  const project = String(url.searchParams.get('project') ?? '');
+  if (!Object.hasOwn(loadConfig().projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  const matter = matterName(url.searchParams.get('matter'));
+  if (!matter) return reply(res, 400, { error: t('Which matter?') });
+  const items = planItems();
+  const key = matterKey(matter);
+  const runs = items.filter(i => i.project === project && i.run && i.matter && matterKey(i.matter) === key).map(i => readRun(i.run)).filter(Boolean);
+  return reply(res, 200, matterThread({ project, matter }, { items, runs, conversation: readConversation(), pending: readPending(), questions: allQuestions() }));
 }
 
 /**
@@ -1191,6 +1207,8 @@ export function startServer() {
         if (projectContextPath) return reply(res, 200, projectContext(loadConfig(), decodeURIComponent(projectContextPath[1]), { member: url.searchParams.get('member') || null }));
         const page = url.pathname.match(/^\/api\/project\/([^/]+)$/);
         if (page) return reply(res, 200, await projectPage(decodeURIComponent(page[1])));
+        // A matter's page: what was said about the matter and what happened to its tasks (src/thread.mjs).
+        if (url.pathname === '/api/matter') return matterRoute(res, url);
         // A live session's conversation in the app: the session, its queue, its open requests and its history from "?from=".
         const sessionPath = url.pathname.match(/^\/api\/session\/([\w.-]+)$/);
         if (sessionPath) return reply(res, 200, sessionView(sessionPath[1], url.searchParams.has('from') ? Number(url.searchParams.get('from')) : null));
@@ -1323,7 +1341,7 @@ export function startServer() {
               return reply(res, 200, { questions: openQuestions().map(q => ({ ...q, changed: questionChanges(q, { items, runs }) })) });
             }
             case 'edit':
-              return reply(res, 200, editQuestion(body.id, { question, context, options, recommend, project, level }));
+              return reply(res, 200, editQuestion(body.id, { question, context, options, recommend, project, level, plan: body.plan }));
             case 'close':
               return reply(res, 200, await closeOwnQuestion(body.id, { reason: body.reason }));
             default:
@@ -1643,7 +1661,8 @@ export function startServer() {
             return reply(res, 202, { ok: true, id: item.id, lead: lead.name, project: lead.project });
           }
           // The owner's images ("images": ids uploaded to /api/attachments) go with the message; an agent's take none.
-          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images, replyTo: sender ? null : body.replyTo }) });
+          // "about": what the owner's message is about (src/matters.mjs), the project and matter of the page it was written on.
+          return reply(res, 202, { ok: true, ...sendToManager(body.message, { sender, images: sender ? null : body.images, replyTo: sender ? null : body.replyTo, about: sender ? null : body.about }) });
         }
         case '/api/defect': {
           // A defect of Chiefmate an agent reports on its own (src/defects.mjs): recorded, and news for the manager;

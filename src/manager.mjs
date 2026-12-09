@@ -33,6 +33,7 @@ import { requestsLine } from './charge.mjs';
 import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planItems, planningLine } from './planning.mjs';
+import { aboutLine, aboutOf, answerAbout } from './matters.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
@@ -449,16 +450,18 @@ export function leadFirst(from = {}, config = loadConfig()) {
  * as the owner's, and waits for the end of the answer as the news does. replyTo: the earlier message of the
  * conversation the owner's answers (src/reply.mjs); an agent's message carries none.
  */
-export function sendToManager(text, { sender = null, images = null, replyTo = null } = {}) {
+export function sendToManager(text, { sender = null, images = null, replyTo = null, about = null } = {}) {
   const message = String(text ?? '').trim();
   const reply = sender ? null : cleanReply(replyTo);
+  // What the owner's message is about (src/matters.mjs): written on a matter's page, or with a project's tag.
+  const tag = sender ? null : aboutOf(about, loadConfig().projects);
   // The owner's images (src/attachments.mjs): ids uploaded to this conversation; a message may be only images.
   const attached = sender ? [] : takeImages('manager', images);
   if (!message && !attached.length) throw new Error(t('Write a message.'));
   const list = readPending();
   if (list.length >= MAX_PENDING) throw new Error(t('The queue already has {count} messages. Wait for the manager, or remove some.', { count: list.length }));
   const queued = chat.responding || list.length > 0 || held() || !!limitWait();
-  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(attached.length ? { images: attached } : {}), ...(sender ? { from: 'agent', sender } : {}), ...replyField(reply) };
+  const item = { id: randomUUID().slice(0, 8), text: message, at: now(), queued, ...(attached.length ? { images: attached } : {}), ...(sender ? { from: 'agent', sender } : {}), ...replyField(reply), ...(tag ? { about: tag } : {}) };
   list.push(item);
   // A live session that wrote may get the manager's answer back, for a while (chat reply, replyToSession in src/sessions.mjs).
   if (sender?.kind === 'session') patchSession(sender.id, s => { s.wroteManager = { at: item.at, id: item.id }; });
@@ -979,10 +982,17 @@ const isAgent = m => m.from === 'agent';
  * An owner's message as the manager reads it: the earlier message it replies to (src/reply.mjs), its text, then one
  * line per image it carries (src/attachments.mjs).
  */
-const ownText = (m, owner) => withImages(withReply(m.text, m.replyTo, owner), 'manager', m.images);
+const ownText = (m, owner) => withImages(withAbout(withReply(m.text, m.replyTo, owner), m.about), 'manager', m.images);
+// The line of what a message is about (src/matters.mjs) before it: its project, and its matter when written on its page.
+const withAbout = (text, about) => (about?.project ? `${aboutLine(about, loadConfig().projects)}\n${text}` : text);
 // What the conversation keeps of a message's images (their ids, for the app's thumbnails), its id (the queue's, so a
-// reply to it finds it) and the message it replies to.
-const imagesOf = m => ({ ...(m.id ? { id: m.id } : {}), ...(m.images?.length ? { images: m.images } : {}), ...replyField(m.replyTo) });
+// reply to it finds it), the message it replies to and what it is about.
+const imagesOf = m => ({ ...(m.id ? { id: m.id } : {}), ...(m.images?.length ? { images: m.images } : {}), ...replyField(m.replyTo), ...(m.about ? { about: m.about } : {}) });
+// What an answer is about: what the owner's messages it answers share (src/matters.mjs), so it shows in their thread.
+const aboutOfAnswer = items => {
+  const about = answerAbout(items.filter(m => !isNews(m) && !isAgent(m)));
+  return about ? { about } : {};
+};
 
 /** What woke the manager for an answer: the owner, an agent, only Chiefmate's news, or the end of an answer cut off. */
 export const answerTrigger = (items = [], resuming = null) => (items.some(m => !isNews(m) && !isAgent(m)) ? 'owner'
@@ -1213,7 +1223,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       const mine = takeOwnMessages();
       if (mine.length) {
         loud();
-        if (chat.partial) addMessage('manager', chat.partial, { model, partial: true, at: chat.partialAt ?? now(), ...newsOf(answered) });
+        if (chat.partial) addMessage('manager', chat.partial, { model, partial: true, at: chat.partialAt ?? now(), ...newsOf(answered), ...aboutOfAnswer(answered) });
         for (const m of mine) addMessage('you', m.text, { ...delivered(m), midAnswer: true });
         answered.push(...mine);
         Object.assign(chat, { partial: '', partialAt: null });
@@ -1225,7 +1235,7 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       tally();
       cut = limitCut(r, { actions: acted, usage: readUsage(account) });
     }
-    const news = newsOf(answered);
+    const news = { ...newsOf(answered), ...aboutOfAnswer(answered) };
     if ((r.canceled && chat.interrupting) || r.interrupted) {
       // Interrupted (by the owner, an update or a stop), at once or right after a safe point.
       loud();

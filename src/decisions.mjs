@@ -42,7 +42,8 @@ import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, st
 import { newsPending, pendingNewsRefs, reportEvent, withdrawNews } from './news.mjs';
 import { notify } from './notify.mjs';
 import { mergedPrs, notePr, prKey, prState, rereadPr, settlePr } from './openprs.mjs';
-import { decideItem, itemUndoBlock, planItems, undoItemDecision } from './planning.mjs';
+import { decideItem, itemUndoBlock, planItem, planItems, undoItemDecision } from './planning.mjs';
+import { projectCodes } from './matters.mjs';
 import { GRANT_MINUTES, logPush, mainCardProject, mainPushTargets, pushesFile, pushFacts, readPushes, repoOf, samePath, takeGrant } from './pushes.mjs';
 import { listRuns, readDecisionLog, readRun, readState, recordDecision, saveDecisionLog, saveRun, UNDO_GRACE_MS } from './store.mjs';
 import { localDeliveryClone, namesChiefmate, noTrace } from './workspace.mjs';
@@ -52,6 +53,8 @@ const QUESTIONS_MAX = 200;
 export const OPTIONS_MAX = 6;
 const questionsFile = () => path.join(ensureDir(path.join(DATA, 'manager')), 'questions.json');
 const readQuestions = () => readJson(questionsFile(), []);
+/** Every question on record, open or not (a matter's thread tells what became of each, src/thread.mjs). */
+export const allQuestions = () => readQuestions();
 const saveQuestions = list => writeJson(questionsFile(), list.slice(-QUESTIONS_MAX));
 const given = v => v != null && v !== false && String(v).trim() !== '';
 const same = (a, b) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase();
@@ -76,6 +79,13 @@ export function addQuestion({ question, context, options, recommend, project, le
   const approval = parseLevel(level);
   const link = linkOf({ plan, run, pr });
   const id = projectOf(project, config) ?? linkProject(link, config);
+  taskOfProject(link, id, config);
+  // The manager's own question about a project is about one of its tasks: the owner finds it in that task's matter
+  // (src/matters.mjs), through the item, its run or its pull request. Chiefmate's own questions (a request, a restart,
+  // a rank, a pull request to close) say what they are about.
+  if (id && !link && request == null && !reboot && !rank && !close) {
+    throw new Error(`A question about a project is about one of its tasks: give --plan <task> (682 or ${projectCodes(config.projects)[id] ?? 'AP'}-682; plan add ${id} "<title>" --matter "<matter>" opens one), --run <id> or --pr <...>.`);
+  }
   const questions = readQuestions();
   const q = {
     id: Math.max(0, ...questions.map(x => x.id)) + 1, question: text, context: String(context ?? '').trim().slice(0, 2000),
@@ -170,10 +180,8 @@ export function questionNews(q) {
  */
 function linkOf({ plan, run, pr }) {
   const link = {};
-  if (given(plan)) {
-    link.plan = Number(String(plan).replace(/^#/, ''));
-    if (!planItems().some(i => i.id === link.plan)) throw new Error(`Item ${plan} not found on the planning board.`);
-  }
+  // 682, #682 or AP-682 (src/matters.mjs): a code not its project's is refused.
+  if (given(plan)) link.plan = planItem(plan).id;
   if (given(run)) {
     link.run = String(run).trim();
     if (!/^[\w-]+$/.test(link.run) || !readRun(link.run)) throw new Error(`Run ${run} not found.`);
@@ -187,6 +195,16 @@ function linkOf({ plan, run, pr }) {
   const settled = stands.find(x => x.settled);
   if (settled) throw new Error(`${settled.name} is already ${settled.state}: there is nothing left to ask about it.`);
   return { ...link, was: Object.fromEntries(stands.map(x => [x.of, x.state])) };
+}
+
+/**
+ * A question's task is of the question's project: one of another project's is refused, or the owner would find the
+ * question in a matter that is not its project's.
+ */
+function taskOfProject(link, project, config) {
+  const item = link?.plan != null && project ? planItems().find(i => i.id === link.plan) : null;
+  if (!item || item.project === project || item.project === config.projects?.[project]?.name) return;
+  throw new Error(`Item #${item.id} is of the project ${item.project}, not of ${project}: give one of ${project}'s tasks, or --project ${item.project}.`);
 }
 
 /** The project of a question's link, when it was given none. */
@@ -355,12 +373,26 @@ export function editQuestion(id, fields = {}, config = loadConfig()) {
   }
   if (given(fields.level)) next.level = parseLevel(fields.level);
   if (given(fields.project)) next.project = same(fields.project, 'none') ? null : projectOf(fields.project, config);
+  // Its task (--plan): the owner finds the question in that task's matter (src/matters.mjs), and it closes by itself
+  // once the task is settled. A question with no project takes the task's.
+  let taken = false;
+  if (given(fields.plan)) {
+    const { plan, was } = linkOf({ plan: fields.plan });
+    next.link = { ...(q.link ?? {}), plan, was: { ...(q.link?.was ?? {}), plan: was.plan } };
+    if (!given(fields.project) && !next.project) [next.project, taken] = [linkProject(next.link, config), true];
+  }
+  taskOfProject(next.link, next.project, config);
   const changed = ['question', 'context', 'options', 'recommend', 'level', 'project'].filter(k => JSON.stringify(next[k] ?? null) !== JSON.stringify(q[k] ?? null));
-  if (!changed.length) throw new Error(`Nothing to change in question ${q.id}: give --question, --context, --options, --recommend <option>|none, --level or --project.`);
+  if ((next.link?.plan ?? null) !== (q.link?.plan ?? null)) changed.push('task');
+  if (!changed.length) throw new Error(`Nothing to change in question ${q.id}: give --question, --context, --options, --recommend <option>|none, --level, --project or --plan.`);
   const at = now();
   const short = v => (typeof v === 'string' ? clip(v, 120) : v ?? null);
-  next.rev = (q.rev ?? 1) + 1;
-  next.changes = [...(q.changes ?? []), ...changed.map(k => ({ at, what: k, from: short(q[k]), to: short(next[k]) }))].slice(-40);
+  const was = k => (k === 'task' ? q.link?.plan : q[k]);
+  const is = k => (k === 'task' ? next.link?.plan : next[k]);
+  // Only what the owner answers changes the card: a click on it as it was is still good after its task was given (and
+  // the project it took from the task).
+  next.rev = changed.some(k => k !== 'task' && !(k === 'project' && taken)) ? (q.rev ?? 1) + 1 : q.rev ?? 1;
+  next.changes = [...(q.changes ?? []), ...changed.map(k => ({ at, what: k, from: short(was(k)), to: short(is(k)) }))].slice(-40);
   saveQuestions(readQuestions().map(x => (x.id === q.id ? next : x)));
   return { question: next, changed };
 }

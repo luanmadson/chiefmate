@@ -373,6 +373,8 @@ test('the session that opened it: the one that spoke of its address right then, 
 // ---------- The manager's questions ----------
 
 const ask = (more = {}) => decisions.addQuestion({ question: `Ship ${next()}?`, options: 'Yes|No|Wait', recommend: 'yes', ...more }, config);
+// A question about a project is about one of its tasks.
+const task = () => addItem({ project: 'shop', title: `The cart ${next()}`, status: 'todo' }, { by: 'manager' }).id;
 const questionOf = q => cardsNow().cards.find(c => c.id === `question:${q.id}`);
 const answer = (q, more = {}) => decisions.decide({ card: `question:${q.id}`, action: 'answer', option: 'Yes', ...more }, cardsNow().cards);
 
@@ -403,7 +405,7 @@ test('a question asked to the owner is never folded, whatever its level; the app
 });
 
 test('an edited question: the card says what changed, and a click on the old card is refused', async () => {
-  const q = ask({ project: 'shop' });
+  const q = ask({ project: 'shop', plan: task() });
   assert.deepEqual([questionOf(q).rev, questionOf(q).changed, questionOf(q).created], [1, [], q.at], 'nothing said when nothing changed');
   const { question: e, changed } = decisions.editQuestion(q.id, { options: 'Yes|Later', recommend: 'later' }, config);
   assert.deepEqual([e.rev, changed, e.options, e.recommend], [2, ['options', 'recommend'], ['Yes', 'Later'], 'Later']);
@@ -438,7 +440,7 @@ test('an edit is checked: the recommendation among the options, something to cha
 });
 
 test('a closed question is on record as the manager\'s, with its reason; a click on it says so', async () => {
-  const q = ask({ project: 'shop' });
+  const q = ask({ project: 'shop', plan: task() });
   await assert.rejects(decisions.closeOwnQuestion(q.id, {}, config), /Say why/);
   await assert.rejects(decisions.closeOwnQuestion(q.id, { reason: '  ' }, config), /Say why/);
   assert.ok(questionOf(q));
