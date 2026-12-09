@@ -109,6 +109,37 @@ export function matterGroupsHtml(m, h) {
   return GROUPS.map(([k]) => group(k)).join('');
 }
 
+/**
+ * A matter's pull requests on GitHub, in a project someone else reviews (src/ongithub.mjs matterSent, read with the
+ * matter's thread): those still open there, each with what it waits for, then, folded, the accepted, merged, closed and
+ * replaced ones. "" with none. Nothing here asks the owner anything: their cards are in Needs you. h: { t, esc, ref (a
+ * task's reference by its id, or ""), reviewer (the project's "reviewer" setting, or null), project, key (the matter's,
+ * for the fold kept open) }.
+ */
+export function matterSentHtml(list, h) {
+  const { t, esc } = h;
+  if (!list?.length) return '';
+  const named = d => (d.reviewers?.length ? d.reviewers.map(x => `@${x}`).join(', ') : null);
+  // Who reviews: the settings' name, else whom GitHub names; for an acceptance, who wrote its closing.
+  const who = d => h.reviewer ?? named(d) ?? t('the reviewer');
+  const taker = d => h.reviewer ?? (d.accepted?.how === 'comment' && d.accepted.by ? `@${d.accepted.by}` : named(d)) ?? t('the reviewer');
+  const line = d => ({
+    open: d.review === 'changes_requested' ? t('Changes requested on GitHub') : d.review === 'approved' ? t('Approved on GitHub, waiting for the merge') : t('Waiting for {who}', { who: who(d) }),
+    accepted: t("Accepted by {who}, still outside GitHub's main", { who: taker(d) }),
+    merged: t("In GitHub's main"),
+    closed: t('Closed without going in'),
+    replaced: d.replacedBy?.number ? t('Replaced by {pr}', { pr: `#${d.replacedBy.number}` }) : t('Replaced by a newer pull request'),
+  })[d.state] ?? '';
+  const row = d => {
+    const number = d.number ? `#${d.number}` : t('Pull request');
+    const ref = d.item != null ? h.ref(d.item) : '';
+    return `<li class="matter-task matter-sent" data-state="${esc(d.state)}"><a class="num matter-ref" href="${esc(d.url)}" target="_blank" rel="noopener" aria-label="${esc(`${t('Open the pull request')} ${number}`)}">${esc(number)}</a><span class="matter-task-main"><span class="primary">${esc(d.title)}</span><span class="hint matter-task-line">${[ref, line(d)].filter(Boolean).map(esc).join(' · ')}</span></span></li>`;
+  };
+  const open = list.filter(d => d.state === 'open');
+  const rest = list.filter(d => d.state !== 'open');
+  return `<h2 class="section-title">${esc(t('On GitHub'))} ${count(open.length)}</h2><div class="matter-body">${open.length ? `<ul class="matter-tasks">${open.map(row).join('')}</ul>` : ''}${rest.length ? `<details class="matter-group matter-closed" data-group="sent" data-keep-open="matter-sent:${esc(h.project)}:${esc(h.key)}"><summary class="label">${esc(t('Closed and replaced'))} ${count(rest.length)}</summary><ul class="matter-tasks">${rest.map(row).join('')}</ul></details>` : ''}</div>`;
+}
+
 /** A matter's page in the app: "#matter/<project>/<its name>". */
 export const matterHash = (project, name) => `#matter/${encodeURIComponent(project)}/${encodeURIComponent(name)}`;
 

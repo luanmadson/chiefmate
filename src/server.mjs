@@ -8,7 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
-import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
+import { attentionArchive, attentionItems, attentionSummary, markSeen, pullRequestReview, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
@@ -30,7 +30,7 @@ import { cleanReason, instructionCounts, instructionsView, markInstructionsRead,
 import { tick as watchInstructionsTick } from './instructionsgit.mjs';
 import { projectPulse } from './pulse.mjs';
 import { logSectionProblems, sectionsState } from './sections.mjs';
-import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
+import { addQuestion, allQuestions, askClose, askReboot, closeLinkedQuestions, closeOwnQuestion, decide, closeTarget, closeUnreplaced, decisionCards, editQuestion, openPushes, openQuestions, projectReviewer, questionChanges, recentDecisions, recordMerge, recordPrMerge, undoDecision } from './decisions.mjs';
 import { listFolder, openOnComputer, rootsFor, runFiles, viewerRoots, viewFile } from './files.mjs';
 import { t } from './i18n.mjs';
 import { LEAD, leadReviews, MAX_ROUNDS, memoryInfo, readInbox, reviewedBy, takeFromLead, toLead } from './leads.mjs';
@@ -41,6 +41,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
+import { linkByHand, markAccepted, matterSent, setWait } from './ongithub.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayByManager, awayInfo, backOnUse, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -419,17 +420,25 @@ async function deliveriesRoute(req, res, url) {
 
 /**
  * A matter's thread, read only: GET /api/matter?project=<id>&matter=<name> (any spelling of it), for its page in the
- * app. Its tasks' runs are read whole (their merge and discard are not in the state's list).
+ * app. Its tasks' runs are read whole (their merge and discard are not in the state's list). In a project someone else
+ * reviews, also its pull requests on GitHub ("sent", src/ongithub.mjs matterSent: every run of its tasks, a replaced
+ * one too) and who reviews them by the settings ("reviewer", or null).
  */
 function matterRoute(res, url) {
+  const config = loadConfig();
   const project = String(url.searchParams.get('project') ?? '');
-  if (!Object.hasOwn(loadConfig().projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
+  if (!Object.hasOwn(config.projects ?? {}, project)) return reply(res, 404, { error: t('Project not found.') });
   const matter = matterName(url.searchParams.get('matter'));
   if (!matter) return reply(res, 400, { error: t('Which matter?') });
   const items = planItems();
   const key = matterKey(matter);
-  const runs = items.filter(i => i.project === project && i.run && i.matter && matterKey(i.matter) === key).map(i => readRun(i.run)).filter(Boolean);
-  return reply(res, 200, matterThread({ project, matter }, { items, runs, conversation: readConversation(), pending: readPending(), questions: allQuestions() }));
+  const own = items.filter(i => i.project === project && i.matter && matterKey(i.matter) === key);
+  const runs = own.filter(i => i.run).map(i => readRun(i.run)).filter(Boolean);
+  const thread = matterThread({ project, matter }, { items, runs, conversation: readConversation(), pending: readPending(), questions: allQuestions() });
+  if (config.projects[project]?.merge_by_owner !== false) return reply(res, 200, thread);
+  const ids = new Set(own.map(i => i.id));
+  const tried = listRuns().filter(r => r.project === project && r.plan != null && ids.has(Number(r.plan)));
+  return reply(res, 200, { ...thread, sent: matterSent({ project, runs: tried, items: own }, config, pullRequestReview), reviewer: projectReviewer(config, project) });
 }
 
 /**
@@ -1045,6 +1054,11 @@ const KEYLESS = {
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
   // A pull request opened on the owner's words in the manager's conversation (src/localpr.mjs), or its dry run.
   '/api/open-pr': b => b.by === 'manager' || b.dryRun === true,
+  // The manager's follow-up of the deliveries someone else reviews (src/ongithub.mjs): the pull request a delivery went
+  // out in, a pull request taken in by the reviewer's own flow, a send that waits for another one.
+  '/api/pr-link': b => b.by === 'manager',
+  '/api/pr-accepted': b => b.by === 'manager',
+  '/api/pr-wait': b => b.by === 'manager',
   '/api/limits': true,
   '/api/stop-project': true,
   '/api/project/dev': true,
@@ -1317,7 +1331,7 @@ export function startServer() {
           return reply(res, 200, { holds: quarantineList() });
         case '/api/decide': {
           // The owner's click on a decision card: approve (a merge goes through src/merge.mjs), later, discard or answer.
-          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, rev: body.rev, head: body.head, via: remote ? 'remote' : 'app' }, buildState().decisions);
+          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, rev: body.rev, head: body.head, preview: body.preview, via: remote ? 'remote' : 'app' }, buildState().decisions);
           // A request of an agent in charge, authorized on its card, has its run queued: the queue looks at once.
           if (decided.run) nudgeQueue();
           return reply(res, 200, decided);
@@ -1608,12 +1622,27 @@ export function startServer() {
         }
         case '/api/open-pr': {
           // The manager's open-pr on the owner's words (src/localpr.mjs, sendOnWords): checked here, where the conversation
-          // is and where it is known that the manager is answering; a dry run sends and records nothing. Never from afar
-          // nor from another site.
+          // is and where it is known that the manager is answering. A dry run sends nothing and records no OK: it keeps what
+          // it showed, and for a run's delivery that is the preview its card shows the owner, whose own Confirm (with the
+          // owner's key, /api/decide) sends exactly it. Never from afar nor from another site.
           const site = req.headers['sec-fetch-site'];
           if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
           if (body.dryRun !== true && body.by !== 'manager') return reply(res, 403, { error: "Only the manager opens a pull request on the owner's word: the owner clicks \"Send and open the pull request\" on the delivery's card." });
           return reply(res, 200, await sendOnWords(body, { config: loadConfig() }));
+        }
+        case '/api/pr-link':
+        case '/api/pr-accepted':
+        case '/api/pr-wait': {
+          // The follow-up of the deliveries someone else reviews (src/ongithub.mjs): the manager's (cli.mjs pr-link,
+          // pr-accepted, pr-wait) or the owner's, never from afar. A mark of acceptance has its pull request read again
+          // from scratch, a run settled from it opened again (src/attention.mjs, readAgain).
+          if (remote) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') });
+          const by = body.by === 'manager' ? 'manager' : 'owner';
+          const config = loadConfig();
+          if (url.pathname === '/api/pr-link') return reply(res, 200, await linkByHand({ run: body.run, pr: body.pr, clear: body.clear === true, by }, config));
+          if (url.pathname === '/api/pr-wait') return reply(res, 200, await setWait({ run: body.run, pr: body.pr, clear: body.clear === true, by }, config));
+          const marked = await markAccepted({ pr: body.pr, run: body.run, commit: body.commit ?? null, not: body.not === true, clear: body.clear === true, by }, config);
+          return reply(res, 200, { ...marked, reopened: readAgain(marked.url) });
         }
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization

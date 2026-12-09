@@ -49,7 +49,9 @@ export function cardOutcomes(c, t) {
   } else if (c.kind === 'merge' && c.thirdParty) {
     // Work someone else reviews: nothing to approve nor to leave for later. Remind the reviewer on GitHub (the one
     // recommended once it has waited over a week), or close it, the owner's own click with its confirmation. A local
-    // delivery not sent yet: Send is its main button, and nothing reaches the reviewer before it.
+    // delivery not sent yet: Send is its main button, and nothing reaches the reviewer before it. One the reviewer took
+    // in through their own flow (closed on GitHub, "accepted") only informs.
+    if (c.followUp?.state === 'accepted') return rows;
     if (c.send) add(sendRow(c, t, true));
     if (c.url) add({ act: 'remind', label: t('Remind on GitHub'), line: t('Opens it on GitHub, with a reminder copied to paste there.'), recommended: !!c.followUp?.overdue, quiet: true });
     add({

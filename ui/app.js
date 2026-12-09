@@ -34,7 +34,7 @@ import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf,
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
-import { matterGroupsHtml, matterHash, matterKey, matterList, matterOfHash, matterOptions, matterParts, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
+import { matterGroupsHtml, matterHash, matterKey, matterList, matterOfHash, matterOptions, matterParts, matterSentHtml, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -215,7 +215,7 @@ const UNDO_MS = 10_000;
 const decisionWord = code => ({
   pending: t('pending'), open: t('open'), later: t('left for later'), postponed: t('back to Planning, as Future'), approved: t('approved'), discarded: t('discarded'), dismissed: t('discarded'),
   answered: t('answered'), done: t('done'), allowed: t('allowed'), refused: t('refused'), merged: t('merged'), future: t('later'),
-  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'),
+  triaged: t('waiting for you'), proposed: t('proposed'), todo: t('to do'), queued: t('queued'), in_progress: t('in progress'), closed: t('closed'), preview_asked: t('preview asked'),
 }[code] ?? code);
 
 /**
@@ -2499,7 +2499,7 @@ function navSections() {
 /** Everything that waits for you, from the projects' pulse (plus what has no project; never a level 1 card), each with its level for the mark. */
 function needsItems() {
   const pulse = online ? state?.pulse : null;
-  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold && !c.thirdParty);
+  if (!pulse) return decisionsNow().filter(c => !c.seen && !managerSettles(c) && !c.hold && (!c.thirdParty || toSend(c)));
   return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items];
 }
 
@@ -2648,6 +2648,9 @@ const decisionKind = c => (c.kind === 'cleanup'
 // request that is no task's, is yours whatever its level; work someone else reviews is nobody's here to settle (the same
 // rule as managerSettles in src/pulse.mjs).
 const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'question' && !c.sessionPr) || !!c.approvedBefore);
+// A delivery of someone else's project not sent yet (src/pulse.mjs toSend): only the owner's OK sends it to GitHub, after
+// the manager's preview, so it waits for the owner. The screens list it in its project and matter's group (sendGroupHtml).
+const toSend = c => c.kind === 'merge' && !!c.thirdParty && c.followUp?.state === 'unsent' && !!c.send;
 const approvalBadge = c => {
   if (c.kind === 'action' || c.thirdParty) return ''; // not an approval (work someone else reviews: no level either)
   if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
@@ -2802,19 +2805,22 @@ function followCardHtml(c, { outcomes, buttons, links }) {
     open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
     merged: t('Merged on GitHub'), closed: t('Closed on GitHub'), unsent: t('Not sent yet: it waits for your OK'),
   };
+  // Accepted by the reviewer's own flow, or a send that waits for another pull request: the server's line, with who
+  // accepted it or what it waits for (src/decisions.mjs thirdPartyCard).
+  const line = f.say ?? words[state] ?? t('Not read from GitHub yet');
   const who = f.reviewer ? t('Reviewer: {name}', { name: f.reviewer }) : t('Reviewer: nobody named on GitHub');
   const facts = [esc(who), f.since ? esc(waitedFor(f.since)) : ''].filter(Boolean).join(' · ');
   const summary = c.opinion?.short
     ? `${esc(t('Opinion for the reviewer'))}: <strong>${esc(c.opinion.short)}</strong>` : esc(t('Details'));
   const body = [
-    signsHtml(c.signs?.filter(s => !s.send && !Object.values(words).includes(s.text)), esc),
+    signsHtml(c.signs?.filter(s => !s.send && s.text !== line && !Object.values(words).includes(s.text)), esc),
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
-  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${words[state] ?? t('Not read from GitHub yet')}: ${c.title}`)}">
+  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${line}: ${c.title}`)}">
       <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c, projectCodes()) ? ` · ${esc(refOf(c, projectCodes()))}` : ''}</span></div>
       <div class="decision-title">${esc(c.title)}</div>
-      <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
+      <p class="follow-state" data-state="${esc(state)}">${esc(line)}</p>
       <p class="follow-facts">${facts}</p>
       ${f.overdue ? `<p class="follow-overdue">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
       ${signsHtml(c.signs?.filter(s => s.send), esc)}
@@ -2822,6 +2828,60 @@ function followCardHtml(c, { outcomes, buttons, links }) {
       <details class="decision-detail follow-opinion" data-detail="${esc(c.id)}"><summary>${summary}</summary>${body}</details>
       ${outcomes}
       <div class="decision-buttons">${buttons}</div>
+    </article>`;
+}
+
+// ---------- Deliveries to send: someone else's work not sent yet, by project and matter (toSend) ----------
+
+/** The deliveries to send in their groups: by project and by its task's matter, in the cards' order. */
+function sendGroups(cards) {
+  const groups = new Map();
+  for (const c of cards) {
+    const matter = cardItem(c)?.matter ?? '';
+    const key = `${c.project}:${matter}`;
+    if (!groups.has(key)) groups.set(key, { project: c.project, matter, cards: [] });
+    groups.get(key).cards.push(c);
+  }
+  return [...groups.values()];
+}
+
+/** Where a delivery's send stands, under its title in its group: its preview ready, its last try failed, the text asked, or why its preview is no longer good. */
+function sendState(c) {
+  const { preview: p, failed, asked, needsPreview } = c.send ?? {};
+  if (p?.state === 'ready') return t('Preview ready until {time}', { time: clockTime(p.until) });
+  if (failed) return t('Not sent: {why}', { why: failed.why ?? '' });
+  if (asked) return t('Text asked of the manager');
+  if (p) return { expired: t('Preview expired: ask again'), changed: t('The branch changed after the preview: ask again'), used: t('Preview already used: ask again') }[p.state] ?? '';
+  return needsPreview ? t('No text from the manager yet') : '';
+}
+
+/**
+ * A project and matter's deliveries to send, in one card ("inMatter": on the matter's page, where both go without
+ * saying): a row each, with its task, its title, where its send stands and Send; "Send the N" for them all. Each send
+ * shows its preview first (openSendPreview). Their own cards (the review's opinion, Discard) are folded under it.
+ */
+function sendGroupHtml(g, { inMatter = false } = {}) {
+  const n = g.cards.length;
+  const key = `${g.project}:${g.matter}`;
+  const title = t('{count} {count:delivery|deliveries} ready on your computer', { count: n });
+  const level = g.cards.some(c => c.level === 'urgent') ? 'urgent' : 'important';
+  const oldest = g.cards.map(c => c.at).filter(Boolean).sort()[0];
+  const matter = !inMatter && g.matter ? { name: g.matter, href: matterHash(g.project, g.matter) } : null;
+  const row = c => {
+    const item = cardItem(c);
+    const ref = item ? itemRef(item) : '';
+    const sub = sendState(c);
+    return `<div class="send-row" data-send-row="${esc(c.id)}">${ref ? `<span class="send-ref">${esc(ref)}</span>` : ''}<span class="send-title">${esc(c.title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><button type="button" class="button secondary small" data-send="${esc(c.id)}" aria-label="${esc(t('Send: {title}', { title: c.title }))}">${esc(t('Send'))}</button></div>`;
+  };
+  const rest = g.cards.slice(4);
+  const more = rest.length ? `<details class="send-more" data-detail="send-more:${esc(key)}"><summary>${esc(rest.length === 1 ? t('See the other one') : t('See the other {count}', { count: rest.length }))}</summary>${rest.map(row).join('')}</details>` : '';
+  return `<article class="decision send-group" tabindex="-1" data-level="${level}" data-kind="send" data-card="${esc(`send:${key}`)}" aria-label="${esc(`${t('To send')}: ${title}`)}">
+      ${needHead({ kind: 'send', word: t('To send'), about: inMatter ? [] : [projectName(g.project) || g.project], matter, age: oldest ? ageHtml(oldest) : '' })}
+      <div class="decision-title">${esc(title)}</div>
+      <p class="decision-what">${esc(n === 1 ? t('It goes only with your OK, after the preview of the title and the text the manager writes.') : t('Each one goes only with your OK, after the preview of the title and the text the manager writes.'))}</p>
+      <div class="send-rows">${g.cards.slice(0, 4).map(row).join('')}${more}</div>
+      ${n > 1 ? `<div class="send-all"><button type="button" class="button secondary" data-send="${esc(g.cards.map(c => c.id).join(','))}">${esc(t('Send the {count}', { count: n }))}</button></div>` : ''}
+      <details class="decision-detail send-cards" data-detail="send-cards:${esc(key)}"><summary>${esc(n === 1 ? t('See the delivery') : t('See each delivery'))}</summary>${g.cards.map(decisionCardHtml).join('')}</details>
     </article>`;
 }
 
@@ -2913,7 +2973,9 @@ for (const type of ['focusin', 'pointerdown']) document.addEventListener(type, (
 
 /** A card brought into view with the focus on it, or the section's top. */
 function showCard(id) {
-  const card = id && [...document.querySelectorAll('#decisions .decision')].find(x => x.dataset.card === id);
+  const found = id && [...document.querySelectorAll('#decisions .decision')].find(x => x.dataset.card === id);
+  // A delivery to send: its group, where its row is (its own card is folded in it).
+  const card = found && !inSight(found) ? found.closest('.send-group') ?? found : found;
   card?.focus({ preventScroll: true });
   (card ?? $('#view-decisions .view-header')).scrollIntoView({ block: 'start' });
 }
@@ -2958,10 +3020,12 @@ function drawDecisions() {
   const every = decisionsNow();
   const cards = every.filter(c => !c.standing);
   const box = $('#decisions');
-  // Work someone else reviews waits for that person: its own fold, after the rest, never counted (countedCard).
-  // Changes asked or a week waiting first (a reminder may help), then the oldest.
+  // Work someone else reviews waits for that person: its own fold, after the rest, never counted (countedCard). Changes
+  // asked or a week waiting first (a reminder may help), then the oldest. What of it is not sent yet waits for the owner
+  // instead: in its project and matter's group of deliveries to send (toSend), after the cards.
+  const sending = cards.filter(toSend);
   const stirs = c => Number(c.followUp?.state === 'changes_requested' || !!c.followUp?.overdue);
-  const elsewhere = cards.filter(c => c.thirdParty).sort((a, b) => stirs(b) - stirs(a) || String(a.followUp?.since ?? '').localeCompare(String(b.followUp?.since ?? '')));
+  const elsewhere = cards.filter(c => c.thirdParty && !toSend(c)).sort((a, b) => stirs(b) - stirs(a) || String(a.followUp?.since ?? '').localeCompare(String(b.followUp?.since ?? '')));
   const yours = cards.filter(c => !managerSettles(c) && !c.thirdParty);
   const { now: fresh, held } = needsOrder(yours.filter(c => !c.seen));
   const later = yours.filter(c => c.seen);
@@ -2982,7 +3046,7 @@ function drawDecisions() {
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
   const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
   const calls = callsNow();
-  const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('');
+  const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('') + sendGroups(sending).map(g => sendGroupHtml(g)).join('');
   const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || elsewhere.length || board.length
     ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
   const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
@@ -3076,6 +3140,121 @@ $('#decisions').addEventListener('click', ({ target }) => {
 });
 
 /** A click on a card's button, in Sua vez or on a matter's page. */
+// ---------- The send preview: what goes to GitHub, before the owner's OK (src/localpr.mjs, previewOf) ----------
+
+/** Whether a send can be confirmed now: the manager's preview good now, or, in the owner's own repository with none, the delivery's own text. */
+const sendReady = c => c.send?.preview?.state === 'ready' || (!!c.send && !c.send.preview && !c.send.needsPreview);
+
+/** Why a send can't be confirmed now, in its preview's place. */
+function previewWhy(c) {
+  const p = c.send.preview;
+  if (c.send.asked) return t('Asked of the manager {when}.', { when: relative(c.send.asked) });
+  if (p?.state === 'expired') return t("The manager's preview was good until {time}. Ask again.", { time: clockTime(p.until) });
+  if (p?.state === 'changed') return t("The branch changed after the manager's preview, which was of commit {tip}. Ask again.", { tip: p.tip.slice(0, 7) });
+  if (p?.state === 'used') return t('This preview already went with a send. Ask again.');
+  return t('Not written by the manager yet.');
+}
+
+/** One send in the preview: where it goes, the commit the OK covers, its title and its text, or why they aren't there. */
+function sendBlockHtml(c, one) {
+  const s = c.send;
+  const p = s.preview?.state === 'ready' ? s.preview : null;
+  const ready = sendReady(c);
+  // A translation with code in it: its values marked, then each mark in its code.
+  const mark = k => `\u0001${k}\u0001`;
+  const coded = (html, values) => Object.entries(values).reduce((h, [k, v]) => h.replace(mark(k), `<code>${esc(v)}</code>`), html);
+  const facts = [
+    [t('Repository'), `<code>${esc(s.repo)}</code>`],
+    [t('Branch'), coded(esc(t('{branch} into {base}', { branch: mark('branch'), base: mark('base') })), { branch: s.branch, base: p?.base ?? s.base })],
+    p ? [t('Commit'), coded(esc(t('{tip}, the tip of the branch, which your OK covers', { tip: mark('tip') })), { tip: p.tip.slice(0, 7) })] : null,
+    [t('Title'), ready ? esc(p?.title ?? s.title) : `<span class="send-tbd">${esc(s.preview ? t('Comes with the new preview.') : t('Not written yet.'))}</span>`],
+  ].filter(Boolean);
+  const text = p ? md(p.body) : ready ? `<p>${esc(t("The delivery's own text: its summary and the review's report."))}</p>` : `<p>${esc(previewWhy(c))}</p>`;
+  return `<section class="send-block">${one ? '' : `<h3>${esc(c.title)}</h3>`}<dl class="send-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl>
+    <p class="send-text-label">${esc(p ? t('Text of the pull request, good until {time}', { time: clockTime(p.until) }) : t('Text of the pull request'))}</p><div class="send-text${ready ? '' : ' send-tbd'}">${text}</div></section>`;
+}
+
+// A Confirm or an Ask on its way: no other preview opens meanwhile.
+let sendBusy = false;
+
+/**
+ * The preview of one or more sends, before anything goes: for each, where it goes, the commit the owner's OK covers and
+ * the title and the text the manager wrote for whoever reviews, while good (an hour, one send, that commit); else where
+ * its preview stands. Confirm sends the ready ones, each the owner's OK bound to the preview shown here (the server
+ * refuses one changed since); Ask asks the manager for the rest.
+ */
+async function openSendPreview(list) {
+  const dialog = $('#send-preview');
+  if (dialog.open || sendBusy) return;
+  const ready = list.filter(sendReady);
+  const missing = list.filter(c => !sendReady(c));
+  const one = list.length === 1;
+  const own = list.every(c => !c.send.preview && !c.send.needsPreview);
+  const lead = own ? t("It goes to your own repository with the delivery's own title and text. Your confirmation is kept as your OK for this send.")
+    : !missing.length ? (one ? t('The manager wrote the title and the text for whoever reviews. The send goes only with your confirmation, kept as your OK for this commit, with this title and this text.')
+      : t('The manager wrote the titles and the texts for whoever reviews. The sends go only with your confirmation, kept as your OK for each commit, with these titles and texts.'))
+      : !ready.length ? (one ? t("This pull request has no title and text from the manager that are good now. Without them, the send can't be confirmed.")
+        : t("These pull requests have no titles and texts from the manager that are good now. Without them, the sends can't be confirmed."))
+        : t("Only {count} {count:send has|sends have} a title and a text from the manager that are good now, and only {count:it|they} can be confirmed.", { count: ready.length });
+  $('#send-preview-title').textContent = one ? t('Preview of the pull request') : t('Preview of the {count} pull requests', { count: list.length });
+  $('#send-preview-lead').textContent = lead;
+  $('#send-preview-list').innerHTML = list.map(c => sendBlockHtml(c, one)).join('');
+  $('#send-preview-final').hidden = !ready.length;
+  const ask = $('#send-preview-ask');
+  ask.hidden = !missing.length;
+  ask.classList.toggle('secondary', !!ready.length);
+  ask.textContent = missing.length === 1 ? t('Ask the manager for the text') : t('Ask the manager for the {count} texts', { count: missing.length });
+  const yes = $('#send-preview-yes');
+  yes.hidden = !ready.length;
+  yes.textContent = ready.length === 1 ? t('Confirm the send') : t('Confirm the {count} sends', { count: ready.length });
+  dialog.returnValue = '';
+  dialog.showModal();
+  dialog.scrollTop = 0;
+  const answer = await new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue), { once: true }));
+  sendBusy = answer === 'yes' || answer === 'ask';
+  try {
+    if (answer === 'yes') await confirmSends(ready);
+    else if (answer === 'ask') await askPreviews(missing);
+  } finally {
+    sendBusy = false;
+  }
+}
+
+/** The owner's Confirm: each send, one after the other, with the preview the dialog showed ("none": it showed none). */
+async function confirmSends(list) {
+  let sent = 0;
+  const notes = [];
+  for (const c of list) {
+    needsMine.add(c.id);
+    try {
+      const r = await api('/api/decide', { card: c.id, action: 'send', preview: c.send.preview?.at ?? 'none' });
+      if (r.done === 'pr_opened') sent++;
+      else notes.push(t('Not sent: {why}', { why: r.why ?? '' }));
+    } catch (error) {
+      notes.push(error.message);
+    }
+  }
+  toast([sent === 1 ? t('Sent: the pull request is open on GitHub.') : sent ? t('{count} sent: their pull requests are open on GitHub.', { count: sent }) : '', ...notes].filter(Boolean).join(' '));
+  await refresh();
+}
+
+/** The owner's Ask: the manager writes each send's title and text and runs its dry run, which the card then shows. */
+async function askPreviews(list) {
+  let asked = 0;
+  const notes = [];
+  for (const c of list) {
+    try {
+      await api('/api/decide', { card: c.id, action: 'ask-preview' });
+      asked++;
+    } catch (error) {
+      notes.push(error.message);
+    }
+  }
+  toast([asked === 1 ? t('Asked: the manager writes the text, and the card shows it for you to confirm.')
+    : asked ? t('Asked: the manager writes the {count} texts, and the cards show them for you to confirm.', { count: asked }) : '', ...notes].filter(Boolean).join(' '));
+  await refresh();
+}
+
 async function onDecide(event) {
   const button = event.target.closest('[data-decide]');
   if (!button) return;
@@ -3086,8 +3265,9 @@ async function onDecide(event) {
   // Merging and closing a pull request are confirmed, saying they can't be undone: the click is your authorization (src/merge.mjs).
   const how = c.url ? t('Chiefmate merges the pull request on GitHub.') : t('Chiefmate merges the branch into the branch checked out in your clone; nothing is sent to GitHub.');
   if (c.kind === 'merge' && action === 'approve' && !(await confirmDialog(t('Approve and merge'), [`${c.label}: ${c.title}. ${how}`, c.sessionPr ? t('Nobody of the crew reviewed it.') : '', c.checksFailed ? c.risk : ''].filter(Boolean).join(' '), t('Approve'), t("A merge can't be undone from Chiefmate.")))) return;
-  // Sending a local delivery to GitHub as a pull request: the click is the owner's OK, and what reaches GitHub stays there.
-  if (c.kind === 'merge' && action === 'send' && c.send && !(await confirmDialog(t('Send and open the pull request'), `${c.label}: ${c.send.title}. ${t('The branch {branch} goes to {repo} and a pull request into {base} opens there, with this title and the text of the delivery; nothing is merged.', c.send)}`, t('Send'), t("What reaches GitHub can't be taken back from Chiefmate.")))) return;
+  // Sending a local delivery to GitHub as a pull request: its preview first, where the owner's Confirm is their OK for
+  // that commit, title and text (openSendPreview); what reaches GitHub stays there.
+  if (c.kind === 'merge' && action === 'send' && c.send) return openSendPreview([c]);
   if (c.kind === 'merge' && action === 'retry' && !(await confirmDialog(t('Try the merge again'), `${c.label}: ${c.title}. ${c.hold?.text ?? ''} ${how}`, t('Try again'), t("A merge can't be undone from Chiefmate.")))) return;
   const closes = c.sessionPr ? t('The pull request is closed on GitHub, without merging it; its branch stays, and it can be reopened there.')
     : c.url ? t('The pull request is closed on GitHub; it can be reopened there.') : t('The branch stays in your clone, not merged.');
@@ -3144,6 +3324,16 @@ async function onDecide(event) {
 }
 $('#decisions').addEventListener('click', onDecide);
 $('#matter-needs').addEventListener('click', onDecide);
+// A delivery's Send in its group, and Send the N: the preview first (openSendPreview).
+function onSend(event) {
+  const button = event.target.closest('[data-send]');
+  if (!button) return;
+  const ids = button.dataset.send.split(',');
+  const list = decisionsNow().filter(c => ids.includes(c.id) && c.send);
+  if (list.length) openSendPreview(list);
+}
+$('#decisions').addEventListener('click', onSend);
+$('#matter-needs').addEventListener('click', onSend);
 
 // ---------- Manager ----------
 
@@ -3158,6 +3348,7 @@ const newsEvent = kind => ({
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'), question_closed: t('question closed by itself'),
   lead_forward: t('passed on by a team lead'), window_reset: t('window reset'), summary: t('summary of the day'), older: t('earlier events'),
+  pr_accepted: t('pull request accepted outside GitHub'), send_unblocked: t('send no longer waiting'),
 }[kind] ?? kind);
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).
@@ -6458,9 +6649,14 @@ function drawMatterPage() {
   const own = m ? Object.values(m.groups).flat() : [];
   // Its cards in Sua vez: by its task, the task's run or its pull request (not the manager's to settle, nor someone else's review).
   const [ids, runs, prs] = [new Set(own.map(i => i.id)), new Set(own.map(i => i.run).filter(Boolean)), new Set(own.map(i => i.pr).filter(Boolean))];
-  const cards = decisionsNow().filter(c => !c.standing && !managerSettles(c) && !c.thirdParty && (ids.has(c.item) || (c.run && runs.has(c.run)) || (c.url && prs.has(c.url))));
+  const mine = c => ids.has(c.item) || (c.run && runs.has(c.run)) || (c.url && prs.has(c.url));
+  const cards = decisionsNow().filter(c => !c.standing && !managerSettles(c) && !c.thirdParty && mine(c));
+  // Its deliveries to send, in one group as in Sua vez (toSend).
+  const sending = decisionsNow().filter(c => !c.standing && toSend(c) && mine(c));
+  // Its pull requests someone else reviews, as their cards follow them (read with the thread: "On GitHub").
+  const followed = decisionsNow().filter(c => c.thirdParty && mine(c)).map(c => [c.id, c.followUp?.state ?? null]);
   // Read again when what the state says of it changes: a message, the queue, its tasks, its cards.
-  const seen = JSON.stringify([here, state.manager.messages.at(-1)?.id ?? null, state.manager.pending?.length ?? 0, own.map(i => [i.id, i.status, i.updated]), cards.map(c => [c.id, c.rev])]);
+  const seen = JSON.stringify([here, state.manager.messages.at(-1)?.id ?? null, state.manager.pending?.length ?? 0, own.map(i => [i.id, i.status, i.updated]), [...cards, ...sending].map(c => [c.id, c.rev]), followed]);
   if (seen !== matterPage.seen) {
     matterPage.seen = seen;
     refreshMatter();
@@ -6470,10 +6666,15 @@ function drawMatterPage() {
     : m ? `${matterState(m, h)}<span class="hint">${matterParts(m, h)}</span>` : `<span class="hint">${esc(t('No task of this matter on the board now.'))}</span>`;
   const head = `<p class="matter-crumb">${crumb}<span aria-hidden="true">›</span>${esc(t('Matter'))}</p><h1 class="matter-title">${esc(name)}</h1><p class="matter-line">${line}</p>`;
   draw('#matter-head', head, head);
-  const needs = cards.length ? `<h2 class="section-title">${esc(t('Needs you'))} <span class="num">${cards.length}</span></h2>${cards.map(decisionCardHtml).join('')}` : '';
-  if (!draw('#matter-needs', JSON.stringify([cards, language()]), needs)) agesNow($('#matter-needs'));
+  const count = cards.length + sending.length;
+  const needs = count ? `<h2 class="section-title">${esc(t('Needs you'))} <span class="num">${count}</span></h2>${cards.map(decisionCardHtml).join('')}${sending.length ? sendGroupHtml({ project: here.project, matter: name, cards: sending }, { inMatter: true }) : ''}` : '';
+  if (!draw('#matter-needs', JSON.stringify([cards, sending, language()]), needs)) agesNow($('#matter-needs'));
   const tasks = m ? `<h2 class="section-title">${esc(t('Tasks'))} <span class="num">${own.length}</span></h2><div class="matter-body">${matterGroupsHtml(m, h)}</div>` : '';
   draw('#matter-tasks', tasks, tasks);
+  // Its pull requests on GitHub, in a project someone else reviews: what each waits for, the closed ones folded.
+  const byId = new Map(items.map(i => [i.id, i]));
+  const sent = data?.sent?.length ? matterSentHtml(data.sent, { t, esc, ref: id => (byId.has(id) ? itemRef(byId.get(id)) : ''), reviewer: data.reviewer ?? null, project: here.project, key: matterKey(name) }) : '';
+  draw('#matter-github', JSON.stringify([data?.sent, data?.reviewer, language()]), sent);
   // The thread, kept at its end while you read its end.
   const manager = member('manager');
   const th = {

@@ -21,7 +21,9 @@ import { RAM_BACK, RAM_LOW, availableResets, backupText, current, loginNotices, 
 import { settleWaitingItems } from './planning.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { offMainOwnerText } from './update.mjs';
-import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
+import { closingOf, findSent, inBranch, linkRun, noteAccepted, waitOf, waitsRead, withAcceptance } from './ongithub.mjs';
+import { githubRepo } from './pushes.mjs';
+import { listRuns, readRun, readState, readUsage, saveRun, saveState, settleRunOutside } from './store.mjs';
 import { LOGIN_MINUTES, readerAccounts, readerSettings, readerStatus, signInNeeded } from './usagepage.mjs';
 import { ROOT } from './util.mjs';
 import { baseBranch, localBranchState, run as exec } from './workspace.mjs';
@@ -79,11 +81,16 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or
-  // closed on GitHub ("third": no seen mark takes them away, so their state keeps being read and settles them).
+  // closed on GitHub ("third": no seen mark takes them away, so their state keeps being read and settles them). A local
+  // delivery of it not sent yet, whose repository is on GitHub, waits for the owner instead: only their OK sends it
+  // there (src/localpr.mjs). Not while its send waits for another pull request to be in GitHub's main (waitOf,
+  // src/ongithub.mjs): it only informs then.
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
-  const prNotice = (project, title) => (byOther(project)
-    ? { level: 'info', title: t('Waiting for a third-party review'), lasting: true, seenable: false, third: true }
-    : { level: 'important', title });
+  const toSend = (project, url) => !url && config?.projects?.[project]?.deliver === 'local' && !!githubRepo(config.projects[project]);
+  const prNotice = (project, title, url = null, run = null) => (!byOther(project) ? { level: 'important', title }
+    : toSend(project, url) && !waitOf(run) ? { level: 'important', title: t('Waiting for your OK to send'), seenable: false, third: true }
+      : toSend(project, url) ? { level: 'info', title: t('Waiting for another pull request first'), lasting: true, seenable: false, third: true }
+        : { level: 'info', title: t('Waiting for a third-party review'), lasting: true, seenable: false, third: true });
 
   // Urgent: a step or a live session waits for the owner (a session's permission asked included). A step's call the
   // owner left for later ("Not now", src/needs.mjs) stays, as important: its step went on.
@@ -251,7 +258,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     add({
       id: `plan:${i.id}:${delivery?.id ?? url ?? ''}`, level: 'important', kind: url ? 'pr' : 'proposal', title: url ? t('Pull request waiting for your approval') : t('Waiting for your action'),
       text: `${taskRef(i, codes)} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
-      ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action')) : {}),
+      ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action'), url, delivery ?? null) : {}),
       ...(toApprove ? {} : { level: 'info', lasting: true }),
       ...(stalled && !byOther(i.project) ? { remind: STALE_HOLD } : {}),
     });
@@ -268,7 +275,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   for (const r of runs) {
     if (r.status !== 'done' || !(r.pullRequest || r.delivered) || r.merged || r.discarded || onBoard.has(r.pullRequest) || onBoard.has(r.id) || !ago(r.ended, STALE_FOR)) continue;
     const title = r.pullRequest ? t('Pull request waiting for your approval') : t('Branch waiting for your approval');
-    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title), ...(staleDelivery(r) && !byOther(r.project) ? { remind: STALE_HOLD } : {}) });
+    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title, r.pullRequest ?? null, r), ...(staleDelivery(r) && !byOther(r.project) ? { remind: STALE_HOLD } : {}) });
   }
   // Important: a delivery stalled, past STALE_AFTER with no merge or discard. None for one someone else reviews: it waits
   // for that person, not for the owner, and its card already says how long it has waited (and, after a week, to remind).
@@ -381,7 +388,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     const newest = Object.values(archive).sort((a, b) => b.archived.localeCompare(a.archived)).slice(0, ARCHIVE_MAX);
     saveState({ ...readState(), attention_seen: keptSeen, attention_shown: nowShown, attention_gone: gone, attention_archive: Object.fromEntries(newest.map(i => [i.id, i])) });
   }
-  if (!process.env.CHIEFMATE_SMOKE || prStandIn()) checkLater(pullRequestTargets([...active, ...held.filter(i => !archive[i.id])], runs, items), config);
+  if (!process.env.CHIEFMATE_SMOKE || prStandIn()) checkLater([...pullRequestTargets([...active, ...held.filter(i => !archive[i.id])], runs, items), ...waitTargets(runs)], config);
   const rank = i => LEVELS.indexOf(i.level);
   // within a level, what needs the owner comes before what the manager handles ("manager": an account's alarm, its switch)
   const marked = active.map(i => ({ ...i, seen: !!keptSeen[i.id] && isSeen(i) && i.seenable }));
@@ -482,8 +489,13 @@ export function staleLine(runs, owner = 'the owner', config = null, items = []) 
 // Asked in the background (gh and git), at most every CHECK_EVERY, and kept in memory.
 
 // url -> { state: 'open' | 'merged' | 'closed' | null, checked }; a pull request someone else reviews also has its
-// review ('approved', 'changes_requested' or null) and its reviewers (the review requests, else who reviewed it).
+// review ('approved', 'changes_requested' or null) and its reviewers (the review requests, else who reviewed it), and
+// may be "accepted" by the reviewer's own flow, with its "accepted" (src/ongithub.mjs, withAcceptance).
 const prStates = new Map();
+// run id -> when the reading last looked on GitHub for where its delivery went out (src/ongithub.mjs, findSent).
+const linkLooked = new Map();
+// A delivery not sent from its card is looked for on GitHub at most this often: GitHub's search allows few calls.
+const LINK_EVERY = 30 * 60_000;
 const branchStates = new Map(); // run id -> { state: 'branch' | 'deleted' | null, checked }
 let checking = null;
 let lastCheck = 0;
@@ -519,14 +531,58 @@ export function pullRequestTargets(list, runs, items) {
 }
 
 /**
- * What the last background reading saw of a pull request someone else reviews: { state ('open', 'merged', 'closed' or
- * null), review ('approved', 'changes_requested' or null), reviewers (GitHub logins), checked (ISO) }, or null when it
- * was never read. Never asks GitHub: the cards read it while building the state.
+ * What the last background reading saw of a pull request someone else reviews: { state ('open', 'merged', 'closed',
+ * 'accepted' or null), review ('approved', 'changes_requested' or null), reviewers (GitHub logins), accepted (by the
+ * reviewer's own flow, src/ongithub.mjs: { by, at, commit, how, said, base, inBase }, or null), checked (ISO) }, or null
+ * when it was never read. Never asks GitHub: the cards read it while building the state.
  */
 export function pullRequestReview(url) {
   const entry = url ? prStates.get(url) : null;
   if (!entry) return null;
-  return { state: entry.state ?? null, review: entry.review ?? null, reviewers: entry.reviewers ?? [], checked: new Date(entry.checked).toISOString() };
+  return { state: entry.state ?? null, review: entry.review ?? null, reviewers: entry.reviewers ?? [], accepted: entry.accepted ?? null, checked: new Date(entry.checked).toISOString() };
+}
+
+/**
+ * The pull requests the sends wait for (src/ongithub.mjs, waitsFor), read with the rest: { url, third, waits (the
+ * runs) }, one per address, while the wait is on.
+ */
+export function waitTargets(runs) {
+  const by = new Map();
+  for (const r of runs) {
+    if (!r.waitsFor?.pr || r.waitsFor.over || r.waitsFor.closed || r.status !== 'done' || r.merged || r.discarded || r.pullRequest) continue;
+    by.set(r.waitsFor.pr, [...(by.get(r.waitsFor.pr) ?? []), r.id]);
+  }
+  return [...by].map(([url, waits]) => ({ url, run: null, third: true, waits }));
+}
+
+/**
+ * A pull request read again from scratch, its acceptance changed by the manager's mark (src/ongithub.mjs, markAccepted):
+ * its last reading forgotten, and a run settled from it outside Chiefmate (merged or discarded "by outside" through it)
+ * open again, its notices out of the archive, so the next reading settles it as the mark says. Returns the runs reopened.
+ */
+export function readAgain(url, runs = listRuns()) {
+  prStates.delete(url);
+  lastCheck = 0;
+  const reopened = [];
+  const state = readState();
+  const archive = { ...(state.attention_archive ?? {}) };
+  let changed = false;
+  for (const listed of runs.filter(r => r.pullRequest === url)) {
+    const run = readRun(listed.id);
+    const settled = ['merged', 'discarded'].filter(k => run?.[k]?.by === 'outside' && run[k].how === 'pr');
+    if (!settled.length) continue;
+    for (const k of settled) delete run[k];
+    saveRun(run);
+    reopened.push(run.id);
+    for (const id of Object.keys(archive)) {
+      if (id === `pr:${run.id}` || id === `stale:${run.id}` || (id.startsWith('plan:') && (id.endsWith(`:${run.id}`) || id.endsWith(`:${url}`)))) {
+        delete archive[id];
+        changed = true;
+      }
+    }
+  }
+  if (changed) saveState({ ...readState(), attention_archive: archive });
+  return reopened;
 }
 
 // The phone tests' scenes (scripts/phone-keyboard): GitHub as a made-up file tells it (CHIEFMATE_PR_STATES, url -> gh's
@@ -607,18 +663,38 @@ async function branchState(run, config) {
   return null;
 }
 
+const READ_GITHUB = { pr: ghState, branch: branchState, closing: closingOf, inBase: inBranch, find: findSent };
+// What stand-ins leave out reads nothing.
+const READ_NOTHING = { pr: async () => null, branch: async () => null, closing: async () => null, inBase: async () => null, find: async () => null };
+
 /**
  * Checks the pull requests and branches of the notices ("targets": { url, run }), one at a time, skipping what is
  * final or was checked in the last CHECK_EVERY. One someone else reviews ("third") is read with its review and
- * reviewers. "ask" stands in for gh and git in the tests (its pr gives a state, or { state, review, reviewers }).
+ * reviewers, and with its acceptance by the reviewer's own flow (src/ongithub.mjs: kept on its run); the waits on it
+ * ("waits": the runs) end once it is in its base. A delivery of theirs not sent from its card ("third" with no
+ * address) is looked for on GitHub, at most every LINK_EVERY, and linked when found. "ask" stands in for gh and git
+ * in the tests (its pr gives a state, or { state, review, reviewers }; closing, inBase and find as in
+ * src/ongithub.mjs); what it leaves out reads nothing.
  */
-export async function checkPullRequests(targets, config, ask = { pr: ghState, branch: branchState }) {
+export async function checkPullRequests(targets, config, given = READ_GITHUB) {
+  const ask = given === READ_GITHUB ? READ_GITHUB : { ...READ_NOTHING, ...given };
   lastCheck = Date.now();
   const fresh = entry => entry && (final(entry.state) || Date.now() - entry.checked < CHECK_EVERY);
-  for (const { url, run, third } of targets) {
+  for (const { url, run, third, waits } of targets) {
     if (url && !fresh(prStates.get(url))) {
       const got = await ask.pr(url, { review: !!third });
-      prStates.set(url, { ...(got && typeof got === 'object' ? got : { state: got ?? null }), checked: Date.now() });
+      let entry = got && typeof got === 'object' ? got : { state: got ?? null };
+      if (third) entry = await withAcceptance(url, entry, prStates.get(url), ask);
+      prStates.set(url, { ...entry, checked: Date.now() });
+      // GitHub out of reach (no state): what the run keeps stays.
+      if (third && entry.state && run?.id && run.pullRequest === url) noteAccepted(run.id, entry.accepted ?? null, config);
+    }
+    if (url && waits?.length) waitsRead(url, prStates.get(url)?.state, waits, config);
+    if (third && !url && run?.branch && !run.pullRequest && !run.prLink && Date.now() - (linkLooked.get(run.id) ?? 0) >= LINK_EVERY) {
+      linkLooked.set(run.id, Date.now());
+      const found = await ask.find(run, config);
+      if (found) linkRun(run.id, found);
+      if (found) continue;
     }
     if (final(url ? prStates.get(url)?.state : null) || !run?.branch) continue;
     if (!fresh(branchStates.get(run.id))) branchStates.set(run.id, { state: await ask.branch(run, config), checked: Date.now() });

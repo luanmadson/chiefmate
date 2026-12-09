@@ -4,11 +4,14 @@
 import { taskRef } from './matters.js';
 
 // The kinds in their order among the same urgency; what the owner can do now comes before what only waits.
-const ORDER = ['call', 'permission', 'action', 'push', 'cleanup', 'session-pr', 'delivery', 'question', 'proposal', 'third-party'];
+const ORDER = ['call', 'permission', 'action', 'push', 'cleanup', 'session-pr', 'delivery', 'send', 'question', 'proposal', 'third-party'];
 
-/** A card's kind as the section shows it: a pull request no task opened is not a delivery of the crew. */
+/**
+ * A card's kind as the section shows it: a pull request no task opened is not a delivery of the crew; work someone else
+ * reviews, not sent yet, waits for the owner's Send ("send"), and once sent, for that person.
+ */
 export function kindOf(c) {
-  if (c.kind === 'merge') return c.thirdParty ? 'third-party' : c.sessionPr ? 'session-pr' : 'delivery';
+  if (c.kind === 'merge') return c.thirdParty ? (c.followUp?.state === 'unsent' ? 'send' : 'third-party') : c.sessionPr ? 'session-pr' : 'delivery';
   return { decision: 'proposal' }[c.kind] ?? (ORDER.includes(c.kind) ? c.kind : 'proposal');
 }
 
@@ -32,6 +35,7 @@ const ICONS = {
   cleanup: 'M2.5 3.5h11v3h-11zM3.5 6.5v6.5h9V6.5M6.5 9h3',
   'session-pr': 'M2.5 4l4 4-4 4M8.5 12.5h5',
   delivery: 'M4.5 2.5v11M4.5 9C9 9 11.5 8 11.5 4.5M9.5 6l2-2.2 2 2.2',
+  send: 'M1.5 2.5h13v8.5h-13zM5.5 14h5M8 11v3',
   question: 'M5.5 5.6a2.6 2.6 0 1 1 3.6 2.4c-.8.4-1.1.8-1.1 1.9M8 12.2v1',
   proposal: 'M3 3.5h10M3 8h6M3 12.5h4M12.5 9v5M10 11.5h5',
   'third-party': 'M1.8 8C4 4.8 6 4 8 4s4 .8 6.2 4C12 11.2 10 12 8 12s-4-.8-6.2-4zM8 6.6v2.8',
@@ -43,7 +47,7 @@ export const kindIcon = (kind, hold = false) => `<span class="need-icon" aria-hi
 
 /** A kind's word. */
 export const kindWord = (kind, t) => ({
-  call: t('Calling you'), permission: t('Permission'), action: t('To do'), push: t('Push'), 'session-pr': t('Session pull request'), delivery: t('Crew delivery'),
+  call: t('Calling you'), permission: t('Permission'), action: t('To do'), push: t('Push'), 'session-pr': t('Session pull request'), delivery: t('Crew delivery'), send: t('To send'),
   question: t('Question'), proposal: t('Proposal'), 'third-party': t('Waiting for a third-party review'),
 })[kind] ?? '';
 
@@ -74,6 +78,7 @@ export function needsLine(list, { t, esc }) {
     cleanup: n === 1 ? t('1 cleanup') : t('{count} cleanups', { count: n }),
     'session-pr': n === 1 ? t('1 session pull request') : t('{count} session pull requests', { count: n }),
     delivery: n === 1 ? t('1 crew delivery') : t('{count} crew deliveries', { count: n }),
+    send: t('{count} to send', { count: n }),
     question: n === 1 ? t('1 question') : t('{count} questions', { count: n }),
     proposal: n === 1 ? t('1 proposal') : t('{count} proposals', { count: n }),
     'third-party': t('{count} with someone else', { count: n }),

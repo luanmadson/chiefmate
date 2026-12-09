@@ -27,6 +27,8 @@ const brief = () => ({ title: option('--title'), summary: option('--summary'), l
 // open-pr's options with a value (a branch that is no run's, its repository, the text's file and the base), and a
 // queued run's own branch name.
 VALUED.push('--branch', '--repo', '--body-file', '--base', '--branch-name');
+// pr-accepted's merge commit.
+VALUED.push('--commit');
 /** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
 const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
 const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
@@ -383,6 +385,30 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 taken. The owner's OK is recorded with their words. --dry-run checks
                                                 everything and prints what would go (no words needed): show it to the
                                                 owner first. Never merges
+  node src/cli.mjs pr-link <run> <pr> | <run> --clear
+                                                for the manager, in a project someone else reviews: the delivery of the
+                                                run went out in that pull request, sent by hand (its own branch,
+                                                another one, or inside another pull request); the run follows it from
+                                                now on, as if its card had sent it. Chiefmate finds most by itself (a
+                                                pull request of its branch at its tip, or one that holds its tip); this
+                                                is for the rest, such as commits rewritten on the way. <pr>: its
+                                                address, <account>/<name>#<n> or #<n>. --clear undoes a link
+  node src/cli.mjs pr-accepted <pr> [--commit <sha> | --not | --clear]
+                                                for the manager: the reviewer took that pull request in through their
+                                                own flow and closed it on GitHub without merging it there; --commit,
+                                                the merge commit that brought it in, when known. It shows as accepted,
+                                                still outside GitHub's main, until that commit is in its base branch on
+                                                GitHub, then as merged. Chiefmate reads it from the closing's comment;
+                                                this is for what that reading misses or misreads (--not: it was not
+                                                accepted; --clear: the reading decides again). <pr>: its address,
+                                                <account>/<name>#<n>, or a run that follows it
+  node src/cli.mjs pr-wait <run> <pr> | <run> --clear
+                                                for the manager: the send of the run waits for that pull request to be
+                                                in its base branch on GitHub (merged there, or accepted with its merge
+                                                commit there): until then the owner has no Send for it. When it gets
+                                                there you hear it (send_unblocked): bring the delivery up to date, then
+                                                write its preview (open-pr --dry-run), which hands the send to the
+                                                owner. --clear ends the wait
   node src/cli.mjs repo-create <name> --private --from <folder> [--description "<text>"]
                                                 for the manager: creates a private repository in the owner's GitHub
                                                 account for a local folder at once, adds it to the folder as "origin"
@@ -2607,6 +2633,32 @@ async function main() {
       const r = await sendWithOk(id, { config: loadConfig() });
       if (r.done !== 'pr_opened') throw new Error(`Not sent: ${r.why} The owner's OK stays recorded: try again once the cause is fixed. Never force a push.`);
       console.log(`${r.reused ? 'Sent; the pull request already open for the branch was taken' : 'Sent and opened'}: ${r.url}. Tell the owner in one line, with its address.`);
+      return;
+    }
+    case 'pr-link':
+    case 'pr-accepted':
+    case 'pr-wait': {
+      // The follow-up of the deliveries someone else reviews (src/ongithub.mjs), the manager's; never from a step of a run.
+      if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) crewRefused('The crew never follows pull requests on GitHub: the manager does.');
+      const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner';
+      const [first, second] = words();
+      const clear = has('--clear');
+      if (command === 'pr-accepted') {
+        if (!first || second) throw new Error('Which pull request? node src/cli.mjs pr-accepted <pr | run> [--commit <sha> | --not | --clear]');
+        const asPr = /github\.com|#|^[\w-]+\/[\w.-]+$/.test(first);
+        const r = await api('/api/pr-accepted', { ...(asPr ? { pr: first } : { run: first }), commit: option('--commit') ?? null, not: has('--not'), clear, by });
+        const what = !r.mark ? 'no mark: the reading of its closing decides again' : r.mark.accepted
+          ? `accepted by the reviewer's own flow${r.mark.commit ? `, merge ${r.mark.commit}: merged once that commit is in its base branch on GitHub` : ': no merge commit given, so it stays accepted, still outside GitHub\'s main, until you give one'}`
+          : 'not accepted: as GitHub says';
+        console.log(`${r.url} (${r.state} on GitHub): ${what}.${r.reopened?.length ? ` Run(s) ${r.reopened.join(', ')}, settled from it before, open again to settle as marked.` : ''} It is read again at the next reading.`);
+        return;
+      }
+      if (!first || (clear ? !!second : !second)) throw new Error(`node src/cli.mjs ${command} <run> <pr> | <run> --clear`);
+      const r = await api(`/api/${command}`, { run: first, pr: second ?? null, clear, by });
+      if (r.done === 'linked') console.log(`Run ${r.run} now follows ${r.url} (#${r.number}, ${r.state} on GitHub: "${r.title}"): its card shows that pull request's state, and its Send is gone.`);
+      else if (r.done === 'unlinked') console.log(`Run ${r.run} no longer follows ${r.url ?? 'a pull request'}: its card offers its Send again, and the reading won't link it by itself.`);
+      else if (r.done === 'waiting') console.log(`The send of run ${r.run} waits for ${r.url} (#${r.number}, ${r.state} on GitHub) to be in its base branch: the owner has no Send for it until then. You hear when it gets there.`);
+      else console.log(`The send of run ${r.run} no longer waits for ${r.url}: it is the owner's again, under "To send", where it goes with your preview.`);
       return;
     }
     case 'repo-create': {
