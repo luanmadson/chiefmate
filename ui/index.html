@@ -573,6 +573,20 @@
       </div>
     </form>
   </dialog>
+  <!-- The preview of a send to GitHub (openSendPreview in ui/app.js): what goes, and the owner's Confirm, their OK for it -->
+  <dialog id="send-preview" class="confirm send-dialog" aria-labelledby="send-preview-title">
+    <form method="dialog">
+      <div class="label" id="send-preview-title"></div>
+      <p id="send-preview-lead" class="send-lead"></p>
+      <div id="send-preview-list"></div>
+      <p id="send-preview-final" class="confirm-final" data-t="What reaches GitHub can't be taken back from Chiefmate.">What reaches GitHub can't be taken back from Chiefmate.</p>
+      <div class="actions send-actions">
+        <button value="no" class="button secondary" data-t="Cancel">Cancel</button>
+        <button value="ask" class="button" id="send-preview-ask"></button>
+        <button value="yes" class="button" id="send-preview-yes"></button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="steer-dialog" class="confirm">
     <form method="dialog">
       <div class="label" data-t="Work going on">Work going on</div>

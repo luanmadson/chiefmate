@@ -1317,7 +1317,7 @@ export function startServer() {
           return reply(res, 200, { holds: quarantineList() });
         case '/api/decide': {
           // The owner's click on a decision card: approve (a merge goes through src/merge.mjs), later, discard or answer.
-          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, rev: body.rev, head: body.head, via: remote ? 'remote' : 'app' }, buildState().decisions);
+          const decided = await decide({ card: body.card, action: body.action, option: body.option, note: body.note, reason: body.reason, rev: body.rev, head: body.head, preview: body.preview, via: remote ? 'remote' : 'app' }, buildState().decisions);
           // A request of an agent in charge, authorized on its card, has its run queued: the queue looks at once.
           if (decided.run) nudgeQueue();
           return reply(res, 200, decided);
@@ -1608,8 +1608,9 @@ export function startServer() {
         }
         case '/api/open-pr': {
           // The manager's open-pr on the owner's words (src/localpr.mjs, sendOnWords): checked here, where the conversation
-          // is and where it is known that the manager is answering; a dry run sends and records nothing. Never from afar
-          // nor from another site.
+          // is and where it is known that the manager is answering. A dry run sends nothing and records no OK: it keeps what
+          // it showed, and for a run's delivery that is the preview its card shows the owner, whose own Confirm (with the
+          // owner's key, /api/decide) sends exactly it. Never from afar nor from another site.
           const site = req.headers['sec-fetch-site'];
           if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
           if (body.dryRun !== true && body.by !== 'manager') return reply(res, 403, { error: "Only the manager opens a pull request on the owner's word: the owner clicks \"Send and open the pull request\" on the delivery's card." });

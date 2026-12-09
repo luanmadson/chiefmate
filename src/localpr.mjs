@@ -12,6 +12,11 @@
 // The manager may also send on the owner's own words ("open-pr ... --owner-said", sendOnWords, through the server):
 // a run's delivery, or a branch already on GitHub that is no run's ("--branch --repo", never pushed from here), with a title and a text the
 // manager wrote; "--dry-run" checks everything and only shows what would go.
+// The send preview: the manager's dry run of a run's delivery (no one else's) stays on the run ("prPreview") as what its
+// card shows the owner, for an hour (PREVIEW_MS), for one send, and only while the branch's tip is the one it showed.
+// The owner's click sends exactly that title and text for that commit; in a project whose work someone else reviews
+// ("merge_by_owner": false) nothing goes without it, so the review's report never reaches the reviewer. With no
+// preview ready, the card asks the manager for one (askPreview, "prAsked").
 // In the smoke test and the tests, GitHub's command line is a stand-in (CHIEFMATE_GH, a .mjs run with this Node.js).
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -23,7 +28,7 @@ import { formatDateTime, t } from './i18n.mjs';
 import { finalStep } from './leads.mjs';
 import { notOwnerWords, ownerWordsFound } from './needs.mjs';
 import { reportEvent } from './news.mjs';
-import { repoOf } from './pushes.mjs';
+import { githubRepo, repoOf } from './pushes.mjs';
 import { readDecisionLog, readRun, readState, recordDecision, runDir, saveRun, saveState } from './store.mjs';
 import { clip, now } from './util.mjs';
 import { baseBranch, namesChiefmate, noTrace, projectDir, run as exec, traces } from './workspace.mjs';
@@ -53,15 +58,27 @@ export function ghApi(route, dir = os.tmpdir()) {
   });
 }
 
-/** The project's repository as "owner/name" when it is on GitHub, else null (a local folder, none). */
-export function githubRepo(project) {
-  const repo = typeof project?.repository === 'string' ? repoOf(project.repository) : '';
-  return /^[\w-]+\/[\w.-]+$/.test(repo) ? repo : null;
-}
-
 const mainOf = project => (project?.main_branch && project.main_branch !== 'current' ? project.main_branch : null);
 const protectedBranch = (branch, base, project) => [base, mainOf(project), 'main', 'master'].filter(Boolean).includes(branch);
 const digestOf = (title, body) => createHash('sha256').update(`${title}\0${body}`).digest('hex');
+
+/** How long the manager's preview of a send stays good on its card: one hour, for one send. */
+export const PREVIEW_MS = 3600_000;
+
+/**
+ * The preview a delivery's card shows (the manager's dry run of its send, "prPreview" on the run): { title, body, tip,
+ * base, repo, branch, at, until, by, state }, state "ready", "used" (it went with an OK: one send only), "changed" (the
+ * branch's tip moved after it, as the owner's click found; "now", the new tip) or "expired" (past "until"); null with none.
+ */
+export function previewOf(run, at = Date.now()) {
+  const p = run?.prPreview;
+  if (!p?.title || typeof p.body !== 'string' || !p.tip) return null;
+  const state = p.used ? 'used' : p.changed ? 'changed' : !(at < Date.parse(p.until)) ? 'expired' : 'ready';
+  return {
+    title: p.title, body: p.body, tip: p.tip, base: p.base, repo: p.repo, branch: p.branch, at: p.at, until: p.until, by: p.by ?? 'manager', state,
+    ...(p.changed ? { now: p.changed.tip } : {}),
+  };
+}
 const pullUrl = text => /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/.exec(String(text ?? ''))?.[0] ?? null;
 
 /**
@@ -80,8 +97,9 @@ export function sendText(run, config) {
 
 /**
  * What a delivery's card offers to send, at a glance: { repo, branch, base, title, failed (the last try that failed:
- * { at, by, why }), granted (when the owner's OK still waiting was given) }, or null when it can't become a pull
- * request (src/decisions.mjs). Reads no git: the click checks the rest (prepare).
+ * { at, by, why }), granted (when the owner's OK still waiting was given), preview (previewOf), asked (when the owner
+ * asked the manager for it), needsPreview (someone else's repository: nothing goes without the manager's preview) },
+ * or null when it can't become a pull request (src/decisions.mjs). Reads no git: the click checks the rest (prepare).
  */
 export function sendOffer(run, config) {
   const project = config?.projects?.[run?.project];
@@ -91,7 +109,10 @@ export function sendOffer(run, config) {
   const base = run.base ?? mainOf(project);
   if (protectedBranch(run.branch, base, project)) return null;
   const ok = run.prGrant && !run.prGrant.used ? run.prGrant : null;
-  return { repo, branch: run.branch, base: base ?? '?', title: sendText(run, config).title, failed: run.prSendFailed ?? null, granted: ok?.at ?? null };
+  return {
+    repo, branch: run.branch, base: base ?? '?', title: sendText(run, config).title, failed: run.prSendFailed ?? null, granted: ok?.at ?? null,
+    preview: previewOf(run), asked: run.prAsked?.at ?? null, needsPreview: project.merge_by_owner === false,
+  };
 }
 
 const git = (dir, ...args) => exec('git', args, dir, { maxMinutes: 1 });
@@ -218,23 +239,60 @@ async function attempt(run, p, { by, gh, config, words = false }) {
 
 /**
  * The owner's click on the card: checks everything (prepare; a refusal records nothing), records the owner's OK bound
- * to the run, the branch's tip and the title and text, then sends. { done: 'pr_opened', url, reused } or
- * { done: 'send_failed', why } (the OK stays for the manager's open-pr). Only src/decisions.mjs calls it, from the
- * owner's own decision route.
+ * to the run, the branch's tip and the title and text, then sends. With the manager's preview (previewOf), what goes is
+ * its title, text and base, for the commit it showed, while it is good: "shown" is the preview the card showed (its
+ * "at", or "none"), and a click on another is refused. Someone else's repository takes nothing else. Returns
+ * { done: 'pr_opened', url, reused } or { done: 'send_failed', why } (the OK stays for the manager's open-pr). Only
+ * src/decisions.mjs calls it, from the owner's own decision route.
  */
-export async function sendByOwner(id, { via = 'app', gh = ghIn, config } = {}) {
+export async function sendByOwner(id, { via = 'app', gh = ghIn, config, shown = null } = {}) {
   const run = readRun(String(id ?? ''));
-  const p = await prepare(run, config);
+  const pv = previewOf(run);
+  const p = await prepare(run, config, pv ? { title: pv.title, body: pv.body, base: pv.base } : {});
+  if (!pv && config.projects?.[run.project]?.merge_by_owner === false) {
+    throw new Error(t("Someone else reviews this project's work: its pull request goes only with the title and the text the manager writes for the reviewer. Ask the manager for them on its card. Nothing was sent."));
+  }
+  // What the card showed: its preview ("at"), or "none"; one made since is not what the owner saw.
+  if (shown != null && shown !== (pv?.at ?? 'none')) throw new Error(t('The preview changed since the card showed it: look at it again. Nothing was sent.'));
+  if (pv) {
+    if (pv.state === 'used') throw new Error(t("This preview already went with a send: ask the manager for a new one. Nothing was sent."));
+    if (pv.state === 'expired') throw new Error(t("The manager's preview was good until {time}: ask for a new one. Nothing was sent.", { time: formatDateTime(pv.until) }));
+    if (pv.state === 'changed' || p.tip !== pv.tip || p.repo !== pv.repo || p.branch !== pv.branch) {
+      const fresh = readRun(run.id);
+      fresh.prPreview = { ...fresh.prPreview, changed: fresh.prPreview?.changed ?? { tip: p.tip, at: now() } };
+      saveRun(fresh);
+      throw new Error(t("The branch {branch} changed after the manager's preview ({then} then, {now} now): ask for a new one. Nothing was sent.", { branch: p.branch, then: pv.tip.slice(0, 7), now: p.tip.slice(0, 7) }));
+    }
+  }
   const name = config.projects?.[run.project]?.name ?? run.project;
   const entry = recordDecision({
     kind: 'send', ref: run.id, label: t('Branch {branch} of {project}', { branch: p.branch, project: name }), title: p.title,
-    from: 'pending', to: 'allowed', by: 'owner', via, answer: `${p.repo}: ${p.branch} -> ${p.base} (${p.tip.slice(0, 7)})`,
+    from: 'pending', to: 'allowed', by: 'owner', via, answer: `${p.repo}: ${p.branch} -> ${p.base} (${p.tip.slice(0, 7)})${pv ? `, the manager's preview of ${pv.at}` : ''}`,
   });
   const fresh = readRun(run.id);
-  fresh.prGrant = { at: entry.at, by: 'owner', via, decision: entry.id, repo: p.repo, branch: p.branch, base: p.base, tip: p.tip, digest: p.digest, used: null };
+  // With a preview, the OK keeps its title and text: the manager's open-pr after a failure sends exactly those.
+  fresh.prGrant = {
+    at: entry.at, by: 'owner', via, decision: entry.id, repo: p.repo, branch: p.branch, base: p.base, tip: p.tip, digest: p.digest, used: null,
+    ...(pv ? { title: p.title, body: p.body, preview: pv.at } : {}),
+  };
+  if (pv) fresh.prPreview = { ...fresh.prPreview, used: entry.at };
   delete fresh.prSendFailed;
+  delete fresh.prAsked;
   saveRun(fresh);
   return attempt(fresh, p, { by: 'owner', gh, config });
+}
+
+/**
+ * The owner's ask on a delivery's card with no preview ready: the manager is to write the send's title and text and
+ * run its dry run, which the card then shows. Kept on the run ("prAsked") for the card to say when; src/decisions.mjs
+ * tells the manager. Returns the run.
+ */
+export function askPreview(id, config) {
+  const run = readRun(String(id ?? ''));
+  if (!run || !sendOffer(run, config)) throw new Error(t('This delivery has nothing to send.'));
+  if (previewOf(run)?.state === 'ready') throw new Error(t("The manager's preview is ready: look at it on the card."));
+  run.prAsked = { at: now(), by: 'owner' };
+  return saveRun(run);
 }
 
 /**
@@ -250,7 +308,8 @@ export async function sendWithOk(id, { gh = ghIn, config } = {}) {
   if (!ok || ok.by !== 'owner' || ok.used || !logged) {
     throw new Error(`No OK of the owner's is waiting for run ${run.id}: nothing was sent. Only the owner's own click on its card in Needs you ("${t('Send and open the pull request')}") records it; point the owner there.`);
   }
-  const p = await prepare(run, config);
+  // An OK given on the manager's preview sends that title and text again, whatever the delivery's own say now.
+  const p = await prepare(run, config, ok.title != null ? { title: ok.title, body: ok.body, base: ok.base } : {});
   if (p.tip !== ok.tip) {
     throw new Error(`The branch ${p.branch} changed since the owner's OK of ${formatDateTime(ok.at)} (${ok.tip.slice(0, 7)} then, ${p.tip.slice(0, 7)} now): nothing was sent. The owner gives a new OK on the card.`);
   }
@@ -438,7 +497,21 @@ export async function sendOnWords(input = {}, { config, conversation, gh = ghIn,
   const existing = await openFor(p, gh);
   if (dryRun) {
     remember(p);
-    return { dryRun: true, run: p.run?.id ?? null, repo: p.repo, base: p.base, branch: p.branch, tip: p.tip, pushes: !!p.run, checked: p.checked, existing, title: p.title, body: p.body };
+    // A run's delivery, looked at by the manager: what its dry run showed becomes the card's preview, good for an hour (a
+    // new one replaces it). Anyone else's dry run only shows.
+    let preview = null;
+    if (p.run && input?.by === 'manager') {
+      const fresh = readRun(p.run.id);
+      const at = now();
+      fresh.prPreview = {
+        title: p.title, body: p.body, tip: p.tip, base: p.base, repo: p.repo, branch: p.branch, digest: p.digest, at,
+        until: new Date(Date.parse(at) + PREVIEW_MS).toISOString(), by: 'manager',
+      };
+      delete fresh.prAsked;
+      saveRun(fresh);
+      preview = { at, until: fresh.prPreview.until };
+    }
+    return { dryRun: true, run: p.run?.id ?? null, repo: p.repo, base: p.base, branch: p.branch, tip: p.tip, pushes: !!p.run, checked: p.checked, existing, title: p.title, body: p.body, preview };
   }
   const seen = shownOf(p);
   if (!seen) throw new Error('Run it with --dry-run first and show the owner what goes. Nothing was sent.');
@@ -481,6 +554,7 @@ export function previewText(r) {
     ...(r.run ? [`Run: ${r.run}`] : []),
     `Traces of Chiefmate in the commits: ${checked}; none found.`,
     r.existing ? `Already open for the branch: ${r.existing} (it would be taken, never a second one).` : 'No pull request open for the branch: one would be opened.',
+    ...(r.preview ? [`On the owner's card until ${formatDateTime(r.preview.until)}: their Confirm there sends exactly this title and text, for this commit, once. A new dry run replaces it.`] : []),
     `Title: ${r.title}`,
     'Text:',
     '-----',

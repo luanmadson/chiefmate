@@ -19,7 +19,7 @@ import { noteManagerTurn } from './instructions.mjs';
 import { accountFor, outOfUsage, outReason, switchLines } from './switch.mjs';
 import { formatDateTime, formatDuration, formatNumber, formatPercent, locale, t } from './i18n.mjs';
 import { LEAD, leadReviews, leadSituation, openInbox } from './leads.mjs';
-import { githubRepo } from './localpr.mjs';
+import { githubRepo } from './pushes.mjs';
 import { processes } from './machine.mjs';
 import { autopilotLine, weekLine } from './autopilot.mjs';
 import { energyLine } from './energy.mjs';

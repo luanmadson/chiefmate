@@ -886,6 +886,17 @@ textarea { resize: vertical; min-height: 64px; }
 .decision-detail[open] { padding-bottom: 4px; }
 .decision-detail-body { margin: 6px 0; padding: 8px 12px; background: var(--panel); border: 1px solid var(--line); }
 .decision-detail-body p:last-child { margin-bottom: 0; }
+/* Deliveries to send (sendGroupHtml in ui/app.js): a row each (its task, its title and where its send stands, Send),
+   then Send the N; their own cards folded under them */
+.send-rows { margin-top: 8px; border-top: 1px solid var(--line); }
+.send-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.send-ref { flex: none; color: var(--muted); font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.send-title { flex: 1; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.send-title small { display: block; margin-top: 1px; color: var(--muted); font-size: var(--fs-sm); }
+.send-row > .button { flex: none; }
+.send-more > summary { padding: 6px 0; color: var(--muted); font-size: var(--fs-sm); }
+.send-all { display: flex; margin-top: 8px; }
+.send-cards > .decision { margin-top: 8px; }
 /* Buttons of 36 px (44 px on a touch screen), as wide as their label */
 .decision-buttons { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .decision-buttons .button, .decision-buttons .button.secondary { min-height: var(--control); padding: 0 6px; font-size: 12.5px; font-weight: 500; background: transparent; border-color: transparent; color: var(--muted); }
@@ -1376,6 +1387,30 @@ details summary { cursor: pointer; }
 /* What a confirmation can't undo afterwards (a merge, what a push sends), apart, in red */
 .confirm .confirm-final { margin: 8px 0 0; padding: 7px 10px; background: color-mix(in srgb, var(--error) 8%, transparent); color: var(--strong); }
 .confirm-final[hidden] { display: none; }
+/* The preview of a send (openSendPreview in ui/app.js): for each pull request, where it goes, the commit its OK covers,
+   its title and its text, or why they aren't there; the buttons stay in sight at the bottom */
+.confirm.send-dialog { width: min(720px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; padding-bottom: 0; }
+.send-dialog p { white-space: normal; max-height: none; overflow: visible; }
+.send-block { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.send-block h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; color: var(--strong); overflow-wrap: anywhere; }
+.send-facts { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 4px 12px; margin: 0; font-size: 13px; }
+.send-facts dt { color: var(--muted); }
+.send-facts dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.send-dialog .send-text-label { margin: 10px 0 4px; color: var(--muted); font-size: 12.5px; }
+.send-text { padding: 2px 12px; background: var(--bg); border: 1px solid var(--line); font-size: 13px; overflow-wrap: anywhere; }
+.send-dialog .send-text p { margin: 8px 0; line-height: 1.55; }
+.send-text :is(ul, ol) { margin: 8px 0; padding-left: 20px; }
+.send-tbd { color: var(--muted); }
+.send-text.send-tbd { border-style: dashed; }
+.send-dialog .confirm-final { margin-top: 14px; }
+.send-actions { position: sticky; bottom: 0; margin: 14px -20px 0; padding: 12px 20px 16px; background: var(--panel); border-top: 1px solid var(--line); }
+.send-actions .button[hidden] { display: none; }
+@media (max-width: 600px) {
+  .send-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .send-facts dt { margin-top: 6px; }
+  .send-actions { flex-wrap: wrap; }
+  .send-actions .button { flex: 1 1 auto; }
+}
 /* Strong confirmation (strongConfirm in ui/app.js): hold the red button for 2 seconds, or type the word */
 .strong-confirm { border-color: var(--urgent); }
 .hold-button { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 48px; margin: 14px 0 12px; padding: 8px 14px; overflow: hidden; appearance: none; background: transparent; border: 1px solid var(--urgent); border-radius: 0; color: var(--urgent); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }

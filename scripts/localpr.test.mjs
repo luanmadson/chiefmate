@@ -1,5 +1,6 @@
 // Tests of a local delivery sent as a pull request (src/localpr.mjs): the owner's click on its card records the OK and
-// sends it (a plain push, then "gh pr create" with the delivery's title and text, no trace of Chiefmate); the manager's
+// sends it (a plain push, then "gh pr create" with the delivery's title and text, or those of the manager's preview,
+// which someone else's repository requires; no trace of Chiefmate); the manager's
 // open-pr only uses that OK, while the branch and the text are still what was agreed; every refusal sends nothing; an
 // open pull request is taken, never a second; nothing is ever merged; once open, it is followed like any pull request
 // and settles when GitHub shows it merged.
@@ -172,12 +173,18 @@ const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k])
 const remoteTip = (bare, branch) => spawnSync('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`], { cwd: bare, encoding: 'utf8' }).stdout.trim();
 const sends = () => readDecisionLog().filter(e => e.kind === 'send');
 const click = (run, extra = {}) => decisions.decide({ card: cardOf(run).id, action: 'send', ...extra }, cardsNow(), { config });
+// The manager's dry run of a run's delivery, its card's preview (src/localpr.mjs, previewOf), with gh reachable: what a
+// send to someone else's repository takes. Returns the preview ({ at, until }).
+const previewed = async (run, { title = 'Make the header fit small screens', body = 'The header now fits small screens.\n\nTested on a phone and a laptop.\n' } = {}) =>
+  (await localpr.sendOnWords({ run: run.id, title, body, dryRun: true, by: 'manager' }, { config })).preview;
+// The owner's click on the preview the card shows.
+const confirm = async (run, text) => click(run, { preview: (await previewed(run, text)).at });
 
 test("the card offers to send a local delivery: the main button on work someone else reviews, beside Approve otherwise", () => {
   const third = track(delivered('site'));
   const c = cardOf(third);
   assert.equal(c.thirdParty, true);
-  assert.deepEqual({ ...c.send, title: c.send.title }, { repo: 'acme/site', branch: third.branch, base: 'main', title: 'Fix the header', failed: null, granted: null });
+  assert.deepEqual({ ...c.send, title: c.send.title }, { repo: 'acme/site', branch: third.branch, base: 'main', title: 'Fix the header', failed: null, granted: null, preview: null, asked: null, needsPreview: true });
   assert.equal(c.followUp.state, 'unsent', 'not sent yet: nothing reached the reviewer');
   const rows = cardOutcomes(c, t);
   assert.deepEqual(rows.map(r => [r.action ?? r.act, r.style]), [['send', 'primary'], ['discard', 'danger']]);
@@ -187,6 +194,7 @@ test("the card offers to send a local delivery: the main button on work someone 
   const m = cardOf(mine);
   assert.equal(m.thirdParty, false);
   assert.equal(m.approve, true, 'Approve still merges into the clone');
+  assert.equal(m.send.needsPreview, false, "the owner's own repository takes the delivery's own text");
   assert.deepEqual(cardOutcomes(m, t).map(r => [r.action, r.style]), [['approve', 'primary'], ['send', 'secondary'], ['discard', 'danger'], ['later', 'secondary']]);
 
   // Not offered: a project with no repository on GitHub, one that delivers as pull requests.
@@ -200,12 +208,15 @@ test("without the owner's OK the manager's open-pr sends nothing; the owner's cl
   assert.equal(ghCalls().length, before, 'gh never asked');
   assert.equal(remoteTip(site.bare, run.branch), '', 'nothing pushed');
 
-  // The owner's click while GitHub is unreachable: the OK is on record, bound to the tip and the text; the push went.
+  // The owner's click on the manager's preview while GitHub is unreachable: the OK is on record, bound to the tip and
+  // the preview's title and text; the push went.
+  const shown = await previewed(run);
   setGh({ down: true });
-  const failed = await click(run);
+  const failed = await click(run, { preview: shown.at });
   assert.equal(failed.done, 'send_failed');
   const ok = readRun(run.id).prGrant;
   assert.deepEqual([ok.by, ok.via, ok.tip, ok.repo, ok.branch, ok.base, ok.used], ['owner', 'app', run.deliveredCommit, 'acme/site', run.branch, 'main', null]);
+  assert.deepEqual([ok.title, ok.preview], ['Make the header fit small screens', shown.at]);
   const entry = sends().find(e => e.id === ok.decision);
   assert.deepEqual([entry.by, entry.via, entry.ref, entry.to, entry.final], ['owner', 'app', run.id, 'allowed', true]);
   assert.equal(readRun(run.id).pullRequest, undefined);
@@ -227,9 +238,10 @@ test("without the owner's OK the manager's open-pr sends nothing; the owner's cl
 
   const create = ghCalls().filter(c => c.args[1] === 'create').at(-1);
   const at = name => create.args[create.args.indexOf(name) + 1];
-  assert.deepEqual([at('--repo'), at('--base'), at('--head'), at('--title')], ['acme/site', 'main', run.branch, 'Fix the header on phones']);
-  assert.match(create.body, /The header fits small screens\./);
-  assert.match(create.body, /What changed: the header\./);
+  // The manager's title and text, never the review's report.
+  assert.deepEqual([at('--repo'), at('--base'), at('--head'), at('--title')], ['acme/site', 'main', run.branch, 'Make the header fit small screens']);
+  assert.match(create.body, /^The header now fits small screens\.\n\nTested on a phone and a laptop\.\n?$/);
+  assert.doesNotMatch(create.body, /What changed|Recommendation/);
   for (const text of [create.body, at('--title'), at('--head')]) {
     assert.doesNotMatch(text, /chiefmate|Done by|generalist|localpr-/i, 'no trace in the title, the text or the branch');
   }
@@ -252,8 +264,9 @@ test("without the owner's OK the manager's open-pr sends nothing; the owner's cl
 
 test('the OK holds only for what was agreed: a new commit on the branch needs a new click', async () => {
   const run = track(delivered('site'));
+  const shown = await previewed(run);
   setGh({ down: true });
-  assert.equal((await click(run)).done, 'send_failed');
+  assert.equal((await click(run, { preview: shown.at })).done, 'send_failed');
   setGh({ down: false });
   const work = path.join(scene, `later-${next()}`);
   git(scene, 'clone', '-q', site.clone, work);
@@ -267,15 +280,15 @@ test('the OK holds only for what was agreed: a new commit on the branch needs a 
   await assert.rejects(localpr.sendWithOk(run.id, { config }), /changed since the owner's OK/);
   assert.equal(ghCalls().filter(c => c.args[1] === 'create').length, creates);
   assert.equal(remoteTip(site.bare, run.branch), run.deliveredCommit, 'the new commit was not pushed');
-  // A text changed since the OK is refused the same way.
-  const other = track(delivered('site'));
+  // A text changed since the OK is refused the same way (the delivery's own, in the owner's own repository).
+  const other = track(delivered('shop'));
   setGh({ down: true });
   await click(other);
   setGh({ down: false });
   saveRun({ ...readRun(other.id), prOutcome: { ...readRun(other.id).prOutcome, change: 'Another text.' } });
   await assert.rejects(localpr.sendWithOk(other.id, { config }), /title, the text or the target changed/);
-  // The owner's new click is a new OK: it goes.
-  assert.equal((await click(readRun(run.id))).done, 'pr_opened');
+  // The owner's new click, on a new preview (the one before went with the failed send), is a new OK: it goes.
+  assert.equal((await confirm(readRun(run.id))).done, 'pr_opened');
 });
 
 test('a pull request already open for the branch is taken, never a second one', async () => {
@@ -335,7 +348,7 @@ test('a push GitHub refuses is never forced: the branch there stays as it was an
   const before = remoteTip(site.bare, run.branch);
   rmSync(theirs, { recursive: true, force: true });
   const creates = ghCalls().filter(c => c.args[1] === 'create').length;
-  const r = await click(run);
+  const r = await confirm(run);
   assert.equal(r.done, 'send_failed');
   assert.match(r.why, /was refused/);
   assert.equal(remoteTip(site.bare, run.branch), before, 'their commit is still there');
@@ -345,7 +358,7 @@ test('a push GitHub refuses is never forced: the branch there stays as it was an
 
 test('once merged on GitHub it settles like any pull request; nothing in this path ever merged', async () => {
   const run = track(delivered('site'));
-  const r = await click(run);
+  const r = await confirm(run);
   assert.equal(r.done, 'pr_opened');
   writeFileSync(prStates, JSON.stringify({ [r.url]: { state: 'MERGED', reviewDecision: 'APPROVED', reviewRequests: [], latestReviews: [] } }));
   // The first reading after the pull request opened (the background one may not have run yet).

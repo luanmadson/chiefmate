@@ -24,6 +24,12 @@ const git = (dir, ...args) => {
 /** "owner/name" (lowercase) for a GitHub address or "owner/name", the address itself otherwise. */
 export const repoOf = url => (/github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\/?$/i.exec(url ?? '')?.[1] ?? String(url ?? '').trim()).toLowerCase();
 
+/** The project's repository as "owner/name" when it is on GitHub, else null (a local folder, none). */
+export function githubRepo(project) {
+  const repo = typeof project?.repository === 'string' ? repoOf(project.repository) : '';
+  return /^[\w-]+\/[\w.-]+$/.test(repo) ? repo : null;
+}
+
 // Files that change a database's structure, by the usual conventions: a "migrations" (or "migration", "migrate")
 // folder, Alembic's "alembic/versions", or Flyway's "V<n>__<name>.sql".
 const MIGRATION = /(^|\/)(migrations?|migrate|alembic\/versions)\/|(^|\/)V\d+(_\d+)*__[^/]*\.sql$/i;

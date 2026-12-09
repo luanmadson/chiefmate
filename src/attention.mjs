@@ -21,6 +21,7 @@ import { RAM_BACK, RAM_LOW, availableResets, backupText, current, loginNotices, 
 import { settleWaitingItems } from './planning.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { offMainOwnerText } from './update.mjs';
+import { githubRepo } from './pushes.mjs';
 import { readState, readUsage, saveState, settleRunOutside } from './store.mjs';
 import { LOGIN_MINUTES, readerAccounts, readerSettings, readerStatus, signInNeeded } from './usagepage.mjs';
 import { ROOT } from './util.mjs';
@@ -79,11 +80,14 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     });
   }
   // Someone else reviews the project's work ("merge_by_owner": false): its pull requests only inform, until merged or
-  // closed on GitHub ("third": no seen mark takes them away, so their state keeps being read and settles them).
+  // closed on GitHub ("third": no seen mark takes them away, so their state keeps being read and settles them). A local
+  // delivery of it not sent yet, whose repository is on GitHub, waits for the owner instead: only their OK sends it
+  // there (src/localpr.mjs).
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
-  const prNotice = (project, title) => (byOther(project)
-    ? { level: 'info', title: t('Waiting for a third-party review'), lasting: true, seenable: false, third: true }
-    : { level: 'important', title });
+  const toSend = (project, url) => !url && config?.projects?.[project]?.deliver === 'local' && !!githubRepo(config.projects[project]);
+  const prNotice = (project, title, url = null) => (!byOther(project) ? { level: 'important', title }
+    : toSend(project, url) ? { level: 'important', title: t('Waiting for your OK to send'), seenable: false, third: true }
+      : { level: 'info', title: t('Waiting for a third-party review'), lasting: true, seenable: false, third: true });
 
   // Urgent: a step or a live session waits for the owner (a session's permission asked included). A step's call the
   // owner left for later ("Not now", src/needs.mjs) stays, as important: its step went on.
@@ -251,7 +255,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
     add({
       id: `plan:${i.id}:${delivery?.id ?? url ?? ''}`, level: 'important', kind: url ? 'pr' : 'proposal', title: url ? t('Pull request waiting for your approval') : t('Waiting for your action'),
       text: `${taskRef(i, codes)} ${i.title}`, view: 'planning', project: i.project || null, at: i.updated ?? null, url, run: delivery?.id ?? null,
-      ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action')) : {}),
+      ...(url || i.run ? prNotice(i.project, url ? t('Pull request waiting for your approval') : t('Waiting for your action'), url) : {}),
       ...(toApprove ? {} : { level: 'info', lasting: true }),
       ...(stalled && !byOther(i.project) ? { remind: STALE_HOLD } : {}),
     });
@@ -268,7 +272,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   for (const r of runs) {
     if (r.status !== 'done' || !(r.pullRequest || r.delivered) || r.merged || r.discarded || onBoard.has(r.pullRequest) || onBoard.has(r.id) || !ago(r.ended, STALE_FOR)) continue;
     const title = r.pullRequest ? t('Pull request waiting for your approval') : t('Branch waiting for your approval');
-    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title), ...(staleDelivery(r) && !byOther(r.project) ? { remind: STALE_HOLD } : {}) });
+    add({ id: `pr:${r.id}`, kind: 'pr', text: r.title, view: 'log', project: r.project, run: r.id, at: r.ended, url: r.pullRequest ?? null, ...prNotice(r.project, title, r.pullRequest ?? null), ...(staleDelivery(r) && !byOther(r.project) ? { remind: STALE_HOLD } : {}) });
   }
   // Important: a delivery stalled, past STALE_AFTER with no merge or discard. None for one someone else reviews: it waits
   // for that person, not for the owner, and its card already says how long it has waited (and, after a week, to remind).
