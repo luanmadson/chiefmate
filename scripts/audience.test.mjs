@@ -357,6 +357,12 @@ test('the server: fetches a made-up endpoint, answers /api/audience, and the key
       child.kill();
       await new Promise(r => child.once('exit', r));
     }
-    rmSync(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    try {
+      rmSync(app, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    } catch (error) {
+      // On Windows, a command the server started (git, gh) may still run in the folder after the server is gone and
+      // keep it locked: what the test checks is above, and the folder is left in the system's temporary folder.
+      if (!['EPERM', 'EBUSY'].includes(error.code)) throw error;
+    }
   }
 });

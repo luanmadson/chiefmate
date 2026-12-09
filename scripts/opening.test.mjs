@@ -23,6 +23,7 @@ const { readRun, saveRun } = await import('../src/store.mjs');
 const { formatDate, formatDateTime } = await import('../src/i18n.mjs');
 const { addItem, followCitedPrs, planItems } = await import('../src/planning.mjs');
 const { followNamedPrs } = await import('../src/openprs.mjs');
+const { citesOf } = await import('../src/prcites.mjs');
 
 after(() => {
   if (own) rmSync(temp, { recursive: true, force: true });
@@ -283,4 +284,22 @@ test('a project with no repository on GitHub opens as before: nothing asked, no 
   assert.equal(await checkProjectPrs(local.config, local.key, { gh: async () => (asked++, { code: 0, output: 'OPEN' }), runs: [], items: [] }), null);
   assert.equal(asked, 0);
   assert.ok(!mattersText(openMatters(config, key, { runs: [], items: [], github: null }), 'Ana').includes('checked on GitHub'));
+});
+
+test("a command, a flag or a date is no pull request: close-pr 2026-12-04-1334-generalist, --pr 12", () => {
+  assert.deepEqual(citesOf('Run close-pr 2026-12-04-1334-generalist and plan set 5 --pr 12, then PR #7.', 'acme/site').prs, [7]);
+  assert.deepEqual(citesOf('PR 2026-12-04 was a date; pr 12 and pull request 13 count.', 'acme/site').prs, [12, 13]);
+});
+
+test('a pull request the text names that GitHub says does not exist is set aside, not asked at each reading', async () => {
+  const { key, config } = project();
+  addItem({ project: key, title: 'Typo', description: 'Follows PR #9999.', status: 'waiting_owner' });
+  const asked = [];
+  const gh = async (...args) => {
+    asked.push(args[2]);
+    return { code: 1, output: 'GraphQL: Could not resolve to a PullRequest with the number of 9999. (repository.pullRequest)' };
+  };
+  await followNamedPrs(config, { gh, runs: [], items: planItems() }); // no problem thrown
+  await followNamedPrs(config, { gh, runs: [], items: planItems() });
+  assert.deepEqual(asked, [`https://github.com/acme/${key}/pull/9999`]);
 });

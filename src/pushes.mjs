@@ -44,9 +44,12 @@ const LISTED = 20;
 export function pushFacts({ dir, remote, src, branch }) {
   const url = /[:/]/.test(remote) ? remote : git(dir, 'remote', 'get-url', '--push', remote);
   const head = git(dir, 'symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).replace(`${remote}/`, '');
-  const commits = git(dir, 'log', '--format=%h %s', '-n', String(LISTED), src, '--not', `--remotes=${remote}`).split('\n').filter(Boolean);
-  const count = Number(git(dir, 'rev-list', '--count', src, '--not', `--remotes=${remote}`)) || commits.length;
   const base = /[:/]/.test(remote) ? '' : git(dir, 'rev-parse', '--verify', '--quiet', `refs/remotes/${remote}/${branch}`);
+  // Against the branch it goes to, when it is known: what moves there on GitHub, even when a commit is already in some
+  // other branch of the remote. Else, what no branch of the remote has.
+  const not = base ? [base] : [`--remotes=${remote}`];
+  const commits = git(dir, 'log', '--format=%h %s', '-n', String(LISTED), src, '--not', ...not).split('\n').filter(Boolean);
+  const count = Number(git(dir, 'rev-list', '--count', src, '--not', ...not)) || commits.length;
   const names = !count ? '' : base
     ? git(dir, '-c', 'core.quotePath=false', 'diff', '--name-only', `${base}...${src}`)
     : git(dir, '-c', 'core.quotePath=false', 'log', '--format=', '--name-only', src, '--not', `--remotes=${remote}`);

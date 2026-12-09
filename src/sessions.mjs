@@ -873,7 +873,7 @@ export function answerPermission(id, requestId, allow) {
   if (!request) throw new Error(t('Request not found.'));
   if (request.status !== 'open') return request;
   Object.assign(request, { status: allow ? 'done' : 'refused', done: now(), by: 'owner' });
-  if (allow) session.allowed = [...new Set([...(session.allowed ?? []), request.rule])];
+  if (allow) session.allowed = [...new Set([...(session.allowed ?? []), ...(request.rules ?? [request.rule])])];
   saveSession(session);
   remember(id, { kind: 'permission', request: request.id, status: request.status, text: request.what });
   if (allow) sayToSession(id, `${loadConfig().owner || 'The owner'} allowed this in the Chiefmate app: ${request.what}. You may do it now.`);
@@ -1228,10 +1228,13 @@ function permissionOf(denial, dir) {
   const input = denial?.tool_input ?? {};
   if (tool === 'Bash') {
     const command = String(input.command ?? '');
-    // The part of the command refused ("cd x && gh pr merge 1") and the rule of ASK_FIRST that covers it ("Bash(gh pr merge:*)").
-    const part = commandParts(command).find(p => ASK_FIRST.some(r => ruleCovers(r, p)));
-    const rule = part ? ASK_FIRST.find(r => ruleCovers(r, part)) : `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
-    return { tool, rule, what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(part ?? command, dir), command: clip(command, 2000) } };
+    // The parts of the command refused ("cd x && gh pr merge 1") and the rules of ASK_FIRST that cover them
+    // ("Bash(gh pr merge:*)"): every one, so that one yes lets the same command run again whole ("gh repo view .. &&
+    // git push .." needs two).
+    const parts = commandParts(command).filter(p => ASK_FIRST.some(r => ruleCovers(r, p)));
+    const rules = [...new Set(parts.map(p => ASK_FIRST.find(r => ruleCovers(r, p))))];
+    const rule = rules[0] ?? `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
+    return { tool, rule, ...(rules.length > 1 ? { rules } : {}), what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(parts[0] ?? command, dir), command: clip(command, 2000) } };
   }
   const what = describeAction(tool, input, dir);
   return { tool, rule: tool, what, explain: { summary: what, where: dir ?? '', ...unknownEffect(), command: clip(JSON.stringify(input), 2000) } };

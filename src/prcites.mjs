@@ -8,7 +8,9 @@ import { formatDate } from './i18n.mjs';
 
 // A list after the first number: ", #13", " and #14", " e #15" (the same form as the first: with "#" when it had one).
 const TAIL = String.raw`((?:\s*(?:,\s*(?:and\s+|or\s+|e\s+|ou\s+)?|\s+(?:and|or|e|ou)\s+|\s*[&/]\s*)#?\d+)*)`;
-const PR_WORDS = new RegExp(String.raw`\b(?:PRs?|pull\s+requests?)\s*(#?)(\d+)\b${TAIL}`, 'gi');
+// Not "close-pr 2026-12-04-…" nor "--pr 12": a word glued to a hyphen before it is a command or a flag, and a number
+// followed by a hyphen is a date or a run's id.
+const PR_WORDS = new RegExp(String.raw`(?<![\w-])(?:PRs?|pull\s+requests?)\s*(#?)(\d+)\b(?!-)${TAIL}`, 'gi');
 const ITEM_WORDS = new RegExp(String.raw`\b(?:board\s+)?(?:items?|itens)\s*(#?)(\d+)\b${TAIL}`, 'gi');
 const ADDRESS = /\bhttps?:\/\/github\.com\/([\w-]+\/[\w.-]+?)\/pull\/(\d+)/gi;
 const SHORT = /(?<![\w/.-])([\w-]+\/[\w.-]+)#(\d+)\b/g;

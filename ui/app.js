@@ -2153,7 +2153,7 @@ function attnNotice(i, brief = false) {
   // an account's alarm or switch the manager handles (src/attention.mjs) says so: it comes after what needs the owner
   const where = [i.manager ? t('The manager handles it') : '', r?.agent ? agentName(r.agent, i.project) : '', i.project ? projectName(i.project) : '', i.at ? relative(i.at) : ''].filter(Boolean).join(' · ');
   const links = [
-    r?.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '',
+    r?.url ? `<a href="${esc(appPath(r.url) ?? r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '',
     r?.openError ? esc(r.openError) : '',
     i.url ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
   ].filter(Boolean);
@@ -2900,7 +2900,7 @@ function requestCardHtml(i) {
   const r = i.request;
   const permission = r.kind === 'permission';
   const word = permission ? t('Permission') : t('To do');
-  const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  const address = r.url ? `<a href="${esc(appPath(r.url) ?? r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
   return `<article class="decision ask" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}"${projectStyle(i.project)}>
       ${whereHtml({ project: i.project, label: t('Live session'), age: ageHtml(i.at) })}
       <p class="q">${kindHtml(permission ? 'permission' : 'action', word)}${esc(i.text)}</p>
@@ -5715,7 +5715,7 @@ async function refreshDetail(force = false) {
       const done = q.resolved ? ` · ${esc(t('Settled by the manager: {what}', { what: q.resolved.what }))}`
         : q.ownerSaid ? ` · ${esc(t('Marked done by the manager on your words: "{words}"', { words: q.ownerSaid }))}`
         : q.answer || q.note ? ` · ${esc(t('Your answer: {answer}', { answer: [q.answer, q.note].filter(Boolean).join(' — ') }))}` : '';
-      return `<div>${stateHtml(status)} ${esc(q.what)}${q.url ? ` · <a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : ''}${parked}${q.status === 'open' ? `${requestWhy(q)} ${requestButtons(r.id, q, ' small')}${requestReply(r.id, q, ' small')}` : done}</div>`;
+      return `<div>${stateHtml(status)} ${esc(q.what)}${q.url ? ` · <a href="${esc(appPath(q.url) ?? q.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : ''}${parked}${q.status === 'open' ? `${requestWhy(q)} ${requestButtons(r.id, q, ' small')}${requestReply(r.id, q, ' small')}` : done}</div>`;
     }).join('')}</div>`
     : '';
   // The effort changes made while the run went on (they count from the step after them).

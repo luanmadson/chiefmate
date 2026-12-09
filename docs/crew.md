@@ -25,7 +25,7 @@ An agent of your own joins the crew of each project it lists, whether that proje
 }
 ```
 
-- `base` gives the tools and the instructions (`agents/<base>.md`, with the installation's notes for that base, `crew.<base>.extra_instructions`); `instructions` comes after them, under "Your own instructions", and the prompt says who the agent is (name, specialty, rank).
+- `base` gives the tools and the instructions (`agents/<base>.md`, with the installation's notes for that base, `crew.<base>.extra_instructions`); `instructions` comes after them, under "Your own instructions" (an `extra_instructions` written there too comes last, under "Notes for this installation"), and the prompt says who the agent is (name, specialty, rank).
 - `model`, `effort`, `tool` and `max_minutes` override the base's. The effort follows [docs/effort.md](effort.md): `effort <id> <level>` writes `agents.<id>.effort`, and `projects.<id>.effort` still sets it for one project.
 - `status`: `active`, or `inactive` for an agent that takes no new work (tasks, missions, the team lead's plans and the board stop offering it). A run already queued for it still runs. The base agents and the projects' members take `status` too, in `crew.<id>` and in the project's crew. A base agent's status and rank are its own, in the general crew: a project's member or team lead based on it keeps its own.
 - Tasks, missions, `ask` (the lead plans for the agents of the project's crew) and `plan triage --agent` take the agent's id, or its key: `generalist@site` names the member `generalist` of the project `site`.

@@ -375,8 +375,12 @@ function syncRun(run) {
   if (!board?.items) return;
   let changed = false;
   let freed = false;
+  // A run takes its item back from another one, unless its work was set aside or the item follows a newer run (ids
+  // start with their date and time) and its own work was not merged: discarding a delivery a newer run of the same item
+  // replaced moves nothing.
+  const claims = item => run.plan != null && item.id === Number(run.plan) && item.run !== run.id && !run.discarded && !(item.run && String(item.run) > String(run.id) && !run.merged);
   for (const item of board.items) {
-    if (run.plan != null && item.id === Number(run.plan) && item.run !== run.id) {
+    if (claims(item)) {
       Object.assign(item, { run: run.id, run_status: null });
       // The matter it was queued with goes to an item that has none.
       const matter = !item.matter && sameMatter(board.items, item.project, run.matter);
@@ -418,6 +422,8 @@ function checkAgent(project, agent) {
   const id = memberId(clip(agent, 60), project);
   if (!id) return null;
   const members = taskMembers(project);
+  // --agent is who will do the item: the team lead plans and reviews, and a proposal made from its session is its own.
+  if (members && id === 'lead') throw new Error(`The team lead plans and reviews, it takes no item itself: --agent names who will do it (${members.join(', ')}), and a proposal from the lead's session is credited to it.`);
   if (members && !members.includes(id)) throw new Error(`${id} is not in the crew of ${project}. Use: ${members.join(', ')}.`);
   return id;
 }

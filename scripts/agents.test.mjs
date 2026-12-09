@@ -96,3 +96,11 @@ test("agents: the owner's words on a run go to each of its crew members, never t
   assert.equal(existsSync(agentLessonsFile('manager', project)), false);
   assert.deepEqual(addRunLesson({ ...config, agent_memory: false }, run, 'Another'), [], 'with the memory off, nothing');
 });
+
+test("agents: an agent's own extra_instructions reach its prompt, after its own instructions", async () => {
+  const { explicitAgent } = await import('../src/config.mjs');
+  const a = explicitAgent({ agents: { lawyer: { base: 'curator', name: 'Lia', instructions: 'Cite the law.', extra_instructions: 'Never sign for the owner.' } } }, 'lawyer');
+  assert.ok(a.instructions.includes('Cite the law.') && a.instructions.includes('Never sign for the owner.'), a.instructions.slice(-300));
+  assert.ok(a.instructions.indexOf('Cite the law.') < a.instructions.indexOf('Never sign for the owner.'));
+  assert.equal(a.extra_instructions, undefined);
+});

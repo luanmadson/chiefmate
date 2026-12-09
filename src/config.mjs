@@ -393,7 +393,7 @@ const RANK_WORDS = { junior: 'junior', mid: 'mid-level', senior: 'senior', lead:
 export function explicitAgent(config, id, agents = loadAgents(config), projectId = null) {
   const spec = config.agents?.[id];
   if (!spec || typeof spec !== 'object' || reservedAgentId(id, agents)) return null;
-  const { base: baseId, projects, instructions, specialty, name, rank, status, hired_at: hired, ...settings } = spec;
+  const { base: baseId, projects, instructions, extra_instructions: extra, specialty, name, rank, status, hired_at: hired, ...settings } = spec;
   const base = agents[baseId];
   if (!base || baseId === 'manager') return null;
   const shown = name || id;
@@ -404,6 +404,8 @@ export function explicitAgent(config, id, agents = loadAgents(config), projectId
     ...partsOf(base),
     { key: 'agent-identity', source: `agents.${id}`, text: `\n\n## Who you are\n\n${who.join(' ')}` },
     ...(instructions ? [{ key: 'agent-own', source: `agents.${id}.instructions`, text: `\n\n## Your own instructions\n\n${instructions}` }] : []),
+    // The field the crew's roles use: an agent's own takes "instructions", but one written here still reaches it.
+    ...(extra ? [{ key: 'agent-extra', source: `agents.${id}.extra_instructions`, text: `\n\n## Notes for this installation\n\n${extra}` }] : []),
   ];
   return {
     ...baseOf(base), ...settings, id, name: shown, base: baseId, explicit: true, specialty: specialty || null, rank: rank || null, status: status || 'active',

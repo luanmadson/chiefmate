@@ -246,6 +246,8 @@ export async function readOpenPrs(config = loadConfig(), { gh = ghRun, watch = [
 
 const NAMED_MAX = 10; // pull requests named only in board items' text, asked per reading
 const namedAsked = new Map(); // key -> when it was last asked: the ones asked longest ago go first
+const namedMissing = new Set(); // keys GitHub says don't exist: not asked again (nor told) until Chiefmate restarts
+const MISSING = /could not resolve to a pullrequest|no pull requests? found|not found/i;
 
 /**
  * The board items that name pull requests only in their text (citedPrKeys in src/planning.mjs) follow them: the states of
@@ -254,7 +256,7 @@ const namedAsked = new Map(); // key -> when it was last asked: the ones asked l
  */
 export async function followNamedPrs(config = loadConfig(), { gh = ghRun, runs = listRuns(), items = planItems() } = {}) {
   const runOf = id => runs.find(r => r.id === id) ?? null;
-  const keys = [...new Set(items.flatMap(i => citedPrKeys(i, config, runOf).filter(k => !i.pr_outcomes?.[k])))];
+  const keys = [...new Set(items.flatMap(i => citedPrKeys(i, config, runOf).filter(k => !i.pr_outcomes?.[k] && !namedMissing.has(k))))];
   if (!keys.length) return;
   const known = read().prs;
   const answers = new Map();
@@ -267,7 +269,9 @@ export async function followNamedPrs(config = loadConfig(), { gh = ghRun, runs =
     try {
       answers.set(key, { url, ...await prOutcome(url, gh) });
     } catch (error) {
-      problems.push(error);
+      // A number the text named that is no pull request (a misread, a typo): set aside, not a problem at each reading.
+      if (MISSING.test(error.message)) namedMissing.add(key);
+      else problems.push(error);
     }
   }
   if (answers.size) followCitedPrs(answers, config, { runOf: id => runOf(id) ?? readRun(id) });

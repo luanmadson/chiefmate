@@ -1,0 +1,51 @@
+// Tests of the working copies (src/workspace.mjs): the local delivery into the owner's clone, a partial one included
+// (cloned with --filter=blob:none, as the Atlas Público's). Real git, in a temporary folder of its own.
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { after, test } from 'node:test';
+
+process.env.CHIEFMATE_DATA ??= mkdtempSync(path.join(os.tmpdir(), 'chiefmate-workspace-data-'));
+process.env.CHIEFMATE_TEST = '1';
+const { deliverToClone } = await import('../src/workspace.mjs');
+
+const root = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-workspace-'));
+after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }));
+
+const git = (dir, ...args) => {
+  const r = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'core.autocrlf=false', ...args], { cwd: dir, encoding: 'utf8', windowsHide: true });
+  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const lines = tag => Array.from({ length: 3000 }, (_, i) => `${tag} line ${i}`).join('\n');
+
+test('a local delivery reaches a partial clone that never fetched the blobs it builds on', async () => {
+  const origin = path.join(root, 'origin.git');
+  git(root, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(origin, 'config', 'uploadpack.allowfilter', 'true');
+  const seed = path.join(root, 'seed');
+  git(root, 'clone', '-q', origin, seed);
+  writeFileSync(path.join(seed, 'a.txt'), lines('first'));
+  git(seed, 'add', '.');
+  git(seed, 'commit', '-qm', 'first');
+  git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  // The owner's clone, partial, checked out on the first version.
+  const clone = path.join(root, 'clone');
+  git(root, 'clone', '-q', '--filter=blob:none', pathToFileURL(origin).href, clone);
+  // A newer version on GitHub, whose blob the clone never fetches.
+  writeFileSync(path.join(seed, 'a.txt'), lines('second'));
+  git(seed, 'commit', '-qam', 'second');
+  git(seed, 'push', '-q', 'origin', 'HEAD:main');
+  git(clone, 'fetch', '-q', 'origin');
+  // The run's working copy changes that newer version a little: a thin pack would send a delta against its blob.
+  const work = path.join(root, 'work');
+  git(root, 'clone', '-q', origin, work);
+  git(work, 'checkout', '-q', '-b', 'cm/run');
+  writeFileSync(path.join(work, 'a.txt'), lines('second').replace('second line 5\n', 'SECOND line 5\n'));
+  git(work, 'commit', '-qam', 'change');
+  await deliverToClone(work, 'cm/run', clone);
+  assert.match(git(clone, 'show', 'cm/run:a.txt'), /SECOND line 5/);
+});
