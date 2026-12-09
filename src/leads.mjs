@@ -68,12 +68,16 @@ export function addMemoryLine(projectId, text, { source = null, at = new Date() 
   return { added: true, chars: body.length };
 }
 
-/** Takes out a line of the project's memory by its number (as project-memory lists them): the line, or null. */
+/**
+ * Takes out a line of the project's memory by its number as project-memory lists them (blank lines are not counted, so
+ * a memory written by a lead or by hand is numbered the same way): the line, or null.
+ */
 export function removeMemoryLine(projectId, n) {
   const lines = readMemory(projectId).split('\n');
-  const i = Number(n) - 1;
-  if (!Number.isInteger(i) || i < 0 || i >= lines.length || !lines[i].trim()) return null;
-  const [gone] = lines.splice(i, 1);
+  const listed = lines.map((l, i) => (l.trim() ? i : -1)).filter(i => i >= 0);
+  const k = Number(n) - 1;
+  if (!Number.isInteger(k) || k < 0 || k >= listed.length) return null;
+  const [gone] = lines.splice(listed[k], 1);
   saveMemory(projectId, lines.join('\n'));
   return gone;
 }
