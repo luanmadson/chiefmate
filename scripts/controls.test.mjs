@@ -172,6 +172,10 @@ test('project memory with no team lead: dated lines, no repeats, within its ceil
   leads.addMemoryLine(id, 'The counts come from the page, never from memory', { at });
   assert.equal(leads.readMemory(id), '- 2026-12-09 Planos never leaves the bar (owner, 09/12)\n- 2026-12-09 The counts come from the page, never from memory');
   assert.throws(() => leads.addMemoryLine(id, ' '), /What should/);
+  const blank = `${id}-blank`;
+  leads.saveMemory(blank, '# Decisions\n\n- one\n\n- two\n- three');
+  assert.equal(leads.removeMemoryLine(blank, 3), '- two', 'numbered as the list shows them, blank lines left out');
+  assert.equal(leads.readMemory(blank), '# Decisions\n\n- one\n\n- three');
   assert.match(leads.removeMemoryLine(id, 1), /Planos/);
   assert.equal(leads.removeMemoryLine(id, 5), null);
   assert.throws(() => {
