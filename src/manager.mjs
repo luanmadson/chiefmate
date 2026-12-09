@@ -33,6 +33,7 @@ import { requestsLine } from './charge.mjs';
 import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planItems, planningLine } from './planning.mjs';
+import { remindersLine } from './reminders.mjs';
 import { aboutLine, aboutOf, answerAbout } from './matters.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
@@ -285,6 +286,13 @@ export function situation(libraries = []) {
   // everything that waits for the owner in "Needs you", in one line (src/actions.mjs); the lines below detail some
   const cards = openCardsLine(config.owner || 'the owner');
   if (cards) lines.push(cards);
+  // the manager's own reminders, due and next (src/reminders.mjs); never a failed situation
+  try {
+    const reminders = remindersLine();
+    if (reminders) lines.push(reminders);
+  } catch (error) {
+    lines.push(`Reminders: not available (${error.message}).`);
+  }
   const questions = questionsLine();
   if (questions) lines.push(questions);
   const sessionPrs = openPrsLine();
@@ -919,7 +927,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo(),
     ? ` The events marked (quiet) ask nothing of ${owner} now: they are yours to act on (as below), and ${owner} hears of them in the next summary of the day, so don't mention them${alongside || loud.length || summary ? ' in this reply' : ''}, unless one turns out to need ${owner} (then ${card}).`
     : '';
   const ask = summary
-    ? `This is the summary of the day: the events that waited for it, which asked nothing of ${owner}, and what you did quietly since the last one. Write ${owner} ONE short summary, beginning with [report]: grouped by subject, the most important first, a line per group, no headings, no greeting; say what you did quietly in plain words. Leave out what changed nothing for ${owner}, and don't repeat the alerts the app already sent them (usage, sign-ins): at most a line on how things stand. End with one line on how many cards wait in "${t('Needs you')}" (your situation has them), without listing them, naming only an urgent one. Check the records only when a line would be wrong without it, and don't queue or change anything because of the summary alone.${loud.length ? ` In the same message, tell ${owner} about the other events above, apart from the summary.` : ''}${alongside ? ` Answer ${owner}'s message(s) first, in the same reply.` : ''}${silent}`
+    ? `This is the summary of the day: the events that waited for it, which asked nothing of ${owner}, and what you did quietly since the last one. Write ${owner} ONE short summary, beginning with [report]: grouped by subject, the most important first, a line per group, no headings, no greeting; say what you did quietly in plain words. Leave out what changed nothing for ${owner}, and don't repeat the alerts the app already sent them (usage, sign-ins): at most a line on how things stand. End with one line on how many cards wait in "${t('Needs you')}" (your situation has them), without listing them, naming only an urgent one. Check the records only when a line would be wrong without it, and don't queue or change anything because of the summary alone. When it brings the daily check, first do the points that are yours, quietly (close, move, discard, triage, as each line says), then give it one line in the summary: what you did, and what waits for ${owner}.${loud.length ? ` In the same message, tell ${owner} about the other events above, apart from the summary.` : ''}${alongside ? ` Answer ${owner}'s message(s) first, in the same reply.` : ''}${silent}`
     : alongside
       ? `Answer ${owner}'s message(s)${loud.length ? ` and, in the same reply, tell ${owner} about ${quiet.length ? 'the events not marked (quiet)' : 'these events'} in a few lines` : ''}.${silent}`
       : !loud.length
@@ -1332,13 +1340,15 @@ function handoff() {
   const notes = readText(NOTES_FILE);
   const parts = ['This conversation continues an earlier one, renewed because its context was filling up.'];
   if (summary) parts.push(`Your summary of it (data/manager/handoff.md):\n${summary}`);
+  if (/set as reminders:/i.test(summary)) parts.push('First, set each line under "Set as reminders:" with node src/cli.mjs remind <when> "<what>", unless your situation already has it.');
   if (notes) parts.push(`Your notes (data/manager/notes.md):\n${notes}`);
   return `<handoff>\n${parts.join('\n\n')}\n</handoff>\n\n`;
 }
 
 const HANDOFF_PROMPT = `Chiefmate is about to renew this conversation because its context is filling up. Write the handoff for your next conversation: it starts with this handoff and your notes in data/manager/notes.md, and nothing else from this one.
 - Short: at most 250 words, in bullet points.
-- What the owner asked and still expects, decisions and agreements, open threads, promises you made and what to check next.
+- What the owner asked and still expects, decisions and agreements, open threads, and what to check next.
+- A promise with a date or a time (to check something, to tell the owner) belongs in a reminder, which wakes you at its time: list the ones not set yet as reminders, under "Set as reminders:", one line each with its date or time, for your next conversation to set first. Leave out those already set: they come with the situation.
 - Leave out what is already in your notes, and the situation, which comes again with every message.
 Your reply is the handoff itself, with nothing before or after it.`;
 

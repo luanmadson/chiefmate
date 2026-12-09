@@ -1131,6 +1131,13 @@ export function promptParts({ run, step, project, previous, finalReview, changes
     add('lead', 'Chiefmate (src/leads.mjs)', lines.slice(3));
   } else if (lead && !finalReview) {
     add('memory', memorySource, memberLines({ run, step, lead, memory: readMemory(run.project), answers: answerLines(run.project, lead) }));
+  } else if (!lead) {
+    // With no team lead, the manager keeps it (cli.mjs project-memory add): every step and review of the project reads it.
+    const memory = readMemory(run.project);
+    if (memory) {
+      add('memory', memorySource, ['', '## Project memory (the lasting decisions and facts of this project, kept by the manager; read only)', memory, '',
+        finalReview ? 'Check the work against it too. Record what the project should remember from this run: node src/cli.mjs project-memory add <project> "<decision>" --source "run <id>".' : "Follow it. If you learn something lasting about the project (a decision of the owner's, a pitfall, where something is), say it in your report: the manager records it."]);
+    }
   }
   // Each crew member's own memory in this project (src/agents.mjs): read here, returned updated at the end of its step.
   const keeper = memoryKeeper(config, run, step, finalReview);

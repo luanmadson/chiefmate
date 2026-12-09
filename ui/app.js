@@ -3349,6 +3349,7 @@ const newsEvent = kind => ({
   conflict: t('pull request in conflict'), question_closed: t('question closed by itself'),
   lead_forward: t('passed on by a team lead'), window_reset: t('window reset'), summary: t('summary of the day'), older: t('earlier events'),
   pr_accepted: t('pull request accepted outside GitHub'), send_unblocked: t('send no longer waiting'),
+  reminder: t("manager's reminder"),
 }[kind] ?? kind);
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).

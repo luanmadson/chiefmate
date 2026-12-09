@@ -23,6 +23,7 @@ import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
 import { notOwnerWords, ownerWordsFound } from './needs.mjs';
+import { reminderNews, takeDueReminders } from './reminders.mjs';
 import { listRuns, readState, runEnded, saveState } from './store.mjs';
 import { DATA, clip, ensureDir, now, readJson, writeJson } from './util.mjs';
 
@@ -33,7 +34,7 @@ export const NEWS_EVENTS = [
   'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
   'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
   'conflict', 'question_closed', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
-  'pr_accepted', 'send_unblocked', 'summary',
+  'pr_accepted', 'send_unblocked', 'reminder', 'summary',
 ];
 
 // The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
@@ -42,7 +43,8 @@ export const NEWS_EVENTS = [
 // another identity, the same as another account's or no one signed in (src/identity.mjs, which holds its crew until the
 // manager confirms it), the result of an assisted sign-in (src/signin.mjs) and two accounts showing identical usage
 // readings (the identity check's second net): always told to the manager, whatever "manager_updates" says.
-const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins'];
+// The manager's own reminders (src/reminders.mjs) always reach it too: it set them.
+const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins', 'reminder'];
 
 /**
  * While the owner is away, these events wait for the summary when they are back (such as the session put in "Spend
@@ -110,6 +112,7 @@ export const NEWS_CLASSES = {
   account_twins: { class: 'now' },
   pr_accepted: { class: 'quiet' },
   send_unblocked: { class: 'quiet' },
+  reminder: { class: 'now', routine: 'quiet' },
   summary: { class: 'now' },
 };
 
@@ -410,12 +413,13 @@ export function notesText(notes, olderNotes = 0) {
 }
 
 /** The summary's event: what waited for it, as one text for the manager. */
-export function summaryEvent({ events, notes, olderNotes }, { since = null, at = Date.now() } = {}) {
+export function summaryEvent({ events, notes, olderNotes }, { since = null, at = Date.now(), check = '' } = {}) {
   const lines = events.map(e => `- [${formatDateTime(e.at)}] ${e.kind}: ${clip(String(e.text ?? ''), 400)}`);
   const parts = [
     `The summary is due${since ? ` (since ${formatDateTime(since)})` : ''}: ${events.length ? `${events.length} event(s) that waited for it` : 'no events'} and ${notes.length + olderNotes} note(s) of what you did quietly.`,
     lines.length ? `The events, oldest first:\n${lines.join('\n')}` : '',
     notesText(notes, olderNotes),
+    check,
   ];
   return { kind: 'summary', text: parts.filter(Boolean).join('\n\n'), at: new Date(at).toISOString(), class: 'now' };
 }
@@ -424,14 +428,14 @@ export function summaryEvent({ events, notes, olderNotes }, { since = null, at =
  * The summary, at its time: what waited goes to the manager as one "summary" event, which it turns into one message.
  * Nothing waiting, no summary (the time is marked handled). In away mode it waits: "back" takes it.
  */
-export async function flushSummary({ at = Date.now() } = {}) {
+export async function flushSummary({ at = Date.now(), check = '' } = {}) {
   const s = readSummary();
-  if (!s.events.length && !s.notes.length) {
+  if (!s.events.length && !s.notes.length && !check) {
     writeSummary({ ...s, last: new Date(at).toISOString() });
     return null;
   }
   takeSummary(at);
-  const event = summaryEvent(s, { since: s.last, at });
+  const event = summaryEvent(s, { since: s.last, at, check });
   const { deliverNews } = await import('./manager.mjs'); // here, not at the top: manager.mjs imports runs.mjs
   return deliverNews([event]);
 }
@@ -446,15 +450,45 @@ export async function checkSummary(config = loadConfig(), at = Date.now()) {
     writeSummary({ ...s, last: new Date(at).toISOString() });
     return null;
   }
-  if (summaryDue(times, s.last, at) == null || readState().away) return null;
-  return flushSummary({ at });
+  const slot = summaryDue(times, s.last, at);
+  if (slot == null || readState().away) return null;
+  return flushSummary({ at, check: await morningCheck(config, times, slot, at) });
+}
+
+/**
+ * The daily check (src/dailycheck.mjs) goes with the day's first summary ("manager_daily_check": false turns it off).
+ * '' at the other times, or when it fails: the summary never waits for it.
+ */
+export async function morningCheck(config, times, slot, at = Date.now()) {
+  if (config?.manager_daily_check === false || !times.length || new Date(slot).getHours() * 60 + new Date(slot).getMinutes() !== times[0]) return '';
+  try {
+    return await (await import('./dailycheck.mjs')).dailyCheck(config, at);
+  } catch (error) {
+    console.error('Daily check:', error.message);
+    return '';
+  }
+}
+
+/** The manager's reminders whose time came (src/reminders.mjs), each told once as a "reminder" event. */
+export function checkReminders(config = loadConfig(), at = Date.now()) {
+  try {
+    const due = takeDueReminders(at);
+    for (const r of due) reportEvent('reminder', reminderNews(r), { config, routine: !!r.quiet, ref: `reminder:${r.id}` });
+    return due;
+  } catch (error) {
+    console.error('Reminders:', error.message);
+    return [];
+  }
 }
 
 let summaryTimer = null;
 // Checked every minute rather than set for its time: a computer asleep or a time changed in the settings is caught.
 function startSummary() {
   if (summaryTimer || process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST) return;
-  const check = () => checkSummary().catch(error => console.error('Summary:', error.message));
+  const check = () => {
+    checkReminders();
+    return checkSummary().catch(error => console.error('Summary:', error.message));
+  };
   check();
   summaryTimer = setInterval(check, 60_000);
   summaryTimer.unref?.();
