@@ -33,7 +33,7 @@ export const NEWS_EVENTS = [
   'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
   'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
   'conflict', 'question_closed', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
-  'summary',
+  'pr_accepted', 'send_unblocked', 'summary',
 ];
 
 // The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
@@ -108,6 +108,8 @@ export const NEWS_CLASSES = {
   login_ending: { class: 'now' },
   account_signin: { class: 'quiet', urgent: 'now' },
   account_twins: { class: 'now' },
+  pr_accepted: { class: 'quiet' },
+  send_unblocked: { class: 'quiet' },
   summary: { class: 'now' },
 };
 

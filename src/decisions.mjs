@@ -42,6 +42,7 @@ import { closePr, discardRun, fixFor, fixState, ghLogin, ghRun, mergePr, mergeRu
 import { notOwnerWords, ownerWordsFound, reopenRequest, requestUndoBlock } from './needs.mjs';
 import { logPower, REBOOT_CONFIRM_MINUTES, REBOOT_COUNTDOWN_S, rebootRefusal, stopSystem } from './power.mjs';
 import { newsPending, pendingNewsRefs, reportEvent, withdrawNews } from './news.mjs';
+import { waitOf } from './ongithub.mjs';
 import { notify } from './notify.mjs';
 import { mergedPrs, notePr, prKey, prState, rereadPr, settlePr } from './openprs.mjs';
 import { decideItem, itemUndoBlock, planItem, planItems, undoItemDecision } from './planning.mjs';
@@ -950,7 +951,8 @@ export function projectReviewer(config, project) {
 
 /**
  * The state of a pull request someone else reviews, for its card, from the background reading (src/attention.mjs):
- * merged or closed, else what its review says (changes requested, approved), else open; null before the first reading.
+ * merged, closed or accepted by the reviewer's own flow (src/ongithub.mjs), else what its review says (changes
+ * requested, approved), else open; null before the first reading.
  */
 export const followState = read => (!read?.state ? null : read.state !== 'open' ? read.state : read.review ?? 'open');
 
@@ -959,32 +961,50 @@ export const followState = read => (!read?.state ? null : read.state !== 'open' 
  * never counted (countedCard in src/pulse.mjs). No level (approval null: the badge says who reviews instead), no
  * recommendation and no Approve; the final review's verdict is an opinion for whoever reviews it ("opinion"). What it
  * gives its own follow-up place, "followUp": { reviewer (its name, or null: someone else), reviewerFrom ('settings',
- * 'github' or null), since (when it was delivered), state (followState, null when not read yet, or "unsent": a local
- * delivery the owner has not sent yet, whose card's main button sends it, src/localpr.mjs), checked (that
- * reading's time), overdue (waiting over REMIND_AFTER and still open), remind (a reminder for the reviewer, in the
- * project's language, ready to paste on GitHub) }. The owner may close it (Close, with its confirmation), never the manager.
+ * 'github' or null), since (when it was delivered), state (followState, null when not read yet; "unsent": a local
+ * delivery the owner has not sent yet, whose card's main button sends it, src/localpr.mjs; "waiting": one whose send
+ * waits for another pull request, with no Send; "accepted": taken in by the reviewer's own flow, not yet in GitHub's
+ * main), say (the line of the last two, with who accepted it or what it waits for), accepted ({ by, at, commit, how }),
+ * waitsFor (src/ongithub.mjs, waitOf), link (how its pull request was found when its card didn't send it: { how, by,
+ * at }), checked (that reading's time), overdue (waiting over REMIND_AFTER and still open), remind (a reminder for the
+ * reviewer, in the project's language, ready to paste on GitHub) }. The owner may close it (Close, with its
+ * confirmation), never the manager.
  */
 function thirdPartyCard(notice, run, item, config, { label, failed, review, byLead, needs }) {
   const project = run.project;
   const read = run.pullRequest ? pullRequestReview(run.pullRequest) : null;
   const named = projectReviewer(config, project);
-  const reviewer = named ?? (read?.reviewers?.length ? read.reviewers.map(x => `@${x}`).join(', ') : null);
-  // A local delivery not sent yet (src/localpr.mjs): nothing reaches the reviewer before the owner's own Send.
-  const send = sendOffer(run, config);
-  const state = send ? 'unsent' : followState(read);
+  // Taken in by the reviewer's own flow: as the reading saw it, else, not read yet or GitHub out of reach, as kept on
+  // the run since (src/ongithub.mjs).
+  const accepted = read?.accepted ?? (!read?.state && run.prAccepted ? run.prAccepted : null);
+  // Who reviews: the settings' name, else whom GitHub names, else who wrote the closing that accepted it.
+  const reviewer = named ?? (read?.reviewers?.length ? read.reviewers.map(x => `@${x}`).join(', ') : accepted?.how === 'comment' && accepted.by ? `@${accepted.by}` : null);
+  // A local delivery not sent yet (src/localpr.mjs): nothing reaches the reviewer before the owner's own Send. None
+  // while it waits for another pull request to be in GitHub's main (src/ongithub.mjs, waitOf): no Send then.
+  const offer = sendOffer(run, config);
+  const waits = offer ? waitOf(run) : null;
+  const send = waits ? null : offer;
+  const state = waits ? 'waiting' : send ? 'unsent' : followState(read) ?? (accepted ? 'accepted' : null);
   const since = run.ended ?? notice.at ?? null;
   const overdue = !!since && (!state || ['open', 'changes_requested'].includes(state)) && Date.now() - Date.parse(since) > REMIND_AFTER;
   const lang = config.projects?.[project]?.language || config.language || undefined;
-  const remind = run.pullRequest ? (reviewer
+  const remind = run.pullRequest && state !== 'accepted' ? (reviewer
     ? t('Hi {name}, could you take a look at this pull request when you have a moment? Thank you!', { name: named ?? reviewer }, lang)
     : t('Hi, could you take a look at this pull request when you have a moment? Thank you!', {}, lang)) : '';
   const opinion = review ? verdictRecommendation(review, { forReviewer: true }) : null;
   // The delivery's brief (src/deliveries.mjs), less its line for when the owner is the one who reviews.
   const brief = runBrief(run, config);
   const ownReview = t('Nothing to do besides reviewing it.', {}, config.language || 'en');
+  // Who took it in: the reviewer named in the settings, else the one who wrote its closing, else the reviewer.
+  const taker = named ?? (accepted?.how === 'comment' && accepted.by ? `@${accepted.by}` : reviewer) ?? t('the reviewer');
+  const pr = waits ? (waits.number ? `PR #${waits.number}` : waits.pr) : '';
   const words = {
     open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
     merged: t('Merged on GitHub'), closed: t('Closed on GitHub'), unsent: t('Not sent yet: it waits for your OK'),
+    accepted: t("Accepted by {who}, still outside GitHub's main", { who: taker }),
+    waiting: waits?.over ? t("{pr} is in GitHub's main: the manager brings this delivery up to date and writes its text", { pr })
+      : waits?.closed ? t('{pr} was closed without going in: the manager decides what this delivery waits for', { pr })
+        : t("Waiting for {pr} to be in GitHub's main", { pr }),
   };
   return {
     id: notice.id, kind: 'merge', level: notice.level, seen: false, at: notice.at, project, label,
@@ -1001,12 +1021,17 @@ function thirdPartyCard(notice, run, item, config, { label, failed, review, byLe
     signs: [
       { state: review ? 'good' : 'warn', text: review ? byLead ? t('Reviewed by the team lead') : t('Reviewed by the manager') : byLead ? t('No verdict from the team lead was found.') : t('No final review by the manager.') },
       failed ? { state: 'bad', text: t('{count} {count:check|checks} failed', { count: failed }) } : (run.checks ?? []).length ? { state: 'good', text: t('The checks passed.') } : null,
-      state ? { state: { approved: 'good', changes_requested: 'bad', closed: 'bad', merged: 'good' }[state] ?? 'wait', text: words[state] } : null,
+      state ? { state: { approved: 'good', changes_requested: 'bad', closed: 'bad', merged: 'good', accepted: 'good' }[state] ?? 'wait', text: words[state] } : null,
       sendFailedSign(send),
     ].filter(Boolean),
     send,
     brief: { ...brief, lines: brief.lines.filter(line => line !== ownReview) }, compare: compareCached(run),
-    followUp: { reviewer, reviewerFrom: named ? 'settings' : reviewer ? 'github' : null, since, state, checked: read?.checked ?? null, overdue, remind },
+    followUp: {
+      reviewer, reviewerFrom: named ? 'settings' : reviewer ? 'github' : null, since, state, checked: read?.checked ?? null, overdue, remind,
+      say: ['accepted', 'waiting'].includes(state) ? words[state] : null,
+      accepted: accepted ? { by: accepted.by ?? null, at: accepted.at ?? null, commit: accepted.commit ?? null, how: accepted.how ?? null } : null,
+      waitsFor: waits, link: run.prLink?.at && !run.prLink.none ? { how: run.prLink.how, by: run.prLink.by, at: run.prLink.at } : null,
+    },
     url: run.pullRequest ?? null, run: run.id, item: item?.id ?? null, approve: false, thirdParty: true, approval: null, hold: null, approvedBefore: null,
   };
 }

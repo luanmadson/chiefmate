@@ -2805,19 +2805,22 @@ function followCardHtml(c, { outcomes, buttons, links }) {
     open: t('Waiting for the review on GitHub'), changes_requested: t('Changes requested on GitHub'), approved: t('Approved on GitHub, waiting for the merge'),
     merged: t('Merged on GitHub'), closed: t('Closed on GitHub'), unsent: t('Not sent yet: it waits for your OK'),
   };
+  // Accepted by the reviewer's own flow, or a send that waits for another pull request: the server's line, with who
+  // accepted it or what it waits for (src/decisions.mjs thirdPartyCard).
+  const line = f.say ?? words[state] ?? t('Not read from GitHub yet');
   const who = f.reviewer ? t('Reviewer: {name}', { name: f.reviewer }) : t('Reviewer: nobody named on GitHub');
   const facts = [esc(who), f.since ? esc(waitedFor(f.since)) : ''].filter(Boolean).join(' · ');
   const summary = c.opinion?.short
     ? `${esc(t('Opinion for the reviewer'))}: <strong>${esc(c.opinion.short)}</strong>` : esc(t('Details'));
   const body = [
-    signsHtml(c.signs?.filter(s => !s.send && !Object.values(words).includes(s.text)), esc),
+    signsHtml(c.signs?.filter(s => !s.send && s.text !== line && !Object.values(words).includes(s.text)), esc),
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
-  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${words[state] ?? t('Not read from GitHub yet')}: ${c.title}`)}">
+  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${line}: ${c.title}`)}">
       <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c, projectCodes()) ? ` · ${esc(refOf(c, projectCodes()))}` : ''}</span></div>
       <div class="decision-title">${esc(c.title)}</div>
-      <p class="follow-state" data-state="${esc(state)}">${esc(words[state] ?? t('Not read from GitHub yet'))}</p>
+      <p class="follow-state" data-state="${esc(state)}">${esc(line)}</p>
       <p class="follow-facts">${facts}</p>
       ${f.overdue ? `<p class="follow-overdue">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
       ${signsHtml(c.signs?.filter(s => s.send), esc)}
@@ -3345,6 +3348,7 @@ const newsEvent = kind => ({
   run_parked: t('run parked'), quarantine: t('antivirus quarantine'), session_spare: t('session with usage to spare'),
   conflict: t('pull request in conflict'), question_closed: t('question closed by itself'),
   lead_forward: t('passed on by a team lead'), window_reset: t('window reset'), summary: t('summary of the day'), older: t('earlier events'),
+  pr_accepted: t('pull request accepted outside GitHub'), send_unblocked: t('send no longer waiting'),
 }[kind] ?? kind);
 
 // Who wrote an agent's message to the manager (a live session or a step of a run, from the command line).

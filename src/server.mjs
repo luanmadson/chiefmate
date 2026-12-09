@@ -8,7 +8,7 @@ import path from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
-import { attentionArchive, attentionItems, attentionSummary, markSeen } from './attention.mjs';
+import { attentionArchive, attentionItems, attentionSummary, markSeen, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
@@ -41,6 +41,7 @@ import { agentSender, chat, editPending, interruptManager, leadFirst, limitWait,
 import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
+import { linkByHand, markAccepted, setWait } from './ongithub.mjs';
 import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
 import { awayByManager, awayInfo, backOnUse, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
@@ -1045,6 +1046,11 @@ const KEYLESS = {
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
   // A pull request opened on the owner's words in the manager's conversation (src/localpr.mjs), or its dry run.
   '/api/open-pr': b => b.by === 'manager' || b.dryRun === true,
+  // The manager's follow-up of the deliveries someone else reviews (src/ongithub.mjs): the pull request a delivery went
+  // out in, a pull request taken in by the reviewer's own flow, a send that waits for another one.
+  '/api/pr-link': b => b.by === 'manager',
+  '/api/pr-accepted': b => b.by === 'manager',
+  '/api/pr-wait': b => b.by === 'manager',
   '/api/limits': true,
   '/api/stop-project': true,
   '/api/project/dev': true,
@@ -1615,6 +1621,20 @@ export function startServer() {
           if (remote || (site && site !== 'same-origin' && site !== 'none')) return reply(res, 403, { error: 'request refused' });
           if (body.dryRun !== true && body.by !== 'manager') return reply(res, 403, { error: "Only the manager opens a pull request on the owner's word: the owner clicks \"Send and open the pull request\" on the delivery's card." });
           return reply(res, 200, await sendOnWords(body, { config: loadConfig() }));
+        }
+        case '/api/pr-link':
+        case '/api/pr-accepted':
+        case '/api/pr-wait': {
+          // The follow-up of the deliveries someone else reviews (src/ongithub.mjs): the manager's (cli.mjs pr-link,
+          // pr-accepted, pr-wait) or the owner's, never from afar. A mark of acceptance has its pull request read again
+          // from scratch, a run settled from it opened again (src/attention.mjs, readAgain).
+          if (remote) return reply(res, 403, { error: t('This opens on the computer where Chiefmate runs: do it there.') });
+          const by = body.by === 'manager' ? 'manager' : 'owner';
+          const config = loadConfig();
+          if (url.pathname === '/api/pr-link') return reply(res, 200, await linkByHand({ run: body.run, pr: body.pr, clear: body.clear === true, by }, config));
+          if (url.pathname === '/api/pr-wait') return reply(res, 200, await setWait({ run: body.run, pr: body.pr, clear: body.clear === true, by }, config));
+          const marked = await markAccepted({ pr: body.pr, run: body.run, commit: body.commit ?? null, not: body.not === true, clear: body.clear === true, by }, config);
+          return reply(res, 200, { ...marked, reopened: readAgain(marked.url) });
         }
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization

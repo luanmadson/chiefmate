@@ -117,8 +117,8 @@ export function sendOffer(run, config) {
 
 const git = (dir, ...args) => exec('git', args, dir, { maxMinutes: 1 });
 
-/** Where the run's branch is now: the owner's clone it was delivered to, else the working copy. */
-async function branchHome(run) {
+/** Where the run's branch is now: the owner's clone it was delivered to, else the working copy. { dir, tip } or null. */
+export async function branchHome(run) {
   for (const dir of [...new Set([run.delivered, projectDir(run.project)].filter(Boolean).map(d => path.resolve(d)))]) {
     if (!existsSync(path.join(dir, '.git'))) continue;
     const tip = await git(dir, 'rev-parse', '--verify', '--quiet', `refs/heads/${run.branch}^{commit}`);

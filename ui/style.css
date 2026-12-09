@@ -873,8 +873,9 @@ textarea { resize: vertical; min-height: 64px; }
 .follow-state::before { content: "\2026" / ""; position: absolute; left: 0; width: 10px; color: var(--state); font: 700 1em/inherit var(--font); text-align: center; }
 .follow-state[data-state="changes_requested"] { --state: var(--important); color: var(--important); font-weight: 600; }
 .follow-state[data-state="changes_requested"]::before { content: "!" / ""; }
-.follow-state[data-state="approved"], .follow-state[data-state="merged"] { --state: var(--ok); }
-.follow-state:is([data-state="approved"], [data-state="merged"])::before { content: "✓" / ""; }
+/* Accepted: taken in by the reviewer's own flow, outside GitHub (src/ongithub.mjs). */
+.follow-state:is([data-state="approved"], [data-state="merged"], [data-state="accepted"]) { --state: var(--ok); }
+.follow-state:is([data-state="approved"], [data-state="merged"], [data-state="accepted"])::before { content: "✓" / ""; }
 .follow-state[data-state="closed"]::before { content: "×" / ""; }
 .follow-state[data-state="unknown"] { color: var(--muted); }
 .follow-state[data-state="unknown"]::before { content: "\2013" / ""; }
