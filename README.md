@@ -63,7 +63,7 @@ Everything the crew produces reaches you as a **pull request**. Nothing goes liv
 | Chiefmate | The manager: talks with you, queues work, reviews every mission and keeps an eye on usage |
 | Generalist | Any task in a project: fixing, adjusting, researching, organizing |
 | Writer | Picks the topics and writes articles from research, with a source for every claim |
-| Curator | Grows the project's database with new names, dates and links, always with a source |
+| Curator | Researches, checks and reviews, with a source for every fact; grows the project's archive when it has one |
 | Designer | Improves the site for its readers: look, navigation, pages and accessibility |
 | Promoter | How the pages look on Google, ready-to-post social media posts and promotion ideas |
 

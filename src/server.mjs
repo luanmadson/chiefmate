@@ -42,7 +42,7 @@ import { closeDefect, releaseDefect, reportDefect } from './defects.mjs';
 import { briefTick, deliveriesIndex, deliveriesView, deliveryCounts, readDeliveries, runBrief, runCompare, runDelivered, validKey } from './deliveries.mjs';
 import { sendOnWords } from './localpr.mjs';
 import { linkByHand, markAccepted, matterSent, setWait } from './ongithub.mjs';
-import { closeReplaced, mergePr, mergeRun, previewClose, previewMerge, previewPr } from './merge.mjs';
+import { closeReplaced, discardLocal, mergePr, mergeRun, previewClose, previewMerge, previewPr, restoreLocal } from './merge.mjs';
 import { awayByManager, awayInfo, backOnUse, reportEvent, setAway } from './news.mjs';
 import { isModeUndo, keepUndo, modeBefore, undoMode } from './modeundo.mjs';
 import { cancelEnergy, changeByManager, changeEnergy, energyInfo, energyPreview, isRemoteUse, noteRemote } from './energy.mjs';
@@ -1052,6 +1052,8 @@ const KEYLESS = {
   '/api/agents': b => b.by === 'manager' && (b.action === 'propose' || (b.action === 'set' && !['rank', 'status'].some(k => Object.hasOwn(Object(b.fields ?? {}), k)))),
   '/api/merge': b => !!b.preview || b.by === 'manager',
   '/api/close-pr': b => !!b.preview || b.by === 'manager',
+  // A local delivery set aside by the manager, within level 1 (src/merge.mjs, discardLocal), or brought back.
+  '/api/delivery': b => b.by === 'manager',
   // A pull request opened on the owner's words in the manager's conversation (src/localpr.mjs), or its dry run.
   '/api/open-pr': b => b.by === 'manager' || b.dryRun === true,
   // The manager's follow-up of the deliveries someone else reviews (src/ongithub.mjs): the pull request a delivery went
@@ -1677,6 +1679,14 @@ export function startServer() {
           if (body.ask) return reply(res, 200, { question: await askClose(close, loadConfig()) });
           const by = isOwner(req.headers) ? 'owner' : 'manager';
           return reply(res, 200, await closeUnreplaced(close, { by, via: 'cli', config: loadConfig() }));
+        }
+        case '/api/delivery': {
+          // A local delivery a newer run replaces, or of a project set aside: the manager sets it aside, with its
+          // reason, and the owner (or the manager, on their word) brings it back. Nothing is deleted.
+          const by = isOwner(req.headers) ? 'owner' : 'manager';
+          if (body.action === 'restore') return reply(res, 200, await restoreLocal(body.run));
+          if (body.action !== 'discard') return reply(res, 400, { error: 'Use action "discard" or "restore".' });
+          return reply(res, 200, discardLocal(body.run, { reason: body.reason, replacedBy: body.replacedBy ?? null, by }, loadConfig()));
         }
         case '/api/manager': {
           // Accepted at any time: while the manager answers, the owner's message reaches it at its next safe point and

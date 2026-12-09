@@ -28,6 +28,7 @@ import { conflictLevels } from './effort.mjs';
 import { createRun, setRunFields } from './runs.mjs';
 import { listRuns, readRun, runDir, saveRun, settleRunOutside } from './store.mjs';
 import { projectClone } from './sessions.mjs';
+import { archivedState } from './standing.mjs';
 import { checkNow } from './update.mjs';
 import { clip, now, ROOT, WORKSPACES } from './util.mjs';
 import { baseBranch, conflictsNow, fastForward, gitHalfway, localBranchState, localDeliveryClone, mergesCleanly, prepareLibrary, projectDir, projectLibraries, run as exec } from './workspace.mjs';
@@ -370,6 +371,71 @@ export async function closeReplaced(id, replacedBy, { by = 'owner' } = {}, confi
   // The manager knows what it closed itself: only the owner's is news to it.
   if (who === 'owner') reportEvent('owner_decided', `The owner closed pull request ${p.url} of run ${p.run} "${p.title}" (project ${p.project}): replaced by ${p.newUrl} (run ${p.replacedBy}).`, { config });
   return { ...p, discarded: run.discarded };
+}
+
+// ---------- The manager's discard of a local delivery nobody needs (level 1) ----------
+
+/**
+ * Why a newer run replaces an old local delivery, or throws: of the same project, done with its work delivered (a
+ * branch, a pull request, or merged) and not discarded, and on the same board item, the fix of the old one, or with an
+ * instruction that names it (as replacement, for pull requests).
+ */
+export function localReplacement(old, newer) {
+  if (!newer) throw new Error(t('Run not found.'));
+  if (old.id === newer.id) throw new Error(t('A run does not replace itself.'));
+  if (newer.project !== old.project) throw new Error(t('{new} is of another project: it does not replace {old}.', { new: newer.id, old: old.id }));
+  if (newer.status !== 'done' || newer.discarded || !(newer.merged || newer.delivered || newer.pullRequest)) {
+    throw new Error(`${newer.id} has no work delivered and still alive: nothing replaces ${old.id} yet.`);
+  }
+  if (old.plan && String(old.plan) === String(newer.plan)) return `replaced by ${newer.id}, on the same board item #${old.plan}`;
+  const named = newer.fixOf === old.id ? old.id : namedIn(String(newer.instruction ?? ''), old);
+  if (named) return `replaced by ${newer.id}, whose instruction names ${named}`;
+  throw new Error(t('Nothing says {new} replaces {old}: neither the same board item nor its instruction naming the old run.', { new: newer.id, old: old.id }));
+}
+
+/**
+ * Sets aside a local delivery (a branch in the owner's clone, never sent to GitHub) that no longer needs the owner: one
+ * a newer run replaces (localReplacement), or one of a project hibernated or retired. The manager's own call, within
+ * level 1: nothing is deleted, the branch stays where it is, and restoreLocal brings its card back. Anything else
+ * (a pull request, work nothing replaces) stays the owner's. { run, title, project, branch, ground, discarded }.
+ */
+export function discardLocal(id, { reason, replacedBy = null, by = 'manager' } = {}, config = loadConfig()) {
+  const run = readRun(String(id ?? ''));
+  if (!run) throw new Error(`Unknown run: ${id ?? ''}`);
+  if (run.merged) throw new Error(t('This run was already merged.'));
+  if (run.discarded) throw new Error(`${run.id} was already discarded (${run.discarded.by ?? '?'}, ${formatDateTime(run.discarded.at)}).`);
+  if (run.pullRequest) throw new Error(`${run.id} delivered a pull request: close it with close-pr ${run.id} --replaced-by <run>, or ask the owner (close-pr ${run.id} --ask --reason "..").`);
+  if (run.status !== 'done' || !(run.delivered || run.branch)) throw new Error(`${run.id} has no delivery waiting (${run.status}).`);
+  const why = clip(String(reason ?? '').replace(/\s+/g, ' ').trim(), 200);
+  if (!why) throw new Error('Say why, in a sentence the owner reads: --reason "<why>".');
+  let ground;
+  if (replacedBy) ground = localReplacement(run, readRun(String(replacedBy)));
+  else {
+    const state = archivedState(config, run.project);
+    if (!state) throw new Error(`Nothing lets you discard ${run.id} on your own: name the run that replaces it (--replaced-by <run>), or its project must be hibernated or retired. Otherwise it is the owner's decision: ask-owner with --run ${run.id}.`);
+    ground = `its project is ${state}`;
+  }
+  run.discarded = { at: now(), by, how: 'local', reason: why, ground, ...(replacedBy ? { replacedBy: String(replacedBy) } : {}) };
+  saveRun(run);
+  return { run: run.id, title: run.title, project: run.project, branch: run.branch, ground, discarded: run.discarded };
+}
+
+/**
+ * Brings back a local delivery set aside (discardLocal, or the owner's discard of a local branch): its card waits for
+ * the owner again, and the board item that follows it waits with it. { run, title, project, branch, item }.
+ */
+export async function restoreLocal(id) {
+  const run = readRun(String(id ?? ''));
+  if (!run) throw new Error(`Unknown run: ${id ?? ''}`);
+  if (!run.discarded) throw new Error(`${run.id} is not discarded.`);
+  if (run.discarded.how !== 'local') throw new Error(`${run.id}'s pull request was closed on GitHub: reopen it there.`);
+  if (run.discarded.by === 'outside') throw new Error(`${run.id}'s branch was deleted outside Chiefmate: nothing to bring back.`);
+  delete run.discarded;
+  saveRun(run);
+  const { planItems, updateItem } = await import('./planning.mjs');
+  const item = planItems().find(i => i.run === run.id && !i.archived && i.status !== 'waiting_owner' && i.status !== 'done');
+  if (item) updateItem(item.id, { status: 'waiting_owner' });
+  return { run: run.id, title: run.title, project: run.project, branch: run.branch, item: item?.id ?? null };
 }
 
 // ---------- A pull request that is no run's: one a live session opened ----------

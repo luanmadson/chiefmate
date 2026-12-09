@@ -29,6 +29,8 @@ const brief = () => ({ title: option('--title'), summary: option('--summary'), l
 VALUED.push('--branch', '--repo', '--body-file', '--base', '--branch-name');
 // pr-accepted's merge commit.
 VALUED.push('--commit');
+// a project memory's source, the run that replaces a delivery, a line's number
+VALUED.push('--source', '--replaced-by', '--line');
 /** --parallel / --no-parallel: the parallel front's mark (src/fronts.mjs), with --reason; nothing without them. */
 const parallel = () => (has('--parallel') ? { parallel: true, reason: option('--reason') } : has('--no-parallel') ? { parallel: false } : {});
 const frontWords = run => (run.front?.by ? `It is marked as a parallel front (by the ${run.front.by}): it may start while another run of its project goes on${run.overlap?.length ? `. ${overlapText(run.overlap)}` : ''}` : '');
@@ -298,6 +300,23 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 it becomes a proposal on the planning board. --same-as <n>: one more case
                                                 of open gap n (in other words, or with none). gap list; gap close <n>;
                                                 gap merge <n> --into <m>: the same gap recorded twice joins the first
+  node src/cli.mjs project-memory <project> | add <project> "<decision>" [--source ".."] | remove <project> <n>
+                                                the memory of a project with no team lead, kept by the manager: its
+                                                lasting decisions and facts, one dated line each; every step reads it
+  node src/cli.mjs check                         the daily check now: what has been left standing and asks for your
+                                                action (it comes with the day's first summary by itself)
+  node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run>]
+                                                sets aside a local delivery (a branch never sent to GitHub) that no longer
+                                                needs the owner: one a newer run replaces (the same board item, its fix,
+                                                or a newer instruction naming it), or one of a project hibernated or
+                                                retired. Nothing is deleted: restore-delivery <run> brings its card back
+  node src/cli.mjs remind <when> "<what>" [--project <id>] [--plan <n>] [--run <id>] [--quiet]
+                                                the manager's reminder: at its time ("2026-12-15", "15/12 09:30",
+                                                "tomorrow", "17:00", "+2h", "+3d"; a day alone is at 08:00) a
+                                                "reminder" event wakes the manager; it stays due in the situation until
+                                                closed. --quiet: acted on without a notice to the owner. remind list
+                                                [--all]; remind done <n> [--note ".."]; remind cancel <n> [--note ".."];
+                                                remind move <n> <when>
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
                             [--level 1|2|3] [--plan <task>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
@@ -1320,7 +1339,7 @@ async function effortCommand() {
 async function agentsCommand() {
   const agents = await import('./agents.mjs');
   const { openQuestions } = await import('./decisions.mjs');
-  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--rank', '--why', '--max-minutes', '--projects']);
+  const own = new Set([...VALUED, '--base', '--name', '--specialty', '--instructions', '--model', '--effort', '--rank', '--why', '--max-minutes', '--projects', '--remove']);
   const [first, key] = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
   const action = first ?? 'list';
   const config = loadConfig();
@@ -1369,12 +1388,52 @@ async function agentsCommand() {
     console.log(m.text || `${a.name} has no memory in ${project} yet.`);
     return;
   }
+  // The lessons Chiefmate keeps for an agent in a project (src/agents.mjs): anyone reads them; only the manager or the
+  // owner adds or removes one. A step learns from the review and the owner by itself; a live session's agent keeps its
+  // own memory.
+  if (action === 'lessons' || action === 'lesson') {
+    const positional = rest.filter((x, i) => !x.startsWith('--') && !own.has(rest[i - 1]));
+    const runId = option('--run');
+    const fromRun = runId ? readRun(runId) : null;
+    if (runId && !fromRun) throw new Error(`Unknown run: ${runId}`);
+    const where = project ?? fromRun?.project ?? null;
+    if (action === 'lesson' && (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) {
+      throw new Error('Only the manager or the owner records a lesson: a step learns from its review by itself, and a live session keeps its own memory.');
+    }
+    if (action === 'lesson' && runId) {
+      // Every crew member of the run, in its project: the owner's words on the whole work.
+      const text = positional.slice(1).join(' ').trim();
+      if (!text) throw new Error('Use: node src/cli.mjs agents lesson --run <id> "<the lesson>"');
+      const keys = agents.addRunLesson(config, fromRun, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
+      console.log(keys.length ? `Lesson recorded in ${fromRun.project} for ${keys.join(', ')}.` : 'Nothing recorded: the run has no crew member, the lesson is already there, or the crew\'s memory is off.');
+      return;
+    }
+    const a = agents.findAgent(config, key, where);
+    if (!a || !where || !config.projects?.[where]) throw new Error('Use: node src/cli.mjs agents lessons <key> --project <id> [--remove <n>] | agents lesson <key> --project <id> "<the lesson>" | agents lesson --run <id> "<the lesson>"');
+    if (action === 'lessons') {
+      if (option('--remove')) {
+        if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) throw new Error('Only the manager or the owner removes a lesson.');
+        const gone = agents.removeAgentLesson(a.key, where, option('--remove'));
+        if (!gone) throw new Error(`${a.name} has no lesson #${option('--remove')} in ${where}.`);
+        console.log(`Removed: ${gone}`);
+        return;
+      }
+      const lines = agents.readAgentLessons(a.key, where).split('\n').filter(Boolean);
+      console.log(lines.map((l, i) => `${String(i + 1).padStart(2)}. ${l.replace(/^- /, '')}`).join('\n') || `${a.name} has no lesson in ${where} yet.`);
+      return;
+    }
+    const text = positional.slice(2).join(' ').trim();
+    if (!text) throw new Error('Use: node src/cli.mjs agents lesson <key> --project <id> "<the lesson>"');
+    const done = agents.addAgentLesson(a.key, where, text, { source: process.env.CHIEFMATE_MANAGER ? 'manager, from the owner' : 'owner' });
+    console.log(done.added ? `Lesson recorded for ${a.name} in ${where} (${done.chars} of ${agents.LESSONS_MAX} characters).` : 'That lesson is already there.');
+    return;
+  }
   if (action === 'history') {
     const list = agents.agentHistory(key ? { agent: agents.findAgent(config, key, project)?.key ?? key } : {}).slice(-30);
     console.log(list.map(e => `${formatDateTime(e.at)} ${e.by}: ${e.agent} ${e.action} ${Object.entries(e.changes ?? {}).map(([f, c]) => `${f} ${JSON.stringify(c.from)} → ${JSON.stringify(c.to)}`).join(', ')}`).join('\n') || 'No change recorded.');
     return;
   }
-  if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
+  if (!['add', 'set', 'deactivate', 'activate', 'propose'].includes(action)) throw missing(`agents ${action}`, 'Use: agents [list] | show <key> | memory <key> --project <id> | lessons <key> --project <id> [--remove <n>] | lesson <key> --project <id> "<lesson>" | lesson --run <id> "<lesson>" | history [<key>] | add <id> | set <key> | deactivate|activate <key> | propose <key>');
   if (process.env.CHIEFMATE_RUN && !process.env.CHIEFMATE_MANAGER) throw new Error('A step only reads the agents: propose a change for the planning board.');
   if (!key) throw new Error(`Use: node src/cli.mjs agents ${action} <key>`);
   // Only the owner's terminal is the owner: a live session adjusts at most, as the manager does.
@@ -1922,6 +1981,45 @@ function crewRefused(message) {
   throw new Error(message);
 }
 
+/**
+ * "remind": the manager's reminders (src/reminders.mjs). The manager and the owner's terminal set and close them; a
+ * step of a run or a live session only reads them.
+ */
+async function remindCommand() {
+  const r = await import('./reminders.mjs');
+  const args = words();
+  const first = args[0];
+  const by = process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner';
+  const writes = !!first && first !== 'list';
+  if (writes && (process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) {
+    crewRefused("Only the manager sets reminders: say it in your report, or write to the manager (chat say).");
+  }
+  if (!first || first === 'list') {
+    const list = has('--all') ? r.readReminders() : r.openReminders();
+    console.log(list.map(x => `${r.reminderLine(x)} [${x.status}${x.note ? `: ${x.note}` : ''}]`).join('\n') || 'No reminder open. Set one: node src/cli.mjs remind <when> "<what>"');
+    return;
+  }
+  if (['done', 'cancel'].includes(first)) {
+    const x = r.closeReminder(args[1], { status: first === 'done' ? 'done' : 'canceled', note: option('--note'), by });
+    console.log(`Reminder #${x.id} ${x.status}.`);
+    return;
+  }
+  if (first === 'move') {
+    const x = r.moveReminder(args[1], args.slice(2).join(' '));
+    console.log(`Reminder #${x.id} moved: ${r.reminderLine(x)}`);
+    return;
+  }
+  // "<when> <what>", where the time may take two words ("15/12 09:30", "tomorrow 14:00").
+  const two = args.length > 2 && r.parseWhen(args.slice(0, 2).join(' '));
+  const when = two ? args.slice(0, 2).join(' ') : args[0];
+  const text = args.slice(two ? 2 : 1).join(' ');
+  if (!text) throw new Error('Use: node src/cli.mjs remind <when> "<what>" [--project <id>] [--plan <n>] [--run <id>] [--quiet]');
+  const project = option('--project');
+  if (project && !loadConfig().projects?.[project]) throw new Error(`Unknown project: ${project}`);
+  const x = r.addReminder({ when, text, project, plan: option('--plan'), run: option('--run'), by, quiet: has('--quiet') });
+  console.log(`Reminder #${x.id} set: ${r.reminderLine(x)}`);
+}
+
 const machineBytes = n => `${Math.round((n ?? 0) / 1024 ** 2)} MB`;
 
 async function main() {
@@ -2227,6 +2325,44 @@ async function main() {
     case 'gaps':
       await gapCommand();
       return;
+    case 'remind':
+    case 'reminders':
+      await remindCommand();
+      return;
+    case 'project-memory': {
+      // The memory of a project with no team lead, kept by the manager (src/leads.mjs, addMemoryLine); a lead keeps its
+      // project's own. Anyone reads it; the manager and the owner write it.
+      const leads = await import('./leads.mjs');
+      const { projectLead } = await import('./config.mjs');
+      const config = loadConfig();
+      const [first, second, ...more] = words();
+      const action = ['add', 'remove', 'show'].includes(first) ? first : 'show';
+      const project = action === 'show' && first !== 'show' ? first : second;
+      if (!project || !config.projects?.[project]) throw new Error('Use: node src/cli.mjs project-memory <project> | project-memory add <project> "<decision or fact>" [--source "<where from>"] | project-memory remove <project> <n>');
+      if (action === 'show') {
+        const lines = leads.readMemory(project).split('\n').filter(l => l.trim());
+        console.log(lines.map((l, i) => `${String(i + 1).padStart(3)}. ${l}`).join('\n') || `${project} has no memory yet.`);
+        return;
+      }
+      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) crewRefused('Only the manager or the owner writes the project memory: say it in your report.');
+      const lead = projectLead(config, project);
+      if (lead) throw new Error(`${project} has a team lead (${lead.name ?? lead.id}), who keeps its memory: send it what to remember.`);
+      if (action === 'remove') {
+        const gone = leads.removeMemoryLine(project, more[0] ?? option('--line'));
+        if (!gone) throw new Error(`No line ${more[0] ?? ''} in the memory of ${project}: project-memory ${project} lists them.`);
+        console.log(`Removed: ${gone}`);
+        return;
+      }
+      const r = leads.addMemoryLine(project, more.join(' '), { source: option('--source') ?? (process.env.CHIEFMATE_MANAGER ? null : 'owner') });
+      console.log(r.added ? `Recorded in the memory of ${project} (${r.chars} characters); every step of it reads it.` : 'That is already in the memory.');
+      return;
+    }
+    case 'check': {
+      // The daily check (src/dailycheck.mjs), now: what it would bring with the morning summary.
+      const { dailyCheck } = await import('./dailycheck.mjs');
+      console.log((await dailyCheck(loadConfig())) || 'Nothing left standing: the daily check has no point now.');
+      return;
+    }
     case 'resume':
       console.log((await api('/api/resume', { id: rest[0], ignoreLimits: has('--ignore-limits'), ...(process.env.CHIEFMATE_MANAGER ? { by: 'manager' } : {}) })).status);
       return;
@@ -2544,6 +2680,19 @@ async function main() {
       const { holds } = await api('/api/quarantine', {});
       if (!holds.length) console.log('No project waits for a quarantined file.');
       for (const h of holds) console.log(`${h.project}: ${h.file} (${h.state}) since ${h.since.slice(0, 16).replace('T', ' ')}${h.run ? `, run ${h.run}` : ''}`);
+      return;
+    }
+    case 'discard-delivery':
+    case 'restore-delivery': {
+      // The manager's discard of a local delivery nobody needs any more (src/merge.mjs, discardLocal): never the crew's.
+      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) crewRefused('Only the manager or the owner sets a delivery aside.');
+      const [run] = words();
+      const restore = command === 'restore-delivery';
+      if (!run || (!restore && !option('--reason'))) throw new Error('Use: node src/cli.mjs discard-delivery <run> --reason "<why>" [--replaced-by <run>] | restore-delivery <run>');
+      const r = await api('/api/delivery', { action: restore ? 'restore' : 'discard', run, reason: option('--reason') ?? null, replacedBy: option('--replaced-by') ?? null, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner' });
+      console.log(restore
+        ? `${r.run} "${r.title}" (project ${r.project}) waits for the owner again: branch ${r.branch}${r.item ? `, item #${r.item}` : ''}.`
+        : `${r.run} "${r.title}" (project ${r.project}) set aside: ${r.ground}. Its branch ${r.branch} stays; restore-delivery ${r.run} brings its card back.`);
       return;
     }
     case 'close-pr': {

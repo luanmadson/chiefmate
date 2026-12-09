@@ -12,7 +12,7 @@ import path from 'node:path';
 import { denyRules, stepAccess } from './access.mjs';
 import { accountOut, outReason } from './switch.mjs';
 import { openingAccount, sessionAccount } from './accounts.mjs';
-import { agentKey, memoryOn, readAgentMemory } from './agents.mjs';
+import { agentKey, lessonLines, memoryOn, readAgentLessons, readAgentMemory } from './agents.mjs';
 import { runClaude } from './claude.mjs';
 import { loadAgents, loadConfig, projectCrew } from './config.mjs';
 import { formatDateTime, t } from './i18n.mjs';
@@ -183,7 +183,8 @@ ${caller.label} is working with ${owner} on ${name} and consults you, ${target.n
     ...(project.notes ? ['### Notes for the crew', clip(project.notes, 6000)] : []),
   ].filter(Boolean).join('\n\n');
   const own = target.id !== LEAD && memoryOn(config) ? readAgentMemory(target.key, projectId) : '';
-  const memory = own ? `## Your memory in this project (${target.name}'s own; read here, never changed by a consultation)\n\n${own}` : '';
+  const lessons = target.id !== LEAD && memoryOn(config) ? lessonLines(readAgentLessons(target.key, projectId)).join('\n').trim() : '';
+  const memory = [lessons, own ? `## Your memory in this project (${target.name}'s own; read here, never changed by a consultation)\n\n${own}` : ''].filter(Boolean).join('\n\n');
   const projectMemory = readMemory(projectId);
   const kept = projectMemory ? `## The project's memory (kept by the team lead; read here, never changed)\n\n${projectMemory}` : '';
   return [ownParts(member).map(p => p.text).join('').trim(), role, memory, facts, kept].filter(Boolean).join('\n\n');
