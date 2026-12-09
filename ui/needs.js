@@ -26,24 +26,11 @@ export function needsOrder(cards) {
   return { now: sorted.filter(c => !c.hold), held: sorted.filter(c => c.hold) };
 }
 
-// Line icons in the app's look (a 16-unit grid, thin strokes), one shape for each kind.
-const ICONS = {
-  call: 'M2.5 3h11v7.5H8L5 13.5v-3H2.5z',
-  permission: 'M4 7.5h8V13H4zM5.8 7.3V5.2a2.2 2.2 0 0 1 4.4 0v2.1',
-  action: 'M3 3h10v10H3zM5.5 8l2 2 3-4',
-  push: 'M8 13V4M4.5 7L8 3.5 11.5 7M3 13.5h10',
-  cleanup: 'M2.5 3.5h11v3h-11zM3.5 6.5v6.5h9V6.5M6.5 9h3',
-  'session-pr': 'M2.5 4l4 4-4 4M8.5 12.5h5',
-  delivery: 'M4.5 2.5v11M4.5 9C9 9 11.5 8 11.5 4.5M9.5 6l2-2.2 2 2.2',
-  send: 'M1.5 2.5h13v8.5h-13zM5.5 14h5M8 11v3',
-  question: 'M5.5 5.6a2.6 2.6 0 1 1 3.6 2.4c-.8.4-1.1.8-1.1 1.9M8 12.2v1',
-  proposal: 'M3 3.5h10M3 8h6M3 12.5h4M12.5 9v5M10 11.5h5',
-  'third-party': 'M1.8 8C4 4.8 6 4 8 4s4 .8 6.2 4C12 11.2 10 12 8 12s-4-.8-6.2-4zM8 6.6v2.8',
-  held: 'M8 3v6.5M8 12v1.2',
+/** Each kind's icon, by its name in the page's sprite (ui/index.html): the word beside it says the same. */
+export const KIND_ICONS = {
+  call: 'run', permission: 'lock', action: 'flag', push: 'send', cleanup: 'x', 'session-pr': 'branch', delivery: 'branch',
+  send: 'pc', question: 'info', proposal: 'idea', 'third-party': 'team',
 };
-
-/** A kind's icon in its square, for the eyes only: the word beside it says the same. */
-export const kindIcon = (kind, hold = false) => `<span class="need-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="${ICONS[hold ? 'held' : kind] ?? ICONS.proposal}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square"/></svg></span>`;
 
 /** A kind's word. */
 export const kindWord = (kind, t) => ({

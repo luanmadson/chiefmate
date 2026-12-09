@@ -69,7 +69,7 @@ test('on each base, text reads at 8.5:1 or more, and muted text and the states a
     assert.ok(ratio(c['on-accent'], c.accent) >= 4.5, `${b.id}: the main button's text`);
   }
   // Board's frame is dark: its own tones read on it
-  const frame = { ...colors('lousa'), ...block(':root[data-base="lousa"] :is(.app-header, .nav)') };
+  const frame = { ...colors('lousa'), ...block(':root[data-base="lousa"] :is(.app-header, .nav, .tabbar)') };
   for (const fg of ['text', 'muted', 'faint', 'accent', 'urgent', 'important']) assert.ok(ratio(frame[fg], colors('lousa').nav) >= 4.5, `Board's frame: ${fg}`);
 });
 

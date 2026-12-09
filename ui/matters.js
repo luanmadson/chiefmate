@@ -3,6 +3,8 @@
 // tasks by their reference ("AP-682"), grouped by what they wait for. The most pressing matter first; the matters with
 // only ideas or only closed tasks fold together, and the tasks with no matter yet come last, in a fold of their own.
 
+import { icon, metaItems, STATE_ICONS, stateMark } from './marks.js';
+
 const CLOSED = ['done', 'discarded'];
 // The groups of a matter's tasks, the most pressing first: what waits for the owner in Sua vez (a card of theirs,
 // whatever the task's status), then by status. "waiting": a delivery with no card of the owner's (someone else reviews
@@ -75,36 +77,44 @@ const part = (t, k, count) => ({
   waiting: () => t('{count} waiting', { count }), approved: () => t('{count} approved', { count }), todo: () => t('{count} to do', { count }),
   ideas: () => t('{count} {count:idea|ideas}', { count }), closed: () => t('{count} closed', { count }),
 })[k]();
-// The tone of a matter's state (the app's state colors): what waits for the owner stands out, what goes on is blue.
-const TONES = { you: 'warn', running: 'info', queued: 'info', approved: 'info' };
+// Each group's kind in the design's marks (ui/marks.js): its color and its icon. What waits for the owner in amber, what
+// runs in blue, what waits its turn with a clock, what waits for someone else with the team.
+const KINDS = { you: 'you', running: 'run', queued: 'queue', waiting: 'ext', approved: 'queue', todo: 'queue', ideas: 'idea', closed: 'done' };
 // At most this many closed tasks are listed in a matter: the rest are in Planning.
 const CLOSED_SHOWN = 20;
 
 const count = n => `<span class="num">${n}</span>`;
 
-/** A matter's parts: how many tasks of each open group (with only closed ones, how many), and its last activity. */
-export function matterParts(m, h) {
-  const { t, esc } = h;
-  const open = GROUPS.filter(([k]) => k !== 'closed' && m.groups[k]?.length).map(([k]) => part(t, k, m.groups[k].length));
-  const all = open.length ? open : [part(t, 'closed', m.groups.closed?.length ?? 0)];
-  return [...all, m.last ? t('Last activity {when}', { when: h.when(m.last) }) : ''].filter(Boolean).map(esc).join(' · ');
+/** A matter's parts as the design's marks ([kind, text]): how many tasks of each open group (with only closed ones, how many). */
+export function matterMarks(m, { t }) {
+  const open = GROUPS.filter(([k]) => k !== 'closed' && m.groups[k]?.length).map(([k]) => [KINDS[k], part(t, k, m.groups[k].length)]);
+  return open.length ? open : [['done', part(t, 'closed', m.groups.closed?.length ?? 0)]];
 }
 
-/** A matter's state, a word in its color; "" for the tasks with no matter. */
-export const matterState = (m, { t, esc }) => (m.name ? `<span class="state state-${TONES[m.state] ?? 'neutral'}">${esc(states(t)[m.state])}</span>` : '');
+/** A matter's state, the design's mark (its word with its icon, in its color); "" for the tasks with no matter. */
+export const matterState = (m, { t, esc }) => (m.name ? stateMark(KINDS[m.state] ?? 'queue', states(t)[m.state], esc) : '');
 
-/** A matter's tasks by group, the most pressing first, each by its reference; its closed ones folded, the latest 20 listed. */
+/**
+ * A matter's tasks by group, the most pressing first: a row each, by its reference, that opens its page (h.href); its
+ * ideas and its closed ones folded, the latest 20 closed listed.
+ */
 export function matterGroupsHtml(m, h) {
   const { t, esc } = h;
   const words = headings(t);
-  const task = (item, k) => `<li class="matter-task"><span class="num matter-ref">${esc(h.ref(item))}</span><span class="matter-task-main"><span class="primary">${esc(item.title)}</span>${h.row(item, k)}</span></li>`;
+  const task = (item, k) => {
+    const line = h.row(item, k);
+    const when = item.updated ? h.when(item.updated) : '';
+    return `<a class="row matter-task" data-row href="${esc(h.href?.(item) ?? '#planning')}"><span class="main"><span class="t"><span class="tid">${esc(h.ref(item))}</span>${esc(item.title)}</span>${line ? `<span class="d">${line}</span>` : ''}</span>${when ? `<span class="w">${esc(when)}</span>` : ''}</a>`;
+  };
   const group = k => {
     const items = m.groups[k] ?? [];
     if (!items.length) return '';
-    if (k !== 'closed') return `<div class="matter-group" data-group="${k}"><div class="label">${esc(words[k])} ${count(items.length)}</div><ul class="matter-tasks">${items.map(i => task(i, k)).join('')}</ul></div>`;
-    const rest = items.length - CLOSED_SHOWN;
-    return `<details class="matter-group matter-closed" data-group="closed" data-keep-open="matter-closed:${esc(h.project)}:${esc(m.key)}"><summary class="label">${esc(words.closed)} ${count(items.length)}</summary>
-      <ul class="matter-tasks">${items.slice(0, CLOSED_SHOWN).map(i => task(i, k)).join('')}</ul>${rest > 0 ? `<p class="hint">${esc(t('And {count} more in Planning.', { count: rest }))}</p>` : ''}</details>`;
+    const kind = KINDS[k];
+    const shown = k === 'closed' ? items.slice(0, CLOSED_SHOWN) : items;
+    const rows = `<div class="panel rows matter-tasks">${shown.map(i => task(i, k)).join('')}</div>`;
+    if (k !== 'ideas' && k !== 'closed') return `<div class="grp ${kind} matter-group" data-group="${k}">${icon(STATE_ICONS[kind], kind === 'run' ? 'spin' : '')}<b>${esc(words[k])}</b><span>${items.length}</span></div>${rows}`;
+    const rest = items.length - shown.length;
+    return `<details class="fold matter-group matter-${k}" data-group="${k}" data-keep-open="matter-${k}:${esc(h.project)}:${esc(m.key)}"><summary>${icon(STATE_ICONS[kind])}${esc(words[k])}, ${count(items.length)}</summary>${rows}${rest > 0 ? `<p class="note">${esc(t('And {count} more in Planning.', { count: rest }))}</p>` : ''}</details>`;
   };
   return GROUPS.map(([k]) => group(k)).join('');
 }
@@ -133,11 +143,11 @@ export function matterSentHtml(list, h) {
   const row = d => {
     const number = d.number ? `#${d.number}` : t('Pull request');
     const ref = d.item != null ? h.ref(d.item) : '';
-    return `<li class="matter-task matter-sent" data-state="${esc(d.state)}"><a class="num matter-ref" href="${esc(d.url)}" target="_blank" rel="noopener" aria-label="${esc(`${t('Open the pull request')} ${number}`)}">${esc(number)}</a><span class="matter-task-main"><span class="primary">${esc(d.title)}</span><span class="hint matter-task-line">${[ref, line(d)].filter(Boolean).map(esc).join(' · ')}</span></span></li>`;
+    return `<div class="row matter-sent" data-state="${esc(d.state)}"><span class="main"><span class="t"><a class="prn" href="${esc(d.url)}" target="_blank" rel="noopener" aria-label="${esc(`${t('Open the pull request')} ${number}`)}">${esc(number)}</a> ${esc(d.title)}</span><span class="d">${ref ? `<span class="tid">${esc(ref)}</span>` : ''}${esc(line(d))}</span></span></div>`;
   };
   const open = list.filter(d => d.state === 'open');
   const rest = list.filter(d => d.state !== 'open');
-  return `<h2 class="section-title">${esc(t('On GitHub'))} ${count(open.length)}</h2><div class="matter-body">${open.length ? `<ul class="matter-tasks">${open.map(row).join('')}</ul>` : ''}${rest.length ? `<details class="matter-group matter-closed" data-group="sent" data-keep-open="matter-sent:${esc(h.project)}:${esc(h.key)}"><summary class="label">${esc(t('Closed and replaced'))} ${count(rest.length)}</summary><ul class="matter-tasks">${rest.map(row).join('')}</ul></details>` : ''}</div>`;
+  return `<div class="sh">${icon('branch')}<h2>${esc(t('On GitHub'))}</h2><span class="n">${open.length}</span></div>${open.length ? `<div class="panel rows">${open.map(row).join('')}</div>` : ''}${rest.length ? `<details class="fold matter-group matter-closed" data-group="sent" data-keep-open="matter-sent:${esc(h.project)}:${esc(h.key)}"><summary>${icon('check')}${esc(t('Closed and replaced'))}, ${count(rest.length)}</summary><div class="panel rows">${rest.map(row).join('')}</div></details>` : ''}`;
 }
 
 /** A matter's page in the app: "#matter/<project>/<its name>". */
@@ -156,29 +166,31 @@ export function matterOfHash(hash) {
 }
 
 /**
- * The project's Matters panel, "" with no task. h: { t, esc, ref (an item's reference), row (an item and its group →
- * its line under its title: its status when its group has several, who does it, its run and pull request), when (a
- * date, relative), project (its id, for the folds kept open), settled (how many of its proposals the manager decides,
- * level 1) }. Each named matter opens its page, with its conversation and history.
+ * The project's Matters, "" with no task: a card each, that opens its page with its conversation and history (its name,
+ * its state's mark, its parts and its last activity), the most pressing first; the calm ones folded together, the tasks
+ * with no matter yet last, in a fold of their own with their rows. h: { t, esc, ref (an item's reference), href (its
+ * page), row (an item and its group → its line under its title), when (a date, relative), project (its id, for the
+ * folds kept open), settled (how many of its proposals the manager decides, level 1) }.
  */
 export function mattersHtml(list, h) {
   const { t, esc } = h;
   if (!list.length) return '';
-  const fold = m => `<details class="matter${m.name ? '' : ' matter-loose'}" data-state="${m.state}" data-keep-open="matter:${esc(h.project)}:${esc(m.key)}">
-      <summary><span class="matter-head"><span class="matter-name">${esc(m.name ?? t('No matter yet'))}</span>${matterState(m, h)}</span><span class="hint matter-parts">${matterParts(m, h)}</span></summary>
-      <div class="matter-body">${m.name ? `<a class="matter-open" href="${esc(matterHash(h.project, m.name))}">${esc(t('Open the matter, with its conversation and history'))}</a>` : `<p class="hint">${esc(t('The manager gives each task its matter when it opens or triages it.'))}</p>`}${matterGroupsHtml(m, h)}</div>
-    </details>`;
+  const card = m => `<a class="mcard${m.state === 'you' ? ' you' : ''}" data-row data-state="${m.state}" href="${esc(matterHash(h.project, m.name))}"><span class="top"><b>${esc(m.name)}</b>${matterState(m, h)}</span><span class="mis">${metaItems(matterMarks(m, h), esc)}</span>${m.last ? `<span class="foot">${esc(t('Last activity {when}', { when: h.when(m.last) }))}</span>` : ''}</a>`;
   const named = list.filter(m => m.name);
   const busy = named.filter(m => !m.calm);
   const calm = named.filter(m => m.calm);
-  const loose = list.filter(m => !m.name);
+  const loose = list.find(m => !m.name);
   const calmFold = calm.length
-    ? `<details class="matters-calm" data-keep-open="matters-calm:${esc(h.project)}"${busy.length ? '' : ' open'}><summary>${esc(t('Only ideas or quiet ({count})', { count: calm.length }))}</summary>${calm.map(fold).join('')}</details>`
+    ? `<details class="fold matters-calm" data-keep-open="matters-calm:${esc(h.project)}"${busy.length ? '' : ' open'}><summary>${icon('idea')}${esc(t('Only ideas or quiet ({count})', { count: calm.length }))}</summary><div class="cards">${calm.map(card).join('')}</div></details>`
+    : '';
+  const looseCount = loose ? Object.values(loose.groups).flat().length : 0;
+  const looseFold = loose
+    ? `<details class="fold matter-loose" data-keep-open="matter:${esc(h.project)}:"><summary>${icon('pasta')}${esc(t('No matter yet'))}, ${count(looseCount)}</summary><p class="note">${esc(t('The manager gives each task its matter when it opens or triages it.'))}</p>${matterGroupsHtml(loose, h)}</details>`
     : '';
   // Why a project's ideas can be many: the level 1 proposals stay there, with the manager.
-  const settled = h.settled ? `<p class="hint matters-note">${esc(t("Level 1 proposals are the manager's to decide ({count} in this project): they stay among each matter's ideas and don't reach you.", { count: h.settled }))}</p>` : '';
-  return `<h2 class="section-title">${esc(t('Matters'))} ${count(named.length)}</h2>
-    <div class="matters">${busy.map(fold).join('')}${calmFold}${loose.map(fold).join('')}</div>${settled}`;
+  const settled = h.settled ? `<p class="note matters-note">${icon('msg')}<span>${esc(t("Level 1 proposals are the manager's to decide ({count} in this project): they stay among each matter's ideas and don't reach you.", { count: h.settled }))}</span></p>` : '';
+  return `<div class="sh">${icon('pasta')}<h2>${esc(t('Matters'))}</h2><span class="n">${named.length}</span></div>
+    ${busy.length ? `<div class="cards matters">${busy.map(card).join('')}</div>` : ''}${calmFold}${looseFold}${settled}`;
 }
 
 /** The project's matters for a field's suggestions (a datalist): their names, the most pressing first. */
@@ -227,10 +239,17 @@ const PEOPLE = ['owner', 'manager', 'autopilot', 'chiefmate'];
 const whoOf = (by, h) => (({ owner: h.t('You'), manager: h.t('The manager'), autopilot: h.t('The autopilot'), chiefmate: h.t('Chiefmate') })[by]
   ?? (by && by !== 'outside' ? h.agent(by) : ''));
 
+// Each event's icon and its color in the thread.
+const EVENT_ICONS = {
+  opened: ['idea', ''], approved: ['check', 'okc'], discarded: ['x', ''], done: ['check', 'okc'], started: ['play', 'runc'],
+  'ended-done': ['check', 'okc'], 'ended-failed': ['warn', 'failc'], 'ended-canceled': ['x', ''], merged: ['branch', 'okc'], dropped: ['x', ''],
+  asked: ['flag', 'youc'], answered: ['check', 'youc'], dismissed: ['x', ''], closed: ['x', ''],
+};
+
 /** A line of the thread that is not a message: what happened, in words, with its tasks by their reference. */
 function eventHtml(e, h) {
   const { t, esc } = h;
-  const task = i => `<span class="num thread-ref">${esc(h.ref(i))}</span> ${esc(i.title)}`;
+  const task = i => `${h.href ? `<a class="tid" href="${esc(h.href(i))}">` : '<span class="tid">'}${esc(h.ref(i))}${h.href ? '</a>' : '</span>'} ${esc(i.title)}`;
   const b = text => `<b>${esc(text)}</b>`;
   const who = whoOf(e.by, h);
   const many = e.items?.length > 1;
@@ -296,29 +315,39 @@ function eventHtml(e, h) {
     default:
       return '';
   }
-  return `<div class="thread-event" data-kind="${esc(e.kind)}"><p class="thread-line"><span>${put(h, said, at)}</span><span class="hint thread-time">${esc(h.time(e.at))}</span></p>${list}${more}</div>`;
+  const [name, tone] = EVENT_ICONS[e.kind === 'ended' ? `ended-${e.status}` : e.kind] ?? ['info', ''];
+  return `<div class="ev sys thread-event" data-kind="${esc(e.kind)}"><span class="si${tone ? ` ${tone}` : ''}">${icon(name)}</span><div><span>${put(h, said, at)}</span><span class="tm">${esc(h.time(e.at))}</span>${list}${more}</div></div>`;
 }
 
-/** A message of the thread: the owner's or the manager's, with its time, and whether it still waits in the queue. */
+// A message this long shows its first lines, with Read it all (clamped in the design).
+const LONG = 520;
+
+/**
+ * A message of the thread: the owner's or the manager's, with its sender's square (h.avatar), its time, and whether
+ * it still waits in the queue; a long one clamped, with Read it all.
+ */
 function messageHtml(e, h) {
   const { t, esc } = h;
-  const meta = [h.time(e.at), e.queued ? t('queued') : '', e.partial ? t('partial') : ''].filter(Boolean).join(' · ');
-  return `<div class="thread-msg ${e.who === 'manager' ? 'manager' : 'you'}"><p class="thread-msg-head"><b>${esc(e.who === 'manager' ? h.manager : t('You'))}</b><span class="hint">${esc(meta)}</span></p><div class="msg-body">${h.body(e)}</div></div>`;
+  const mine = e.who !== 'manager';
+  const notes = [e.queued ? t('queued') : '', e.partial ? t('partial') : ''].filter(Boolean).map(x => `<span>${esc(x)}</span>`).join('');
+  const long = String(e.text ?? '').length > LONG && !h.whole?.(e.id);
+  return `<div class="ev${mine ? ' me' : ''} thread-msg">${h.avatar?.(mine ? 'owner' : 'manager') ?? ''}<div><div class="by"><b>${esc(mine ? t('You') : h.manager)}</b>${h.label?.(e) ?? ''}${notes}<span class="tm">${esc(h.time(e.at))}</span></div><div class="msg-body${long ? ' clamp' : ''}">${h.body(e)}</div>${long ? `<button type="button" class="link" data-read-all="${esc(e.id ?? '')}">${esc(t('Read it all'))}</button>` : ''}</div></div>`;
 }
 
 /**
  * A matter's thread, oldest first, by day: the messages about it and what happened to its tasks. h: { t, esc, locale,
- * now, ref (an item's reference), agent (an agent's name), manager (the manager's name), time (a date's hour), body
- * (a message's text as HTML) }.
+ * now, ref (an item's reference), href (an item's page, optional), agent (an agent's name), manager (the manager's
+ * name), time (a date's hour), body (a message's text as HTML), avatar (a sender's square, optional), whole (whether a
+ * message, by its id, was opened whole: optional), label (what a message is about, as HTML: optional) }.
  */
 export function threadHtml(events, h) {
   const lines = threadLines(events);
-  if (!lines.length) return `<p class="hint thread-empty">${h.esc(h.t('Nothing said or done about this matter yet. What you write here reaches the manager with the matter.'))}</p>`;
+  if (!lines.length) return `<p class="note thread-empty">${h.esc(h.t('Nothing said or done about this matter yet. What you write here reaches the manager with the matter.'))}</p>`;
   let html = '';
   let last = '';
   for (const e of lines) {
     const day = dayKey(new Date(e.at));
-    if (day !== last) html += `<p class="thread-day">${h.esc(dayHeading(e.at, h))}</p>`;
+    if (day !== last) html += `<p class="day">${h.esc(dayHeading(e.at, h))}</p>`;
     last = day;
     html += e.kind === 'message' ? messageHtml(e, h) : eventHtml(e, h);
   }

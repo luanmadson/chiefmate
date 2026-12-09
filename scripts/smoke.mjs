@@ -149,16 +149,17 @@ try {
       phoneCss.push(styles.slice(start + 1, end));
     }
     const phone = phoneCss.join('\n');
-    const tiny = [...phone.matchAll(/font-size: ([\d.]+)px/g)].filter(m => Number(m[1]) < 11 && Number(m[1]) > 0).map(m => m[0]);
-    expect(/(^|\n)\s*body \{ font-size: 15px; \}/.test(phone) && !tiny.length, `the phone layout's type is off (15 px text, nothing under 11 px): ${tiny.join(', ')}`);
+    // A phone's root is 15 px (times the owner's text size); every size in rem of it, nothing under 11 px.
+    const tiny = [...phone.matchAll(/font-size: ([\d.]+)(px|rem)/g)].filter(m => Number(m[1]) * (m[2] === 'rem' ? 15 : 1) < 11 && Number(m[1]) > 0).map(m => m[0]);
+    expect(/(^|\n)\s*html \{ font-size: calc\(15px \* var\(--z\)\); \}/.test(phone) && /(^|\n)\s*body \{ font-size: 1rem; \}/.test(phone) && !tiny.length, `the phone layout's type is off (15 px text, nothing under 11 px): ${tiny.join(', ')}`);
     expect(/\.view-header p[^{]*\{ display: none; \}/.test(phone), "the phone layout shows the sections' descriptions");
     expect(/(^|\n)\s*\.view-header \.help \{ display: none; \}/.test(phone) && /\.live-list > \.choose \{ flex: 1 1 100%; \}/.test(phone), "the phone layout shows the sections' helps, or its New session control is not the full width");
     const appJs = await (await fetch(`${base}/app.js`)).text();
     expect(/phone && i\.level === 'info'/.test(appJs.slice(appJs.indexOf('function drawAlerts'), appJs.indexOf('function drawNavAttention'))), "a phone's band also shows the info notices");
-    // Each decision card shows its approval level; those of level 1 fold apart and don't count in the menu's mark.
+    // Each decision card says its kind; those of level 1 fold apart and don't count in the menu's mark.
     const navCode = appJs.slice(appJs.indexOf('function navSections'), appJs.indexOf('function drawNavAttention'));
-    expect(/approvalBadge\(c\)/.test(appJs) && /managerSettles\(c\)/.test(navCode) && /fold\('manager'/.test(appJs) && /\.decision-approval\[data-approval="3"\]/.test(styles),
-      'the decision cards lack their approval level, or the level 1 cards still count as needing the owner');
+    expect(/kindHtml\(/.test(appJs.slice(appJs.indexOf('function decisionCardHtml'))) && /managerSettles\(c\)/.test(navCode) && /fold\('manager'/.test(appJs) && /article\.ask \.kind/.test(styles),
+      'the decision cards lack their kind, or the level 1 cards still count as needing the owner');
     // A project's page: its tabs (the prompt builder's screen moves into the last one) and the prompt shown by blocks.
     const html = await (await fetch(`${base}/`)).text();
     // The decisions in a tab of their own, and the focus mode: the conversation alone, nothing over it or beside it;
