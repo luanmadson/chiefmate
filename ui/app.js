@@ -13,7 +13,7 @@ import {
 import { eventTone, strongest, takeMark, toneBadge, toneIcon, toneOf } from './tones.js';
 import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
-import { discreet, heldGroups, moreRow, moreRows, REACH_MS, stripTabs, TAB_MARKS, tabGroups, tabHtml } from './tabs.js';
+import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
 import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
@@ -927,8 +927,8 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project; the Crew section "#crew", or "#crew/<id>" opened on a project.
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'project', 'matter', 'session', 'manager-page'];
-// The manager's page, first in the project strip: "#manager-page", and each of its tabs "#manager-page/<tab>".
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'system', 'project', 'matter', 'session', 'manager-page'];
+// The manager's page, opened from its state in the title bar: "#manager-page", and each of its tabs "#manager-page/<tab>".
 const MANAGER_TABS = ['talk', 'decided', 'needs', 'queue', 'usage'];
 const managerPage = () => /^#manager-page(\/|$)/.test(location.hash);
 const managerTab = () => {
@@ -1067,11 +1067,6 @@ function drawPlaceholders() {
     : touch ? t('Write to the agent.') : t('Write to the agent. Enter sends; Shift+Enter starts a new line.');
   $('#agent-form').text.placeholder = touch ? t('Write to the agent.') : t('Write to the agent. Enter sends, Shift+Enter breaks the line.');
 }
-/** Phones: the bottom bar holds the main sections, and "More" opens the others above it. */
-function setNavMore(open) {
-  $('#nav-more').setAttribute('aria-expanded', String(open));
-  $('.nav').classList.toggle('open', open);
-}
 // Focus mode: the conversation alone, on the whole window (html.chat-focus). The other sections only show, on one
 // thin line above it, the ones that need you, with their marks; Esc or "Leave focus" brings everything back.
 const FOCUS_KEY = 'chiefmate.focus';
@@ -1143,8 +1138,8 @@ const topFolded = () => folds.top && phoneQuery.matches && currentView() === 'ma
 const FOLD_UP = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 10.5 8 6l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 const FOLD_DOWN = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3.5 6 8 10.5 12.5 6" fill="none" stroke="currentColor" stroke-width="1.4"/></svg>';
 
-/** The sections that need you, with their marks: the Conversation's own notices too, since focus mode hides its band. */
-const focusSections = () => navSections().filter(x => x.mark);
+/** The places and sections that need you, with their marks (System's by each of its sections): the Conversation's own notices too, since focus mode hides its band. */
+const focusSections = () => navSections().filter(x => x.mark && x.view !== 'system');
 
 /**
  * The focus mode's line: the manager's state, the sections that need you (each with its mark) and the way out. The
@@ -1212,12 +1207,9 @@ function showView() {
   audience.draw();
   // in the app's language and with the agents' names: once the state is read
   if (state) agentContext.draw();
-  // A project's page lights Projects; a session's page and the Log, In progress (where the sessions are listed, and the
-  // Log is its History tab); the manager's, Conversation.
+  // The menu's place of the view (navHome); a project's page and its matters' mark the project's own row too.
   const section = navHome(view);
-  for (const a of document.querySelectorAll('.nav a')) a.classList.toggle('active', a.dataset.view === section);
-  $('#nav-more').classList.toggle('active', !!document.querySelector('.nav a.nav-extra.active'));
-  setNavMore(false);
+  for (const a of document.querySelectorAll('.nav a[data-view]')) a.classList.toggle('active', a.dataset.view === section);
   // Another page: the call bar folds back to its first call (an answer being written keeps its draft).
   [callsOpen, callAnswer] = [false, null];
   if (phoneQuery.matches) attnOpen = false; // and, on a phone, the notices to their line
@@ -1229,7 +1221,9 @@ function showView() {
     requestAnimationFrame(() => (log.scrollTop = run ? 0 : logTop)); // once it is on the screen
   } else log.classList.toggle('run-open', !!run);
   if (state) drawAlerts();
-  if (state) drawProjectStrip();
+  if (state) drawNavProjects();
+  if (view === 'decisions' && state) drawToday();
+  if (view === 'projects' && state) drawProjectsList();
   moreSoon();
   // Not on a touch screen: the keyboard would cover half of it at every visit.
   if (view === 'manager' && !touchScreen()) setTimeout(() => $('#message').focus(), 0);
@@ -1346,20 +1340,6 @@ function showManagerTalk() {
 /** What the manager decided without the owner, from the record of decisions (src/decisions.mjs): newest first. */
 const managerDecisions = () => decisionLogNow().filter(e => e.by !== 'owner');
 
-/** The manager's tab in the project strip: its portrait in the state it is in, its name and that state in a word. */
-function drawStripManager() {
-  const [text, kind, look] = presence();
-  const word = { working: t('Crew at work'), thinking: t('Answering'), idle: t('Online'), waiting: t('Account limit'), offline: t('Offline') }[look] ?? text;
-  const label = `${t('Manager')}: ${text}`;
-  const html = `${face(member('manager'), look, 30)}<span class="ptab-text" aria-hidden="true"><span class="ptab-name">${esc(t('Manager'))}</span><span class="ptab-state" data-kind="${esc(kind)}">${esc(word)}</span></span>`;
-  const link = $('#pstrip-manager');
-  draw('#pstrip-manager', html, html);
-  link.setAttribute('aria-label', label);
-  link.title = label;
-  if (managerPage()) link.setAttribute('aria-current', 'page');
-  else link.removeAttribute('aria-current');
-}
-
 /**
  * The manager's page, in a project page's shape: who it is and how it is, then its tabs. The conversation (the
  * Conversation's own, borrowed: placeChat), what it decided by itself, what waits for the owner (the Needs you cards), the queue of
@@ -1424,7 +1404,7 @@ phoneQuery.addEventListener('change', () => {
 const projectLink = (id, label = projectName(id)) =>
   state?.projects.some(p => p.id === id) ? `<a class="project-link" href="#project/${encodeURIComponent(id)}" title="${esc(t("Open the project's page"))}">${esc(label)}</a>` : esc(label);
 
-// ---------- The project tabs under the title bar: what is in focus, each with its pulse (src/pulse.mjs) ----------
+// ---------- A project's state in words (src/pulse.mjs): the menu's rows, the Projects page and its own page ----------
 
 /**
  * A project's tab in words: [the mark, the short word on the tab, the whole sentence for its label and title]. The mark
@@ -1461,131 +1441,6 @@ function tabLook(p) {
   return [mark, word, `${p.name}: ${sentence}`];
 }
 
-/** What the strip drew last (the places of each project, the project on screen) and when the owner last reached for it. */
-const tabStrip = { places: null, base: null, order: null, here: null, touched: 0 };
-
-/** Draws a list of projects again, the keyboard's focus kept on the same project (else on "after"). */
-function drawTabs(selector, html, after) {
-  const held = $(selector).contains(document.activeElement) ? document.activeElement.dataset.tabProject : null;
-  const drawn = draw(selector, html, html);
-  if (drawn && held) ([...$(selector).querySelectorAll('[data-tab-project]')].find(x => x.dataset.tabProject === held) ?? after).focus({ preventScroll: true });
-  return drawn;
-}
-
-/**
- * The strip (tabGroups in ui/tabs.js): the projects in focus, the urgent first, then the queued ones and the one on
- * screen; the others under "More (N)", a list of its own; "All projects" opens the Projects section (on a phone, the
- * last row of More's list: the bar below has Projects). Each part is drawn apart, so a reading of the app never closes
- * the list nor takes the focus off its button; while the owner reaches for a tab or a row, none moves (heldGroups).
- */
-function drawProjectStrip() {
-  const pulse = online ? state.pulse : null;
-  const strip = $('#project-strip');
-  strip.hidden = !pulse?.projects.length;
-  if (strip.hidden) return setTabList(false);
-  drawStripManager();
-  const here = pageProject() ?? pageMatter()?.project; // a matter's page is its project's
-  const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
-  const { focus, queued, current, more: rest } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
-  // the archived projects (always "rest": no tab unless on screen) at the end of More's list, folded: with no other
-  // project there, the button itself says "Archived (N)"
-  const [more, asleep] = splitAside(rest, p => p.id);
-  const tab = p => tabHtml(p, tabLook(p), { current: p.id === here, esc });
-  // the tabs drawn when the owner began to reach: a tab not among them stays after the blocks until it ends
-  tabStrip.base = reaching ? tabStrip.base ?? placedIds(tabStrip.places) : null;
-  const placed = tabStrip.base;
-  const { html: tabs, order } = stripTabs({ focus, queued, current }, tab, { t, esc, held: reaching ? tabStrip.order : null, placed });
-  const button = $('#pstrip-more-button');
-  // the button first: its width is the tabs' room
-  const label = more.length ? t('More ({count})', { count: more.length }) : t('Archived ({count})', { count: asleep.length });
-  if (draw('#pstrip-more-button', label, `<span aria-hidden="true">${esc(label)}</span>`)) {
-    const said = `${label}: ${more.length ? t('projects with nothing active now') : t('projects hibernated or retired')}`;
-    button.setAttribute('aria-label', said);
-    button.title = said;
-  }
-  const listed = more.length + asleep.length;
-  $('#pstrip-more').hidden = !listed;
-  strip.classList.toggle('with-more', !!listed);
-  if (currentView() === 'projects') $('#pstrip-all').setAttribute('aria-current', 'page');
-  else $('#pstrip-all').removeAttribute('aria-current');
-  const moved = tabStrip.here !== here;
-  const seen = moved || currentTabSeen();
-  if (drawTabs('#pstrip-tabs', tabs, $('#pstrip-all')) && seen) showCurrentTab();
-  const all = `<li class="pmore-all"><a class="pmore-row" href="#projects">${esc(t('All projects'))}</a></li>`;
-  const row = p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc }).replace('<li>', `<li data-standing="${esc(archivedNow().get(p.id)?.state ?? '')}">`);
-  const sleeping = asleep.map(row).join('');
-  const archivedRows = !asleep.length ? '' : more.length ? `<li class="pmore-archive">${asideFold('strip', asleep.length, `<ul class="pmore-archived">${sleeping}</ul>`)}</li>` : sleeping;
-  drawTabs('#pstrip-list', moreRows(more, p => moreRow(p, tabLook(p), { when: p.lastActivity ? relative(p.lastActivity) : '', t, esc }), { esc }) + archivedRows + all, listed ? button : $('#pstrip-all'));
-  if (!listed) setTabList(false);
-  const ids = list => list.map(p => p.id);
-  Object.assign(tabStrip, { here, order, places: { focus: ids(focus), queued: ids(queued), current: ids(current), more: ids(rest) } });
-}
-
-const placedIds = places => (places ? new Set([...places.focus, ...places.queued, ...places.current]) : null);
-
-/** More's list, opened and closed; "back": the focus returns to its button. */
-function setTabList(open, { back = false } = {}) {
-  const list = $('#pstrip-list');
-  if (list.hidden === !open) return;
-  if (back) $('#pstrip-more-button').focus({ preventScroll: true });
-  list.hidden = !open;
-  $('#pstrip-more-button').setAttribute('aria-expanded', String(open));
-  if (open) list.scrollTop = 0;
-}
-$('#pstrip-more-button').addEventListener('click', () => setTabList($('#pstrip-list').hidden));
-$('#pstrip-list').addEventListener('click', event => event.target.closest('a') && setTabList(false));
-// More's archive opened: the list scrolls to it, its projects in sight (at the list's end, under the phone's sticky "All
-// projects"); once, not again when a drawing keeps it open
-let moreArchiveOpen = false;
-$('#pstrip-list').addEventListener('toggle', event => {
-  const fold = event.target;
-  if (!fold.matches?.('.archive-fold')) return;
-  const opened = fold.open && !moreArchiveOpen;
-  moreArchiveOpen = fold.open;
-  if (!opened) return;
-  const list = $('#pstrip-list');
-  list.scrollTop += fold.getBoundingClientRect().top - list.getBoundingClientRect().top;
-}, true);
-document.addEventListener('pointerdown', event => event.target.closest?.('#pstrip-more') || setTabList(false));
-$('#pstrip-more').addEventListener('focusout', event => event.relatedTarget && !$('#pstrip-more').contains(event.relatedTarget) && setTabList(false));
-// before the other Esc (focus mode, an agent's panel): it closes only the list
-document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || $('#pstrip-list').hidden) return;
-  event.stopPropagation();
-  event.preventDefault();
-  setTabList(false, { back: true });
-}, { capture: true });
-window.addEventListener('hashchange', () => setTabList(false));
-// the owner reaches for a tab: a move of the pointer, a finger, a slide or the keyboard on the strip
-for (const type of ['pointermove', 'pointerdown', 'touchmove', 'wheel', 'keydown', 'focusin']) $('#project-strip').addEventListener(type, () => (tabStrip.touched = Date.now()), { passive: true });
-window.addEventListener('resize', () => showCurrentTab());
-
-/** The current project's tab, its strip, and where it is in it. */
-function currentTab() {
-  const tab = $('#pstrip-tabs .ptab[aria-current="page"]');
-  const box = tab?.parentElement;
-  if (!box) return null;
-  const left = tab.offsetLeft - box.offsetLeft;
-  return { box, left, right: left + tab.offsetWidth };
-}
-/** Whether it is whole in view (or there is none): the owner may have slid the strip away from it. */
-const currentTabSeen = () => {
-  const c = currentTab();
-  return !c || (c.left >= c.box.scrollLeft - 1 && c.right <= c.box.scrollLeft + c.box.clientWidth + 1);
-};
-/** Brings it into view, when the strip scrolls sideways (a phone, many projects), as little as it takes. */
-function showCurrentTab() {
-  const c = currentTab();
-  if (!c || currentTabSeen()) return;
-  const { box, left, right } = c;
-  if (left < box.scrollLeft || right - left > box.clientWidth) box.scrollLeft = Math.max(0, left - 24);
-  else {
-    // the strip snaps to the tabs' starts (scroll-snap, proximity): land on the first start that leaves it whole, else the tab's own
-    const starts = [...box.querySelectorAll('.ptab')].map(x => x.offsetLeft - box.offsetLeft).filter(x => x >= right - box.clientWidth && x <= left);
-    box.scrollLeft = Math.min(...starts, left);
-  }
-}
-
 // ---------- Fixed parts: presence, counters and the status bar ----------
 
 /** The manager's presence in words: [text, kind, the face's look]. */
@@ -1603,10 +1458,12 @@ function presence() {
   return [text, kind, look];
 }
 
+/** The manager's state in the title bar, which opens its page (what it decided by itself, its queue, its usage). */
 function drawPresence() {
   const [text, kind, look] = presence();
   const html = `${face(member('manager'), look, 28, text)}${stateHtml([text, kind])}`;
   draw('#presence', html, html);
+  $('#presence').title = `${t('Manager')}: ${text}`;
 }
 
 // ---------- Away mode (src/news.mjs) ----------
@@ -2084,8 +1941,6 @@ function drawCounters() {
   link.title = [runs ? t('{count} running', { count: runs }) : '', waiting].filter(Boolean).join(' · ');
   if (!online) return;
   draw('#counter-manager', String(state.manager.responding), state.manager.responding ? '…' : '');
-  const running = state.computer.projects.filter(p => p.running || p.agent).length;
-  draw('#counter-projects', String(running), running ? String(running) : '');
 }
 
 /** The window's title and icon, to see from afar: ● while a run goes on, ○ with runs only waiting in the queue. */
@@ -2589,20 +2444,54 @@ const boardWait = i => i.view === 'planning' && i.kind !== 'decision';
 /** The notices that have a decision card: they count in the Needs you tab, not in their own section's. */
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
 
-/** The section of the menu a view is under: a project's page Projects, a session's page and the Log In progress, the manager's page the Conversation. */
-const navHome = view => ({ project: 'projects', matter: 'projects', session: 'operations', log: 'operations', 'manager-page': 'manager' })[view] ?? view;
+// ---------- The menu: Today, the Manager, the projects and System ----------
 
-/** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others (a failed run's, of the Log, in In progress). */
+/** System's sections (#system), out of the day's way: each one a row there, with what of it needs you. */
+const SYSTEM_VIEWS = ['operations', 'planning', 'deliveries', 'missions', 'crew', 'rules', 'builder', 'usage', 'audience', 'radar'];
+
+/**
+ * The place of the menu a view is under: a project's page and its matters' under Projects (the project's own row
+ * marked, drawNavProjects); the manager's page under the Manager; System's sections, the Log (In progress's History)
+ * and a session with no project under System.
+ */
+const navHome = view => (SYSTEM_VIEWS.includes(view) || view === 'log' || view === 'session' ? 'system'
+  : { project: 'projects', matter: 'projects', 'manager-page': 'manager' }[view] ?? view);
+
+/**
+ * The projects in the menu, under Projects, by section (the setting project_sections); the archived ones are on the
+ * Projects page. Each one's name, lit while the crew or a live session works on it, and the mark of what of it waits
+ * for you; the one on screen (its page or one of its matters') is the current one.
+ */
+function drawNavProjects() {
+  const pulse = online ? state?.pulse : null;
+  const here = pageProject() ?? pageMatter()?.project ?? null;
+  const row = p => {
+    const [mark, , sentence] = tabLook(p);
+    const busy = mark === 'working' || mark === 'yours';
+    return `<a href="${esc(projectHash(p.id))}" class="nav-project${busy ? ' running' : ''}" data-project="${esc(p.id)}" title="${esc(sentence)}"${p.id === here ? ' aria-current="page"' : ''}><span>${esc(p.name)}</span>${attnMark(p.needs.items, p.name)}</a>`;
+  };
+  const blocks = sectionBlocks((pulse?.projects ?? []).filter(p => !archived(p.id)), { within: 'setting' });
+  const html = blocks.map(b => (b.section ? `<div class="nav-section">${esc(b.section.name)}</div>` : '') + b.projects.map(row).join('')).join('');
+  draw('#nav-projects', html, html);
+}
+
+/**
+ * Each place of the menu and each section of System with what needs you there: everything that waits for you for
+ * Today, the notices for the others (a failed run's, of the Log, in In progress); System's own, those of all its
+ * sections.
+ */
 function navSections() {
   const carded = cardedIds();
-  const list = attnItems().filter(i => !carded.has(i.id));
-  return [...document.querySelectorAll('.nav a[data-view]')].map(a => {
+  const list = attnItems().filter(i => !carded.has(i.id) && !ownerNeed(i));
+  const viewOf = i => (i.view === 'log' ? 'operations' : i.view);
+  return [...document.querySelectorAll('.nav a[data-view], .system-places a[data-view]')].map(a => {
     const view = a.dataset.view;
     const name = a.firstElementChild?.textContent ?? '';
-    // Needs you counts everything that waits for you, as the projects' tabs do (the pulse's needs, src/pulse.mjs): the
+    // Today counts everything that waits for you, as the projects in the menu do (the pulse's needs, src/pulse.mjs): the
     // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls
     // and a live session's requests, discreet or not. The board's items waiting for your action count in Planning.
-    const items = view === 'decisions' ? needsItems() : list.filter(i => (i.view === 'log' ? 'operations' : i.view) === view && !ownerNeed(i));
+    const items = view === 'decisions' ? needsItems()
+      : list.filter(i => (view === 'system' ? SYSTEM_VIEWS.includes(viewOf(i)) : viewOf(i) === view));
     return { a, view, name, items, level: topLevel(items), mark: attnMark(items, name) };
   });
 }
@@ -2614,20 +2503,73 @@ function needsItems() {
   return [...pulse.projects.flatMap(p => p.needs.items), ...pulse.other.items];
 }
 
-/** A mark beside each section in the menu: the color of its most urgent notice and how many there are (urgent pulses). */
+/** A mark beside each place of the menu and each section of System: the color of its most urgent notice and how many there are (urgent pulses). */
 function drawNavAttention() {
-  const sections = navSections();
-  for (const { a, mark, level } of sections) {
+  for (const { a, mark, level } of navSections()) {
     let slot = a.querySelector('.nav-attn');
     if (!slot) a.append((slot = Object.assign(document.createElement('span'), { className: 'nav-attn' })));
     if (slot.innerHTML !== mark) slot.innerHTML = mark;
     if (level) a.dataset.level = level;
     else delete a.dataset.level;
   }
-  // On phones, "More" carries the marks of the sections it holds.
-  const more = attnMark(sections.filter(x => x.a.classList.contains('nav-extra')).flatMap(x => x.items), t('More'));
-  if ($('#nav-more-attn').innerHTML !== more) $('#nav-more-attn').innerHTML = more;
   drawFocusBar();
+}
+
+// ---------- Today (#decisions): what waits for you, and beside it what runs now, what ended since yesterday and the next missions ----------
+
+/** At most this many lines in each part of Today's side: the rest is in its section (In progress, its History). */
+const TODAY_ROWS = 6;
+
+/** A run on Today: its task's reference and title, where it is (its project and matter) and "when"; it opens the run. */
+function todayRun(r, when) {
+  const item = planItemsNow().find(i => i.run === r.id);
+  const ref = item ? `<span class="num today-ref">${esc(itemRef(item))}</span>` : '';
+  const where = [projectName(r.project), item?.matter ?? ''].filter(Boolean).join(' › ');
+  return `<a class="today-row" href="#log/${esc(r.id)}"><span class="primary">${ref}${esc(r.title)}</span><span class="hint">${esc([where, when].filter(Boolean).join(' · '))}</span></a>`;
+}
+
+/** A part's title: its name, how many it holds and, at its right, the section with all of it. */
+function todayTitle(selector, name, count, href, section) {
+  const html = `<span>${esc(name)}</span>${count ? ` <span class="num">${count}</span>` : ''}<a class="today-all" href="${href}">${esc(section)}</a>`;
+  draw(selector, html, html);
+}
+
+/**
+ * Today's side: what runs now (its agent and since when) and what waits in the queue; what ended since yesterday,
+ * newest first, a failure or a cancel said; the next missions. Each part opens the section with all of it.
+ */
+function drawToday() {
+  if (!state) return;
+  const day = new Date(Date.now() + skew).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
+  draw('#today-date', day, esc(day.charAt(0).toLocaleUpperCase(locale()) + day.slice(1)));
+  const mine = r => !archived(r.project);
+  const rows = (list, href) => `<div class="panel today-rows">${list.slice(0, TODAY_ROWS).join('')}${list.length > TODAY_ROWS ? `<a class="today-more" href="${href}">${esc(t('and {count} more', { count: list.length - TODAY_ROWS }))}</a>` : ''}</div>`;
+  const empty = text => `<p class="panel empty">${esc(text)}</p>`;
+  // Now: who works on what, since when; then the queue.
+  const running = going().filter(mine);
+  const queued = online ? (state.queue ?? []).filter(mine) : [];
+  const agent = r => r.steps?.find(x => x.status === 'running')?.agent;
+  const now = [
+    ...running.map(r => todayRun(r, [agent(r) ? agentName(agent(r), r.project) : '', r.started ? t('since {time}', { time: clockTime(r.started) }) : ''].filter(Boolean).join(' · '))),
+    ...queued.map(r => todayRun(r, t('In the queue'))),
+  ];
+  todayTitle('#today-now-title', t('Now'), now.length, '#operations', t('In progress'));
+  const nowHtml = now.length ? rows(now, '#operations') : empty(t('Nothing running'));
+  draw('#today-now', nowHtml, nowHtml);
+  // Since yesterday: what ended in the last day, newest first.
+  const since = Date.now() + skew - 86_400_000;
+  const ended = (online ? state.history ?? [] : []).filter(r => mine(r) && r.ended && Date.parse(r.ended) >= since).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended));
+  const how = r => (r.status === 'failed' ? `${t('Failed')} · ${relative(r.ended)}` : r.status === 'canceled' ? `${t('Canceled')} · ${relative(r.ended)}` : t('ended {when}', { when: relative(r.ended) }));
+  todayTitle('#today-done-title', t('Since yesterday'), ended.length, '#log', t('History'));
+  const doneHtml = ended.length ? rows(ended.map(r => todayRun(r, how(r))), '#log') : empty(t('Nothing ended since yesterday.'));
+  draw('#today-done', doneHtml, doneHtml);
+  // The next missions, the soonest first; none scheduled, the part stays out.
+  const missions = (state.missions ?? []).filter(m => m.next && !m.suspended && m.standing !== 'suspended' && !archived(m.project)).sort((a, b) => Date.parse(a.next) - Date.parse(b.next));
+  const mission = m => `<a class="today-row" href="#missions"><span class="primary">${esc(m.name)}</span><span class="hint">${esc([m.project ? projectName(m.project) : '', relative(m.next)].filter(Boolean).join(' · '))}</span></a>`;
+  todayTitle('#today-missions-title', t('Next missions'), 0, '#missions', t('Missions'));
+  $('#today-missions').closest('.today-part').hidden = !missions.length;
+  const missionsHtml = missions.length ? `<div class="panel today-rows">${missions.slice(0, 4).map(mission).join('')}</div>` : '';
+  draw('#today-missions', missionsHtml, missionsHtml);
 }
 
 function drawStatusbar() {
@@ -6051,6 +5993,24 @@ function showProcessesOf(id) {
   requestAnimationFrame(() => [...document.querySelectorAll('#computer [data-expand]')].find(x => x.dataset.expand === id)?.scrollIntoView({ block: 'center', behavior: calm() ? 'auto' : 'smooth' }));
 }
 
+/**
+ * The Projects page's list: each project, by section, with the mark of what of it waits for you, what it is doing in a
+ * word (as the menu's title says) and its first matters, the most pressing first; the archived ones folded at the end.
+ */
+function drawProjectsList() {
+  if (!state) return;
+  const card = p => {
+    const [, word] = tabLook(p);
+    const { items, yours } = matterContext(p.id);
+    const names = matterList(items, p.id, yours).filter(m => m.name).slice(0, 3).map(m => m.name);
+    return `<a class="project-card" href="${esc(projectHash(p.id))}"><span class="project-card-head"><span class="primary">${esc(p.name)}</span>${attnMark(p.needs.items, p.name)}</span><span class="hint">${esc(word)}</span>${names.length ? `<span class="project-card-matters">${esc(`${t('Matters')}: ${names.join(', ')}`)}</span>` : ''}</a>`;
+  };
+  const [open, asleep] = splitAside(online ? state.pulse?.projects ?? [] : [], p => p.id);
+  const blocks = sectionBlocks(open, { within: 'setting' }).map(b => `${b.section ? `<h3 class="projects-section">${esc(b.section.name)}</h3>` : ''}<div class="project-cards">${b.projects.map(card).join('')}</div>`).join('');
+  const html = blocks + (asleep.length ? asideFold('projects', asleep.length, `<div class="project-cards">${asleep.map(card).join('')}</div>`) : '');
+  draw('#projects-list', html, html);
+}
+
 function drawComputer() {
   const c = state.computer;
   const notes = [
@@ -6200,7 +6160,7 @@ function drawProjectPage() {
   }
 }
 
-/** Phones, inside a tab: the header in one line, the name and the situation (the project tabs' own word), opened with a tap. */
+/** Phones, inside a tab: the header in one line, the name and the situation (its word in the menu's title and on Projects), opened with a tap. */
 function drawProjectLine(id, p) {
   const pulse = online ? state.pulse?.projects.find(x => x.id === id) : null;
   const [mark, word] = pulse ? tabLook(pulse) : ['idle', online ? t('Idle') : t('No connection to Chiefmate')];
@@ -9114,7 +9074,9 @@ async function refresh() {
   drawPlan();
   drawPlanning();
   drawRadar();
-  drawProjectStrip();
+  drawNavProjects();
+  if (currentView() === 'decisions') drawToday();
+  if (currentView() === 'projects') drawProjectsList();
   if (currentView() === 'project') {
     drawProjectPage();
     refreshProjectPage();
@@ -10122,14 +10084,6 @@ $('#viewer').addEventListener('close', () => {
   }, { passive: true });
 }
 
-$('#nav-more').addEventListener('click', () => setNavMore(!$('.nav').classList.contains('open')));
-document.addEventListener('click', event => {
-  if ($('.nav').classList.contains('open') && (!event.target.closest('.nav') || event.target.closest('.nav a'))) setNavMore(false);
-});
-document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && $('.nav').classList.contains('open')) setNavMore(false);
-});
-
 // Phones: the app fits the visible area (above the on-screen keyboard too: its top and height, --vv-top and --app-h, as
 // Android shrinks the page for the keyboard while Safari pans the visible area over it), and the conversations take the
 // height of their screen (--view-h). With the keyboard open over a field, the app is in typing mode: the bottom bar and
@@ -10137,7 +10091,7 @@ document.addEventListener('keydown', event => {
 // messages and the field (html.typing-chat), and likewise in the call bar and an agent's panel (TYPING_PLACES). The
 // keyboard is open when the visible area is well shorter than the screen. Should it not be recognized (the app opened
 // with it already there, for one), the visible area alone decides what gives way to the field (html.short, --box-h: the
-// strip of projects, then the calls, the queue and the messages; ui/style.css), and a field being written in that short
+// calls, the queue and the messages; ui/style.css), and a field being written in that short
 // area is typing mode too: in a live session and an agent's panel as in the manager's conversation, Send stays in sight.
 const root = document.documentElement;
 const typingField = el => !!el?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=button], [type=submit], [type=range], [type=file])');

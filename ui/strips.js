@@ -2,7 +2,7 @@
 // wide table) gets data-more="left right", and ui/style.css fades that edge; a long text in its first lines gets
 // "See more" when it is cut. On a computer nothing of this shows. Tested in scripts/unit.mjs.
 
-export const STRIPS = '#project-tabs, .pstrip-tabs, .doc-table, .viewer-table';
+export const STRIPS = '#project-tabs, .doc-table, .viewer-table';
 
 /** Where a box still has something out of sight: '', 'left', 'right' or 'left right'. Under 4 px is nothing. */
 export function moreOf({ scrollLeft, clientWidth, scrollWidth }) {
