@@ -17,6 +17,8 @@
 // for the next run in the queue; a parked run resumes first once the owner answers. In away mode, a call that still
 // holds its step parks its run by itself (parkWaitingWhileAway). The on-call outside the app (callOnDuty) is off.
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { loadConfig, saveConfig } from './config.mjs';
 import { openInBrowser, webAddress } from './defaultbrowser.mjs';
 import { t } from './i18n.mjs';
@@ -91,11 +93,30 @@ function questionOf(options, recommend) {
   return { options: choices, recommend: recommended ?? null };
 }
 
+/**
+ * The address of a request: a web address as it is; a file of this computer (file:///C:/..., or its absolute path) as
+ * the app's own link to it (/api/files/raw), which opens from wherever the app was opened, a phone's remote access too.
+ */
+export function requestAddress(url, config = loadConfig()) {
+  const s = String(url ?? '').trim();
+  if (!s) return null;
+  if (/^https?:\/\//i.test(s)) return s;
+  let file = null;
+  try {
+    file = /^file:\/\//i.test(s) ? fileURLToPath(s) : path.isAbsolute(s) ? path.resolve(s) : null;
+  } catch {
+    // not a file's address: refused below
+  }
+  if (!file) throw new Error(t('The address must start with http:// or https://, or be a file of this computer (file:///C:/...).'));
+  const port = Number(process.env.CHIEFMATE_PORT) || config.port || 4747;
+  return `http://127.0.0.1:${port}/api/files/raw?${new URLSearchParams({ path: file.replace(/\\/g, '/') })}`;
+}
+
 /** Records a request from a step and lets the owner know. Returns the request, with the longest wait. */
 export async function askOwner({ run: runId, step, what, url, wait = false, check = null, options = null, recommend = null, why = null }) {
   const text = String(what ?? '').trim();
   if (!text) throw new Error(t('Say what the owner should do.'));
-  if (url && !/^https?:\/\//i.test(String(url))) throw new Error(t('The address must start with http:// or https://.'));
+  url = requestAddress(url);
   const question = questionOf(options, recommend);
   const run = runId ? runFor(String(runId)) : null;
   if (!run) throw new Error(t('Only a step of a run can ask for you: no run was given.'));

@@ -674,7 +674,7 @@ export async function runChecks(dir, commands = []) {
 }
 
 /** Local delivery: copies the run's branch into your own clone of the project. Nothing goes to GitHub. */
-export const deliverToClone = (dir, branch, clone) => git(dir, 'push', clone, `refs/heads/${branch}:refs/heads/${branch}`);
+export const deliverToClone = (dir, branch, clone) => git(dir, 'push', '--no-thin', clone, `refs/heads/${branch}:refs/heads/${branch}`);
 
 /** The owner's clone in which this run was delivered. */
 export function localDeliveryClone(run, config) {

@@ -568,7 +568,8 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 until they click "I did it" (or the check command succeeds), at most
                                                 needs_you.max_wait_minutes (30 by default), not at all in away mode or
                                                 once the owner clicks "Not now". The owner reads the text whole, its
-                                                lines kept, up to 4000 characters
+                                                lines kept, up to 4000 characters; --url: a web address, or a file of
+                                                this computer (file:///C:/... or its path), shown as the app's link to it
   node src/cli.mjs needs-you "<question>" --options "A|B" [--recommend A] [--why "<one sentence>"]
                                                 for a step of a run: asks the owner to choose, one button per option
                                                 (the recommended one marked) and a field to write, and waits for the
@@ -985,9 +986,12 @@ async function planCommand() {
   switch (action) {
     case 'propose': {
       const [project, ...title] = args;
+      // From a live session: the session's agent proposes it (its member's id, "lead" for a team lead), not the owner.
+      const session = !process.env.CHIEFMATE_MANAGER && !process.env.CHIEFMATE_RUN && process.env.CHIEFMATE_SESSION
+        ? (await import('./sessions.mjs')).readSession(process.env.CHIEFMATE_SESSION) : null;
       const item = await change({
         action: 'propose', project, title: title.join(' '), summary: option('--summary') ?? option('--description'), agent: option('--agent'),
-        priority: option('--priority'), matter: option('--matter'), run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, by,
+        priority: option('--priority'), matter: option('--matter'), run: process.env.CHIEFMATE_RUN, step: process.env.CHIEFMATE_STEP, by: session ? session.member || 'session' : by,
       });
       show('Proposed', item);
       console.log('The manager triages it; the owner decides.');
@@ -1178,7 +1182,9 @@ async function sessionCommand() {
     if (saved) console.log(`Its conversation, as Claude Code saved it: ${saved}`);
     else if (record.mode !== 'app') console.log('A session in a window: its conversation stays in the tool itself, and none of it is saved where Chiefmate can read it.');
     const who = { owner: 'Owner', say: 'Agent', action: '  >', note: '  *', permission: '  !' };
-    for (const e of items) console.log(`${formatDateTime(e.at)} ${who[e.kind] ?? e.kind}${e.first ? ' (first message)' : ''}${e.failed ? ' (failed)' : ''}${e.kind === 'permission' ? ` [${e.status}]` : ''}: ${e.first ? `${e.text.length} characters, in data/sessions/${record.id}.md` : e.text}`);
+    // A message written through the session by someone else (the manager's chat reply, session say): who, never "Owner".
+    const label = e => (e.kind === 'owner' && e.by && e.by !== 'owner' ? (e.by === 'manager' ? 'Manager (reply)' : `${e.by[0].toUpperCase()}${e.by.slice(1)}`) : who[e.kind] ?? e.kind);
+    for (const e of items) console.log(`${formatDateTime(e.at)} ${label(e)}${e.first ? ' (first message)' : ''}${e.failed ? ' (failed)' : ''}${e.kind === 'permission' ? ` [${e.status}]` : ''}: ${e.first ? `${e.text.length} characters, in data/sessions/${record.id}.md` : e.text}`);
     if (!items.length) console.log('No history yet.');
     const summary = record.terminal?.summary;
     if (summary) console.log(`\nSummary for the manager:\nDone: ${summary.done}${summary.decided ? `\nDecided: ${summary.decided}` : ''}${summary.open ? `\nLeft open: ${summary.open}` : ''}`);
@@ -2022,7 +2028,28 @@ async function remindCommand() {
 
 const machineBytes = n => `${Math.round((n ?? 0) / 1024 ** 2)} MB`;
 
+/**
+ * The help of one command: the entries of HELP that start with it, each with its continuation lines. Empty when HELP
+ * has none.
+ */
+function commandHelp(name, help = HELP) {
+  const out = [];
+  let keep = false;
+  for (const line of help.split('\n')) {
+    const entry = /^  node src\/cli\.mjs (\S+)/.exec(line);
+    if (entry) keep = entry[1] === name;
+    else if (!/^ {4,}\S/.test(line)) keep = false; // a blank line or a paragraph ends an entry
+    if (keep) out.push(line);
+  }
+  return out.join('\n');
+}
+
 async function main() {
+  // "<command> --help": that command's help only, never the command itself (plan --help used to list the board).
+  if (command && !['help', '--help', '-h'].includes(command) && (has('--help') || has('-h'))) {
+    console.log(commandHelp(command) || HELP);
+    return;
+  }
   switch (command) {
     case 'server': {
       // After a self-update, the new Chiefmate waits for the old one to leave (up to half a minute).

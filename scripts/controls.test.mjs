@@ -164,6 +164,21 @@ test('discard-delivery: a local delivery replaced, or of a project set aside, an
   await assert.rejects(restoreLocal('2026-12-10-0900-old'), /not discarded/);
 });
 
+test('discard-delivery of a run a newer one of the same item replaced: the item keeps following the newer run', async () => {
+  const { addItem, planItems } = await import('../src/planning.mjs');
+  const config = { projects: { site: { name: 'Site' } } };
+  const item = addItem({ project: 'site', title: `Replaced work ${Date.now()}` });
+  saveRun(run('2026-12-07-1708-first', { plan: item.id, delivered: 'C:/clone', branch: 'cm/first' }));
+  saveRun(run('2026-12-09-1127-second', { plan: item.id, delivered: 'C:/clone', branch: 'cm/second' }));
+  const now = () => planItems().find(i => i.id === item.id);
+  assert.deepEqual([now().run, now().status], ['2026-12-09-1127-second', 'waiting_owner']);
+  discardLocal('2026-12-07-1708-first', { reason: 'The newer run carries it', replacedBy: '2026-12-09-1127-second' }, config);
+  assert.deepEqual([now().run, now().status], ['2026-12-09-1127-second', 'waiting_owner'], 'the item went back to the older run, or to a decision');
+  // An older run saved again (its status read once more) does not take the item back either; merged, it does.
+  saveRun({ ...readRun('2026-12-07-1708-first') });
+  assert.equal(now().run, '2026-12-09-1127-second');
+});
+
 test('project memory with no team lead: dated lines, no repeats, within its ceiling', () => {
   const id = `memo-${Date.now()}`;
   const at = new Date('2026-12-09T12:00:00Z');

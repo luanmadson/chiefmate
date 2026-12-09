@@ -249,6 +249,15 @@ test('a refused write on GitHub becomes a request for its own action, and allowi
   const flagged = sessions.readSession(other.id).requests.find(r => r.kind === 'permission');
   assert.equal(flagged?.rule, 'Bash(gh pr -*)');
   assert.equal(flagged.explain.summary, 'Merge pull request #7 into the code of o/r');
+  // A command with two actions asked first: one yes frees both, so the same command runs again whole.
+  const both = session();
+  sessions.sayToSession(both.id, 'DENY<git fetch -q origin && git push -u origin topic && gh pr create --fill>');
+  await idle(both.id);
+  const twice = sessions.readSession(both.id).requests.find(r => r.kind === 'permission' && r.status === 'open');
+  assert.deepEqual(twice?.rules, ['Bash(git push:*)', 'Bash(gh pr create:*)'], JSON.stringify(twice));
+  sessions.answerPermission(both.id, twice.id, true);
+  await idle(both.id);
+  assert.ok(twice.rules.every(r => sessions.readSession(both.id).allowed.includes(r)), `${sessions.readSession(both.id).allowed}`);
   // A permission given before the rules went by action ("Bash(gh pr:*)") still covers every action of gh pr.
   const { disallowed } = sessions.sessionAccess({ id: 's-old', tool: 'claude', allowed: ['Bash(gh pr:*)'] });
   assert.ok(!disallowed.some(r => r.startsWith('Bash(gh pr ')) && disallowed.includes('Bash(gh repo create:*)') && disallowed.includes('Bash(git push:*)'), `${disallowed}`);
