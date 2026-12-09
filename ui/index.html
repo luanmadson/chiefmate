@@ -14,10 +14,36 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <!-- The design's icons (ui/marks.js icon): 16-unit strokes in the text's color, square ends -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-hoje" viewBox="0 0 16 16"><path d="M2.5 3.5h11v10h-11zM2.5 6.5h11M5.5 1.5v3M10.5 1.5v3"/></symbol>
+    <symbol id="i-msg" viewBox="0 0 16 16"><path d="M2.5 2.5h11v8h-6l-3 2.5v-2.5h-2z"/></symbol>
+    <symbol id="i-sistema" viewBox="0 0 16 16"><path d="M2 4.5h12M2 11.5h12"/><path d="M9.5 3h2.5v3h-2.5zM4 10h2.5v3H4z" fill="currentColor"/></symbol>
+    <symbol id="i-pasta" viewBox="0 0 16 16"><path d="M1.5 3h5l1.5 1.5h6.5v8.5h-13z"/></symbol>
+    <symbol id="i-flag" viewBox="0 0 16 16"><path d="M3.5 14.5v-12M3.5 3h9l-2.2 3 2.2 3h-9"/></symbol>
+    <symbol id="i-run" viewBox="0 0 16 16"><path d="M8 2a6 6 0 1 1-6 6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8h3"/></symbol>
+    <symbol id="i-check" viewBox="0 0 16 16"><path d="M2.5 8.5l3.5 3.5 7.5-8"/></symbol>
+    <symbol id="i-pc" viewBox="0 0 16 16"><path d="M1.5 2.5h13v8.5h-13zM5.5 14h5M8 11v3"/></symbol>
+    <symbol id="i-idea" viewBox="0 0 16 16"><path d="M6 13h4M6.5 15h3M8 1.5a4.5 4.5 0 0 0-2.6 8.2c.4.3.6.8.6 1.3v.5h4V11c0-.5.2-1 .6-1.3A4.5 4.5 0 0 0 8 1.5z"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 1.8L15 14H1zM8 6v4M8 11.5v1.2"/></symbol>
+    <symbol id="i-x" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></symbol>
+    <symbol id="i-rep" viewBox="0 0 16 16"><path d="M2.5 7V4.5h10M10.5 2.5l2 2-2 2M13.5 9v2.5h-10M5.5 13.5l-2-2 2-2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.5l8 5.5-8 5.5z"/></symbol>
+    <symbol id="i-team" viewBox="0 0 16 16"><circle cx="6" cy="5" r="2.5"/><path d="M1.5 14c0-2.8 2-4.5 4.5-4.5s4.5 1.7 4.5 4.5M11 3a2.3 2.3 0 0 1 0 4.4M12.5 9.7c1.3.6 2 1.9 2 4.3"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 16 16"><path d="M1 8s2.6-4.5 7-4.5S15 8 15 8s-2.6 4.5-7 4.5S1 8 1 8z"/><circle cx="8" cy="8" r="2"/></symbol>
+    <symbol id="i-branch" viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.5"/><circle cx="4.5" cy="12.5" r="1.5"/><circle cx="11.5" cy="5" r="1.5"/><path d="M4.5 5v6M11.5 6.5c0 3-7 2-7 4.5"/></symbol>
+    <symbol id="i-send" viewBox="0 0 16 16"><path d="M1.5 8L14.5 2 11 14.5 8 9.5zM8 9.5l6.5-7.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 16 16"><path d="M3 7.5h10v7H3zM5.5 7.5V5a2.5 2.5 0 0 1 5 0v2.5"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 16 16"><path d="M5.5 3v10M10.5 3v10"/></symbol>
+    <symbol id="i-anchor" viewBox="0 0 16 16"><circle cx="8" cy="3.2" r="1.7"/><path d="M8 4.9v9.6M5 7.5h6M2.5 9.5c0 2.8 2.5 5 5.5 5s5.5-2.2 5.5-5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 16 16"><path d="M2 2h12v12H2zM8 7v4.5M8 4.5v1"/></symbol>
+    <symbol id="i-grid" viewBox="0 0 16 16"><path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z"/></symbol>
+  </svg>
   <div class="app">
     <header class="app-header">
       <div class="titlebar">
-        <div class="brand"><img src="/icon-32.png" alt="" width="18" height="18"><span>Chiefmate</span></div>
+        <div class="brand"><svg class="ic" aria-hidden="true"><use href="#i-anchor"/></svg><span>Chiefmate</span></div>
         <div id="focus" class="focus" aria-live="polite"></div>
         <div class="titlebar-right">
           <span id="power" class="power" hidden></span>
@@ -43,11 +69,11 @@
          waits for you) and System (the other sections and the appearance). On a phone, a bar at the bottom: Today,
          Projects, Manager and System. -->
     <nav class="nav" aria-label="Sections" data-t-label="Sections">
-      <a href="#decisions" data-view="decisions"><span data-t="Today">Today</span><span class="counter" id="counter-decisions"></span></a>
-      <a href="#manager" data-view="manager"><span data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span></a>
-      <a href="#projects" data-view="projects" class="nav-projects-head"><span data-t="Projects">Projects</span></a>
+      <a href="#decisions" data-view="decisions"><svg class="ic" aria-hidden="true"><use href="#i-hoje"/></svg><span class="nav-name" data-t="Today">Today</span></a>
+      <a href="#manager" data-view="manager"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><span class="nav-name" data-t="Manager">Manager</span><span class="counter" id="counter-manager"></span></a>
+      <a href="#projects" data-view="projects" class="nav-projects-head"><svg class="ic" aria-hidden="true"><use href="#i-pasta"/></svg><span class="nav-name" data-t="Projects">Projects</span></a>
       <div id="nav-projects" class="nav-projects"></div>
-      <a href="#system" data-view="system" class="nav-system"><span data-t="System">System</span></a>
+      <a href="#system" data-view="system" class="nav-system"><svg class="ic" aria-hidden="true"><use href="#i-sistema"/></svg><span class="nav-name" data-t="System">System</span></a>
       <div class="nav-footer" id="version">Chiefmate</div>
     </nav>
 
@@ -72,6 +98,8 @@
         <button type="button" id="chat-top" class="chat-top" data-fold="top" aria-expanded="false"></button>
         <!-- Focus mode: only the conversation, with one thin line for what needs you and the way out -->
         <div id="focus-bar" class="focus-bar" aria-live="polite"></div>
+        <!-- What the conversation shows: all of it, the general part, or one project's (drawChatFilters in app.js) -->
+        <div id="chat-filters" class="filters chat-filters" role="toolbar" aria-label="Show" data-t-label="Show" hidden></div>
         <div class="chat-column">
           <div id="chat" class="chat" aria-live="polite"></div>
           <div id="chat-queue" class="chat-queue" hidden></div>
@@ -101,16 +129,19 @@
             <p id="today-date" class="today-date"></p>
           </div>
         </div>
-        <div class="today">
+        <div id="today-stats" class="stats"></div>
+        <div class="hoje">
           <div class="today-main">
-            <h2 class="section-title" data-t="Needs you">Needs you</h2>
-            <p id="needs-line" class="needs-line" role="status" tabindex="-1"></p>
-            <section id="decisions" class="decisions" aria-label="Needs you" data-t-label="Needs you"></section>
+            <section id="today-you" class="part" aria-labelledby="needs-title">
+              <div class="sh you"><svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg><h2 id="needs-title" data-t="Needs you">Needs you</h2><span class="n" id="needs-count"></span></div>
+              <p id="needs-line" class="needs-line sr-only" role="status" tabindex="-1"></p>
+              <section id="decisions" class="decisions" aria-label="Needs you" data-t-label="Needs you"></section>
+            </section>
+            <section id="today-now-part" class="part today-part" aria-labelledby="today-now-name"><div class="sh run" id="today-now-title"></div><div id="today-now"></div></section>
           </div>
           <div class="today-side">
-            <section class="today-part" aria-labelledby="today-now-title"><h2 class="section-title" id="today-now-title"></h2><div id="today-now"></div></section>
-            <section class="today-part" aria-labelledby="today-done-title"><h2 class="section-title" id="today-done-title"></h2><div id="today-done"></div></section>
-            <section class="today-part" aria-labelledby="today-missions-title"><h2 class="section-title" id="today-missions-title"></h2><div id="today-missions"></div></section>
+            <section id="today-done-part" class="part today-part" aria-labelledby="today-done-name"><div class="sh ok" id="today-done-title"></div><div id="today-done"></div></section>
+            <section class="part today-part" aria-labelledby="today-missions-name"><div class="sh" id="today-missions-title"></div><div id="today-missions"></div></section>
           </div>
         </div>
       </section>
@@ -245,18 +276,35 @@
             <div id="project-title"></div>
             <div class="compose-buttons"><div id="project-system"></div><div id="project-more"></div></div>
           </div>
-          <div id="project-status" class="project-status"></div>
-          <div id="project-actions" class="project-main-actions"></div>
+          <div id="project-status" class="mis big project-status"></div>
+          <div id="project-actions" class="project-actions"></div>
         </div>
         <div id="project-needs"></div>
         <div id="project-tabs" class="tabs"></div>
         <div id="project-overview" class="project-tab">
-          <div id="project-summary"></div>
-          <!-- The project's work by matter, each matter a fold with its tasks (ui/matters.js) -->
+          <!-- Its cards in Needs you, then its work by matter, each matter a card that opens its page (ui/matters.js) -->
+          <div id="project-you" class="project-you"></div>
           <div id="project-matters" class="project-matters"></div>
           <div id="project-open"></div>
-          <div id="project-facts"></div>
+          <details class="fold project-about">
+            <summary><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span data-t="About the project">About the project</span></summary>
+            <div id="project-summary"></div>
+            <div id="project-facts"></div>
+          </details>
         </div>
+        <div id="project-talk" class="project-tab" hidden>
+          <div class="panel chatbox project-talk">
+            <div class="cb-h"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><h2 data-t="Conversation and history">Conversation and history</h2></div>
+            <div id="project-thread" class="matter-thread"></div>
+            <form id="project-form" class="matter-compose">
+              <label class="to"><span data-t="To">To</span> <select id="project-to"></select></label>
+              <textarea id="project-message" rows="2" placeholder="Write to the manager…" data-t-placeholder="Write to the manager…" aria-label="Write to the manager…" data-t-label="Write to the manager…"></textarea>
+              <button type="submit" class="button" data-t="Send">Send</button>
+            </form>
+          </div>
+        </div>
+        <div id="project-missions" class="project-tab" hidden></div>
+        <div id="project-team" class="project-tab" hidden></div>
         <div id="project-tasks" class="project-tab" hidden>
           <div class="project-grid">
             <div id="project-runs"></div>
@@ -306,23 +354,26 @@
            phone, its tasks or its conversation, one at a time. -->
       <section class="view" id="view-matter">
         <div id="matter-head" class="matter-page-head"></div>
-        <div class="matter-seg" role="tablist" aria-label="What to see" data-t-label="What to see">
+        <div class="seg matter-seg" role="tablist" aria-label="What to see" data-t-label="What to see">
           <button type="button" role="tab" data-matter-seg="tasks" aria-selected="true" data-t="Tasks">Tasks</button>
           <button type="button" role="tab" data-matter-seg="talk" aria-selected="false" data-t="Conversation">Conversation</button>
         </div>
-        <div id="matter-split" class="matter-split" data-show="tasks">
-          <div class="matter-side">
+        <div id="matter-split" class="split matter-split" data-show="tasks">
+          <div class="col-a matter-side">
             <div id="matter-needs" class="matter-needs"></div>
             <div id="matter-tasks"></div>
             <div id="matter-github"></div>
           </div>
-          <div class="matter-talk panel">
-            <h2 class="section-title" data-t="Conversation and history">Conversation and history</h2>
-            <div id="matter-thread" class="matter-thread"></div>
-            <form id="matter-form" class="matter-compose">
-              <textarea id="matter-message" rows="2" placeholder="Write to the manager about this matter" data-t-placeholder="Write to the manager about this matter" aria-label="Write to the manager about this matter" data-t-label="Write to the manager about this matter"></textarea>
-              <div class="matter-compose-foot"><span id="matter-to" class="hint"></span><button type="submit" class="button small" data-t="Send">Send</button></div>
-            </form>
+          <div class="col-b">
+            <div class="panel chatbox matter-talk">
+              <div class="cb-h"><svg class="ic" aria-hidden="true"><use href="#i-msg"/></svg><h2 data-t="Conversation and history">Conversation and history</h2></div>
+              <div id="matter-thread" class="matter-thread"></div>
+              <form id="matter-form" class="matter-compose">
+                <span id="matter-to" class="to"></span>
+                <textarea id="matter-message" rows="2" placeholder="Write to the manager about this matter" data-t-placeholder="Write to the manager about this matter" aria-label="Write to the manager about this matter" data-t-label="Write to the manager about this matter"></textarea>
+                <button type="submit" class="button" data-t="Send">Send</button>
+              </form>
+            </div>
           </div>
         </div>
       </section>
@@ -342,6 +393,14 @@
         <div id="mpage-usage" class="project-tab" hidden></div>
       </section>
 
+      <section class="view" id="view-task">
+        <div id="task-head" class="task-head"></div>
+        <div id="task-needs" class="task-needs"></div>
+        <div class="tgrid">
+          <div id="task-main"></div>
+          <div id="task-side"></div>
+        </div>
+      </section>
       <section class="view" id="view-session">
         <div id="session-page"></div>
       </section>
@@ -514,20 +573,32 @@
             <p data-t="Everything that keeps Chiefmate going, in one place and out of the day's way.">Everything that keeps Chiefmate going, in one place and out of the day's way.</p>
           </div>
         </div>
-        <nav class="system-places" aria-label="System" data-t-label="System">
-          <a href="#operations" data-view="operations"><span class="system-name" data-t="In progress">In progress</span><span class="counter" id="counter-operations"></span><span class="system-about" data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</span></a>
-          <a href="#planning" data-view="planning"><span class="system-name" data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span><span class="system-about" data-t="Each project's board, by priority.">Each project's board, by priority.</span></a>
-          <a href="#deliveries" data-view="deliveries"><span class="system-name" data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span><span class="system-about" data-t="What the crew delivered, newest first.">What the crew delivered, newest first.</span></a>
-          <a href="#missions" data-view="missions"><span class="system-name" data-t="Missions">Missions</span><span class="system-about" data-t="Complete jobs for the crew, each with its own schedule.">Complete jobs for the crew, each with its own schedule.</span></a>
-          <a href="#crew" data-view="crew"><span class="system-name" data-t="Crew">Crew</span><span class="system-about" data-t="Who is on board, by project.">Who is on board, by project.</span></a>
-          <a href="#rules" data-view="rules"><span class="system-name" data-t="Context">Context</span><span class="counter" id="counter-rules"></span><span class="system-about" data-t="The rules each agent gets, in the order they reach it, and what changed in them.">The rules each agent gets, in the order they reach it, and what changed in them.</span></a>
-          <a href="#builder" data-view="builder"><span class="system-name" data-t="Builder">Builder</span><span class="system-about" data-t="Put a prompt together from your document of blocks.">Put a prompt together from your document of blocks.</span></a>
-          <a href="#usage" data-view="usage"><span class="system-name" data-t="Usage">Usage</span><span class="system-about" data-t="The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.">The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.</span></a>
-          <a href="#audience" data-view="audience"><span class="system-name" data-t="Site audience">Site audience</span><span class="system-about" data-t="Visits to the projects' sites, read by Chiefmate on its own.">Visits to the projects' sites, read by Chiefmate on its own.</span></a>
-          <a href="#radar" data-view="radar"><span class="system-name" data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span><span class="system-about" data-t="Ideas for new systems and sites with high potential.">Ideas for new systems and sites with high potential.</span></a>
-        </nav>
-        <!-- The color bases, the choice kept on this device (ui/bases.js) -->
+        <!-- Appearance: the color bases (ui/bases.js) and the text size, both kept on this device -->
         <section id="bases" class="panel form" aria-labelledby="bases-title"></section>
+        <div class="set text-size">
+          <span class="lb" id="zoom-label" data-t="Text size">Text size</span>
+          <div class="seg2" role="group" aria-labelledby="zoom-label">
+            <button type="button" data-zoom="-1" aria-label="Smaller text" data-t-label="Smaller text">A−</button>
+            <button type="button" data-zoom="0" id="zoom-now" aria-label="Back to the usual size" data-t-label="Back to the usual size">100%</button>
+            <button type="button" data-zoom="1" aria-label="Larger text" data-t-label="Larger text">A+</button>
+          </div>
+        </div>
+        <div id="system-accounts"></div>
+        <div id="system-missions"></div>
+        <div id="system-crew"></div>
+        <div class="sh"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><h2 data-t="Places">Places</h2></div>
+        <nav class="system-places" aria-label="System" data-t-label="System">
+          <a href="#operations" data-view="operations"><svg class="ic" aria-hidden="true"><use href="#i-run"/></svg><span class="system-name" data-t="In progress">In progress</span><span class="counter" id="counter-operations"></span><span class="system-about" data-t="What is running now: the crew's tasks, your live sessions and the queue.">What is running now: the crew's tasks, your live sessions and the queue.</span></a>
+          <a href="#planning" data-view="planning"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="system-name" data-t="Planning">Planning</span><span class="counter" id="counter-planning"></span><span class="system-about" data-t="Each project's board, by priority.">Each project's board, by priority.</span></a>
+          <a href="#deliveries" data-view="deliveries"><svg class="ic" aria-hidden="true"><use href="#i-branch"/></svg><span class="system-name" data-t="Deliveries">Deliveries</span><span class="counter" id="counter-deliveries"></span><span class="system-about" data-t="What the crew delivered, newest first.">What the crew delivered, newest first.</span></a>
+          <a href="#missions" data-view="missions"><svg class="ic" aria-hidden="true"><use href="#i-rep"/></svg><span class="system-name" data-t="Missions">Missions</span><span class="system-about" data-t="Complete jobs for the crew, each with its own schedule.">Complete jobs for the crew, each with its own schedule.</span></a>
+          <a href="#crew" data-view="crew"><svg class="ic" aria-hidden="true"><use href="#i-team"/></svg><span class="system-name" data-t="Crew">Crew</span><span class="system-about" data-t="Who is on board, by project.">Who is on board, by project.</span></a>
+          <a href="#rules" data-view="rules"><svg class="ic" aria-hidden="true"><use href="#i-info"/></svg><span class="system-name" data-t="Context">Context</span><span class="counter" id="counter-rules"></span><span class="system-about" data-t="The rules each agent gets, in the order they reach it, and what changed in them.">The rules each agent gets, in the order they reach it, and what changed in them.</span></a>
+          <a href="#builder" data-view="builder"><svg class="ic" aria-hidden="true"><use href="#i-grid"/></svg><span class="system-name" data-t="Builder">Builder</span><span class="system-about" data-t="Put a prompt together from your document of blocks.">Put a prompt together from your document of blocks.</span></a>
+          <a href="#usage" data-view="usage"><svg class="ic" aria-hidden="true"><use href="#i-clock"/></svg><span class="system-name" data-t="Usage">Usage</span><span class="system-about" data-t="The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.">The usage of Claude, Codex and Grok, when Chiefmate pauses to look after your Claude plan, and the notices that ask nothing of you.</span></a>
+          <a href="#audience" data-view="audience"><svg class="ic" aria-hidden="true"><use href="#i-eye"/></svg><span class="system-name" data-t="Site audience">Site audience</span><span class="system-about" data-t="Visits to the projects' sites, read by Chiefmate on its own.">Visits to the projects' sites, read by Chiefmate on its own.</span></a>
+          <a href="#radar" data-view="radar"><svg class="ic" aria-hidden="true"><use href="#i-idea"/></svg><span class="system-name" data-t="Radar">Radar</span><span class="counter" id="counter-radar"></span><span class="system-about" data-t="Ideas for new systems and sites with high potential.">Ideas for new systems and sites with high potential.</span></a>
+        </nav>
       </section>
     <!-- The conversation with a step's agent: on a wide screen a room over the whole content area, the conversation in the
          middle (agent-main) and what the agent is doing at its right (agent-side); narrower, one column (ui/style.css). -->
@@ -563,6 +634,19 @@
     <footer class="statusbar" id="statusbar"></footer>
   </div>
 
+  <!-- The keys (? on any screen) -->
+  <dialog id="keys-dialog" class="confirm" aria-labelledby="keys-title">
+    <form method="dialog">
+      <div class="label" id="keys-title" data-t="Keys">Keys</div>
+      <dl class="kv keys">
+        <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd data-t="Move down and up the screen's rows">Move down and up the screen's rows</dd>
+        <dt><kbd>Enter</kbd></dt><dd data-t="Open the row in focus">Open the row in focus</dd>
+        <dt><kbd>Esc</kbd></dt><dd data-t="Go up: from a task to its matter, from a matter to its project">Go up: from a task to its matter, from a matter to its project</dd>
+        <dt><kbd>?</kbd></dt><dd data-t="These keys">These keys</dd>
+      </dl>
+      <div class="actions"><button value="close" class="button" data-t="Close">Close</button></div>
+    </form>
+  </dialog>
   <dialog id="confirm" class="confirm">
     <form method="dialog">
       <div class="label" id="confirm-title"></div>

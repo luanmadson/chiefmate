@@ -69,7 +69,7 @@ const { readDecisionLog, readRun, saveRun } = await import('../src/store.mjs');
 const { planItems } = await import('../src/planning.mjs');
 const { countedCard, toSend } = await import('../src/pulse.mjs');
 const localpr = await import('../src/localpr.mjs');
-const { kindIcon, kindOf, kindWord, needsLine } = await import('../ui/needs.js');
+const { KIND_ICONS, kindOf, kindWord, needsLine } = await import('../ui/needs.js');
 
 after(() => {
   rmSync(scene, { recursive: true, force: true });
@@ -266,8 +266,8 @@ test("a delivery of someone else's project not sent yet waits for the owner: cou
   assert.deepEqual([card.level, card.thirdParty, toSend(card), countedCard(card)], ['important', true, true, true]);
   assert.equal(kindOf(card), 'send');
   assert.equal(kindWord('send', t), 'To send');
-  assert.match(kindIcon('send'), /aria-hidden="true".*<path d="M/);
-  assert.notEqual(kindIcon('send'), kindIcon('third-party'), 'its own icon');
+  assert.equal(KIND_ICONS.send, 'pc', 'the computer: it is still on yours');
+  assert.notEqual(KIND_ICONS.send, KIND_ICONS['third-party'], 'its own icon');
   assert.match(needsLine([{ kind: 'send' }, { kind: 'send' }, { kind: 'question' }], { t, esc }), /3 cards wait for you<\/strong>[\s\S]*2 to send · 1 question/);
   // Sent: it waits for the reviewer, as any of its pull requests.
   const r = await decide(run, 'send', { preview: (await dryRun(run)).preview.at });

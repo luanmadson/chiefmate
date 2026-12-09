@@ -732,7 +732,7 @@ function buildState() {
     // clone: whether the owner's own clone is on this computer ("Work now" opens there: the Crew view's buttons need it).
     // standing: { state: "active" | "hibernated" | "retired", since, reason, by } (src/standing.mjs): not "active", the
     // project is archived: held, its notices, cards and calls marked with "standing" and counted for nothing.
-    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, code: codes[id], site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), ...sectionOf(id) })),
+    projects: Object.entries(config.projects ?? {}).map(([id, p]) => ({ id, name: p.name, code: codes[id], color: /^#[0-9a-f]{6}$/i.test(String(p.color ?? '')) ? String(p.color).toLowerCase() : null, site: p.site, devUrl: devState(id, p, machine)?.url ?? null, clone: !!projectClone(p), standing: standingOf(config, id), ...sectionOf(id) })),
     // The sections the owner listed projects in (src/sections.mjs); absent with no setting.
     ...(sections.state ? { sections: sections.state } : {}),
     // Each project's agent in charge (src/charge.mjs): who it is, its conversation and its requests to the manager.

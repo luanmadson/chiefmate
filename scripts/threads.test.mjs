@@ -199,14 +199,18 @@ test("the thread on the page: by day, the tasks opened together on one line, eac
   const lines = ui.threadLines(events);
   assert.deepEqual(lines.map(l => [l.kind, l.items?.map(i => i.id)]), [['opened', [1, 2]], ['opened', [3]], ['opened', [4]], ['started', [1]], ['message', undefined], ['answered', [1]], ['closed', [2]]]);
   const html = ui.threadHtml(events, h);
-  const days = [...html.matchAll(/<p class="thread-day">([^<]*)<\/p>/g)].map(m => m[1]);
+  const days = [...html.matchAll(/<p class="day">([^<]*)<\/p>/g)].map(m => m[1]);
   assert.deepEqual(days, ['Yesterday', 'Today']);
   assert.ok(html.includes('<b>The manager</b> opened 2 tasks'), html);
-  assert.ok(html.includes('<li><span class="num thread-ref">SH-1</span> Cover &lt;search&gt;</li>'), 'escaped, by its reference');
-  assert.ok(html.includes('<b>The manager</b> opened <span class="num thread-ref">SH-3</span> Later one'), 'more than 30 minutes later: its own line');
-  assert.ok(html.includes('<b>Bia</b> proposed <span class="num thread-ref">SH-4</span> Idea'), "an agent's task is its proposal");
-  assert.ok(html.includes('<b>Bia</b> started <span class="num thread-ref">SH-1</span>'));
-  assert.ok(html.includes('<div class="thread-msg you"><p class="thread-msg-head"><b>You</b><span class="hint">12:03</span></p><div class="msg-body"><p>Go &lt;on&gt;</p></div></div>'));
+  assert.ok(html.includes('<li><span class="tid">SH-1</span> Cover &lt;search&gt;</li>'), 'escaped, by its reference');
+  assert.ok(html.includes('<b>The manager</b> opened <span class="tid">SH-3</span> Later one'), 'more than 30 minutes later: its own line');
+  assert.ok(html.includes('<b>Bia</b> proposed <span class="tid">SH-4</span> Idea'), "an agent's task is its proposal");
+  assert.ok(html.includes('<b>Bia</b> started <span class="tid">SH-1</span>'));
+  assert.ok(html.includes('<div class="ev me thread-msg"><div><div class="by"><b>You</b><span class="tm">12:03</span></div><div class="msg-body"><p>Go &lt;on&gt;</p></div></div></div>'));
+  // Each event a quiet line with its icon, in its color: an answer of yours amber.
+  assert.match(html, /<div class="ev sys thread-event" data-kind="answered"><span class="si youc">/);
+  // With the task pages, each task's reference opens its page.
+  assert.ok(ui.threadHtml(events, { ...h, href: i => `#task/${i.id}` }).includes('<a class="tid" href="#task/3">SH-3</a> Later one'));
   assert.ok(html.includes('<b>You</b> answered &quot;Yes &quot;now&quot;&quot;'), html);
   assert.ok(html.includes('<span class="thread-note">Today</span>'));
   assert.ok(html.includes('The question closed by itself') && html.includes('It was discarded.'));

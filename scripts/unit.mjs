@@ -94,7 +94,7 @@ import { chartData, chartOffer, chartSvg, formatValue, niceTicks, parseDate, par
 import { docImage, mdTable } from '../ui/docs.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from '../ui/folds.js';
 import { clamped, markMore, moreOf } from '../ui/strips.js';
-import { bySection, heldGroups, moreRow, moreRows, noneHtml, sectionBlocks, stripTabs, tabGroups, tabHtml } from '../ui/tabs.js';
+import { bySection, sectionBlocks } from '../ui/tabs.js';
 import { areaHead, groupBySection, optionGroups } from '../ui/sections.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, frontWaitWords, isFront, joinsProject, keptHtml, overlapWords, runCountText } from '../ui/fronts.js';
 import { face, faceStates, keepFaces } from '../ui/faces.js';
@@ -8860,54 +8860,6 @@ test('focus: the crew at work holds the tab; a queue is the second group unless 
   assert.deepEqual(await look({ history: [{ id: 'r0', project: 'site', status: 'done', ended: back(0) }] }), ['rest', 'idle'], 'a finished project leaves by itself');
 });
 
-test('focus: the strip shows the urgent first, then the latest activity; the project on screen always has a tab', () => {
-  const p = (id, group, urgent = false) => ({ id, group, needs: { urgent } });
-  const list = [p('a', 'focus'), p('b', 'rest'), p('c', 'queued'), p('d', 'focus', true), p('e', 'rest'), p('f', 'focus')]; // the latest activity first
-  const ids = g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map(x => x.id).join(' ')]));
-  assert.deepEqual(ids(tabGroups(list)), { focus: 'd a f', queued: 'c', current: '', more: 'b e' });
-  assert.deepEqual(ids(tabGroups(list, 'e')), { focus: 'd a f', queued: 'c', current: 'e', more: 'b' });
-  for (const on of ['a', 'c', 'other']) assert.deepEqual(ids(tabGroups(list, on)), ids(tabGroups(list)), 'it has a tab already, or is no project');
-  assert.deepEqual(ids(tabGroups([], null)), { focus: '', queued: '', current: '', more: '' });
-});
-
-test('focus: while the owner reaches for a tab or a row, none moves; what it says is of now', () => {
-  const p = (id, group, urgent = false) => ({ id, group, needs: { urgent } });
-  const ids = g => Object.fromEntries(Object.entries(g).map(([k, v]) => [k, v.map(x => x.id).join(' ')]));
-  const places = { focus: ['a', 'f'], queued: ['c'], current: [], more: ['b', 'e', 'h'] };
-  // f became urgent, c started, e has activity, h is gone from the settings, g is new
-  const now = [p('e', 'focus'), p('f', 'focus', true), p('c', 'focus'), p('a', 'rest'), p('g', 'rest'), p('b', 'rest')];
-  const groups = tabGroups(now);
-  assert.equal(heldGroups(now, groups, places), groups, 'no one reaching: as they are now');
-  assert.equal(heldGroups(now, groups, null, { tabs: true, list: true }), groups, 'nothing drawn yet');
-  assert.deepEqual(ids(heldGroups(now, groups, places, { tabs: true })), { focus: 'a f', queued: 'c', current: 'e', more: 'g b' }, 'the tabs in their places, the new one last; one that left stays while it lasts');
-  assert.deepEqual(ids(heldGroups(now, groups, places, { list: true })), { focus: 'f e c', queued: '', current: '', more: 'b e a g' }, 'the rows in their places, the new ones last');
-  assert.deepEqual(ids(heldGroups(now, groups, places, { tabs: true, list: true })), { focus: 'a f', queued: 'c', current: 'e', more: 'b e g' });
-  assert.equal(heldGroups(now, groups, places, { tabs: true }).focus[1].needs.urgent, true, 'what a held tab says is of now');
-  assert.deepEqual(ids(groups), { focus: 'f e c', queued: '', current: '', more: 'a g b' }, 'nothing of the given ones is changed');
-});
-
-test('focus: the tabs and the rows of More, their counts never by color alone, and labels that say what is seen', () => {
-  const ui = { t: (text, v = {}) => text.replace(/\{(\w+)\}/g, (_, k) => v[k]), esc: s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;') };
-  const p = (needs = {}, more = {}) => ({ id: 'a b', name: '<Shop>', state: 'idle', group: 'rest', board: 0, needs: { count: 0, quiet: 0, urgent: false, ...needs }, ...more });
-  const look = ['needs', 'Needs you', '<Shop>: Needs you: 2'];
-  const lit = tabHtml(p({ count: 2, quiet: 1 }), look, { current: true, esc: ui.esc });
-  assert.match(lit, /class="ptab-count" aria-hidden="true">2</);
-  assert.match(lit, /class="ptab-quiet" aria-hidden="true">1</);
-  assert.match(lit, /href="#project\/a%20b"/);
-  assert.match(lit, /aria-current="page"/);
-  assert.ok(!lit.includes('<Shop>'), 'escaped');
-  const urgent = tabHtml(p({ count: 1, urgent: true }), look, { esc: ui.esc });
-  assert.match(urgent, /class="ptab-count" data-urgent aria-hidden="true"><svg/, 'a triangle, not only the red');
-  assert.ok(!/ptab-quiet|aria-current/.test(urgent));
-  const row = moreRow(p({ quiet: 3 }, { board: 12 }), ['idle', 'Idle', '<Shop>: In Needs you, no hurry: 3; On the board, waiting for you: 12'], { when: '2 days ago', ...ui });
-  assert.match(row, /In Needs you, no hurry: <span class="ptab-quiet">3<\/span>/, 'the number once, outlined in its sentence');
-  assert.match(row, /On the board, waiting for you: <span class="ptab-quiet">12<\/span>/);
-  assert.match(row, /aria-label="[^"]*no hurry: 3; On the board, waiting for you: 12; last activity 2 days ago"/);
-  assert.match(row, /class="pmore-when" aria-hidden="true">2 days ago</);
-  assert.ok(!/pmore-when|last activity|pmore-quiet/.test(moreRow(p(), ['idle', 'Idle', 'Shop: Idle'], ui)));
-  assert.match(noneHtml(ui.t, ui.esc), /Nothing active now.*shows up here when/);
-});
-
 test("each project's pulse: whose turn it is in a live session", async () => {
   const { sessionTurn } = await import('../src/pulse.mjs');
   const app = phase => sessionTurn({ mode: 'app', status: 'open', phase });
@@ -9011,7 +8963,7 @@ test('Needs you: one button per outcome, the recommended one marked, each saying
 });
 
 test('Needs you: one list, its line and the place kept (ui/needs.js)', async () => {
-  const { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } = await import('../ui/needs.js');
+  const { closedMeanwhile, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } = await import('../ui/needs.js');
   const t = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, k) => values[k]);
   const esc = x => String(x).replace(/</g, '&lt;');
   const merge = (id, more = {}) => ({ id, kind: 'merge', level: 'important', ...more });
@@ -9025,10 +8977,10 @@ test('Needs you: one list, its line and the place kept (ui/needs.js)', async () 
   assert.deepEqual(held.map(c => c.id), ['conflict']);
   for (const kind of ['call', 'permission', 'action', 'push', 'session-pr', 'delivery', 'question', 'proposal', 'third-party']) {
     assert.ok(kindWord(kind, t), `${kind} has its word`);
-    assert.match(kindIcon(kind), /aria-hidden="true".*<path d="M/);
+    assert.match(KIND_ICONS[kind], /^[a-z]+$/, `${kind} has its icon in the sprite`);
   }
-  assert.equal(new Set(['call', 'action', 'session-pr', 'delivery', 'question', 'proposal'].map(k => kindIcon(k))).size, 6, 'each its own icon');
-  assert.equal(kindIcon('delivery', true), kindIcon('session-pr', true), 'on hold, one mark');
+  assert.equal(new Set(['call', 'action', 'delivery', 'question', 'proposal'].map(k => KIND_ICONS[k])).size, 5, 'each its own icon');
+  assert.equal(KIND_ICONS.delivery, KIND_ICONS['session-pr'], "a delivery and a session's pull request: one mark, a branch");
   assert.equal(refOf({ kind: 'merge', url: 'https://github.com/a/b/pull/34' }), 'PR #34');
   assert.equal(refOf({ kind: 'decision', item: 7 }), '#7');
   assert.equal(refOf({ kind: 'question', item: 7 }), '');
@@ -9458,48 +9410,12 @@ test('project sections: the setting is read and checked, the list is ordered by 
   assert.deepEqual(sectionBlocks(list).map(b => [b.section?.id ?? null, ids(b.projects)]), [[null, 'b e'], ['y', 'c d'], ['x', 'a']]);
 });
 
-test('project sections in the app: the strip in blocks, More, the headings and the selects; none set draws as before', () => {
+test('project sections in the app: the headings and the selects; none set draws as before', () => {
   const ui = {
     t: (text, values = {}) => text.replace(/\{(\w+):([^|}]*)\|([^}]*)\}/g, (_, k, one, other) => (values[k] === 1 ? one : other)).replace(/\{(\w+)\}/g, (_, k) => values[k]),
     esc: s => String(s).replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'),
   };
   const home = { id: 'home', name: 'Home <and> leisure', index: 0, at: 0 };
-  const p = (id, { section = null, count = 0, urgent = 0, at = 0 } = {}) => ({ id, needs: { count, urgent }, ...(section ? { section: { ...section, at } } : {}) });
-  const tab = x => '<a data-tab-project="' + x.id + '"></a>';
-  const sep = '<span class="pstrip-sep" aria-hidden="true"></span>';
-  const label = '<span class="pstrip-section" title="Home &lt;and&gt; leisure">Home &lt;and&gt; leisure</span>';
-  const bare = '<span class="pstrip-section" aria-hidden="true"></span>';
-
-  // no section: what the strip always drew
-  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(id => p(id));
-  assert.deepEqual(stripTabs({ focus: [a, b], queued: [c], current: [d] }, tab, ui), { html: tab(a) + tab(b) + sep + tab(c) + sep + tab(d), order: [] });
-  assert.equal(stripTabs({ focus: [], queued: [c], current: [] }, tab, ui).html, noneHtml(ui.t, ui.esc) + sep + tab(c));
-
-  // the projects with none first, then the section under its name, its focus and queued ones apart
-  const g1 = p('g1', { section: home }), g2 = p('g2', { section: home, at: 1 });
-  const plain = stripTabs({ focus: [g1, a], queued: [g2], current: [d] }, tab, ui);
-  assert.deepEqual(plain, { html: tab(a) + sep + tab(d) + label + tab(g1) + sep + tab(g2), order: ['', 'home'] });
-  // what needs the owner is never further than without the sections: its block comes first
-  const asks = p('g1', { section: home, count: 1 });
-  assert.deepEqual(stripTabs({ focus: [asks, a], queued: [g2], current: [] }, tab, ui), { html: label + tab(asks) + sep + tab(g2) + bare + tab(a), order: ['home', ''] });
-  const hurry = p('a', { urgent: 1, count: 1 });
-  assert.deepEqual(stripTabs({ focus: [hurry, asks], queued: [], current: [] }, tab, ui).order, ['', 'home'], 'the urgent block before the one that only asks');
-  // while the owner reaches for a tab the blocks keep their places; a new one comes last
-  assert.deepEqual(stripTabs({ focus: [asks, a], queued: [], current: [] }, tab, { ...ui, held: ['', 'home'] }).order, ['', 'home']);
-  assert.deepEqual(stripTabs({ focus: [asks, a], queued: [], current: [] }, tab, { ...ui, held: ['home', 'gone'] }).order, ['home', '']);
-  // a tab new since the last drawing comes after the blocks, so none moves while the owner reaches for one
-  const fresh = p('n');
-  const placed = new Set(['g1', 'a']);
-  assert.deepEqual(stripTabs({ focus: [a], queued: [], current: [fresh, g1] }, tab, { ...ui, held: ['', 'home'], placed }).html, tab(a) + label + tab(g1) + bare + tab(fresh));
-  assert.equal(stripTabs({ focus: [a], queued: [], current: [fresh] }, tab, { ...ui, held: [''], placed: new Set(['a']) }).html, stripTabs({ focus: [a], queued: [], current: [fresh] }, tab, ui).html, 'in the last block it stays there');
-  // nothing in focus: the calm line first, as before
-  assert.equal(stripTabs({ focus: [], queued: [c, g2], current: [] }, tab, ui).html, noneHtml(ui.t, ui.esc) + sep + tab(c) + label + tab(g2));
-
-  // More: as always with no section; else the section's name over its rows
-  const row = x => '<li>' + x.id + '</li>';
-  assert.equal(moreRows([c, d], row, ui), '<li>c</li><li>d</li>');
-  assert.equal(moreRows([g2, c, g1], row, ui), '<li>c</li><li class="pmore-section">Home &lt;and&gt; leisure</li><li>g2</li><li>g1</li>');
-
   // the Focus panel, the Projects page and Crew: blocks by section; none set, one block with the list itself
   const items = [{ id: 'x' }, { id: 'y' }];
   const none = groupBySection(items, () => null);

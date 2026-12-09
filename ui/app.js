@@ -15,7 +15,7 @@ import { docImage, mdTable } from './docs.js';
 import { clamped, markMore, STRIPS } from './strips.js';
 import { discreet, sectionBlocks, TAB_MARKS } from './tabs.js';
 import { areaHead, groupBySection, optionGroups } from './sections.js';
-import { closedMeanwhile, kindIcon, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
+import { closedMeanwhile, KIND_ICONS, kindOf, kindWord, needsLine, needsOrder, nextPlace, refOf, signsHtml } from './needs.js';
 import { callOutcomes, cardOutcomes } from './outcomes.js';
 import { crewLine, FOLD_DEFAULTS, isFolded, projectLine, projectsLine, readFolds, sessionsLine } from './folds.js';
 import { bandLine, barWork, inBand, presenceNamesWork } from './notices.js';
@@ -34,7 +34,8 @@ import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf,
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
-import { matterGroupsHtml, matterHash, matterKey, matterList, matterOfHash, matterOptions, matterParts, matterSentHtml, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
+import { andList, bareTitle, icon, metaItems, projectHue, runKind, runLead, shortName, stateMark, stepsHtml, tileHtml, whenAt } from './marks.js';
+import { matterGroupsHtml, matterHash, matterKey, matterList, matterMarks, matterOfHash, matterOptions, matterSentHtml, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -589,6 +590,14 @@ const projectName = id => state?.projects.find(p => p.id === id)?.name ?? id;
 // Each project's code (src/matters.mjs), before its tasks' numbers; a task by its reference, "AP-682".
 const projectCodes = () => Object.fromEntries((state?.projects ?? []).map(p => [p.id, p.code]));
 const itemRef = item => taskRef(item, projectCodes());
+/** A project's tile: its code in its color ("sm" in a line of text, "big" at the head of its page). */
+const projectTile = (id, cls = '') => tileHtml(state?.projects.find(p => p.id === id)?.code ?? '', projectHue(id, state?.projects), esc, cls);
+/** The attribute that gives a part of the page its project's color (--pc), or ''. */
+const projectStyle = id => { const hue = projectHue(id, state?.projects); return hue ? ` style="--pc:${hue}"` : ''; };
+/** A sentence already translated, its words escaped and each {place} given as HTML. */
+const put = (said, html = {}) => esc(said).replace(/\{(\w+)\}/g, (m, k) => (k in html ? html[k] : m));
+/** A task's page: "#task/<its number>". */
+const taskHash = id => `#task/${encodeURIComponent(id)}`;
 /** A project's section in the owner's setting project_sections (ui/sections.js), or nothing. */
 const projectSection = id => state?.projects.find(p => p.id === id)?.section;
 
@@ -927,7 +936,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project; the Crew section "#crew", or "#crew/<id>" opened on a project.
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'system', 'project', 'matter', 'session', 'manager-page'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'system', 'project', 'matter', 'task', 'session', 'manager-page'];
 // The manager's page, opened from its state in the title bar: "#manager-page", and each of its tabs "#manager-page/<tab>".
 const MANAGER_TABS = ['talk', 'decided', 'needs', 'queue', 'usage'];
 const managerPage = () => /^#manager-page(\/|$)/.test(location.hash);
@@ -936,7 +945,7 @@ const managerTab = () => {
   return MANAGER_TABS.includes(tab) ? tab : 'talk';
 };
 const pageProject = () => (location.hash.startsWith('#project/') ? decodeURIComponent(location.hash.slice('#project/'.length).split('/')[0]) : null);
-const PROJECT_TABS = ['overview', 'live', 'tasks', 'files', 'context'];
+const PROJECT_TABS = ['overview', 'talk', 'missions', 'team', 'live', 'tasks', 'files', 'context'];
 const pageTab = () => {
   const tab = location.hash.startsWith('#project/') ? location.hash.slice('#project/'.length).split('/')[1] : null;
   return PROJECT_TABS.includes(tab) ? tab : 'overview';
@@ -946,6 +955,8 @@ const builderProjectOf = () => (location.hash.startsWith('#builder/') ? decodeUR
 // The project the prompt builder is shown for (null: hidden).
 const builderTarget = () => (builderHash() ? builderProjectOf() : null);
 const crewProject = () => (location.hash.startsWith('#crew/') ? decodeURIComponent(location.hash.slice('#crew/'.length)) : null);
+// "#task/<id>": a task's page, by its number on the board.
+const pageTask = () => (/^#task\/\d+$/.test(location.hash) ? Number(location.hash.slice('#task/'.length)) : null);
 // "#matter/<project>/<name>": a matter's page (ui/matters.js).
 const pageMatter = () => matterOfHash(location.hash);
 // What the page read of its matter (GET /api/matter, src/thread.mjs): { for (the page's address), name, events }; the
@@ -993,7 +1004,7 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 // The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
-const currentView = () => (pageProject() ? 'project' : pageMatter() ? 'matter' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
+const currentView = () => (pageProject() ? 'project' : pageMatter() ? 'matter' : pageTask() != null ? 'task' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
   : audienceAddress(location.hash) ? 'audience' : rulesAddress(location.hash) !== undefined ? 'rules' : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the card on a project's At a glance (ui/deliveries.js); its list stays out of
 // the way while the section shows its Instructions tab.
@@ -1247,6 +1258,8 @@ function showView() {
     matterPage.seen = '';
     drawMatterPage();
   }
+  if (view === 'task' && state) drawTaskPage();
+  if (view === 'system' && state) drawSystem();
   if (view === 'manager-page' && state) enterManagerPage();
   else if (view !== 'manager-page') managerShown = null;
   // Coming into a project's Live tab: its conversation is brought into view, ready to write.
@@ -2468,11 +2481,12 @@ function drawNavProjects() {
   const row = p => {
     const [mark, , sentence] = tabLook(p);
     const busy = mark === 'working' || mark === 'yours';
-    return `<a href="${esc(projectHash(p.id))}" class="nav-project${busy ? ' running' : ''}" data-project="${esc(p.id)}" title="${esc(sentence)}"${p.id === here ? ' aria-current="page"' : ''}><span>${esc(p.name)}</span>${attnMark(p.needs.items, p.name)}</a>`;
+    const live = busy ? `<span class="nav-live">${icon('run', 'spin')}</span>` : '';
+    return `<a href="${esc(projectHash(p.id))}" class="nav-project${busy ? ' running' : ''}" data-project="${esc(p.id)}" title="${esc(sentence)}"${projectStyle(p.id)}${p.id === here ? ' aria-current="page"' : ''}>${projectTile(p.id)}<span class="nav-name">${esc(p.name)}</span>${live}${attnMark(p.needs.items, p.name)}</a>`;
   };
   const blocks = sectionBlocks((pulse?.projects ?? []).filter(p => !archived(p.id)), { within: 'setting' });
   const html = blocks.map(b => (b.section ? `<div class="nav-section">${esc(b.section.name)}</div>` : '') + b.projects.map(row).join('')).join('');
-  draw('#nav-projects', html, html);
+  draw('#nav-projects', JSON.stringify([html, state?.projects?.map(p => [p.id, p.code, p.color])]), html);
 }
 
 /**
@@ -2486,7 +2500,7 @@ function navSections() {
   const viewOf = i => (i.view === 'log' ? 'operations' : i.view);
   return [...document.querySelectorAll('.nav a[data-view], .system-places a[data-view]')].map(a => {
     const view = a.dataset.view;
-    const name = a.firstElementChild?.textContent ?? '';
+    const name = a.querySelector('.nav-name, .system-name')?.textContent ?? '';
     // Today counts everything that waits for you, as the projects in the menu do (the pulse's needs, src/pulse.mjs): the
     // cards (not those of level 1, the manager's to settle, nor one with no Approve now, waiting for its fix), the calls
     // and a live session's requests, discreet or not. The board's items waiting for your action count in Planning.
@@ -2505,11 +2519,12 @@ function needsItems() {
 
 /** A mark beside each place of the menu and each section of System: the color of its most urgent notice and how many there are (urgent pulses). */
 function drawNavAttention() {
-  for (const { a, mark, level } of navSections()) {
+  for (const { a, mark: all, level } of navSections()) {
+    const mark = a.matches('.nav a[data-view="system"]') ? '' : all;
     let slot = a.querySelector('.nav-attn');
     if (!slot) a.append((slot = Object.assign(document.createElement('span'), { className: 'nav-attn' })));
     if (slot.innerHTML !== mark) slot.innerHTML = mark;
-    if (level) a.dataset.level = level;
+    if (level && mark) a.dataset.level = level;
     else delete a.dataset.level;
   }
   drawFocusBar();
@@ -2519,57 +2534,157 @@ function drawNavAttention() {
 
 /** At most this many lines in each part of Today's side: the rest is in its section (In progress, its History). */
 const TODAY_ROWS = 6;
+document.addEventListener('click', event => {
+  const tile = event.target.closest?.('[data-jump]');
+  if (!tile) return;
+  document.getElementById(tile.dataset.jump)?.scrollIntoView({ behavior: calm() ? 'auto' : 'smooth', block: 'start' });
+});
 
-/** A run on Today: its task's reference and title, where it is (its project and matter) and "when"; it opens the run. */
-function todayRun(r, when) {
-  const item = planItemsNow().find(i => i.run === r.id);
-  const ref = item ? `<span class="num today-ref">${esc(itemRef(item))}</span>` : '';
-  const where = [projectName(r.project), item?.matter ?? ''].filter(Boolean).join(' › ');
-  return `<a class="today-row" href="#log/${esc(r.id)}"><span class="primary">${ref}${esc(r.title)}</span><span class="hint">${esc([where, when].filter(Boolean).join(' · '))}</span></a>`;
+/** The cards whose why you opened whole (by their data-card): kept open when the cards are drawn again. */
+const openWhy = new Set();
+const whyHtml = (key, text) => `<p class="why${openWhy.has(key) ? ' open' : ''}" data-why="${esc(key)}" tabindex="0">${esc(text)}</p>`;
+function toggleWhy(why) {
+  const open = why.classList.toggle('open');
+  if (open) openWhy.add(why.dataset.why);
+  else openWhy.delete(why.dataset.why);
+}
+document.addEventListener('click', event => {
+  const why = event.target.closest?.('[data-why]');
+  // A link in it still opens, and a selection is left to copy.
+  if (why && !event.target.closest('a, button') && !getSelection()?.toString()) toggleWhy(why);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Enter' && event.target.matches?.('[data-why]')) {
+    event.preventDefault();
+    toggleWhy(event.target);
+  }
+});
+
+/** The long messages you opened whole (by their id), kept whole when their thread is drawn again. */
+const readWholeMessages = new Set();
+document.addEventListener('click', event => {
+  const more = event.target.closest?.('[data-read-all]');
+  if (!more) return;
+  if (more.dataset.readAll) readWholeMessages.add(more.dataset.readAll);
+  more.previousElementSibling?.classList.remove('clamp');
+  more.remove();
+});
+
+/** When, short, for a row's right column (ui/marks.js): the hour today, else yesterday, tomorrow, a weekday or the date. */
+const whenShort = iso => whenAt(iso, { t, locale: locale(), now: Date.now() + skew });
+
+/** A person's square: the manager's in the accent, yours in the line's gray, an agent's in its color; its initial. */
+function avatarHtml(id, project, cls = '') {
+  const more = cls ? ` ${cls}` : '';
+  const initial = name => esc(shortName(name).charAt(0).toLocaleUpperCase(locale()) || '?');
+  if (!id || id === 'manager') return `<span class="av g${more}" aria-hidden="true">${initial(t(member('manager').name ?? 'Chiefmate'))}</span>`;
+  if (id === 'owner') return `<span class="av me${more}" aria-hidden="true">${initial(typeof state?.owner === 'string' ? state.owner : t('You'))}</span>`;
+  const m = member(id, project);
+  const color = /^#[0-9a-f]{6}$/i.test(m.color ?? '') ? m.color : faceColor(m);
+  return `<span class="av${more}" style="--c:${esc(color)}" aria-hidden="true">${initial(t(m.name ?? id))}</span>`;
 }
 
-/** A part's title: its name, how many it holds and, at its right, the section with all of it. */
-function todayTitle(selector, name, count, href, section) {
-  const html = `<span>${esc(name)}</span>${count ? ` <span class="num">${count}</span>` : ''}<a class="today-all" href="${href}">${esc(section)}</a>`;
+/** The task a run does, from the board (by its run). */
+const runItem = r => planItemsNow().find(i => i.run === r.id) ?? null;
+/** Where a run is: its project › its task's matter. */
+const runWhere = (r, item = runItem(r)) => [projectName(r.project), item?.matter ?? ''].filter(Boolean).join(' › ');
+/** A run's steps as the design's track (ui/marks.js). */
+const runSteps = r => stepsHtml(r.steps, { esc, t, name: agent => agentName(agent, r.project) });
+/** A title in its project's place (a card, a row under its project): without the project's name before it. */
+const titleIn = (title, project) => bareTitle(title, project ? projectName(project) : '', locale());
+
+/**
+ * A run going on, on Today: who does its step and what, its step of how many, its task and title, where it is and
+ * since when, and its steps' track. It opens the run.
+ */
+function nowCardHtml(r) {
+  const item = runItem(r);
+  const at = r.steps?.findIndex(s => s.status === 'running') ?? -1;
+  const step = at >= 0 ? at + 1 : (r.steps?.filter(s => s.status === 'done').length ?? 0);
+  const agent = r.steps?.[at]?.agent ?? r.agent ?? null;
+  const who = agent ? shortName(agentName(agent, r.project)) : t('The crew');
+  const doing = r.doing ? r.doing : t('working');
+  const state = r.steps?.length ? stateMark('run', t('Step {step} of {count}', { step, count: r.steps.length }), esc) : stateMark('run', t('Running'), esc);
+  return `<a class="now" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}>
+      <div class="who">${avatarHtml(agent, r.project)}<span><b>${esc(who)}</b>, ${esc(doing)}</span>${state}</div>
+      <p class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</p>
+      <div class="ctx">${projectTile(r.project, 'sm')}<span>${esc(runWhere(r, item))}</span><span class="w">${esc(r.started ? t('started {when}', { when: whenShort(r.started) }) : '')}</span></div>
+      ${runSteps(r)}
+    </a>`;
+}
+
+/** A run in the queue, on Today: its task and title, where it is and since when. */
+function queueRowHtml(r) {
+  const item = runItem(r);
+  return `<a class="row" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}><span class="lead">${icon('clock')}</span><span class="main"><span class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</span><span class="d">${projectTile(r.project, 'sm')} ${esc([runWhere(r, item), r.created ? t('in the queue since {when}', { when: whenShort(r.created) }) : ''].filter(Boolean).join(', '))}</span></span>${stateMark('queue', t('In the queue'), esc)}</a>`;
+}
+
+/** A run that ended, in its project's group on Today: its mark (done, failed, canceled), its task and title, when. */
+const endedRowHtml = r => {
+  const item = runItem(r);
+  return `<a class="row" data-row href="#log/${esc(r.id)}"${projectStyle(r.project)}>${runLead(r.status)}<span class="main"><span class="t">${item ? `<span class="tid">${esc(itemRef(item))}</span>` : ''}${esc(titleIn(r.title, r.project))}</span></span><span class="w">${esc(whenShort(r.ended))}</span></a>`;
+};
+
+/** A part's head (the design's): its icon, its name, how many it holds and, at its right, the section with all of it. */
+function todayTitle(selector, { icon: name, spin = false, title, count = null, href, more }) {
+  const id = `${selector.slice(1).replace(/-title$/, '')}-name`;
+  const html = `${icon(name, spin ? 'spin' : '')}<h2 id="${id}">${esc(title)}</h2>${count != null ? `<span class="n">${count}</span>` : ''}${href ? `<a class="more" href="${href}">${esc(more)}</a>` : ''}`;
   draw(selector, html, html);
 }
 
 /**
- * Today's side: what runs now (its agent and since when) and what waits in the queue; what ended since yesterday,
- * newest first, a failure or a cancel said; the next missions. Each part opens the section with all of it.
+ * Today: four tiles (what waits for you, what runs, what waits in the queue, what ended since yesterday), each taking
+ * you to its part; Now (each run going on with its steps' track, then the queue); Since yesterday, by project, each
+ * project's latest three; the next missions. Needs you, beside them, is drawDecisions'.
  */
 function drawToday() {
   if (!state) return;
   const day = new Date(Date.now() + skew).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
   draw('#today-date', day, esc(day.charAt(0).toLocaleUpperCase(locale()) + day.slice(1)));
   const mine = r => !archived(r.project);
-  const rows = (list, href) => `<div class="panel today-rows">${list.slice(0, TODAY_ROWS).join('')}${list.length > TODAY_ROWS ? `<a class="today-more" href="${href}">${esc(t('and {count} more', { count: list.length - TODAY_ROWS }))}</a>` : ''}</div>`;
   const empty = text => `<p class="panel empty">${esc(text)}</p>`;
-  // Now: who works on what, since when; then the queue.
+  // Now: each run going on with its steps, then the queue.
   const running = going().filter(mine);
   const queued = online ? (state.queue ?? []).filter(mine) : [];
-  const agent = r => r.steps?.find(x => x.status === 'running')?.agent;
-  const now = [
-    ...running.map(r => todayRun(r, [agent(r) ? agentName(agent(r), r.project) : '', r.started ? t('since {time}', { time: clockTime(r.started) }) : ''].filter(Boolean).join(' · '))),
-    ...queued.map(r => todayRun(r, t('In the queue'))),
-  ];
-  todayTitle('#today-now-title', t('Now'), now.length, '#operations', t('In progress'));
-  const nowHtml = now.length ? rows(now, '#operations') : empty(t('Nothing running'));
+  todayTitle('#today-now-title', { icon: 'run', spin: running.length > 0, title: t('Now'), href: '#operations', more: t('In progress') });
+  const now = [...running.map(nowCardHtml), ...queued.slice(0, TODAY_ROWS).map(queueRowHtml)];
+  const moreQueued = queued.length > TODAY_ROWS ? `<a class="more-row" href="#operations">${esc(t('and {count} more', { count: queued.length - TODAY_ROWS }))}</a>` : '';
+  const nowHtml = now.length ? `<div class="panel flush">${now.join('')}${moreQueued}</div>` : empty(t('Nothing running nor in the queue.'));
   draw('#today-now', nowHtml, nowHtml);
-  // Since yesterday: what ended in the last day, newest first.
+  // Since yesterday: what ended in the last day, by project (in the settings' order), each project's latest three.
   const since = Date.now() + skew - 86_400_000;
   const ended = (online ? state.history ?? [] : []).filter(r => mine(r) && r.ended && Date.parse(r.ended) >= since).sort((a, b) => Date.parse(b.ended) - Date.parse(a.ended));
-  const how = r => (r.status === 'failed' ? `${t('Failed')} · ${relative(r.ended)}` : r.status === 'canceled' ? `${t('Canceled')} · ${relative(r.ended)}` : t('ended {when}', { when: relative(r.ended) }));
-  todayTitle('#today-done-title', t('Since yesterday'), ended.length, '#log', t('History'));
-  const doneHtml = ended.length ? rows(ended.map(r => todayRun(r, how(r))), '#log') : empty(t('Nothing ended since yesterday.'));
+  todayTitle('#today-done-title', { icon: 'check', title: t('Since yesterday'), count: ended.length, href: '#log', more: t('History') });
+  const order = (state.projects ?? []).map(p => p.id);
+  const groups = [...new Set(ended.map(r => r.project))].sort((a, b) => (order.indexOf(a) + 1 || 1e3) - (order.indexOf(b) + 1 || 1e3));
+  const group = id => {
+    const list = ended.filter(r => r.project === id);
+    const name = id ? projectName(id) : t('No project');
+    const head = id ? `${projectTile(id)}<a href="${esc(projectHash(id))}">${esc(name)}</a>` : `${icon('sistema')}<span>${esc(name)}</span>`;
+    const more = list.length > 3 ? `<a class="more-row" href="${esc(id ? projectHash(id, 'tasks') : '#log')}">${esc(t('and {count} more in the project', { count: list.length - 3 }))}</a>` : '';
+    return `<div class="pg"${projectStyle(id)}><div class="pg-h">${head}<span class="n">${esc(t('{count} {count:run|runs}', { count: list.length }))}</span></div>${list.slice(0, 3).map(endedRowHtml).join('')}${more}</div>`;
+  };
+  const doneHtml = ended.length ? `<div class="panel flush">${groups.map(group).join('')}</div>` : empty(t('Nothing ended since yesterday.'));
   draw('#today-done', doneHtml, doneHtml);
   // The next missions, the soonest first; none scheduled, the part stays out.
   const missions = (state.missions ?? []).filter(m => m.next && !m.suspended && m.standing !== 'suspended' && !archived(m.project)).sort((a, b) => Date.parse(a.next) - Date.parse(b.next));
-  const mission = m => `<a class="today-row" href="#missions"><span class="primary">${esc(m.name)}</span><span class="hint">${esc([m.project ? projectName(m.project) : '', relative(m.next)].filter(Boolean).join(' · '))}</span></a>`;
-  todayTitle('#today-missions-title', t('Next missions'), 0, '#missions', t('Missions'));
+  todayTitle('#today-missions-title', { icon: 'rep', title: t('Next missions'), href: '#missions', more: t('Missions') });
   $('#today-missions').closest('.today-part').hidden = !missions.length;
-  const missionsHtml = missions.length ? `<div class="panel today-rows">${missions.slice(0, 4).map(mission).join('')}</div>` : '';
+  const mission = m => `<a class="row" data-row href="#missions"${projectStyle(m.project)}><span class="lead">${icon('rep')}</span><span class="main"><span class="t">${esc(m.name)}</span><span class="d">${m.project ? `${projectTile(m.project, 'sm')} ${esc(projectName(m.project))}` : ''}${m.schedule ? esc(`${m.project ? ', ' : ''}${String(m.schedule).toLocaleLowerCase(locale())}`) : ''}</span></span><span class="w">${esc(whenShort(m.next))}</span></a>`;
+  const missionsHtml = missions.length ? `<div class="panel flush rows">${missions.slice(0, 5).map(mission).join('')}</div>` : '';
   draw('#today-missions', missionsHtml, missionsHtml);
+  // The four tiles: what waits for you, what runs now, what waits in the queue, what ended since yesterday; each one
+  // takes you to its part.
+  const yours = needsItems().length;
+  const tile = (kind, n, label, to, hot = false) => `<button type="button" class="stat ${kind}${hot ? ' hot' : ''}${n ? '' : ' zero'}" data-jump="${to}"><b>${n}</b><span>${icon({ you: 'flag', run: 'run', queue: 'clock', ok: 'check' }[kind], kind === 'run' && n ? 'spin' : '')}${esc(label)}</span></button>`;
+  const stats = [
+    tile('you', yours, t('your turn'), 'today-you', yours > 0),
+    tile('run', running.length, t('{count:task|tasks} running now', { count: running.length }), 'today-now-part'),
+    tile('queue', queued.length, t('{count:task|tasks} in the queue', { count: queued.length }), 'today-now-part'),
+    tile('ok', ended.length, t('ended since yesterday'), 'today-done-part'),
+  ].join('');
+  draw('#today-stats', stats, stats);
+  draw('#needs-count', String(yours), yours ? String(yours) : '');
 }
 
 function drawStatusbar() {
@@ -2651,16 +2766,6 @@ const managerSettles = c => !c.thirdParty && ((c.approval === 1 && c.kind !== 'q
 // A delivery of someone else's project not sent yet (src/pulse.mjs toSend): only the owner's OK sends it to GitHub, after
 // the manager's preview, so it waits for the owner. The screens list it in its project and matter's group (sendGroupHtml).
 const toSend = c => c.kind === 'merge' && !!c.thirdParty && c.followUp?.state === 'unsent' && !!c.send;
-const approvalBadge = c => {
-  if (c.kind === 'action' || c.thirdParty) return ''; // not an approval (work someone else reviews: no level either)
-  if (c.approvedBefore) return `<span class="decision-approval" data-approval="approved">${esc(t('Approved by you'))}</span>`;
-  // A card with no Approve now waits (for its fix, or the manager): its level, without "needs you".
-  // With no level given it says nothing: being in this section is already what it means.
-  const text = c.hold ? t('Level {level} · on hold', { level: c.approval ?? '?' })
-    : { 1: managerSettles(c) ? t('Level 1 · the manager settles it') : t('Level 1'), 2: t('Level 2'), 3: t('Level 3 · only you') }[c.approval] ?? '';
-  if (!text || (c.hold && !c.approval)) return '';
-  return `<span class="decision-approval" data-approval="${esc(c.approval)}"${c.approval === 1 && !managerSettles(c) && !c.hold ? ' data-yours' : ''}>${esc(text)}</span>`;
-};
 
 // A merge card with no Approve (its "hold": an Approve that failed, or a conflict found first): where the fix of its
 // conflict stands, in the place of the button, with a link to the fix's run.
@@ -2670,7 +2775,7 @@ function fixProgress(h) {
     stopped: t('Fix stopped; waiting for the manager'), session: t('Waiting for its session'),
   }[h.progress] ?? t('Waiting for the manager');
   const link = h.fix ? `: <a href="#log" data-select="${esc(h.fix.run)}">${esc(h.fix.title)}</a>` : '';
-  return `<span class="decision-progress" data-state="${esc(h.progress)}"><span>${esc(label)}${link}</span></span>`;
+  return `<p class="decision-progress" data-state="${esc(h.progress)}"><span>${esc(label)}${link}</span></p>`;
 }
 
 /** A question's card: what changed since it was asked; nothing when nothing did. */
@@ -2704,23 +2809,23 @@ function actButton(c, act, kind) {
  * A card's outcomes (ui/outcomes.js): one row per button, with its line of what happens beside it; the recommended one
  * filled in white, with its tag. "button(row, kind)" draws a row's button; a question's free options share one row and line.
  */
-function outcomesHtml(rows, button, top = '') {
-  const tag = `<span class="need-choice-tag">${esc(t('Recommended'))}</span>`;
-  const kindOfStyle = style => ({ primary: '', danger: ' danger' })[style] ?? ' secondary';
-  // An action card's main button the app can't draw here (a sign-in not offered) hands its fill to the next one.
-  let carry = false;
-  const html = rows.map(r => {
-    if (r.options) {
-      const options = r.options.map(o => `<span class="need-choice-pick">${button({ option: o.option, label: o.option, recommended: o.recommended }, o.recommended ? '' : ' secondary')}${o.recommended ? tag : ''}</span>`).join('');
-      return `<div class="need-choice need-choice-options"><span class="need-choice-picks">${options}</span><span class="need-choice-line">${esc(r.line)}</span></div>`;
-    }
-    const style = carry && r.act ? 'primary' : r.style;
-    const made = button(r, kindOfStyle(style));
-    if (r.act) carry = !made && style === 'primary';
-    if (!made) return '';
-    return `<div class="need-choice"${r.recommended ? ' data-recommended' : ''}>${made}${r.line || r.recommended ? `<span class="need-choice-line">${r.recommended ? tag : ''}${esc(r.line ?? '')}</span>` : ''}</div>`;
-  }).join('');
-  return html || top ? `<div class="need-choices">${top}${html}</div>` : '';
+/**
+ * A card's outcomes (ui/outcomes.js) in one row of buttons, each with its line of what happens as its title; "button(row,
+ * kind)" draws a row's button (a question's free options too, each a button of the row). top: what goes before them
+ * (where a fix stands); more: the buttons after them (Talk about this).
+ */
+const QUIET_OUTCOMES = new Set(['later', 'call-later', 'spare-later']);
+/** A button's line of what it does, as its title (a button drawn without one). */
+const withLine = (html, line) => (html && line && !/^<(button|a)\b[^>]*\stitle=/.test(html) ? html.replace(/^<(button|a)\b/, `$& title="${esc(line)}"`) : html);
+/** An outcome's label: the recommended one with its check. */
+const outcomeLabel = r => `${r.recommended ? icon('check') : ''}${esc(r.label)}`;
+function outcomesHtml(rows, button, top = '', more = '') {
+  // The recommended one amber, with its check; what sets the card aside quiet (Discard, Not now); the rest raised.
+  const style = r => (r.recommended ? ' you' : r.style === 'danger' ? ' quiet danger' : QUIET_OUTCOMES.has(r.action ?? r.act) ? ' quiet' : ' secondary');
+  const html = rows.map(r => (r.options
+    ? r.options.map(o => button({ option: o.option, label: o.option, recommended: o.recommended, line: r.line }, o.recommended ? ' you' : ' secondary')).join('')
+    : withLine(button(r, style(r)), r.line))).join('');
+  return html || top || more ? `${top}<div class="opts">${html}${more}</div>` : '';
 }
 
 /** When a card came, brought up to date without drawing it again (agesNow). */
@@ -2732,9 +2837,30 @@ function agesNow(box) {
   }
 }
 
-/** A card's head: its kind at a glance (icon and word), whose it is, its project and what it is about, when it came. */
-// matter: its task's matter, { name, href } (its page), after where it is.
-const needHead = ({ kind, word, hold = false, face: chip = '', about = [], matter = null, age = '', badge = '', tag = '' }) => `<div class="decision-head">${kindIcon(kind, hold)}${chip}<span class="decision-kind">${esc(word)}</span>${badge}${tag}<span class="decision-about">${[...about.filter(Boolean).map((x, i) => (i ? esc(x) : `<strong>${esc(x)}</strong>`)), matter ? `<a class="decision-matter" href="${esc(matter.href)}">${esc(matter.name)}</a>` : '', age].filter(Boolean).join(' · ')}</span></div>`;
+/**
+ * Where a card is: its project's tile and name, › its task's matter (its page), when it came at the right. matter: {
+ * name, href }; none: what the server calls it (label), with no tile. inMatter: on the matter's page, its name alone.
+ */
+/** The project whose page draws the cards now (its matters, a task's): their place line names only the matter. */
+let cardsIn = null;
+
+function whereHtml({ project = null, label = '', matter = null, age = '', inMatter = false }) {
+  inMatter ||= !!project && project === cardsIn;
+  const place = inMatter ? (matter ? `${icon('pasta')}<a href="${esc(matter.href)}">${esc(matter.name)}</a>` : '')
+    : project ? `${projectTile(project)}<a href="${esc(projectHash(project))}">${esc(projectName(project))}</a>${matter ? `<span aria-hidden="true">›</span><a href="${esc(matter.href)}">${esc(matter.name)}</a>` : ''}`
+      : `${icon('sistema')}<span>${esc(label || 'Chiefmate')}</span>`;
+  return place || age ? `<div class="where">${place}${age ? `<span class="age">${age}</span>` : ''}</div>` : '';
+}
+
+/** A card's kind before its question: its icon and word (a pull request's number, linked); "" for a question. */
+function kindHtml(kind, word, url = '') {
+  if (!word || kind === 'question') return '';
+  const inner = `${icon(KIND_ICONS[kind] ?? 'flag')}${esc(word)}`;
+  return url && /^https?:\/\//i.test(url) ? `<a class="kind" href="${esc(url)}" target="_blank" rel="noopener">${inner}</a>` : `<span class="kind">${inner}</span>`;
+}
+
+/** A task's number in its project's color, linked to its page. */
+const tidHtml = item => (item ? `<a class="tid" href="${esc(taskHash(item.id))}">${esc(itemRef(item))}</a>` : '');
 
 /** The board item a card is about (src/matters.mjs): by its item, its run or its pull request; null when none. */
 function cardItem(c, items = planItemsNow()) {
@@ -2749,21 +2875,22 @@ function callCardHtml(c) {
   const key = callKey(c);
   const question = !!c.options?.length;
   const who = c.agent ? memberLabel(c.agent, c.project) : t('A step');
-  const address = c.url ? ` · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
-  // One row per outcome, with what it does: the agent's options (its recommended one tagged) or I did it, and Not now.
+  const address = c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
+  // Its outcomes: the agent's options (its recommended one amber) or I did it, and Not now; then the agent's panel.
   const on = `data-request="${esc(c.id)}"`;
+  const open = `<button type="button" class="button quiet" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}">${esc(t('Open the agent'))}</button>`;
   const outcomes = outcomesHtml(callOutcomes(c, t), (r, kind) => (r.option != null
-    ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on} data-answer="${esc(r.option)}"${r.recommended ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : ''}>${esc(r.option)}</button>`
-    : r.act === 'done' ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on}>${esc(r.label)}</button>`
-      : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`));
-  const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
-  return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
-      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 36), about: [c.project ? projectName(c.project) : '', who], matter: cardMatter(cardItem({ run: c.run })), age: ageHtml(c.at) })}
-      <div class="decision-title call-text">${longText(`call:${key}`, linked(c.what))}</div>
+    ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on} data-answer="${esc(r.option)}"${r.recommended ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : ''}>${outcomeLabel(r)}</button>`
+    : r.act === 'done' ? `<button type="button" class="button${kind}" data-needs-done="${esc(c.run)}" ${on}>${outcomeLabel(r)}</button>`
+      : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${outcomeLabel(r)}</button>`), '', open);
+  const item = cardItem({ run: c.run });
+  return `<article class="decision ask" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}"${projectStyle(c.project)}>
+      ${whereHtml({ project: c.project, label: who, matter: cardMatter(item), age: ageHtml(c.at) })}
+      <p class="q">${icon('run')}${tidHtml(item)}<span>${esc(who)}</span></p>
+      <div class="why open call-text">${longText(`call:${key}`, linked(c.what))}</div>
       ${question ? requestWhy(c) : ''}
-      <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
+      <p class="eff">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address ? ` · ${address}` : ''}</p>
       ${outcomes}
-      <div class="decision-buttons">${buttons}</div>
       ${replyField(`req:${c.id}`, `data-needs-done="${esc(c.run)}" data-request="${esc(c.id)}"`, '', question ? undefined : t('Your answer to the agent'))}
     </article>`;
 }
@@ -2774,12 +2901,12 @@ function requestCardHtml(i) {
   const permission = r.kind === 'permission';
   const word = permission ? t('Permission') : t('To do');
   const address = r.url ? `<a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(t('Open the address'))}</a>` : '';
-  return `<article class="decision" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}">
-      ${needHead({ kind: 'permission', word, face: faceChip(r.agent, i.project, 36), about: [i.project ? projectName(i.project) : t('Live session')], age: ageHtml(i.at) })}
-      <div class="decision-title">${esc(i.text)}</div>
+  return `<article class="decision ask" tabindex="-1" data-level="${esc(i.level)}" data-kind="permission" data-card="${esc(i.id)}" aria-label="${esc(`${word}: ${i.text}`)}"${projectStyle(i.project)}>
+      ${whereHtml({ project: i.project, label: t('Live session'), age: ageHtml(i.at) })}
+      <p class="q">${kindHtml(permission ? 'permission' : 'action', word)}${esc(i.text)}</p>
       ${permissionFacts(r.explain, r.id)}
-      ${address || r.openError ? `<div class="need-meta">${[address, esc(r.openError ?? '')].filter(Boolean).join(' · ')}</div>` : ''}
-      <div class="decision-buttons">${needsButtons({ ...r, project: i.project }, '', true)}</div>
+      ${address || r.openError ? `<p class="eff">${[address, esc(r.openError ?? '')].filter(Boolean).join(' · ')}</p>` : ''}
+      <div class="opts">${needsButtons({ ...r, project: i.project }, '', true)}</div>
     </article>`;
 }
 
@@ -2798,7 +2925,7 @@ function waitedFor(since) {
  * who reviews it and how long it has waited; the delivery's brief and links (deliveredHtml); the opinion written for the reviewer folded, its verdict in the summary;
  * then your own outcomes (remind on GitHub, close).
  */
-function followCardHtml(c, { outcomes, buttons, links }) {
+function followCardHtml(c, { outcomes, links }) {
   const f = c.followUp ?? {};
   const state = f.state ?? 'unknown';
   const words = {
@@ -2817,17 +2944,18 @@ function followCardHtml(c, { outcomes, buttons, links }) {
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
-  return `<article class="decision follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${line}: ${c.title}`)}">
-      <div class="decision-head"><span class="decision-about"><strong>${esc(projectName(c.project) || c.label)}</strong>${refOf(c, projectCodes()) ? ` · ${esc(refOf(c, projectCodes()))}` : ''}</span></div>
-      <div class="decision-title">${esc(c.title)}</div>
-      <p class="follow-state" data-state="${esc(state)}">${esc(line)}</p>
-      <p class="follow-facts">${facts}</p>
-      ${f.overdue ? `<p class="follow-overdue">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
+  const item = cardItem(c);
+  const ref = refOf(c, projectCodes());
+  const kind = f.overdue || state === 'changes_requested' ? 'gap' : state === 'merged' || state === 'approved' ? 'ok' : 'ext';
+  return `<article class="decision ask quiet follow" tabindex="-1" data-level="info" data-kind="third-party" data-card="${esc(c.id)}" data-follow="${esc(state)}" aria-label="${esc(`${line}: ${c.title}`)}"${projectStyle(c.project)}>
+      ${whereHtml({ project: c.project, label: c.label, matter: cardMatter(item), age: f.since ? esc(waitedFor(f.since)) : '' })}
+      <p class="q">${kindHtml('third-party', ref, c.url)}${tidHtml(item)}${esc(titleIn(c.title, c.project))}</p>
+      <div class="mis big">${stateMark(kind, line, esc)}<span class="mi">${icon('team')}${facts}</span></div>
+      ${f.overdue ? `<p class="eff">${esc(t('Waiting for over a week: a reminder may help.'))}</p>` : ''}
       ${signsHtml(c.signs?.filter(s => s.send), esc)}
       ${deliveredHtml(c)}
-      <details class="decision-detail follow-opinion" data-detail="${esc(c.id)}"><summary>${summary}</summary>${body}</details>
       ${outcomes}
-      <div class="decision-buttons">${buttons}</div>
+      <details class="decision-detail fold follow-opinion" data-detail="${esc(c.id)}"><summary>${summary}</summary>${body}</details>
     </article>`;
 }
 
@@ -2866,94 +2994,89 @@ function sendGroupHtml(g, { inMatter = false } = {}) {
   const title = t('{count} {count:delivery|deliveries} ready on your computer', { count: n });
   const level = g.cards.some(c => c.level === 'urgent') ? 'urgent' : 'important';
   const oldest = g.cards.map(c => c.at).filter(Boolean).sort()[0];
-  const matter = !inMatter && g.matter ? { name: g.matter, href: matterHash(g.project, g.matter) } : null;
+  const matter = g.matter ? { name: g.matter, href: matterHash(g.project, g.matter) } : null;
   const row = c => {
     const item = cardItem(c);
-    const ref = item ? itemRef(item) : '';
     const sub = sendState(c);
-    return `<div class="send-row" data-send-row="${esc(c.id)}">${ref ? `<span class="send-ref">${esc(ref)}</span>` : ''}<span class="send-title">${esc(c.title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span><button type="button" class="button secondary small" data-send="${esc(c.id)}" aria-label="${esc(t('Send: {title}', { title: c.title }))}">${esc(t('Send'))}</button></div>`;
+    return `<div class="drow send-row" data-send-row="${esc(c.id)}">${tidHtml(item)}<span class="dt">${esc(c.title)}${sub ? `<small class="ds">${esc(sub)}</small>` : ''}</span><button type="button" class="button secondary small" data-send="${esc(c.id)}" aria-label="${esc(t('Send: {title}', { title: c.title }))}">${esc(t('Send'))}</button></div>`;
   };
   const rest = g.cards.slice(4);
-  const more = rest.length ? `<details class="send-more" data-detail="send-more:${esc(key)}"><summary>${esc(rest.length === 1 ? t('See the other one') : t('See the other {count}', { count: rest.length }))}</summary>${rest.map(row).join('')}</details>` : '';
-  return `<article class="decision send-group" tabindex="-1" data-level="${level}" data-kind="send" data-card="${esc(`send:${key}`)}" aria-label="${esc(`${t('To send')}: ${title}`)}">
-      ${needHead({ kind: 'send', word: t('To send'), about: inMatter ? [] : [projectName(g.project) || g.project], matter, age: oldest ? ageHtml(oldest) : '' })}
-      <div class="decision-title">${esc(title)}</div>
-      <p class="decision-what">${esc(n === 1 ? t('It goes only with your OK, after the preview of the title and the text the manager writes.') : t('Each one goes only with your OK, after the preview of the title and the text the manager writes.'))}</p>
-      <div class="send-rows">${g.cards.slice(0, 4).map(row).join('')}${more}</div>
-      ${n > 1 ? `<div class="send-all"><button type="button" class="button secondary" data-send="${esc(g.cards.map(c => c.id).join(','))}">${esc(t('Send the {count}', { count: n }))}</button></div>` : ''}
-      <details class="decision-detail send-cards" data-detail="send-cards:${esc(key)}"><summary>${esc(n === 1 ? t('See the delivery') : t('See each delivery'))}</summary>${g.cards.map(decisionCardHtml).join('')}</details>
+  const more = rest.length ? `<details class="fold send-more" data-detail="send-more:${esc(key)}"><summary>${esc(rest.length === 1 ? t('See the other one') : t('See the other {count}', { count: rest.length }))}</summary>${rest.map(row).join('')}</details>` : '';
+  return `<article class="decision ask send-group" tabindex="-1" data-level="${level}" data-kind="send" data-card="${esc(`send:${key}`)}" aria-label="${esc(`${t('To send')}: ${title}`)}"${projectStyle(g.project)}>
+      ${whereHtml({ project: g.project, matter, inMatter, age: oldest ? ageHtml(oldest) : '' })}
+      <p class="q">${icon('pc')}${esc(title)}</p>
+      <p class="why">${esc(n === 1 ? t('It goes only with your OK, after the preview of the title and the text the manager writes.') : t('Each one goes only with your OK, after the preview of the title and the text the manager writes.'))}</p>
+      <div class="drows send-rows">${g.cards.slice(0, 4).map(row).join('')}${more}</div>
+      ${n > 1 ? `<div class="opts send-all"><button type="button" class="button secondary" data-send="${esc(g.cards.map(c => c.id).join(','))}">${esc(t('Send the {count}', { count: n }))}</button></div>` : ''}
+      <details class="decision-detail fold send-cards" data-detail="send-cards:${esc(key)}"><summary>${esc(n === 1 ? t('See the delivery') : t('See each delivery'))}</summary>${g.cards.map(decisionCardHtml).join('')}</details>
     </article>`;
 }
 
 function decisionCardHtml(c) {
-  const facts = [
-    [t('If you approve'), c.change],
-    [t('Watch out'), c.risk],
-    [t('The manager recommends'), c.recommend],
-  ].filter(([, text]) => text);
   // A delivery's own links are under its brief (deliveredHtml); Details keeps the board item's.
   const merge = c.kind === 'merge';
   const links = [
     c.url && !merge ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(t('Open the pull request'))}</a>` : '',
     c.run && !merge ? `<a href="#log" data-select="${esc(c.run)}">${esc(t('See the run'))}</a>` : '',
-    c.item ? `<a href="#planning">${esc(t('See on the board'))}</a>` : '',
+    c.item ? `<a href="${esc(taskHash(c.item))}">${esc(t('See the task'))}</a>` : '',
   ].filter(Boolean);
-  // A label with a short form, shown on phones instead ("Talk about this" becomes "Talk").
-  const label = (long, short = long) => (short === long ? esc(long) : `<span class="long">${esc(long)}</span><span class="short">${esc(short)}</span>`);
   // The click carries what the card showed (a question's revision, a pull request's commit): an old one is refused.
   const shown = `${c.rev ? ` data-rev="${esc(c.rev)}"` : ''}${c.head ? ` data-head="${esc(c.head)}"` : ''}`;
   const button = (action, text, kind = '', extra = '') => `<button type="button" class="button${kind}" data-decide="${esc(action)}" data-card="${esc(c.id)}"${shown}${extra}>${text}</button>`;
-  // One row per outcome (ui/outcomes.js), each with its line of what happens; the recommended one filled in white, tagged.
-  // A merge card with no Approve shows where its fix stands first, in the place of the button.
+  // Talk about this: the conversation with the manager, the card quoted (quiet, at the row's end).
+  const talk = button('talk', esc(t('Talk about this')), ' quiet');
+  // Its outcomes (ui/outcomes.js) in one row, the recommended one amber; a merge card with no Approve shows where its
+  // fix stands first, in the place of the button.
   const outcomes = outcomesHtml(cardOutcomes(c, t), (r, kind) => {
     if (r.act) return actButton(c, r.act, kind);
     const option = r.option != null ? ` data-option="${esc(r.option)}"` : '';
     const marked = r.recommended && r.option != null ? ` aria-label="${esc(t('{option} (recommended)', { option: r.option }))}"` : '';
-    return button(r.action ?? 'answer', esc(r.label), kind, option + marked);
-  }, c.hold ? `<div class="need-choice">${fixProgress(c.hold)}</div>` : '');
-  const buttons = button('talk', label(t('Talk about this'), t('Talk')), ' secondary');
+    return button(r.action ?? 'answer', outcomeLabel(r), kind, option + marked);
+  }, c.hold ? fixProgress(c.hold) : '', talk);
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
-  // Where: the project and the number (with neither, what the server calls it), its task's reference and matter (by
-  // its item, its run or its pull request), and when it came.
-  const ref = refOf(c, projectCodes());
+  // Its task (by its item, its run or its pull request) and matter, its pull request's number.
   const item = cardItem(c);
-  const task = item ? itemRef(item) : '';
-  const refs = [ref, task !== ref ? task : ''].filter(Boolean);
-  const about = c.project && (refs.length || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ...refs] : [c.label];
+  const ref = refOf(c, projectCodes());
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
-  // What it is in one sentence, under the title; a long one is cut there and whole under Details.
-  // A delivery with a brief shows the brief instead.
-  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) && !(merge && c.brief?.lines?.length) ? c.what : '';
-  // The recommendation's verdict only ("Approve with caveats", src/decisions.mjs); its reason is under Details. With no
-  // Approve to press (a failed or conflicting merge), it is told as what the review said, not as a button to press.
-  const verdict = c.recommendShort || c.recommend;
   // Work someone else reviews: an entry of its own follow-up fold, with the opinion for its reviewer.
-  if (c.thirdParty) return followCardHtml(c, { outcomes, buttons, links });
+  if (c.thirdParty) return followCardHtml(c, { outcomes, links });
+  // Why, in one sentence under the question (two lines; a click opens it). A delivery with a brief shows the brief.
+  const brief = merge && c.brief?.lines?.length;
+  const what = c.what && c.what !== c.title && c.kind !== 'push' && (c.kind !== 'question' || c.todo) && !brief ? c.what : '';
+  // The recommendation's verdict ("Approve with caveats", src/decisions.mjs); with no Approve to press (a failed or
+  // conflicting merge), what the review said. A delivery not reviewed yet says so.
+  const verdict = c.recommendShort || c.recommend;
+  const rec = verdict
+    ? `<p class="rec">${icon('check')}<span>${put(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}') : t('I recommend {what}.'), { what: `<b>${esc(verdict)}</b>` })}</span></p>`
+    : merge && !c.sessionPr && !c.hold ? `<p class="rec none">${icon('eye')}<span>${esc(t('No recommendation: the manager has not reviewed this delivery yet.'))}</span></p>` : '';
+  const effects = [[t('If you approve'), c.change], [t('Watch out'), c.risk]].filter(([, text]) => text)
+    .map(([k, v]) => `<p class="eff"><b>${esc(k)}:</b> ${esc(v)}</p>`).join('');
   const detail = [
     c.what && c.what !== c.title && (!what || what.length > 110) ? `<p class="decision-what">${linked(c.what)}</p>` : '',
     c.facts?.length ? `<ul class="decision-glance">${c.facts.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '',
-    facts.length ? `<dl class="decision-facts">${facts.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}</dl>` : '',
     c.detail ? `<div class="decision-detail-body">${md(c.detail)}</div>` : '',
     links.length ? `<div class="hint">${links.join(' · ')}</div>` : '',
   ].join('');
-  // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
+  // A card with no Approve now says so in red: its mark and what happened, in place of its kind.
   const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
-  return `<article class="decision" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kindOf(c))}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}">
-      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 36, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], matter: cardMatter(item), age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
-      <div class="decision-title">${esc(c.title)}</div>
-      ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
+  const kind = kindOf(c);
+  const head = c.hold ? `<span class="kind">${icon('warn')}${esc(word)}</span>` : kindHtml(kind, merge ? ref || word : word, merge ? c.url : '');
+  return `<article class="decision ask${c.hold ? ' fail' : ''}" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kind)}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}"${projectStyle(c.project)}>
+      ${whereHtml({ project: c.project, label: c.label, matter: cardMatter(item), age })}
+      <p class="q">${head}${tidHtml(item)}${esc(titleIn(c.title, c.project))}</p>
+      ${what ? whyHtml(c.id, what) : ''}
       ${merge ? deliveredHtml(c) : ''}
       ${c.hold ? `<p class="decision-hold">${esc(c.hold.text)}</p>` : ''}
       ${c.moved ? `<p class="decision-moved">${esc(c.moved)}</p>` : ''}
       ${signsHtml(c.signs, esc)}
       ${changedHtml(c)}
       ${c.approvedBefore ? `<p class="decision-approved">${esc(c.approvedBefore.text)}</p>` : ''}
-      ${verdict ? `<div class="decision-verdict">${esc(c.kind === 'merge' && !c.approve && c.advice !== 'discard' ? t('Its review said: {what}', { what: verdict }) : t('Recommends: {what}', { what: verdict }))}</div>` : ''}
+      ${rec}
+      ${effects}
       ${outcomes}
-      <div class="decision-buttons">${buttons}</div>
       ${reply}
-      ${detail ? `<details class="decision-detail" data-detail="${esc(c.id)}"><summary>${esc(t('Details'))}</summary>${detail}</details>` : ''}
+      ${detail ? `<details class="decision-detail fold" data-detail="${esc(c.id)}"><summary>${esc(t('Details'))}</summary>${detail}</details>` : ''}
     </article>`;
 }
 
@@ -3015,6 +3138,18 @@ function asideByProject(list, htmlOf) {
   return ids.map(id => `<div class="archive-project"><span class="archive-project-name">${projectLink(id)}</span>${projectBadge(id)}</div>${list.filter(x => x.project === id).map(htmlOf).join('')}`).join('');
 }
 
+/**
+ * A card's group in Needs you: a run paused for you calls you like a step; the manager failing, the memory and the
+ * backups are alarms; pushes, cleanups and the rest of the actions (sign in, a file in quarantine, what the manager asks
+ * you to do outside) are what only you can do; the rest (proposals, questions, deliveries) are decisions.
+ */
+const CALLING_ACTIONS = new Set(['paused']);
+const ALARM_ACTIONS = new Set(['manager-failing', 'memory', 'backup']);
+const cardGroup = c => (c.kind === 'action'
+  ? (c.question == null && CALLING_ACTIONS.has(c.action) ? 'calls' : c.question == null && ALARM_ACTIONS.has(c.action) ? 'alarms' : 'only')
+  : c.kind === 'push' || c.kind === 'cleanup' ? 'only' : 'decisions');
+const groupName = key => ({ calls: t('Steps calling you'), alarms: t('Failures and alarms'), decisions: t('Decisions'), send: t('Deliveries to send'), only: t('Only you can do') })[key];
+
 function drawDecisions() {
   // a card of an archived project ("standing"): in the folded section at the end, with its buttons, never counted
   const every = decisionsNow();
@@ -3031,7 +3166,7 @@ function drawDecisions() {
   const later = yours.filter(c => c.seen);
   const managers = cards.filter(managerSettles);
   const laterCalls = attnItems().filter(callLater);
-  const fold = (key, title, list, notices = [], intro = '') => (list.length + notices.length ? `<details class="decisions-later" data-detail="${key}"><summary>${title}</summary>${intro}${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
+  const fold = (key, title, list, notices = [], intro = '') => (list.length + notices.length ? `<details class="decisions-later fold" data-detail="${key}"><summary>${title}</summary>${intro}${notices.map(i => attnNotice(i)).join('')}${list.map(decisionCardHtml).join('')}</details>` : '');
   // Work someone else reviews: what may call for a reminder (changes asked, a week waiting) said in its fold's title.
   const asked = elsewhere.filter(c => c.followUp?.state === 'changes_requested').length;
   const overdue = elsewhere.filter(c => c.followUp?.overdue).length;
@@ -3046,10 +3181,16 @@ function drawDecisions() {
   const others = attnItems().filter(i => ownerNeed(i) && !carded.has(i.id) && !inCallBar(i) && !callLater(i));
   const board = attnItems().filter(i => boardWait(i) && !carded.has(i.id));
   const calls = callsNow();
-  const list = calls.map(callCardHtml).join('') + others.map(requestCardHtml).join('') + fresh.map(decisionCardHtml).join('') + sendGroups(sending).map(g => sendGroupHtml(g)).join('');
+  // By group (cardGroup), each under its title when there is more than one: the steps and sessions that call you, the
+  // failures and alarms (first when one is urgent, else last), the decisions, the deliveries to send, what only you can do.
+  const groups = { calls: [...calls.map(callCardHtml), ...others.map(requestCardHtml)], alarms: [], decisions: [], send: sendGroups(sending).map(g => sendGroupHtml(g)), only: [] };
+  for (const c of fresh) groups[cardGroup(c)].push(decisionCardHtml(c));
+  const urgentAlarm = fresh.some(c => cardGroup(c) === 'alarms' && c.level === 'urgent');
+  const shown = ['calls', ...(urgentAlarm ? ['alarms'] : []), 'decisions', 'send', 'only', ...(urgentAlarm ? [] : ['alarms'])].filter(k => groups[k].length);
+  const list = shown.map(k => `${shown.length > 1 ? `<p class="tg">${esc(groupName(k))}</p>` : ''}${groups[k].join('')}`).join('');
   const empty = list ? '' : `<div class="panel empty">${esc(held.length || later.length || managers.length || elsewhere.length || board.length
-    ? t('Nothing needs your decision now.') : t('Nothing waits for you. New pull requests, proposals, questions and calls show up here.'))}</div>`;
-  const waits = held.length ? `<h2 class="needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</h2>${held.map(decisionCardHtml).join('')}` : '';
+    ? t('Nothing needs your decision now.') : t('Nothing waits for you. What the manager can decide alone stays with the manager.'))}</div>`;
+  const waits = held.length ? `<p class="tg needs-held">${esc(t('On hold, waiting for a fix ({count})', { count: held.length }))}</p>${held.map(decisionCardHtml).join('')}` : '';
   // the archived projects' cards, calls, requests and board items, one section for all
   const asideNotices = attnAside().filter(i => (ownerNeed(i) || boardWait(i)) && !carded.has(i.id) && !inCallBar(i));
   const asideCalls = callsAside();
@@ -3116,7 +3257,7 @@ function decisionHistoryHtml(log) {
   const title = open
     ? t('Your recent decisions ({count}) · {open} can still change', { count: log.length, open })
     : t('Your recent decisions ({count})', { count: log.length });
-  return `<details class="decision-history" data-detail="history"><summary>${esc(title)}</summary>
+  return `<details class="decision-history fold" data-detail="history"><summary>${esc(title)}</summary>
       ${hintHelp(t('The last day, newest first.'), t('What has had no effect yet (a task not started, an answer the agent has not read) can be undone or answered again; a merge cannot.'), { key: 'decision-history' })}
       <ol>${log.map(historyRowHtml).join('')}</ol></details>`;
 }
@@ -3324,6 +3465,8 @@ async function onDecide(event) {
 }
 $('#decisions').addEventListener('click', onDecide);
 $('#matter-needs').addEventListener('click', onDecide);
+$('#project-you').addEventListener('click', onDecide);
+$('#task-needs').addEventListener('click', onDecide);
 // A delivery's Send in its group, and Send the N: the preview first (openSendPreview).
 function onSend(event) {
   const button = event.target.closest('[data-send]');
@@ -3334,6 +3477,8 @@ function onSend(event) {
 }
 $('#decisions').addEventListener('click', onSend);
 $('#matter-needs').addEventListener('click', onSend);
+$('#project-you').addEventListener('click', onSend);
+$('#task-needs').addEventListener('click', onSend);
 
 // ---------- Manager ----------
 
@@ -3615,7 +3760,9 @@ function drawChat() {
     const text = you ? m.text : takeMark(m.text).text;
     // Any message can be answered (ui/reply.js); one sent as a reply shows the message it answers over its text.
     const ref = { id: chatId(m), who: you ? t('You') : t(manager.name), at: m.at, from: you ? 'owner' : 'recipient' };
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}${msgAttrs(ref, { esc })}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 36)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${aboutTag(m.about)}${badge}${news}${tag}${replyButtonHtml(ref, { t, esc })}</div>${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
+    // A long answer shows its first lines, with Read it all (kept whole once opened).
+    const long = !you && text.length > 520 && !readWholeMessages.has(ref.id);
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}${msgAttrs(ref, { esc })} data-about="${esc(m.about?.project ?? '')}">${avatarHtml(you ? 'owner' : 'manager', m.about?.project ?? null)}<div class="msg-head"><span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${m.about?.project ? aboutTag(m.about) : `<span class="msg-about lab">${esc(t('General'))}</span>`}${badge}${news}${tag}${replyButtonHtml(ref, { t, esc })}</div>${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body${long ? ' clamp' : ''}">${md(text)}</div>${long ? `<button type="button" class="link msg-more" data-read-all="${esc(ref.id ?? '')}">${esc(t('Read it all'))}</button>` : ''}${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
@@ -3627,6 +3774,7 @@ function drawChat() {
   const signature = JSON.stringify([g.messages.length, g.messages.at(-1)?.at, g.responding, renewing, g.interrupting, g.pausing, g.since, g.partial]);
   const drawn = draw('#chat', signature, html);
   if (drawn) delete signatures['#manager-last'];
+  drawChatFilters();
   // What the manager is doing now, redrawn alone, like the last action of the crew at work.
   if (g.responding) draw('#manager-last', JSON.stringify([g.lastAction?.at, g.lastAction?.text]), managerLastAction(g));
   $('#suggestions').classList.toggle('started', !!g.messages.length || !!g.responding); // on a phone, only before the first message
@@ -3642,6 +3790,34 @@ function drawChat() {
   drawChatQueue();
   drawQuote('manager');
 }
+
+/** What the conversation shows: 'all', 'general' (what is about no project) or a project's id. */
+let chatFilter = 'all';
+
+/** The filters over the conversation: All, General and each project something was said about (in the settings' order). */
+function drawChatFilters() {
+  const said = new Set(state.manager.messages.map(m => m.about?.project).filter(Boolean));
+  const projects = state.projects.filter(p => said.has(p.id));
+  if (chatFilter !== 'all' && chatFilter !== 'general' && !said.has(chatFilter)) chatFilter = 'all';
+  const button = (key, label, project = null) => `<button type="button" class="button small secondary${chatFilter === key ? ' on' : ''}" data-chat-filter="${esc(key)}" aria-pressed="${chatFilter === key}"${project ? projectStyle(project) : ''}>${project ? projectTile(project, 'sm') : ''}${esc(label)}</button>`;
+  const html = [button('all', t('All')), button('general', t('General')), ...projects.map(p => button(p.id, p.name ?? p.id, p.id))].join('');
+  draw('#chat-filters', html, html);
+  $('#chat-filters').hidden = !projects.length;
+  for (const m of document.querySelectorAll('#chat > .msg')) {
+    const about = m.dataset.about ?? '';
+    m.hidden = chatFilter !== 'all' && (chatFilter === 'general' ? !!about : about !== chatFilter);
+  }
+}
+$('#chat-filters').addEventListener('click', event => {
+  const b = event.target.closest('[data-chat-filter]');
+  if (!b) return;
+  chatFilter = b.dataset.chatFilter;
+  // A project's part of the conversation: what you write goes about it; All or General, about nothing in particular.
+  chatAbout = chatFilter === 'all' || chatFilter === 'general' ? null : chatFilter;
+  drawChatAbout();
+  drawChatFilters();
+  $('#chat').scrollTop = $('#chat').scrollHeight;
+});
 
 function managerLastAction(g) {
   const p = g.lastAction;
@@ -5825,6 +6001,67 @@ const baseNow = () => baseOf(savedBase());
 function drawBases() {
   const html = basesHtml(baseNow(), { t, esc });
   draw('#bases', html, html);
+  $('#zoom-now').textContent = percent(zoomNow());
+}
+
+// ---------- The text size, kept on this device (ui/bases-first.js puts it on the page first) ----------
+
+const ZOOM_KEY = 'chiefmate.zoom';
+const ZOOMS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4];
+function zoomNow() {
+  let saved = NaN;
+  try {
+    saved = Number(localStorage.getItem(ZOOM_KEY));
+  } catch {}
+  return ZOOMS.includes(saved) ? saved : 1;
+}
+$('#view-system').addEventListener('click', event => {
+  const b = event.target.closest('[data-zoom]');
+  if (!b) return;
+  const step = Number(b.dataset.zoom);
+  const at = ZOOMS.indexOf(zoomNow());
+  const zoom = step ? ZOOMS[Math.min(ZOOMS.length - 1, Math.max(0, at + step))] : 1;
+  try {
+    localStorage.setItem(ZOOM_KEY, String(zoom));
+  } catch {
+    // no storage: it lasts until the page reloads
+  }
+  document.documentElement.style.setProperty('--z', String(zoom));
+  $('#zoom-now').textContent = percent(zoom);
+});
+
+/**
+ * System's accounts, missions and crew: each account's 5-hour window and week as meters, with when each renews; the
+ * missions as rows (the suspended ones folded); each project's crew in one row, opening its team.
+ */
+function drawSystem() {
+  const meter = (w, what) => {
+    const used = typeof w?.used === 'number' ? w.used : null;
+    const width = Math.min(100, Math.round((used ?? 0) * 100));
+    const renews = w?.resets ? t('renews {when}', { when: whenShort(w.resets) }) : '';
+    return `<div><div class="bar${(used ?? 0) >= 0.9 ? ' hi' : ''}"><i style="width:${width}%"></i></div><small>${esc([what(percent(used)), renews].filter(Boolean).join(', '))}</small></div>`;
+  };
+  const many = (state.accounts ?? []).length > 1;
+  const accounts = many ? state.accounts : [{ name: t('Claude'), usage: state.usage?.account }];
+  const account = a => (a.credit
+    ? `<span class="lb">${esc(a.name)}</span><div><div class="bar"><i style="width:${Math.min(100, Math.round((a.credit.share ?? 0) * 100))}%"></i></div><small>${esc(t('{share} of the API credit of the month', { share: percent(a.credit.share) }))}</small></div><div></div>`
+    : `<span class="lb">${esc(a.name)}</span>${meter(a.usage?.five_hour, share => t('{share} of the 5-hour window', { share }))}${meter(a.usage?.seven_day, share => t('{share} of the week', { share }))}`);
+  const accountsHtml = online ? `<section class="part"><div class="sh">${icon('clock')}<h2>${esc(t('Accounts'))}</h2><a class="more" href="#usage">${esc(t('Usage'))}</a></div><div class="panel pad"><div class="acct">${accounts.map(account).join('')}</div></div></section>` : '';
+  draw('#system-accounts', accountsHtml, accountsHtml);
+  // The missions: the active ones by their next run, the suspended ones folded.
+  const off = m => !!m.suspended || m.standing === 'suspended';
+  const list = (state.missions ?? []).filter(m => !archived(m.project));
+  const active = list.filter(m => !off(m)).sort((a, b) => (a.next ?? '9').localeCompare(b.next ?? '9'));
+  const suspended = list.filter(off);
+  const row = m => `<a class="row" data-row href="#missions"${projectStyle(m.project)}><span class="lead">${icon(off(m) ? 'pause' : 'rep')}</span><span class="main"><span class="t">${esc(m.name)}</span><span class="d">${m.project ? `${projectTile(m.project, 'sm')} ${esc(projectName(m.project))}, ` : ''}${esc(m.schedule ?? '')}</span></span><span class="w">${esc(off(m) ? t('Suspended') : m.next ? whenShort(m.next) : '—')}</span></a>`;
+  const missions = list.length ? `<section class="part"><div class="sh">${icon('rep')}<h2>${esc(t('Missions'))}</h2><span class="n">${esc(t('{active} active, {suspended} suspended', { active: active.length, suspended: suspended.length }))}</span><a class="more" href="#missions">${esc(t('All missions'))}</a></div>
+    ${active.length ? `<div class="panel flush rows">${active.map(row).join('')}</div>` : ''}${suspended.length ? `<details class="fold"><summary>${icon('pause')}${esc(t('Suspended'))}, ${suspended.length}</summary><div class="panel flush rows">${suspended.map(row).join('')}</div></details>` : ''}</section>` : '';
+  draw('#system-missions', missions, missions);
+  // Each project's crew, in the settings' order: its lead and members by their short names.
+  const teams = (state.teams ?? []).filter(x => !archived(x.project) && (x.lead || x.members?.length));
+  const crewRow = x => `<a class="row" data-row href="${esc(projectHash(x.project, 'team'))}"${projectStyle(x.project)}><span class="lead">${projectTile(x.project)}</span><span class="main"><span class="t">${esc(projectName(x.project))}</span><span class="d">${esc(andList([...(x.lead ? [x.lead] : []), ...(x.members ?? [])].map(a => shortName(t(a.name))), locale()))}</span></span><span class="w">${esc(x.own ? t('its own crew') : t('the general crew'))}</span></a>`;
+  const crew = teams.length ? `<section class="part"><div class="sh">${icon('team')}<h2>${esc(t('Crew'))}</h2><a class="more" href="#crew">${esc(t('See the crew'))}</a></div><div class="panel flush rows">${teams.map(crewRow).join('')}</div></section>` : '';
+  draw('#system-crew', crew, crew);
 }
 
 // ui/bases-first.js put the base on the page already; this sets the browser's bar to its frame as well.
@@ -6191,15 +6428,24 @@ function showProcessesOf(id) {
  */
 function drawProjectsList() {
   if (!state) return;
+  // A project's card: its tile and name; what waits for you in it, whether it runs now and how many matters it has; the
+  // first three of them. Its state in words (the menu's) is its title.
   const card = p => {
-    const [, word] = tabLook(p);
+    const [mark, , sentence] = tabLook(p);
     const { items, yours } = matterContext(p.id);
-    const names = matterList(items, p.id, yours).filter(m => m.name).slice(0, 3).map(m => m.name);
-    return `<a class="project-card" href="${esc(projectHash(p.id))}"><span class="project-card-head"><span class="primary">${esc(p.name)}</span>${attnMark(p.needs.items, p.name)}</span><span class="hint">${esc(word)}</span>${names.length ? `<span class="project-card-matters">${esc(`${t('Matters')}: ${names.join(', ')}`)}</span>` : ''}</a>`;
+    const matters = matterList(items, p.id, yours).filter(x => x.name);
+    const busy = mark === 'working' || mark === 'yours';
+    const mis = metaItems([
+      ...(p.needs.count ? [['you', t('{count} in Needs you', { count: p.needs.count })]] : []),
+      ...(busy ? [['run', t('running')]] : []),
+      ['', t('{count} {count:matter|matters}', { count: matters.length }), 'pasta'],
+    ], esc);
+    const names = matters.slice(0, 3).map(x => x.name);
+    return `<a class="pcard" data-row href="${esc(projectHash(p.id))}" title="${esc(sentence)}"${projectStyle(p.id)}>${projectTile(p.id, 'big')}<span class="main"><b>${esc(p.name)}</b><span class="mis">${mis}</span>${names.length ? `<span class="d">${esc(andList(names, locale()))}</span>` : ''}</span></a>`;
   };
   const [open, asleep] = splitAside(online ? state.pulse?.projects ?? [] : [], p => p.id);
-  const blocks = sectionBlocks(open, { within: 'setting' }).map(b => `${b.section ? `<h3 class="projects-section">${esc(b.section.name)}</h3>` : ''}<div class="project-cards">${b.projects.map(card).join('')}</div>`).join('');
-  const html = blocks + (asleep.length ? asideFold('projects', asleep.length, `<div class="project-cards">${asleep.map(card).join('')}</div>`) : '');
+  const blocks = sectionBlocks(open, { within: 'setting' }).map(b => `${b.section ? `<div class="sh projects-section"><h2>${esc(b.section.name)}</h2></div>` : ''}<div class="pcards">${b.projects.map(card).join('')}</div>`).join('');
+  const html = blocks + (asleep.length ? asideFold('projects', asleep.length, `<div class="pcards">${asleep.map(card).join('')}</div>`) : '');
   draw('#projects-list', html, html);
 }
 
@@ -6267,9 +6513,11 @@ async function refreshProjectPage() {
   if (pageProject() === id && state) drawProjectPage();
 }
 
-const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-summary', '#project-matters', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
+const PAGE_PARTS = ['#project-title', '#project-line', '#project-system', '#project-more', '#project-status', '#project-actions', '#project-needs', '#project-tabs', '#project-you', '#project-thread', '#project-missions', '#project-team', '#project-summary', '#project-matters', '#project-open', '#project-facts', '#project-runs', '#project-history', '#project-live-list'];
 // Each tab and the part of the page it shows.
-const TAB_PARTS = { overview: '#project-overview', live: '#project-live', tasks: '#project-tasks', files: '#project-files', context: '#project-context' };
+const TAB_PARTS = {
+  overview: '#project-overview', talk: '#project-talk', missions: '#project-missions', team: '#project-team', live: '#project-live', tasks: '#project-tasks', files: '#project-files', context: '#project-context',
+};
 
 const projectHash = (id, tab = 'overview') => `#project/${encodeURIComponent(id)}${tab === 'overview' ? '' : `/${tab}`}`;
 const projectOpenItems = (id, p) => planItemsNow().filter(i => openItem(i) && (i.project === id || i.project === p?.name));
@@ -6306,7 +6554,10 @@ function drawProjectPage() {
     return;
   }
   const info = projectPage.data?.id === id ? projectPage.data : null;
-  const title = `<h1>${esc(p.name ?? id)}</h1>${projectBadge(id)}<p>${esc(info?.error ?? (info ? info.about || t('No sentence about this project in its settings ("about").') : t('Loading…')))}</p>`;
+  const title = `<div class="ph">${projectTile(id, 'big')}<div class="ph-main"><h1>${esc(p.name ?? id)}</h1>${projectBadge(id)}<p class="sub">${esc(info?.error ?? (info ? info.about || t('No sentence about this project in its settings ("about").') : t('Loading…')))}</p></div></div>`;
+  const hue = projectHue(id, state.projects);
+  if (hue) $('#view-project').style.setProperty('--pc', hue);
+  else $('#view-project').style.removeProperty('--pc');
   draw('#project-title', title, title);
   const system = openSystem(info ? info.dev?.url : p.devUrl);
   draw('#project-system', system, system);
@@ -6321,11 +6572,11 @@ function drawProjectPage() {
   // Live counts its sessions open, the agent in charge's too, and that agent's requests still open with the manager
   const lead = leadSession(id);
   const live = liveSessionsOf(id).filter(x => x.status !== 'ended').length + (lead && lead.status !== 'ended' ? 1 : 0) + chargeOpen(id).length;
-  // on a phone, "Tasks and history" is "Tasks", so the five tabs fit
-  const tasks = `<span class="long">${esc(t('Tasks and history'))}</span><span class="short">${esc(t('Tasks'))}</span>`;
+  const said = projectMessages(id).length;
   const tabs = [
-    ['overview', esc(t('At a glance'))], ['live', esc(t('Live')), live], ['tasks', tasks, working], ['files', esc(t('Files'))], ['context', esc(t('Context'))],
-  ].map(([key, label, n]) => `<a href="${projectHash(id, key)}" class="tab${key === tab ? ' active' : ''}"${key === tab ? ' aria-current="page"' : ''}>${label}${count(n)}</a>`).join('');
+    ['overview', 'pasta', t('Matters')], ['talk', 'msg', t('Conversation'), said], ['missions', 'rep', t('Missions')], ['team', 'team', t('Team')],
+    ['live', 'play', t('Live'), live], ['tasks', 'check', t('Tasks'), working], ['files', 'grid', t('Files')], ['context', 'info', t('Context')],
+  ].map(([key, name, label, n]) => `<a href="${projectHash(id, key)}" class="tab${key === tab ? ' active' : ''}"${key === tab ? ' aria-current="page"' : ''}>${icon(name)}${esc(label)}${count(n)}</a>`).join('');
   if (draw('#project-tabs', tabs, tabs)) {
     const strip = $('#project-tabs');
     const open = strip.querySelector('.active');
@@ -6338,6 +6589,12 @@ function drawProjectPage() {
   else if (tab === 'context') {
     if (projectContext.id !== id) openProjectContext(id);
     else drawProjectContext();
+  } else if (tab === 'talk') {
+    drawProjectTalk(id);
+  } else if (tab === 'missions') {
+    drawProjectMissions(id);
+  } else if (tab === 'team') {
+    drawProjectTeam(id);
   } else if (tab === 'live') {
     drawProjectLive(id);
   } else if (tab === 'tasks') {
@@ -6345,6 +6602,7 @@ function drawProjectPage() {
     drawProjectHistory(info);
     fillProjectTask(id);
   } else {
+    drawProjectYou(id);
     drawProjectSummary(id, p, info);
     drawProjectMatters(id);
     drawProjectOpen(id, info);
@@ -6362,29 +6620,39 @@ function drawProjectLine(id, p) {
   if (draw('#project-line', html, html)) applyFolds();
 }
 
-/** One line under the name: whether the crew is working on it, in the queue or stopped; its memory; your branch. */
+/**
+ * One line of marks under the name: your session working on it; what waits for you; whether the crew is working on it,
+ * in the queue or stopped; its matters and open tasks; the code its tasks start with; its memory and your branch.
+ */
 function drawProjectStatus(id, info) {
+  const p = state.projects.find(x => x.id === id);
   const runs = going().filter(a => a.project === id);
   const queued = online ? queueOrder().filter(r => r.project === id).length : 0;
   const c = state.computer?.projects.find(x => x.id === id);
   const work = workSession(id);
-  // the live sessions open, but "Work now" (its own line): who works there and whose turn it is
+  const pulse = online ? state.pulse?.projects.find(x => x.id === id) : null;
+  // the live sessions open, but "Work now" (its own mark): who works there and whose turn it is
   const live = liveOf(id).filter(s => s.id !== work?.id);
-  const status = runs.length ? stateHtml([t('Running: {task}', { task: runs[0].title }), 'info'])
-    : live.length ? stateHtml([liveLine(live.find(agentsTurn) ?? live[0]), 'accent'])
-    : queued ? stateHtml([t('In the queue ({count})', { count: queued }), 'info'])
-    : work ? ''
-    : stateHtml([t('Stopped'), 'neutral']);
+  const { items, yours } = matterContext(id);
+  const matters = matterList(items, id, yours).filter(m => m.name).length;
+  const open = projectOpenItems(id, p).length;
+  const mark = (kind, text, name = null) => metaItems([[kind, text, name]], esc);
   const branch = info?.branch ? (info.branch === 'HEAD' ? t('no branch (detached)') : info.branch) : null;
+  const memory = `${icon('pc')}${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span>`;
   const html = [
-    ...(work ? [`<a class="project-status-run" href="${esc(sessionHash(work))}">${stateHtml([t('You: working now with {name}', { name: t(work.memberName ?? '') }), 'accent'])}</a>`] : []),
-    ...(status ? [`<span class="project-status-run">${status}</span>`] : []),
+    work ? `<a class="mi you" href="${esc(sessionHash(work))}">${icon('pc')}${esc(t('You: working now with {name}', { name: t(work.memberName ?? '') }))}</a>` : '',
+    pulse?.needs.count ? `<a class="mi you" href="#today">${icon('flag')}${esc(t('{count} in Needs you', { count: pulse.needs.count }))}</a>` : '',
+    runs.length ? mark('run', t('Running: {task}', { task: runs[0].title }))
+      : live.length ? mark('wait', liveLine(live.find(agentsTurn) ?? live[0]))
+        : queued ? mark('queue', t('In the queue ({count})', { count: queued }))
+          : work ? '' : mark('', t('Stopped'), 'pause'),
+    matters ? mark('', t('{count} {count:matter|matters}', { count: matters }), 'pasta') : '',
+    open ? mark('', t('{count} open {count:task|tasks}', { count: open }), 'check') : '',
+    p?.code ? `<span class="mi">${icon('info')}${put(t('tasks start with {code}'), { code: `<b>${esc(p.code)}</b>` })}</span>` : '',
     // its processes are listed in Projects, on its row opened (#projects/<id>)
-    c?.processes.length
-      ? `<a class="project-status-link" href="#projects/${encodeURIComponent(id)}" title="${esc(t('See its processes in Projects'))}">${esc(t('Memory'))} <span class="num">${c.ram ? bytes(c.ram) : '—'}</span></a>`
-      : `<span>${esc(t('Memory'))} <span class="num">${c?.ram ? bytes(c.ram) : '—'}</span></span>`,
-    `<span>${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
-  ].join('<span class="sep" aria-hidden="true">·</span>');
+    c?.processes.length ? `<a class="mi tech project-status-link" href="#projects/${encodeURIComponent(id)}" title="${esc(t('See its processes in Projects'))}">${memory}</a>` : `<span class="mi tech">${memory}</span>`,
+    `<span class="mi tech">${icon('branch')}${esc(t('Branch'))} ${branch ? `<code>${esc(branch)}</code>` : '—'}</span>`,
+  ].join('');
   draw('#project-status', html, html);
 }
 
@@ -6404,7 +6672,7 @@ const terminalOf = id => (state?.sessions?.open ?? []).find(x => x.terminal && x
  */
 function drawProjectActions(id, info) {
   const noClone = noCloneAttr(info);
-  const big = (attrs, title, hint, kind = '', chip = '') => `<button type="button" class="action-big${kind}" ${attrs}><span class="action-title">${chip}${esc(title)}</span><span class="action-hint">${esc(hint)}</span></button>`;
+  const big = (attrs, title, hint, kind = '', chip = '') => `<button type="button" class="button small${kind === ' primary' ? '' : ' secondary'}${kind === ' accent' ? ' accent' : ''}" ${attrs}${hint && !attrs.includes('title=') ? ` title="${esc(hint)}"` : ''}>${chip}${esc(title)}</button>`;
   const c = state.charge?.[id];
   const agent = c ? t(c.name) : t('The agent in charge');
   const work = workSession(id);
@@ -6417,7 +6685,7 @@ function drawProjectActions(id, info) {
   const taskTitle = x => `<span class="action-task">"${esc(x.title)}"</span>`;
   const talkNow = !ready.length ? ''
     : ready.length === 1
-      ? `<button type="button" class="action-big primary" data-task-talk="${esc(ready[0].run)}" title="${esc(`"${ready[0].title}" · ${talkHint(ready[0])}`)}"><span class="action-title">${faceChip(ready[0].agent, id)}${esc(t('Talk with {agent}', { agent: agentName(ready[0].agent, id) }))}</span><span class="action-hint">${taskTitle(ready[0])} · ${esc(talkHint(ready[0]))}</span></button>`
+      ? `<button type="button" class="button small" data-task-talk="${esc(ready[0].run)}" title="${esc(`"${ready[0].title}" · ${talkHint(ready[0])}`)}">${faceChip(ready[0].agent, id)}${esc(t('Talk with {agent}', { agent: agentName(ready[0].agent, id) }))}</button>`
       : big('data-task-talk=""', t('Talk with an agent at work'), t('{count} tasks going on here: choose one; its agent knows what it did', { count: ready.length }), ' primary');
   const apart = ready.length ? t('{name} in your clone, apart from the task; the manager is told', { name: agent }) : null;
   // no agent to talk with: one plain line why the session is separate (a task on Codex or Grok, at its team lead's step, or queued)
@@ -6571,6 +6839,109 @@ function drawProjectSummary(id, p, info) {
 }
 
 /**
+ * The project's cards in Needs you, above its matters: its decisions (not the manager's to settle, nor someone else's
+ * review) and its deliveries to send, in one group as in Needs you.
+ */
+function drawProjectYou(id) {
+  const all = decisionsNow().filter(c => c.project === id && !c.standing);
+  const cards = all.filter(c => !managerSettles(c) && !c.thirdParty);
+  const sending = all.filter(toSend);
+  const count = cards.length + sending.length;
+  cardsIn = id;
+  const html = count ? `<section class="part"><div class="sh you">${icon('flag')}<h2>${esc(t('Needs you'))}</h2><span class="n">${count}</span></div>${cards.map(decisionCardHtml).join('')}${sendGroups(sending).map(g => sendGroupHtml(g)).join('')}</section>` : '';
+  cardsIn = null;
+  if (!draw('#project-you', JSON.stringify([cards, sending, language()]), html)) agesNow($('#project-you'));
+}
+
+/** What was said about a project with the manager: your messages written about it (or one of its matters) and the answers. */
+const projectMessages = id => (state?.manager?.messages ?? []).filter(m => m.about?.project === id && (m.who === 'you' || m.who === 'manager'));
+
+/** A message's label in a project's conversation: its matter, linked to its page, or General. */
+const aboutLabel = about => (about?.matter
+  ? `<a class="lab" href="${esc(matterHash(about.project, about.matter))}">${icon('pasta')}${esc(about.matter)}</a>`
+  : `<span class="lab">${esc(t('General'))}</span>`);
+
+/**
+ * The project's Conversation: what you said about it and the manager's answers, by day, each with what it is about;
+ * then the field to write to the manager about the project, or one of its matters ("To").
+ */
+function drawProjectTalk(id) {
+  const manager = member('manager');
+  const events = projectMessages(id).map(m => ({ at: m.at, kind: 'message', who: m.who === 'manager' ? 'manager' : 'you', text: m.text, id: chatId(m), partial: !!m.partial, about: m.about }));
+  const th = {
+    t, esc, locale: locale(), now: Date.now() + skew, ref: itemRef, agent: a => agentName(a, id), manager: t(manager.name), time: clockTime,
+    body: e => md(e.who === 'manager' ? takeMark(e.text).text : e.text), avatar: who => avatarHtml(who, id, 'sm'), whole: x => readWholeMessages.has(x), label: e => aboutLabel(e.about),
+  };
+  const box = $('#project-thread');
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  const html = events.length ? threadHtml(events, th) : `<p class="note thread-empty">${esc(t('Nothing said about this project yet. What you write here reaches the manager with the project.'))}</p>`;
+  if (draw('#project-thread', JSON.stringify([id, events.map(e => [e.id, e.text.length, e.partial]), language()]), html) && atEnd) box.scrollTop = box.scrollHeight;
+  // "To": the project in general, or one of its matters.
+  const { items, yours } = matterContext(id);
+  const names = matterList(items, id, yours).filter(m => m.name).map(m => m.name);
+  const select = $('#project-to');
+  const key = JSON.stringify([id, names, language()]);
+  if (select.dataset.list !== key) {
+    const kept = select.dataset.list?.startsWith(`["${id}"`) ? select.value : '';
+    select.innerHTML = [`<option value="">${esc(t('General'))}</option>`, ...names.map(n => `<option value="${esc(n)}">${esc(`${projectName(id)} › ${n}`)}</option>`)].join('');
+    select.value = names.includes(kept) ? kept : '';
+    select.dataset.list = key;
+  }
+}
+
+let projectSending = false;
+/** What you write in a project's Conversation goes to the manager about the project, or the matter chosen. */
+async function sendInProject() {
+  const id = pageProject();
+  const field = $('#project-message');
+  const text = field.value.trim();
+  if (!id || !text || projectSending) return;
+  const matter = $('#project-to').value;
+  projectSending = true;
+  try {
+    const sent = await api('/api/manager', { message: text, about: { project: id, ...(matter ? { matter } : {}) } });
+    field.value = '';
+    toastSent(sent, false);
+    setTimeout(refresh, 300);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    projectSending = false;
+  }
+}
+$('#project-form').addEventListener('submit', event => {
+  event.preventDefault();
+  sendInProject();
+});
+// As in the conversation: Enter sends, Shift+Enter starts a new line (on a touch screen, Enter is a new line).
+$('#project-message').addEventListener('keydown', event => {
+  if (!enterSends(event)) return;
+  event.preventDefault();
+  sendInProject();
+});
+
+/** The project's Missions: a row each, its schedule and its next run (or suspended), opening Missions. */
+function drawProjectMissions(id) {
+  const list = (state.missions ?? []).filter(m => m.project === id);
+  const off = m => !!m.suspended || m.standing === 'suspended';
+  const row = m => `<a class="row" data-row href="#missions"><span class="lead">${icon(off(m) ? 'pause' : 'rep')}</span><span class="main"><span class="t">${esc(m.name)}</span><span class="d">${esc([m.schedule, m.description].filter(Boolean).join(' · '))}</span></span><span class="w">${esc(off(m) ? t('Suspended') : m.next ? whenShort(m.next) : '—')}</span></a>`;
+  const html = `<div class="sh">${icon('rep')}<h2>${esc(t('Missions'))}</h2><span class="n">${list.length}</span><a class="more" href="#missions">${esc(t('All missions'))}</a></div>${list.length
+    ? `<div class="panel flush rows">${list.map(row).join('')}</div>`
+    : `<p class="note">${esc(t('No missions in this project. Add one in config/chiefmate.json, or ask the manager.'))}</p>`}`;
+  draw('#project-missions', html, html);
+}
+
+/** The project's Team: its team lead first, then its crew, each with what it does now; the crew's page for the rest. */
+function drawProjectTeam(id) {
+  const team = state.teams?.find(x => x.project === id);
+  const list = [...(team?.lead ? [{ ...team.lead, isLead: true }] : []), ...(team?.members ?? [])];
+  const busy = a => ['working', 'planning', 'reviewing'].includes(a.status);
+  const row = a => `<div class="row"><span class="lead">${avatarHtml(a.id, id)}</span><span class="main"><span class="t">${esc(t(a.name))}</span><span class="d">${esc([t(a.title ?? ''), busy(a) && a.run ? t('Now: {task}', { task: a.run }) : ''].filter(Boolean).join(' · '))}</span></span><span class="w">${busy(a) ? stateMark('run', t('Working'), esc) : `<span class="st">${esc(t('Free'))}</span>`}</span></div>`;
+  const html = `<div class="sh">${icon('team')}<h2>${esc(t('Team'))}</h2><span class="n">${list.length}</span><a class="more" href="#crew/${encodeURIComponent(id)}">${esc(t('See the crew'))}</a></div>${team?.own ? '' : `<p class="note">${esc(t('No crew of its own: the general crew works on it, and the manager looks after it.'))}</p>`}${list.length ? `<div class="panel flush rows">${list.map(row).join('')}</div>` : ''}`;
+  draw('#project-team', html, html);
+}
+
+/**
  * The project's work by matter (ui/matters.js): each matter one fold, with its state, what it holds and its tasks by
  * their reference; the most pressing first. A task with a card in Sua vez is in its matter's first group.
  */
@@ -6595,16 +6966,117 @@ function matterContext(id) {
   // The proposals the manager decides (level 1): among the ideas, "With the manager", never "Waiting for your decision".
   const settled = new Set(decisionsNow().filter(c => c.item != null && managerSettles(c)).map(c => c.item));
   const status = (i, group) => (group !== 'you' && i.status === 'triaged' && settled.has(i.id) ? [t('With the manager'), 'neutral'] : planState(i.status));
-  // Under each task's title: its status (when its group has several), who does it, when it changed, its run and its
-  // pull request.
-  const row = (i, group) => `<span class="hint matter-task-line">${[
-    showsStatus(group) ? stateHtml(status(i, group)) : '',
-    i.agent ? `${faceChip(i.agent, i.project)}${esc(agentName(i.agent, i.project))}` : '',
-    i.updated ? esc(relative(i.updated)) : '',
-    i.run ? `<a href="#log" data-select="${esc(i.run)}">${esc(t('See the run'))}</a>` : '',
-    i.pr ? prLink(i.pr) : '',
-  ].filter(Boolean).join(' · ')}</span>`;
-  return { items, yours, settled, h: { t, esc, ref: itemRef, row, when: relative, project: id } };
+  // Under each task's title: its status (when its group has several) and who does it; its page has its run, its pull
+  // request and the rest. When it changed is the row's right column.
+  const row = (i, group) => esc([showsStatus(group) ? status(i, group)[0] : '', i.agent ? agentName(i.agent, i.project) : ''].filter(Boolean).join(', '));
+  return { items, yours, settled, h: { t, esc, ref: itemRef, href: i => taskHash(i.id), row, when: relative, project: id } };
+}
+
+// ---------- The keys: J and K along the rows, Esc up, ? the keys ----------
+
+/** Where Esc goes from here: a task to its matter (else its project), a matter to its project, a project's tab to its Matters, a project to Projects. */
+function upFrom() {
+  const task = pageTask();
+  if (task != null) {
+    const i = planItemsNow().find(x => x.id === task);
+    return !i ? '#decisions' : i.matter && i.project ? matterHash(i.project, i.matter) : i.project ? projectHash(i.project) : '#decisions';
+  }
+  const matter = pageMatter();
+  if (matter) return projectHash(matter.project);
+  const project = pageProject();
+  if (project) return pageTab() === 'overview' ? '#projects' : projectHash(project);
+  return null;
+}
+
+document.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+  // Not while writing, nor over a dialog, a step's conversation, a live room or the conversation in focus (Esc is theirs).
+  if (event.target.closest?.('input, textarea, select, [contenteditable="true"], dialog, details.menu[open]') || document.querySelector('dialog[open]')) return;
+  if (agentPanel.run || liveRoomOpen() || focusMode()) return;
+  if (event.key === 'j' || event.key === 'k') {
+    const rows = [...document.querySelectorAll('.view.active [data-row]')].filter(x => x.offsetParent);
+    if (!rows.length) return;
+    const at = rows.indexOf(document.activeElement);
+    const next = event.key === 'j' ? Math.min(rows.length - 1, at + 1) : Math.max(0, at < 0 ? 0 : at - 1);
+    rows[next].focus();
+    rows[next].scrollIntoView({ block: 'nearest' });
+    event.preventDefault();
+  } else if (event.key === 'Escape') {
+    const up = upFrom();
+    if (up) location.hash = up;
+  } else if (event.key === '?') {
+    $('#keys-dialog').showModal();
+    event.preventDefault();
+  }
+});
+
+// ---------- A task's page (#task/<id>): what it is, the manager's assessment, its run ----------
+
+// A task's status as the design's mark: what waits for you amber, what runs blue, what waits its turn with a clock.
+const TASK_KINDS = { proposed: 'idea', triaged: 'you', approved: 'queue', future: 'idea', todo: 'queue', queued: 'queue', in_progress: 'run', waiting_owner: 'you', done: 'done', discarded: 'off' };
+
+/** Who did something on the board, in words: you, the manager, an agent of the project. */
+const byWhom = (who, project) => (!who ? '' : who === 'owner' || who === 'you' ? t('you') : who === 'manager' ? t(member('manager').name) : agentName(who, project));
+
+function drawTaskPage() {
+  const id = pageTask();
+  const i = planItemsNow().find(x => x.id === id);
+  if (!i) {
+    const html = `<h1>${esc(t('Task not found: {id}', { id }))}</h1><p class="sub">${esc(t('It is not on the board. Planning has every task.'))}</p>`;
+    draw('#task-head', html, html);
+    for (const part of ['#task-needs', '#task-main', '#task-side']) draw(part, '', '');
+    return;
+  }
+  const p = state.projects.find(x => x.id === i.project);
+  const hue = p ? projectHue(p.id, state.projects) : null;
+  if (hue) $('#view-task').style.setProperty('--pc', hue);
+  else $('#view-task').style.removeProperty('--pc');
+  // Where it is: its project › its matter › its reference.
+  const crumb = [
+    p ? `${projectTile(p.id)}<a href="${esc(projectHash(p.id))}">${esc(p.name ?? p.id)}</a>` : esc(i.project ?? ''),
+    i.matter && p ? `<a href="${esc(matterHash(p.id, i.matter))}">${esc(i.matter)}</a>` : '',
+    `<span class="tid">${esc(itemRef(i))}</span>`,
+  ].filter(Boolean).join('<span aria-hidden="true">›</span>');
+  const settled = i.status === 'triaged' && decisionsNow().some(c => c.item === i.id && managerSettles(c));
+  const [word] = settled ? [t('With the manager')] : planState(i.status);
+  const who = byWhom(i.proposed_by, i.project);
+  const marks = [
+    stateMark(settled ? 'queue' : TASK_KINDS[i.status] ?? 'queue', word, esc),
+    `<span class="mi">${i.proposed_by ? avatarHtml(i.proposed_by === 'owner' ? 'owner' : i.proposed_by, i.project, 'sm') : icon('idea')}${esc(who ? t('proposed by {who}, {when}', { who, when: relative(i.created) }) : t('opened {when}', { when: relative(i.created) }))}</span>`,
+    i.level ? metaItems([['', t('level {level}', { level: i.level }), 'info']], esc) : '',
+  ].join('');
+  const head = `<div class="crumb">${crumb}</div><h1>${esc(i.title)}</h1><div class="mis big">${marks}</div>`;
+  draw('#task-head', head, head);
+  // Its card in Needs you: by the task, its run or its pull request.
+  const cards = decisionsNow().filter(c => !c.standing && !managerSettles(c) && (c.item === i.id || (i.run && c.run === i.run) || (i.pr && c.url === i.pr)));
+  cardsIn = i.project;
+  const needs = cards.length ? cards.map(decisionCardHtml).join('') : '';
+  cardsIn = null;
+  if (!draw('#task-needs', JSON.stringify([cards, language()]), needs)) agesNow($('#task-needs'));
+  // What it is, and the manager's assessment.
+  const decided = i.approved_at ? t('{when}, by {who}', { when: relative(i.approved_at), who: byWhom(i.decided_by, i.project) || t('you') }) : '';
+  const kv = [
+    i.recommend_note ? [t('Recommendation'), esc(i.recommend_note)] : null,
+    i.recommend_risk ? [t('Risk'), esc(i.recommend_risk)] : null,
+    decided ? [t('Approved'), esc(decided)] : null,
+    i.status === 'discarded' ? [t('Discarded'), esc([i.discarded_at ? relative(i.discarded_at) : '', i.discard_reason].filter(Boolean).join(' · '))] : null,
+    i.agent ? [t('Who does it'), `${faceChip(i.agent, i.project)}${esc(agentName(i.agent, i.project))}`] : null,
+  ].filter(Boolean);
+  const main = `<section class="part"><div class="sh"><h2>${esc(t('What it is'))}</h2></div><div class="prose">${i.description ? md(i.description) : `<p class="note">${esc(t('No description.'))}</p>`}</div></section>
+    ${kv.length ? `<section class="part"><div class="sh"><h2>${esc(t("The manager's assessment"))}</h2></div><dl class="kv">${kv.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl></section>` : ''}
+    ${i.proposed_run ? `<p class="note">${icon('idea')}<span>${put(t('Proposed during a run: {link}.'), { link: `<a href="#log/${encodeURIComponent(i.proposed_run)}">${esc(t('See the run'))}</a>` })}</span></p>` : ''}`;
+  draw('#task-main', main, main);
+  // Its run: going on (its steps' track), in the queue, or ended (its outcome); its pull request.
+  const live = i.run ? going().find(r => r.id === i.run) : null;
+  const queued = i.run && !live ? (online ? queueOrder() : []).find(r => r.id === i.run) : null;
+  const status = live ? 'running' : queued ? 'queued' : i.run_status ?? null;
+  const runHead = !i.run ? ''
+    : live ? stateMark('run', t('Running since {when}', { when: whenShort(live.started) }), esc)
+      : queued ? stateMark('queue', t('In the queue'), esc)
+        : status ? stateMark(runKind(status), runState(status)[0], esc) : '';
+  const links = [i.run ? `<a href="#log/${encodeURIComponent(i.run)}">${esc(t('Full report'))}</a>` : '', i.pr ? prLink(i.pr) : ''].filter(Boolean).join('<span aria-hidden="true"> · </span>');
+  const side = i.run || i.pr ? `<section class="part"><div class="sh"><h2>${esc(t('Run'))}</h2></div><div class="panel pad"><div class="runhead">${runHead}</div>${live ? runSteps(live) : ''}${links ? `<p class="task-links">${links}</p>` : ''}</div></section>` : '';
+  draw('#task-side', side, side);
 }
 
 // ---------- A matter's page (#matter/<project>/<name>): its tasks, and its conversation and history ----------
@@ -6662,15 +7134,21 @@ function drawMatterPage() {
     matterPage.seen = seen;
     refreshMatter();
   }
-  const crumb = p ? `<a href="${esc(projectHash(p.id))}">${esc(p.name)}</a>` : esc(here.project);
-  const line = !p ? esc(t('Project not found.'))
-    : m ? `${matterState(m, h)}<span class="hint">${matterParts(m, h)}</span>` : `<span class="hint">${esc(t('No task of this matter on the board now.'))}</span>`;
-  const head = `<p class="matter-crumb">${crumb}<span aria-hidden="true">›</span>${esc(t('Matter'))}</p><h1 class="matter-title">${esc(name)}</h1><p class="matter-line">${line}</p>`;
+  const crumb = p ? `${projectTile(p.id)}<a href="${esc(projectHash(p.id))}">${esc(p.name)}</a>` : esc(here.project);
+  const marks = !p ? `<span class="mi">${esc(t('Project not found.'))}</span>`
+    : m ? `${matterState(m, h)}${metaItems(matterMarks(m, h), esc)}${m.last ? metaItems([['', t('last activity {when}', { when: relative(m.last) }), 'clock']], esc) : ''}`
+      : `<span class="mi">${esc(t('No task of this matter on the board now.'))}</span>`;
+  const head = `<div class="crumb matter-crumb">${crumb}<span aria-hidden="true">›</span><span>${esc(t('Matter'))}</span></div><h1 class="matter-title">${esc(name)}</h1><div class="mis big">${marks}</div>`;
+  const hue = p ? projectHue(p.id, state.projects) : null;
+  if (hue) $('#view-matter').style.setProperty('--pc', hue);
+  else $('#view-matter').style.removeProperty('--pc');
   draw('#matter-head', head, head);
   const count = cards.length + sending.length;
-  const needs = count ? `<h2 class="section-title">${esc(t('Needs you'))} <span class="num">${count}</span></h2>${cards.map(decisionCardHtml).join('')}${sending.length ? sendGroupHtml({ project: here.project, matter: name, cards: sending }, { inMatter: true }) : ''}` : '';
+  cardsIn = here.project;
+  const needs = count ? `<div class="sh you">${icon('flag')}<h2>${esc(t('Needs you'))}</h2><span class="n">${count}</span></div>${cards.map(decisionCardHtml).join('')}${sending.length ? sendGroupHtml({ project: here.project, matter: name, cards: sending }, { inMatter: true }) : ''}` : '';
+  cardsIn = null;
   if (!draw('#matter-needs', JSON.stringify([cards, sending, language()]), needs)) agesNow($('#matter-needs'));
-  const tasks = m ? `<h2 class="section-title">${esc(t('Tasks'))} <span class="num">${own.length}</span></h2><div class="matter-body">${matterGroupsHtml(m, h)}</div>` : '';
+  const tasks = m ? `<section class="part"><div class="sh">${icon('check')}<h2>${esc(t('Tasks'))}</h2><span class="n">${own.length}</span></div>${matterGroupsHtml(m, h)}</section>` : '';
   draw('#matter-tasks', tasks, tasks);
   // Its pull requests on GitHub, in a project someone else reviews: what each waits for, the closed ones folded.
   const byId = new Map(items.map(i => [i.id, i]));
@@ -6679,8 +7157,8 @@ function drawMatterPage() {
   // The thread, kept at its end while you read its end.
   const manager = member('manager');
   const th = {
-    t, esc, locale: locale(), now: Date.now() + skew, ref: i => taskRef({ ...i, project: here.project }, projectCodes()), agent: id => agentName(id, here.project),
-    manager: t(manager.name), time: clockTime, body: e => md(e.who === 'manager' ? takeMark(e.text).text : e.text),
+    t, esc, locale: locale(), now: Date.now() + skew, ref: i => taskRef({ ...i, project: here.project }, projectCodes()), href: i => taskHash(i.id), agent: id => agentName(id, here.project),
+    manager: t(manager.name), time: clockTime, body: e => md(e.who === 'manager' ? takeMark(e.text).text : e.text), avatar: who => avatarHtml(who, here.project, 'sm'), whole: id => readWholeMessages.has(id),
   };
   // A computer scrolls the thread itself; a phone, the page.
   const [box, page] = [$('#matter-thread'), $('#view-matter')];
@@ -6748,8 +7226,8 @@ function aboutTag(about) {
   if (!about?.project) return '';
   const name = projectName(about.project);
   return about.matter
-    ? `<a class="msg-about" href="${esc(matterHash(about.project, about.matter))}">${esc(`${name} › ${about.matter}`)}</a>`
-    : `<a class="msg-about" href="${esc(projectHash(about.project))}">${esc(name)}</a>`;
+    ? `<a class="msg-about lab" href="${esc(matterHash(about.project, about.matter))}" title="${esc(`${name} › ${about.matter}`)}">${projectTile(about.project, 'sm')}${esc(about.matter)}</a>`
+    : `<a class="msg-about lab" href="${esc(projectHash(about.project))}">${projectTile(about.project, 'sm')}${esc(name)}</a>`;
 }
 
 // An open item's next step, by its status (the same the agent in charge reads, NEXT_STEP in src/charge.mjs).
@@ -6784,9 +7262,9 @@ function drawProjectOpen(id, info) {
     stateHtml(r.merged ? [t('Merged'), 'ok'] : r.discarded ? [t('Discarded'), 'neutral'] : runState(r.status))));
   const sessions = m.sessions.map(s => row(esc(s.name), [esc(`${toolName(s.tool)} · ${s.mode === 'app' ? t('in the app') : t('in a window')} · ${relative(s.started)}`)]));
   const empty = !deliveries.length && !plan.length && !recent.length && !sessions.length;
-  const html = empty ? '' : `<details class="charge-earlier open-matters" data-keep-open="open-matters-${esc(id)}"><summary>${esc(t('Details'))} <span class="hint">· ${esc(parts.join(' · '))}</span></summary>
+  const html = empty ? '' : `<details class="fold open-matters" data-keep-open="open-matters-${esc(id)}"><summary>${icon('clock')}<span>${esc(t('Details'))}, ${esc(parts.join(', '))}</span></summary><div class="panel pad">
       ${group(t('Deliveries waiting for you'), deliveries)}${group(t('Open items on the board'), plan)}${group(t('Runs of the last 7 days'), recent)}${group(t('Live sessions'), sessions)}
-      <p class="hint">${esc(t('The agent in charge reads the same summary at every message.'))}</p></details>`;
+      <p class="hint">${esc(t('The agent in charge reads the same summary at every message.'))}</p></div></details>`;
   // Drawn again only when what it shows changes; opened, it stays open.
   draw('#project-open', html, html);
 }
@@ -8973,13 +9451,11 @@ function costProject(row, max) {
   </article>`;
 }
 
-// Each project's own color, the same wherever the app shows it: the projects' order in the settings, on eight hues
-// checked for color blindness against the dark panels; the manager's conversation and short calls in gray.
-const PROJECT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263'];
+// Each project's own color, the same wherever the app shows it (ui/marks.js): its "color" in the settings, else the
+// design's hue by its place there; the manager's conversation and short calls in gray.
 function projectColor(id) {
   if (String(id).startsWith('@')) return 'var(--faint)';
-  const i = (state?.projects ?? []).findIndex(p => p.id === id);
-  return i < 0 ? 'var(--muted)' : PROJECT_COLORS[i % PROJECT_COLORS.length];
+  return projectHue(id, state?.projects) ?? 'var(--muted)';
 }
 
 let planPeriod = 'week';
@@ -9279,12 +9755,14 @@ async function refresh() {
   drawNavProjects();
   if (currentView() === 'decisions') drawToday();
   if (currentView() === 'projects') drawProjectsList();
+  if (currentView() === 'system') drawSystem();
   if (currentView() === 'project') {
     drawProjectPage();
     refreshProjectPage();
   }
   if (currentView() === 'manager-page') enterManagerPage();
   if (currentView() === 'matter') drawMatterPage();
+  if (currentView() === 'task') drawTaskPage();
   deliveries.draw(state.deliveries);
   drawInstructions();
   audience.draw();

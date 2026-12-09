@@ -233,23 +233,27 @@ test("a project's matters: one per name in any spelling, the most pressing first
   assert.equal(list[1].last, items[1].updated, 'its latest update');
 });
 
-test('the Matters panel: busy matters open the list, the calm fold together, each task by its reference', () => {
+test('the Matters panel: busy matters as cards, the calm folded together, the loose tasks last by their reference', () => {
   const items = [item(1, 'todo', 'Capa <b>'), item(2, 'in_progress', 'Capa <b>'), item(3, 'proposed', 'Ideias'), item(4, 'todo')];
   const rows = [];
-  const h = { t: tr, esc: escape, ref: i => `AP-${i.id}`, row: (i, group) => (rows.push([i.id, group]), `<i>${i.id}</i>`), when: () => 'ontem', project: 'p', settled: 3 };
+  const h = { t: tr, esc: escape, ref: i => `AP-${i.id}`, href: i => `#task/${i.id}`, row: (i, group) => (rows.push([i.id, group]), `<i>${i.id}</i>`), when: () => 'ontem', project: 'p', settled: 3 };
   assert.equal(ui.mattersHtml([], h), '', 'no task, no panel');
   const html = ui.mattersHtml(ui.matterList(items, 'p'), h);
-  assert.match(html, /Matters <span class="num">2<\/span>/, 'the matters named');
+  assert.match(html, /<h2>Matters<\/h2><span class="n">2<\/span>/, 'the matters named');
   assert.ok(html.includes('Capa &lt;b&gt;') && !html.includes('Capa <b>'), 'its name escaped');
-  assert.match(html, /1 running · 1 to do · Last activity ontem/);
-  assert.match(html, /AP-2<\/span>/);
+  // A card each, that opens its page: its name, its state's mark, its parts as marks and its last activity.
+  assert.match(html, /<a class="mcard" data-row data-state="running" href="#matter\/p\/Capa%20%3Cb%3E"><span class="top"><b>Capa &lt;b&gt;<\/b><span class="st run">/);
+  assert.match(html, /<span class="mi run">.*1 running<\/span><span class="mi queue">.*1 to do<\/span><\/span><span class="foot">Last activity ontem<\/span>/);
+  // A task with no matter: its row, by its reference, opening its page.
+  assert.match(html, /<a class="row matter-task" data-row href="#task\/4"><span class="main"><span class="t"><span class="tid">AP-4<\/span>Task 4<\/span><span class="d"><i>4<\/i><\/span><\/span><span class="w">ontem<\/span><\/a>/);
   // The calm matter after the busy one, folded (a busy one is open on the list); the loose one last.
   const at = text => html.indexOf(text);
   assert.ok(at('Capa &lt;b&gt;') < at('Only ideas or quiet (1)') && at('Only ideas or quiet (1)') < at('No matter yet'));
-  assert.match(html, /<details class="matters-calm" data-keep-open="matters-calm:p">/, 'folded while a matter is busy');
+  assert.match(html, /<details class="fold matters-calm" data-keep-open="matters-calm:p">/, 'folded while a matter is busy');
   assert.match(html, /The manager gives each task its matter/);
-  // Each task's line is given its group, so it shows its status only in a group of several.
-  assert.deepEqual(rows.sort((a, b) => a[0] - b[0]), [[1, 'todo'], [2, 'running'], [3, 'ideas'], [4, 'todo']]);
+  // Each task's line is given its group, so it shows its status only in a group of several: on the cards, only the
+  // loose tasks' rows.
+  assert.deepEqual(rows, [[4, 'todo']]);
   assert.match(html, /Level 1 proposals are the manager&#39;s to decide \(3 in this project\)/, 'why the ideas can be many');
   // Only calm matters: their fold open.
   assert.match(ui.mattersHtml(ui.matterList([item(3, 'proposed', 'Ideias')], 'p'), h), /data-keep-open="matters-calm:p" open>/);
@@ -257,11 +261,13 @@ test('the Matters panel: busy matters open the list, the calm fold together, eac
 
 test("a matter's closed tasks fold apart, the latest 20 listed", () => {
   const items = Array.from({ length: 23 }, (_, n) => item(n + 1, n ? 'done' : 'todo', 'Muitas'));
-  const html = ui.mattersHtml(ui.matterList(items, 'p'), { t: tr, esc: escape, ref: i => `#${i.id}`, row: () => '', when: () => 'hoje', project: 'p' });
-  assert.match(html, /<details class="matter-group matter-closed"[^>]*><summary class="label">Completed and discarded <span class="num">22<\/span>/);
-  assert.equal((html.match(/class="matter-task"/g) ?? []).length, 21, 'the open one and 20 closed');
+  const h = { t: tr, esc: escape, ref: i => `#${i.id}`, row: () => '', when: () => 'hoje', project: 'p' };
+  const [m] = ui.matterList(items, 'p');
+  const html = ui.matterGroupsHtml(m, h);
+  assert.match(html, /<details class="fold matter-group matter-closed" data-group="closed"[^>]*><summary>.*Completed and discarded, <span class="num">22<\/span><\/summary>/);
+  assert.equal((html.match(/class="row matter-task"/g) ?? []).length, 21, 'the open one and 20 closed');
   assert.match(html, /And 2 more in Planning\./);
-  assert.match(html, /1 to do · Last activity hoje/, 'the parts count the open ones');
+  assert.match(ui.mattersHtml([m], h), /<span class="mi queue">.*1 to do<\/span><\/span><span class="foot">Last activity hoje/, 'the parts count the open ones');
 });
 
 test("a matter's pull requests on GitHub: the open ones with what they wait for, the closed and replaced folded", () => {
@@ -273,17 +279,17 @@ test("a matter's pull requests on GitHub: the open ones with what they wait for,
     pr(8, 'merged'), pr(7, 'closed'), pr(6, 'replaced', { replacedBy: { url: 'https://github.com/acme/site/pull/12', number: 12 } }), pr(5, 'replaced'),
   ];
   const html = ui.matterSentHtml(list, h);
-  assert.match(html, /^<h2 class="section-title">On GitHub <span class="num">3<\/span><\/h2>/, 'counts the open ones');
+  assert.match(html, /^<div class="sh">.*<h2>On GitHub<\/h2><span class="n">3<\/span><\/div>/, 'counts the open ones');
   assert.ok(html.includes('Capa 12 &lt;b&gt;') && !html.includes('<b>'), 'its title escaped');
-  assert.match(html, /<a class="num matter-ref" href="https:\/\/github\.com\/acme\/site\/pull\/12" target="_blank" rel="noopener" aria-label="Open the pull request #12">#12<\/a>/);
+  assert.match(html, /<a class="prn" href="https:\/\/github\.com\/acme\/site\/pull\/12" target="_blank" rel="noopener" aria-label="Open the pull request #12">#12<\/a> Capa 12 &lt;b&gt;/);
   // What each open one waits for: whoever reviews it (no one named: "the reviewer"; GitHub's, by login), or its review.
-  assert.match(html, /AP-7 · Waiting for the reviewer</);
-  assert.match(html, /AP-7 · Changes requested on GitHub</);
-  assert.match(html, /"hint matter-task-line">Waiting for @bia</, 'a task with no reference: only the line');
+  assert.match(html, /<span class="tid">AP-7<\/span>Waiting for the reviewer</);
+  assert.match(html, /<span class="tid">AP-7<\/span>Changes requested on GitHub</);
+  assert.match(html, /<span class="d">Waiting for @bia</, 'a task with no reference: only the line');
   // The rest folded under the open ones, each with how it ended.
   const fold = html.indexOf('<details');
   assert.ok(fold > html.indexOf('#10<') && fold < html.indexOf('#9<'));
-  assert.match(html, /<details class="matter-group matter-closed" data-group="sent" data-keep-open="matter-sent:p:capa"><summary class="label">Closed and replaced <span class="num">5<\/span><\/summary>/);
+  assert.match(html, /<details class="fold matter-group matter-closed" data-group="sent" data-keep-open="matter-sent:p:capa"><summary>.*Closed and replaced, <span class="num">5<\/span><\/summary>/);
   assert.match(html, /Accepted by @rui, still outside GitHub&#39;s main</);
   assert.match(html, /In GitHub&#39;s main</);
   assert.match(html, /Closed without going in</);
@@ -297,7 +303,7 @@ test("a matter's pull requests on GitHub: the open ones with what they wait for,
   assert.ok(!named.includes('Waiting for @bia'));
   // Only closed ones: no open list, its count 0.
   const closed = ui.matterSentHtml([pr(8, 'merged')], h);
-  assert.match(closed, /On GitHub <span class="num">0<\/span><\/h2><div class="matter-body"><details/);
+  assert.match(closed, /<h2>On GitHub<\/h2><span class="n">0<\/span><\/div><details/);
 });
 
 test("Sua vez's card by its item's reference, with its project's code", () => {
