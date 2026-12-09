@@ -34,7 +34,7 @@ import { longPress, msgAttrs, quoteHtml, replyBarHtml, replyButtonHtml, replyOf,
 import { follower, keepScroll } from './follow.js';
 import { frontLine, frontMenuItems, frontNowText, frontsKey, frontTag, joinsProject, keptHtml, overlapWords, runCountText } from './fronts.js';
 import { applyBase, BASE_KEY, baseOf, basesHtml } from './bases.js';
-import { matterList, matterOptions, mattersHtml, showsStatus, taskRef } from './matters.js';
+import { matterGroupsHtml, matterHash, matterKey, matterList, matterOfHash, matterOptions, matterParts, mattersHtml, matterState, showsStatus, taskRef, threadHtml } from './matters.js';
 
 const $ = selector => document.querySelector(selector);
 // The conversations and live feeds keep the reader's place (ui/follow.js; the feeds it watches are under "Scrolling").
@@ -927,7 +927,7 @@ const toolName = tool => (tool === 'codex' ? 'Codex' : 'Claude Code');
 
 // A project's page is "#project/<id>", and each of its tabs "#project/<id>/<tab>"; the prompt builder is "#builder",
 // or "#builder/<id>" for a project; the Crew section "#crew", or "#crew/<id>" opened on a project.
-const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'project', 'session', 'manager-page'];
+const VIEWS = ['manager', 'decisions', 'operations', 'planning', 'radar', 'missions', 'crew', 'rules', 'projects', 'deliveries', 'builder', 'log', 'audience', 'usage', 'project', 'matter', 'session', 'manager-page'];
 // The manager's page, first in the project strip: "#manager-page", and each of its tabs "#manager-page/<tab>".
 const MANAGER_TABS = ['talk', 'decided', 'needs', 'queue', 'usage'];
 const managerPage = () => /^#manager-page(\/|$)/.test(location.hash);
@@ -946,6 +946,12 @@ const builderProjectOf = () => (location.hash.startsWith('#builder/') ? decodeUR
 // The project the prompt builder is shown for (null: hidden).
 const builderTarget = () => (builderHash() ? builderProjectOf() : null);
 const crewProject = () => (location.hash.startsWith('#crew/') ? decodeURIComponent(location.hash.slice('#crew/'.length)) : null);
+// "#matter/<project>/<name>": a matter's page (ui/matters.js).
+const pageMatter = () => matterOfHash(location.hash);
+// What the page read of its matter (GET /api/matter, src/thread.mjs): { for (the page's address), name, events }; the
+// rest is the state's. seen: what the state said of the matter when it was last read (read again when that changes).
+// show: what a phone shows, its tasks or its conversation.
+const matterPage = { data: null, loading: false, again: false, seen: '', show: 'tasks' };
 // "#projects/<id>": the Projects section with that project's row opened on its processes (from its page's status line).
 const computerProject = () => (location.hash.startsWith('#projects/') ? decodeURIComponent(location.hash.slice('#projects/'.length)) : null);
 
@@ -987,7 +993,7 @@ const pageRun = () => /^#log\/([\w-]+)$/.exec(location.hash)?.[1] ?? null;
 // The sections' names as addresses too: "#needs-you" is Needs you (#decisions), "#in-progress" In progress (#operations).
 const VIEW_ALIASES = { 'needs-you': 'decisions', 'in-progress': 'operations' };
 const hashView = () => VIEW_ALIASES[location.hash.slice(1)] ?? location.hash.slice(1);
-const currentView = () => (pageProject() ? 'project' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
+const currentView = () => (pageProject() ? 'project' : pageMatter() ? 'matter' : managerPage() ? 'manager-page' : pageSession() ? 'session' : pageRun() ? 'log' : builderHash() ? 'builder' : crewProject() ? 'crew' : computerProject() ? 'projects' : deliveriesProject(location.hash) || instructionsAddress(location.hash) ? 'deliveries'
   : audienceAddress(location.hash) ? 'audience' : rulesAddress(location.hash) !== undefined ? 'rules' : VIEWS.includes(hashView()) ? hashView() : 'manager');
 // The deliveries' view, its counter and the card on a project's At a glance (ui/deliveries.js); its list stays out of
 // the way while the section shows its Instructions tab.
@@ -1242,6 +1248,11 @@ function showView() {
   if (view === 'builder' && state) {
     openBuilder(builderProjectOf());
   }
+  // A matter's page: drawn from the state, its thread read again.
+  if (view === 'matter' && state) {
+    matterPage.seen = '';
+    drawMatterPage();
+  }
   if (view === 'manager-page' && state) enterManagerPage();
   else if (view !== 'manager-page') managerShown = null;
   // Coming into a project's Live tab: its conversation is brought into view, ready to write.
@@ -1473,7 +1484,7 @@ function drawProjectStrip() {
   strip.hidden = !pulse?.projects.length;
   if (strip.hidden) return setTabList(false);
   drawStripManager();
-  const here = pageProject();
+  const here = pageProject() ?? pageMatter()?.project; // a matter's page is its project's
   const reaching = tabStrip.here === here && Date.now() - tabStrip.touched < REACH_MS;
   const { focus, queued, current, more: rest } = heldGroups(pulse.projects, tabGroups(pulse.projects, here), tabStrip.places, { tabs: reaching, list: !$('#pstrip-list').hidden });
   // the archived projects (always "rest": no tab unless on screen) at the end of More's list, folded: with no other
@@ -2579,7 +2590,7 @@ const boardWait = i => i.view === 'planning' && i.kind !== 'decision';
 const cardedIds = () => new Set(decisionsNow().map(c => c.id));
 
 /** The section of the menu a view is under: a project's page Projects, a session's page and the Log In progress, the manager's page the Conversation. */
-const navHome = view => ({ project: 'projects', session: 'operations', log: 'operations', 'manager-page': 'manager' })[view] ?? view;
+const navHome = view => ({ project: 'projects', matter: 'projects', session: 'operations', log: 'operations', 'manager-page': 'manager' })[view] ?? view;
 
 /** Each section of the menu with what needs you there: everything that waits for you for Needs you, the notices for the others (a failed run's, of the Log, in In progress). */
 function navSections() {
@@ -2777,7 +2788,16 @@ function agesNow(box) {
 }
 
 /** A card's head: its kind at a glance (icon and word), whose it is, its project and what it is about, when it came. */
-const needHead = ({ kind, word, hold = false, face: chip = '', about = [], age = '', badge = '', tag = '' }) => `<div class="decision-head">${kindIcon(kind, hold)}${chip}<span class="decision-kind">${esc(word)}</span>${badge}${tag}<span class="decision-about">${[...about.filter(Boolean).map((x, i) => (i ? esc(x) : `<strong>${esc(x)}</strong>`)), age].filter(Boolean).join(' · ')}</span></div>`;
+// matter: its task's matter, { name, href } (its page), after where it is.
+const needHead = ({ kind, word, hold = false, face: chip = '', about = [], matter = null, age = '', badge = '', tag = '' }) => `<div class="decision-head">${kindIcon(kind, hold)}${chip}<span class="decision-kind">${esc(word)}</span>${badge}${tag}<span class="decision-about">${[...about.filter(Boolean).map((x, i) => (i ? esc(x) : `<strong>${esc(x)}</strong>`)), matter ? `<a class="decision-matter" href="${esc(matter.href)}">${esc(matter.name)}</a>` : '', age].filter(Boolean).join(' · ')}</span></div>`;
+
+/** The board item a card is about (src/matters.mjs): by its item, its run or its pull request; null when none. */
+function cardItem(c, items = planItemsNow()) {
+  return (c.item != null && items.find(i => i.id === c.item)) || (c.run && items.find(i => i.run === c.run)) || (c.url && items.find(i => i.pr === c.url)) || null;
+}
+
+/** A card's task matter, a link to the matter's page; null when its task has none. */
+const cardMatter = item => (item?.matter && item.project ? { name: item.matter, href: matterHash(item.project, item.matter) } : null);
 
 /** A crew's call in Needs you, with the call bar's buttons and the field to answer. */
 function callCardHtml(c) {
@@ -2793,7 +2813,7 @@ function callCardHtml(c) {
       : `<button type="button" class="button${kind}" data-call-later="${esc(c.run)}" ${on}>${esc(r.label)}</button>`));
   const buttons = `<button type="button" class="button secondary" data-call-open="${esc(c.run)}" title="${esc(t("The agent's panel: what it is doing, its request and your conversation with it"))}"><span class="long">${esc(t('Open the agent'))}</span><span class="short">${esc(t('Open'))}</span></button>`;
   return `<article class="decision" tabindex="-1" data-level="urgent" data-kind="call" data-card="call:${esc(key)}" aria-label="${esc(`${t('Calling you')}: ${who}`)}">
-      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 36), about: [c.project ? projectName(c.project) : '', who], age: ageHtml(c.at) })}
+      ${needHead({ kind: 'call', word: t('Calling you'), face: faceChip(c.agent ?? 'manager', c.project, 36), about: [c.project ? projectName(c.project) : '', who], matter: cardMatter(cardItem({ run: c.run })), age: ageHtml(c.at) })}
       <div class="decision-title call-text">${longText(`call:${key}`, linked(c.what))}</div>
       ${question ? requestWhy(c) : ''}
       <div class="need-meta">${esc([c.title, waitLine(c, { t, clockTime })].filter(Boolean).join(' · '))}${address}</div>
@@ -2892,9 +2912,13 @@ function decisionCardHtml(c) {
   const buttons = button('talk', label(t('Talk about this'), t('Talk')), ' secondary');
   // A question also takes an answer in the owner's words: with the option clicked, or alone with "Send".
   const reply = c.question ? replyField(`card:${c.id}`, `data-decide="answer" data-card="${esc(c.id)}"${shown}`) : '';
-  // Where: the project and the number (with neither, what the server calls it), and when it came.
+  // Where: the project and the number (with neither, what the server calls it), its task's reference and matter (by
+  // its item, its run or its pull request), and when it came.
   const ref = refOf(c, projectCodes());
-  const about = c.project && (ref || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ref] : [c.label];
+  const item = cardItem(c);
+  const task = item ? itemRef(item) : '';
+  const refs = [ref, task !== ref ? task : ''].filter(Boolean);
+  const about = c.project && (refs.length || ['question', 'action', 'push'].includes(c.kind)) ? [projectName(c.project), ...refs] : [c.label];
   const age = ageHtml(c.created ?? c.at, c.kind === 'question');
   // What it is in one sentence, under the title; a long one is cut there and whole under Details.
   // A delivery with a brief shows the brief instead.
@@ -2914,7 +2938,7 @@ function decisionCardHtml(c) {
   // A card with no Approve now shows it at a glance: the alert color, its mark and what happened, in place of its kind.
   const word = c.hold ? (c.hold.kind === 'failed' ? t('Approve failed') : t('In conflict')) : decisionKind(c);
   return `<article class="decision" tabindex="-1" data-level="${esc(c.level)}" data-kind="${esc(kindOf(c))}" data-card="${esc(c.id)}"${c.seen ? ' data-seen' : ''}${c.hold ? ` data-hold="${esc(c.hold.kind)}"` : ''} aria-label="${esc(`${word}: ${c.title}`)}">
-      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 36, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
+      ${needHead({ kind: kindOf(c), word, hold: !!c.hold, face: c.sessionPr ? '' : faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project, 36, { named: true }), about: [...about, c.hold ? decisionKind(c) : ''], matter: cardMatter(item), age, badge: approvalBadge(c), tag: c.seen ? `<span class="tag">${esc(t('left for later'))}</span>` : '' })}
       <div class="decision-title">${esc(c.title)}</div>
       ${what ? `<p class="decision-what cut">${esc(what)}</p>` : ''}
       ${merge ? deliveredHtml(c) : ''}
@@ -3041,7 +3065,8 @@ function drawDecisions() {
   const before = cardIds(box);
   if (online) tellClosed(every);
   const chips = [...every.map(c => faceChip(c.agent ?? c.reviewedBy ?? 'manager', c.project)), ...others.map(i => faceChip(i.request?.agent, i.project)), ...calls.map(c => faceChip(c.agent ?? 'manager', c.project))];
-  if (draw('#decisions', JSON.stringify([online, every, others, board, calls, laterCalls, asideNotices, asideCalls, log, language(), chips]), html)) {
+  const matters = [...every, ...calls].map(c => cardItem(c)?.matter ?? '');
+  if (draw('#decisions', JSON.stringify([online, every, others, board, calls, laterCalls, asideNotices, asideCalls, log, language(), chips, matters]), html)) {
     for (const d of box.querySelectorAll('details')) if (opened.includes(d.dataset.detail)) d.open = true;
     keepPlace(box, before);
   } else agesNow(box);
@@ -3108,7 +3133,8 @@ $('#decisions').addEventListener('click', ({ target }) => {
   navigator.clipboard.writeText(text).then(() => toast(t('Reminder copied: paste it on GitHub.')), () => null);
 });
 
-$('#decisions').addEventListener('click', async event => {
+/** A click on a card's button, in Sua vez or on a matter's page. */
+async function onDecide(event) {
   const button = event.target.closest('[data-decide]');
   if (!button) return;
   const c = decisionsNow().find(x => x.id === button.dataset.card);
@@ -3173,7 +3199,9 @@ $('#decisions').addEventListener('click', async event => {
     for (const b of card.querySelectorAll('button')) b.disabled = false;
   }
   await refresh();
-});
+}
+$('#decisions').addEventListener('click', onDecide);
+$('#matter-needs').addEventListener('click', onDecide);
 
 // ---------- Manager ----------
 
@@ -3453,7 +3481,7 @@ function drawChat() {
     const text = you ? m.text : takeMark(m.text).text;
     // Any message can be answered (ui/reply.js); one sent as a reply shows the message it answers over its text.
     const ref = { id: chatId(m), who: you ? t('You') : t(manager.name), at: m.at, from: you ? 'owner' : 'recipient' };
-    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}${msgAttrs(ref, { esc })}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 36)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${badge}${news}${tag}${replyButtonHtml(ref, { t, esc })}</div>${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
+    html += `<div class="msg ${you ? 'you' : 'manager'}${news ? ' news' : ''}${m.error ? ' error' : ''}"${tone ? ` data-tone="${tone}"` : ''}${msgAttrs(ref, { esc })}><div class="msg-head">${you ? '' : face(manager, m.error ? 'failed' : 'still', 36)}<span class="msg-author">${esc(you ? t('You') : t(manager.name))}</span><span class="msg-meta">${esc(meta)}</span>${aboutTag(m.about)}${badge}${news}${tag}${replyButtonHtml(ref, { t, esc })}</div>${quoteHtml(m.replyTo, { t, esc })}<div class="msg-body">${md(text)}</div>${you ? imagesHtml('manager', m.images) : ''}</div>`;
   }
   const renewing = !!g.context?.renewing;
   if (g.responding) {
@@ -6395,12 +6423,23 @@ function drawProjectSummary(id, p, info) {
  * their reference; the most pressing first. A task with a card in Sua vez is in its matter's first group.
  */
 function drawProjectMatters(id) {
-  // The tasks with a card in Sua vez: by its item, or by its run (a run's call, a delivery of the run of a task).
+  const { items, yours, settled, h } = matterContext(id);
+  const list = matterList(items, id, yours);
+  const mine = items.filter(i => i.project === id && !i.archived && i.status === 'triaged' && settled.has(i.id) && !yours.has(i.id)).length;
+  const html = mattersHtml(list, { ...h, settled: mine });
+  draw('#project-matters', html, html);
+}
+
+/**
+ * What a project's matters read of the state (ui/matters.js), for its page and each matter's: its items; the tasks with
+ * a card in Sua vez (by its item, or by its run: a run's call, a delivery of the run of a task); the proposals the
+ * manager decides (level 1); and each task's line under its title.
+ */
+function matterContext(id) {
   const needs = needsItems();
   const runs = new Set(needs.map(n => n.run).filter(Boolean));
   const items = planItemsNow();
   const yours = new Set([...needs.map(n => n.item), ...items.filter(i => i.run && runs.has(i.run)).map(i => i.id)].filter(n => n != null));
-  const list = matterList(items, id, yours);
   // The proposals the manager decides (level 1): among the ideas, "With the manager", never "Waiting for your decision".
   const settled = new Set(decisionsNow().filter(c => c.item != null && managerSettles(c)).map(c => c.item));
   const status = (i, group) => (group !== 'you' && i.status === 'triaged' && settled.has(i.id) ? [t('With the manager'), 'neutral'] : planState(i.status));
@@ -6413,9 +6452,142 @@ function drawProjectMatters(id) {
     i.run ? `<a href="#log" data-select="${esc(i.run)}">${esc(t('See the run'))}</a>` : '',
     i.pr ? prLink(i.pr) : '',
   ].filter(Boolean).join(' · ')}</span>`;
-  const mine = items.filter(i => i.project === id && !i.archived && i.status === 'triaged' && settled.has(i.id) && !yours.has(i.id)).length;
-  const html = mattersHtml(list, { t, esc, ref: itemRef, row, when: relative, project: id, settled: mine });
-  draw('#project-matters', html, html);
+  return { items, yours, settled, h: { t, esc, ref: itemRef, row, when: relative, project: id } };
+}
+
+// ---------- A matter's page (#matter/<project>/<name>): its tasks, and its conversation and history ----------
+
+/** Reads the matter's thread again; asked while a reading is under way, once more after it. */
+async function refreshMatter() {
+  const here = pageMatter();
+  if (!here) return;
+  if (matterPage.loading) {
+    matterPage.again = true;
+    return;
+  }
+  const want = JSON.stringify(here);
+  matterPage.loading = true;
+  try {
+    const data = await api(`/api/matter?project=${encodeURIComponent(here.project)}&matter=${encodeURIComponent(here.matter)}`);
+    if (JSON.stringify(pageMatter()) === want) matterPage.data = { ...data, for: want };
+  } catch (error) {
+    if (JSON.stringify(pageMatter()) === want) matterPage.data = { for: want, error: error.message, events: [] };
+  } finally {
+    matterPage.loading = false;
+  }
+  if (matterPage.again) {
+    matterPage.again = false;
+    return refreshMatter();
+  }
+  if (currentView() === 'matter' && state) drawMatterPage();
+}
+
+/**
+ * The matter's page: its project above its name, its state and what it holds; what of it waits for you (its cards,
+ * with their buttons); its tasks by group; and its conversation and history, with a field that writes to the manager
+ * in this matter's thread. On a phone, its tasks or its conversation, one at a time.
+ */
+function drawMatterPage() {
+  const here = pageMatter();
+  if (!here || !state) return;
+  const p = state.projects.find(x => x.id === here.project);
+  const { items, yours, h } = matterContext(here.project);
+  const m = p ? matterList(items, p.id, yours).find(x => x.name && x.key === matterKey(here.matter)) : null;
+  const data = matterPage.data?.for === JSON.stringify(here) ? matterPage.data : null;
+  const name = m?.name ?? data?.name ?? here.matter;
+  const own = m ? Object.values(m.groups).flat() : [];
+  // Its cards in Sua vez: by its task, the task's run or its pull request (not the manager's to settle, nor someone else's review).
+  const [ids, runs, prs] = [new Set(own.map(i => i.id)), new Set(own.map(i => i.run).filter(Boolean)), new Set(own.map(i => i.pr).filter(Boolean))];
+  const cards = decisionsNow().filter(c => !c.standing && !managerSettles(c) && !c.thirdParty && (ids.has(c.item) || (c.run && runs.has(c.run)) || (c.url && prs.has(c.url))));
+  // Read again when what the state says of it changes: a message, the queue, its tasks, its cards.
+  const seen = JSON.stringify([here, state.manager.messages.at(-1)?.id ?? null, state.manager.pending?.length ?? 0, own.map(i => [i.id, i.status, i.updated]), cards.map(c => [c.id, c.rev])]);
+  if (seen !== matterPage.seen) {
+    matterPage.seen = seen;
+    refreshMatter();
+  }
+  const crumb = p ? `<a href="${esc(projectHash(p.id))}">${esc(p.name)}</a>` : esc(here.project);
+  const line = !p ? esc(t('Project not found.'))
+    : m ? `${matterState(m, h)}<span class="hint">${matterParts(m, h)}</span>` : `<span class="hint">${esc(t('No task of this matter on the board now.'))}</span>`;
+  const head = `<p class="matter-crumb">${crumb}<span aria-hidden="true">›</span>${esc(t('Matter'))}</p><h1 class="matter-title">${esc(name)}</h1><p class="matter-line">${line}</p>`;
+  draw('#matter-head', head, head);
+  const needs = cards.length ? `<h2 class="section-title">${esc(t('Needs you'))} <span class="num">${cards.length}</span></h2>${cards.map(decisionCardHtml).join('')}` : '';
+  if (!draw('#matter-needs', JSON.stringify([cards, language()]), needs)) agesNow($('#matter-needs'));
+  const tasks = m ? `<h2 class="section-title">${esc(t('Tasks'))} <span class="num">${own.length}</span></h2><div class="matter-body">${matterGroupsHtml(m, h)}</div>` : '';
+  draw('#matter-tasks', tasks, tasks);
+  // The thread, kept at its end while you read its end.
+  const manager = member('manager');
+  const th = {
+    t, esc, locale: locale(), now: Date.now() + skew, ref: i => taskRef({ ...i, project: here.project }, projectCodes()), agent: id => agentName(id, here.project),
+    manager: t(manager.name), time: clockTime, body: e => md(e.who === 'manager' ? takeMark(e.text).text : e.text),
+  };
+  // A computer scrolls the thread itself; a phone, the page.
+  const [box, page] = [$('#matter-thread'), $('#view-matter')];
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+  const pageAtEnd = page.scrollHeight - page.scrollTop - page.clientHeight < 48;
+  const thread = !data ? `<p class="hint">${esc(t('Loading…'))}</p>` : data.error ? `<p class="hint">${esc(data.error)}</p>` : threadHtml(data.events, th);
+  if (draw('#matter-thread', JSON.stringify([data?.events, data?.error, language()]), thread) && atEnd) box.scrollTop = box.scrollHeight;
+  const to = esc(t('It goes to the manager in the thread {matter}')).replace('{matter}', `<b>${esc(name)}</b>`);
+  draw('#matter-to', to, to);
+  $('#matter-split').dataset.show = matterPage.show;
+  for (const b of document.querySelectorAll('[data-matter-seg]')) b.setAttribute('aria-selected', String(b.dataset.matterSeg === matterPage.show));
+  if (phoneQuery.matches && matterPage.show === 'talk' && pageAtEnd) page.scrollTop = page.scrollHeight;
+}
+
+/** The thread's end in view: its own scroll on a computer, the page's on a phone (where it is the page's end). */
+function matterThreadEnd() {
+  $('#matter-thread').scrollTop = $('#matter-thread').scrollHeight;
+  if (phoneQuery.matches) $('#view-matter').scrollTop = $('#view-matter').scrollHeight;
+}
+
+// A phone's two parts of the page: its tasks, or its conversation (from its end).
+document.addEventListener('click', event => {
+  const b = event.target.closest?.('[data-matter-seg]');
+  if (!b) return;
+  matterPage.show = b.dataset.matterSeg === 'talk' ? 'talk' : 'tasks';
+  drawMatterPage();
+  if (matterPage.show === 'talk') matterThreadEnd();
+});
+
+let matterSending = false;
+/** What you write on a matter's page goes to the manager with the matter (src/matters.mjs, "about"). */
+async function sendInMatter() {
+  const here = pageMatter();
+  const field = $('#matter-message');
+  const text = field.value.trim();
+  if (!here || !text || matterSending) return;
+  const data = matterPage.data?.for === JSON.stringify(here) ? matterPage.data : null;
+  matterSending = true;
+  try {
+    const sent = await api('/api/manager', { message: text, about: { project: here.project, matter: data?.name || here.matter } });
+    field.value = '';
+    toastSent(sent, false);
+    matterPage.seen = ''; // the thread is read again with it
+    matterThreadEnd();
+    setTimeout(refresh, 300);
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    matterSending = false;
+  }
+}
+$('#matter-form').addEventListener('submit', event => {
+  event.preventDefault();
+  sendInMatter();
+});
+// As in the conversation: Enter sends, Shift+Enter starts a new line (on a touch screen, Enter is a new line).
+$('#matter-message').addEventListener('keydown', event => {
+  if (!enterSends(event)) return;
+  event.preventDefault();
+  sendInMatter();
+});
+
+/** The thread a message of the conversation belongs to: its project, and its matter, linked to their page. */
+function aboutTag(about) {
+  if (!about?.project) return '';
+  const name = projectName(about.project);
+  return about.matter
+    ? `<a class="msg-about" href="${esc(matterHash(about.project, about.matter))}">${esc(`${name} › ${about.matter}`)}</a>`
+    : `<a class="msg-about" href="${esc(projectHash(about.project))}">${esc(name)}</a>`;
 }
 
 // An open item's next step, by its status (the same the agent in charge reads, NEXT_STEP in src/charge.mjs).
@@ -8948,6 +9120,7 @@ async function refresh() {
     refreshProjectPage();
   }
   if (currentView() === 'manager-page') enterManagerPage();
+  if (currentView() === 'matter') drawMatterPage();
   deliveries.draw(state.deliveries);
   drawInstructions();
   audience.draw();
@@ -8975,28 +9148,35 @@ async function sendMessage(text) {
     if (returned.length) toast(returned.join(' '));
     return void setTimeout(refresh, 300);
   }
-  // With its "About" tag, the message says which project it is about.
+  // With its "About" tag, the message carries its project (src/matters.mjs): the manager reads it before the text, and
+  // the conversation shows it on the message.
   const about = chatAbout && state?.projects.some(p => p.id === chatAbout) ? chatAbout : null;
-  const message = about ? `${t('About the project {project}:', { project: projectName(about) })}
-${typed}` : typed;
-  const whole = [message, ...returned].filter(Boolean).join('\n\n');
+  const whole = [typed, ...returned].filter(Boolean).join('\n\n');
   stopDictation($('#message'));
   try {
-    const sent = await api('/api/manager', { message: whole, ...(images.length ? { images } : {}), ...replyPayload(quoteOf('manager')) });
+    const sent = await api('/api/manager', { message: whole, ...(images.length ? { images } : {}), ...(about ? { about: { project: about } } : {}), ...replyPayload(quoteOf('manager')) });
     $('#message').value = '';
     fitField($('#message'));
     clearImages('manager');
     setQuote('manager', null);
     follow.toEnd($('#chat')); // what you sent comes into view, also after replying to a message far up
-    // While the manager answers, it reaches it at the next safe point. After an answer cut off by the usage limit, the
-    // queue waits for the renewal (its head says when).
-    if (sent.midAnswer) toast(t('It reaches the manager at its next safe point, in this answer.'));
-    else if (sent.queued) toast(state?.manager?.cut ? t('In the queue: the usage limit ran out, so it goes at the renewal, after the answer that was cut off.')
-      : interruptSendsNow() ? t('In the queue: it goes when the manager finishes this answer, or at once if you click Interrupt.') : t('In the queue: it goes when the manager finishes this answer.'));
+    toastSent(sent);
     setTimeout(refresh, 300);
   } catch (error) {
     toast(error.message);
   }
+}
+
+/**
+ * Where a message to the manager went. While it answers, it reaches it at the next safe point; after an answer cut off
+ * by the usage limit, the queue waits for the renewal (its head says when). interrupt: Interrupt is at hand (the
+ * conversation's, not a matter's page).
+ */
+function toastSent(sent, interrupt = true) {
+  if (sent.midAnswer) return toast(t('It reaches the manager at its next safe point, in this answer.'));
+  if (!sent.queued) return;
+  toast(state?.manager?.cut ? t('In the queue: the usage limit ran out, so it goes at the renewal, after the answer that was cut off.')
+    : interrupt && interruptSendsNow() ? t('In the queue: it goes when the manager finishes this answer, or at once if you click Interrupt.') : t('In the queue: it goes when the manager finishes this answer.'));
 }
 
 // Interrupt acts at once, as in the live sessions: the answer stops, the conversation goes on and the queue goes next.

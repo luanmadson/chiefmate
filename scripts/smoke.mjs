@@ -5088,7 +5088,7 @@ try {
   const { addQuestion, decide, decisionCards, openQuestions, questionNews, verdictRecommendation } = await import(src('decisions.mjs'));
   const { attentionItems } = await import(src('attention.mjs'));
   const { readRun, saveRun } = await import(src('store.mjs'));
-  const { planItems, proposeItem, triageItem } = await import(src('planning.mjs'));
+  const { addItem, planItems, proposeItem, triageItem } = await import(src('planning.mjs'));
   const { t } = await import(src('i18n.mjs'));
   // The recommendation is read after its label in the manager's verdict, not from its first line ("What I fixed: ...").
   const advice = verdictRecommendation(['**What I fixed:** a conflict.', '**Risks:** low.', '**Recommendation:** approve with caveats: check the phone.'].join('\n\n'));
@@ -5104,7 +5104,7 @@ try {
   ];
   for (const r of made) saveRun(r);
   const runs = () => made.map(r => readRun(r.id));
-  const bad = [{ question: '' }, { question: 'Q', options: 'Only one' }, { question: 'Q', options: 'A|B', recommend: 'C' }, { question: 'Q', options: 'A|B|C|D|E|F|G' }, { question: 'Q', options: 'A|B', project: 'nope' }];
+  const bad = [{ question: '' }, { question: 'Q', options: 'Only one' }, { question: 'Q', options: 'A|B', recommend: 'C' }, { question: 'Q', options: 'A|B|C|D|E|F|G' }, { question: 'Q', options: 'A|B', project: 'nope' }, { question: 'Q', options: 'A|B', project: 'zz-p' }];
   expect(bad.every(b => {
     try {
       addQuestion(b, config);
@@ -5112,8 +5112,8 @@ try {
     } catch {
       return true;
     }
-  }), 'a question without text, with one option or too many, a recommendation outside them or an unknown project was accepted');
-  const q = addQuestion({ question: 'Publish now?', context: 'It goes live.', options: 'Sim|Não|Esperar', recommend: 'esperar', project: 'zz-p', level: '2' }, config);
+  }), 'a question without text, with one option or too many, a recommendation outside them, an unknown project or a project without its task was accepted');
+  const q = addQuestion({ question: 'Publish now?', context: 'It goes live.', options: 'Sim|Não|Esperar', recommend: 'esperar', project: 'zz-p', level: '2', plan: addItem({ project: 'zz-p', title: 'Publish the page' }).id }, config);
   expect(q.recommend === 'Esperar' && addQuestion({ question: 'Plain?' }, config).options.length === 2, 'a question lost its recommendation, or one without options has no Yes and No');
   const item = proposeItem({ project: 'zz-p', title: 'Decision card check', summary: 'First line.\nMore detail.', agent: 'designer', by: 'smoke' });
   expect((() => {

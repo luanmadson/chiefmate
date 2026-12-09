@@ -3589,3 +3589,59 @@ html.chat-focus #view-manager .chat-column { width: min(100%, 1000px); margin: 0
   .rules { grid-template-columns: minmax(0, 1fr); }
   .rules-list { position: static; max-height: none; overflow: visible; }
 }
+
+/* A matter's page (#matter/<project>/<name>): its tasks on the left, its conversation and history on the right; on a
+   phone, one of them at a time (Tasks, Conversation). Square corners, no colored stripes: the state is a word. */
+.matter-page-head { margin-bottom: 16px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+.matter-crumb { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 4px; color: var(--muted); font-size: var(--fs-sm); }
+.matter-title { margin: 0; font: 700 23px/1.2 var(--font-head); letter-spacing: 0.01em; color: var(--strong); overflow-wrap: anywhere; }
+.matter-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 6px 0 0; }
+.matter-seg { display: none; }
+.matter-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 24px; align-items: start; }
+.matter-side .section-title, .matter-talk > .section-title { margin-top: 0; }
+.matter-needs:empty { display: none; }
+.matter-needs:not(:empty) { margin-bottom: 24px; }
+.matter-side .matter-body { padding: 0 16px 12px; background: var(--panel); border: 1px solid var(--line); }
+.matter-talk { display: flex; flex-direction: column; padding: 14px 0 0; }
+.matter-talk > .section-title { padding: 0 16px; }
+.matter-thread { max-height: calc(100vh - 400px); min-height: 240px; overflow: auto; overscroll-behavior: contain; border-top: 1px solid var(--line); }
+@media (min-width: 1101px) { .matter-talk { position: sticky; top: 12px; } }
+@media (max-width: 1100px) { .matter-split { grid-template-columns: minmax(0, 1fr); } .matter-thread { max-height: 70vh; } }
+.thread-day { margin: 0; padding: 12px 16px 4px; color: var(--faint); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; }
+.thread-event { padding: 4px 16px; color: var(--muted); font-size: 13px; }
+.thread-line { display: flex; align-items: baseline; gap: 10px; margin: 0; }
+.thread-line > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.thread-line b { color: var(--text); font-weight: 600; }
+.thread-time { margin-left: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.thread-ref { color: var(--muted); }
+.thread-tasks { margin: 2px 0 0; padding-left: 18px; }
+.thread-said { display: block; margin-top: 1px; overflow-wrap: anywhere; }
+.thread-note { display: block; margin-top: 2px; color: var(--text); overflow-wrap: anywhere; }
+.thread-msg { padding: 10px 16px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin: 6px 0; }
+.thread-msg.you { background: var(--raised); }
+.thread-msg-head { display: flex; align-items: baseline; gap: 10px; margin: 0 0 4px; }
+.thread-msg-head b { color: var(--strong); font-weight: 600; }
+.thread-msg.manager .thread-msg-head b { color: var(--link); }
+.thread-msg-head .hint { margin-left: auto; font-variant-numeric: tabular-nums; }
+.thread-empty { margin: 0; padding: 16px; }
+.matter-compose { display: flex; flex-direction: column; gap: 6px; padding: 10px 16px 14px; border-top: 1px solid var(--line); }
+.matter-compose textarea { width: 100%; resize: vertical; }
+.matter-compose-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.matter-compose-foot b { color: var(--text); font-weight: 600; }
+.matter-open { display: inline-block; margin: 8px 0 2px; font-size: var(--fs-sm); }
+.msg-about { margin-left: 8px; font-size: 11px; color: var(--muted); text-decoration: none; }
+.msg-about:hover { color: var(--link); text-decoration: underline; }
+.decision-matter { color: inherit; }
+.decision-matter:hover { color: var(--link); }
+@media (max-width: 600px) {
+  .matter-title { font-size: 20px; }
+  .matter-seg { display: flex; margin: 0 0 12px; border: 1px solid var(--line); }
+  .matter-seg button { flex: 1; min-height: 40px; border: 0; background: var(--panel); color: var(--muted); font: inherit; cursor: pointer; }
+  .matter-seg button + button { border-left: 1px solid var(--line); }
+  .matter-seg button[aria-selected="true"] { background: var(--raised); color: var(--strong); font-weight: 600; }
+  .matter-split[data-show="tasks"] .matter-talk, .matter-split[data-show="talk"] .matter-side { display: none; }
+  .matter-thread { max-height: none; min-height: 0; overflow: visible; }
+  .matter-side .matter-body { padding: 0 12px 10px; }
+  .thread-event, .thread-msg, .thread-day { padding-left: 12px; padding-right: 12px; }
+  .matter-compose { padding: 8px 12px 10px; }
+}

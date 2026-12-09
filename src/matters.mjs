@@ -102,3 +102,39 @@ export function parseItemRef(text) {
   const m = /^\s*(?:#|([A-Za-z][A-Za-z0-9]{1,3})-)?(\d+)\s*$/.exec(String(text ?? ''));
   return m ? { n: Number(m[2]), code: m[1] ? m[1].toUpperCase() : null } : { n: Number.NaN, code: null };
 }
+
+// ---------- What a message is about ----------
+
+/**
+ * What a message of the owner's to the manager is about, checked: { project (one of the settings'), matter (its name,
+ * optional) }, or null. The app tags one written on a matter's page with both, and one written with a project's tag in
+ * the conversation with the project alone. A project not in the settings tags nothing.
+ */
+export function aboutOf(value, projects = {}) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const project = String(value.project ?? '').trim();
+  if (!project || !Object.hasOwn(projects ?? {}, project)) return null;
+  const matter = matterName(value.matter);
+  return { project, ...(matter ? { matter } : {}) };
+}
+
+/** The line the manager reads before such a message: which project, and which of its matters, it is about. '' with none. */
+export function aboutLine(about, projects = {}) {
+  if (!about?.project) return '';
+  const name = projects?.[about.project]?.name;
+  const project = name && name !== about.project ? `the project ${name} (${about.project})` : `the project ${about.project}`;
+  return about.matter ? `[About ${project}, its matter "${about.matter}": written from that matter's page]` : `[About ${project}]`;
+}
+
+/** Whether two messages are about the same project and the same matter of it (or both about the project alone). */
+export const sameAbout = (a, b) => !!a?.project && a.project === b?.project && matterKey(a.matter) === matterKey(b?.matter);
+
+/**
+ * What an answer of the manager's is about: what every message of the owner's it answers is about, when they all share
+ * it; null when one has none, they differ, or there is none.
+ */
+export function answerAbout(messages) {
+  const list = messages ?? [];
+  const first = list[0]?.about;
+  return first?.project && list.every(m => sameAbout(m.about, first)) ? { project: first.project, ...(first.matter ? { matter: first.matter } : {}) } : null;
+}

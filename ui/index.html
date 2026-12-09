@@ -301,6 +301,31 @@
         </div>
       </section>
 
+      <!-- A matter's page (#matter/<project>/<name>, ui/matters.js): what of it waits for you, its tasks, and its
+           conversation and history (src/thread.mjs), where what you write goes to the manager with the matter. On a
+           phone, its tasks or its conversation, one at a time. -->
+      <section class="view" id="view-matter">
+        <div id="matter-head" class="matter-page-head"></div>
+        <div class="matter-seg" role="tablist" aria-label="What to see" data-t-label="What to see">
+          <button type="button" role="tab" data-matter-seg="tasks" aria-selected="true" data-t="Tasks">Tasks</button>
+          <button type="button" role="tab" data-matter-seg="talk" aria-selected="false" data-t="Conversation">Conversation</button>
+        </div>
+        <div id="matter-split" class="matter-split" data-show="tasks">
+          <div class="matter-side">
+            <div id="matter-needs" class="matter-needs"></div>
+            <div id="matter-tasks"></div>
+          </div>
+          <div class="matter-talk panel">
+            <h2 class="section-title" data-t="Conversation and history">Conversation and history</h2>
+            <div id="matter-thread" class="matter-thread"></div>
+            <form id="matter-form" class="matter-compose">
+              <textarea id="matter-message" rows="2" placeholder="Write to the manager about this matter" data-t-placeholder="Write to the manager about this matter" aria-label="Write to the manager about this matter" data-t-label="Write to the manager about this matter"></textarea>
+              <div class="matter-compose-foot"><span id="matter-to" class="hint"></span><button type="submit" class="button small" data-t="Send">Send</button></div>
+            </form>
+          </div>
+        </div>
+      </section>
+
       <!-- The manager's page, as a project's: its conversation and what it does across the projects. The Needs you cards and
            the accounts' usage are borrowed from their sections (lend in ui/app.js), the queue drawn again here. -->
       <section class="view" id="view-manager-page">

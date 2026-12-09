@@ -297,19 +297,22 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 of open gap n (in other words, or with none). gap list; gap close <n>;
                                                 gap merge <n> --into <m>: the same gap recorded twice joins the first
   node src/cli.mjs ask-owner "<question>" [--context "<explanation>"] [--options "Yes|No|Wait"] [--recommend <option>] [--project <id>]
-                            [--level 1|2|3] [--plan <n>] [--run <id>] [--pr <account>/<repository>#<n>]
+                            [--level 1|2|3] [--plan <task>] [--run <id>] [--pr <account>/<repository>#<n>]
                                                 the manager's question for the owner: a card in the app with one button
                                                 per option and a field to write; the answer (the option, what the owner
-                                                wrote, or both) comes back as "owner_decided" news. --plan, --run, --pr:
-                                                what it is about; once that is settled, it closes by itself
+                                                wrote, or both) comes back as "owner_decided" news. --plan (682 or
+                                                AP-682), --run, --pr: what it is about, found in that task's matter;
+                                                once that is settled, it closes by itself. A question about a project
+                                                needs one of them
   node src/cli.mjs ask-owner "<what to do>" --todo [--context "..."] [--project <id>] [--plan <n>] [--run <id>] [--pr <...>]
                                                 something only the owner can do, outside the app: a card with "I did it"
                                                 and a field to write; linked, it closes by itself as a question does
   node src/cli.mjs ask-owner list               the questions still open, with what changed since each was asked
   node src/cli.mjs ask-owner edit <id> [--question "..."] [--context "..."] [--options "A|B"] [--recommend <option>|none]
-                            [--level 1|2|3] [--project <id>|none]
+                            [--level 1|2|3] [--project <id>|none] [--plan <task>]
                                                 for the manager: changes an open question; a click on the card as it was
-                                                is refused, and the card shows what changed
+                                                is refused, and the card shows what changed. --plan gives it its task
+                                                (the card stays as it was)
   node src/cli.mjs ask-owner close <id> --reason "<why>"
                                                 for the manager: closes an open question that no longer needs the owner,
                                                 on record in the recent decisions
@@ -2155,7 +2158,7 @@ async function main() {
           if (done.request) console.log(`Request #${done.request.id} waits for your answer again (node src/cli.mjs request ${done.request.id} hold|ask-owner|forward|in-progress|reject): only the owner's answer approves it.`);
           return;
         }
-        const { question: q, changed } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, by: 'manager' });
+        const { question: q, changed } = await api('/api/ask-owner', { action: 'edit', id, question: option('--question'), ...told, plan: option('--plan'), by: 'manager' });
         console.log(`Question #${q.id} changed (${changed.join(', ')}): ${q.question} ${choices(q)}`);
         return;
       }
