@@ -30,6 +30,15 @@ export function githubRepo(project) {
   return /^[\w-]+\/[\w.-]+$/.test(repo) ? repo : null;
 }
 
+/**
+ * Whether a run's delivery still waits for the owner's OK to go to GitHub: a branch delivered locally ("deliver":
+ * "local") in a project whose repository is on GitHub, with no pull request yet. The owner's Send on its card pushes it
+ * and opens the pull request (src/localpr.mjs); until then nobody else sees it, even where someone else reviews and
+ * merges the project's work ("merge_by_owner": false).
+ */
+export const awaitsSend = (config, run) => !!run && !run.pullRequest && config?.projects?.[run.project]?.deliver === 'local'
+  && !!githubRepo(config.projects[run.project]);
+
 // Files that change a database's structure, by the usual conventions: a "migrations" (or "migration", "migrate")
 // folder, Alembic's "alembic/versions", or Flyway's "V<n>__<name>.sql".
 const MIGRATION = /(^|\/)(migrations?|migrate|alembic\/versions)\/|(^|\/)V\d+(_\d+)*__[^/]*\.sql$/i;

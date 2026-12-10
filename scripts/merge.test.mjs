@@ -28,3 +28,23 @@ test('a fix of a fix whose old run was merged since gets no fix of its own: it h
   const own = { id: 'r5', project: 'p', status: 'queued', created: '2026-12-08T04:05:00.000Z', fixOf: 'r4' };
   assert.equal(queueFix(plain, { base: 'main', config, runs: [original, plain, own] }).fix?.id, 'r5');
 });
+
+test("the manager's merge: a run of level 1 or a fix carrying the owner's Approve goes; anything else only on the owner's words of the last day", async () => {
+  const { managerMergeBlock, mergePr } = await import('../src/merge.mjs');
+  const at = new Date().toISOString();
+  const conversation = [{ who: 'you', text: 'Pode juntar o PR 34 do Riffdex.', at }, { who: 'manager', text: 'junta o 35', at }];
+  assert.equal(managerMergeBlock({ run: { level: 1 } }, { conversation }), null, 'level 1: the standing authorization');
+  assert.equal(managerMergeBlock({ run: { level: 2, ownerApproved: { at } } }, { conversation }), null, "a conflict's fix carries the owner's Approve");
+  for (const run of [{ level: 2 }, { level: 3 }, {}, null]) assert.match(managerMergeBlock({ run }, { conversation }), /--owner-said/, JSON.stringify(run));
+  assert.equal(managerMergeBlock({ run: { level: 2 }, ownerSaid: 'pode juntar o PR 34' }, { conversation }), null, 'their words, case and the final dot aside');
+  assert.equal(managerMergeBlock({ ownerSaid: 'pode juntar o PR 34' }, { conversation }), null, 'a pull request no run made, on their words');
+  const others = managerMergeBlock({ run: { level: 3 }, ownerSaid: 'junta o 35' }, { conversation });
+  assert.ok(others && !others.includes('--owner-said'), "the manager's own words never count");
+  const old = [{ who: 'you', text: 'pode juntar o PR 34', at: new Date(Date.now() - 25 * 3_600_000).toISOString() }];
+  assert.ok(managerMergeBlock({ run: { level: 2 }, ownerSaid: 'pode juntar o PR 34' }, { conversation: old }), 'words older than a day');
+  // refused before GitHub is asked anything
+  let asked = 0;
+  const gh = async () => { asked++; return { code: 0, output: '' }; };
+  await assert.rejects(mergePr('o/r#1', { by: 'manager', head: 'abcdef1' }, { projects: {} }, { gh }), e => e.why === 'owner');
+  assert.equal(asked, 0);
+});
