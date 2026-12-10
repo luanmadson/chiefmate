@@ -1232,7 +1232,7 @@ async function sessionCommand() {
     if (prompt.missing.length) console.log(`Not found in the prompt builder: ${prompt.missing.join(', ')}`);
     if (prompt.unresolved?.length) console.log(`Variables left unfilled (no value in the prompt builder): ${prompt.unresolved.map(v => `{${v}}`).join(', ')}`);
     const text = profile.charge ? prompt.text : sessions.withManager(prompt.text, config, '<session id>');
-    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "prompt_blocks". The manager's line goes with your first message:\n\n${sessions.managerPointer(config, '<session id>')}`);
+    console.log(prompt.blocksGiven ? `\nFirst message (${text.length} characters):\n\n${text}` : `\nNo first message: the profile has no "instructions" nor "prompt_blocks". The manager's line goes with your first message:\n\n${sessions.managerPointer(config, '<session id>')}`);
     if (!profile.charge) console.log(`\nIts instructions, added to the tool's own on every turn:\n\n${sessions.managerSystem(config, { id: '<session id>', project: profile.project, work: profile.work, member: profile.member })}`);
     return;
   }
