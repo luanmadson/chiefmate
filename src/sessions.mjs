@@ -87,12 +87,14 @@ export const windowSessionOf = p => (TERMINAL_HOST.test(String(p?.name ?? '')) ?
 
 /**
  * The profiles: "sessions": { "<id>": { "name", "tool": "claude" | "codex", "project" or "library_folder"
- * ("<library>/<folder>"), "prompt_blocks": ["..."], "model", "cwd", "mcp": ["..."] } }. Then the automatic ones: for
- * each project, one per tool the settings have no profile of for that project (see autoProfiles).
+ * ("<library>/<folder>"), "instructions": "<the profile's own text>", "prompt_blocks": ["..."], "model", "cwd",
+ * "mcp": ["..."] } }. Then the automatic ones: for each project, one per tool the settings have no profile of for that
+ * project (see autoProfiles).
  */
 export function sessionProfiles(config = loadConfig()) {
   const configured = Object.entries(config.sessions ?? {}).map(([id, p]) => ({
     id, name: p?.name ?? id, tool: String(p?.tool ?? 'claude').toLowerCase(), project: p?.project ?? null, library_folder: p?.library_folder ?? null,
+    instructions: typeof p?.instructions === 'string' && p.instructions.trim() ? p.instructions.trim() : null,
     prompt_blocks: (Array.isArray(p?.prompt_blocks) ? p.prompt_blocks : String(p?.prompt_blocks ?? '').split(',')).map(b => String(b).trim()).filter(Boolean),
     model: p?.model ?? null, cwd: p?.cwd ?? null, mcp: Array.isArray(p?.mcp) ? p.mcp.map(String) : [], auto: false,
     account: p?.account ? String(p.account) : null,
@@ -187,8 +189,9 @@ export const isInstallation = (dir, root = ROOT) => {
 };
 
 /**
- * The first message: a short header and the blocks of the prompt builder the profile names, variables filled in. An
- * automatic profile always has one: the header, the project's sentence "about" it and the blocks found.
+ * The first message: a short header, the profile's own text ("instructions") and the blocks of the prompt builder it
+ * names, variables filled in. An automatic profile always has one: the header, the project's sentence "about" it and the
+ * blocks found.
  */
 export function sessionPrompt(config, profile, folder) {
   let built = null;
@@ -209,8 +212,9 @@ export function sessionPrompt(config, profile, folder) {
   if (folder.copy) lines.push("This folder is Chiefmate's read-only copy of a library: it is reset from GitHub, so anything changed here is lost. Read it; write only where the owner tells you.");
   // The free terminal says it among its rules (src/terminal.mjs).
   if (!profile.terminal && isInstallation(folder.dir)) lines.push(installationNote(config.owner || 'the owner'));
+  if (profile.instructions) lines.push('', profile.instructions);
   if (built?.text) lines.push('', built.text);
-  return { text: lines.join('\n'), blocks: built?.blocks ?? [], details: built?.details ?? [], missing: built?.missing ?? [], unresolved: built?.unresolved ?? [], blocksGiven: !!built || !!project };
+  return { text: lines.join('\n'), blocks: built?.blocks ?? [], details: built?.details ?? [], missing: built?.missing ?? [], unresolved: built?.unresolved ?? [], blocksGiven: !!built || !!project || !!profile.instructions };
 }
 
 /** Chiefmate's command line, with the installation's full path: it works from any folder. */

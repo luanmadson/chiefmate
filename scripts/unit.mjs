@@ -8475,6 +8475,22 @@ test("a session in the installation's folder offers the restart and the way back
   assert.ok(!sessionPrompt(config, { ...profile, terminal: {} }, { dir: ROOT, copy: false }).text.includes('running installation'), 'the free terminal says it among its rules');
 });
 
+test("a session profile's own text is its first message, with no prompt builder", async () => {
+  const { sessionProfiles, sessionPrompt } = await import('../src/sessions.mjs');
+  const config = { owner: 'Ana', language: 'en', projects: {}, sessions: {
+    vocabulary: { name: 'Vocabulary', tool: 'codex', cwd: temp, instructions: '  Offer alternatives of phrasing; never edit the files.  ' },
+    plain: { name: 'Plain', tool: 'claude', cwd: temp, instructions: '   ' },
+  } };
+  const [vocabulary, plain] = sessionProfiles(config);
+  assert.equal(vocabulary.instructions, 'Offer alternatives of phrasing; never edit the files.');
+  assert.equal(plain.instructions, null, 'blank text is no text');
+  const prompt = sessionPrompt(config, vocabulary, { dir: temp, copy: false });
+  assert.ok(prompt.blocksGiven, 'a first message is sent');
+  assert.ok(prompt.text.startsWith('# Vocabulary\n') && prompt.text.endsWith('\n\nOffer alternatives of phrasing; never edit the files.'), prompt.text);
+  assert.deepEqual(prompt.blocks, []);
+  assert.equal(sessionPrompt(config, plain, { dir: temp, copy: false }).blocksGiven, false, 'nothing to say, no first message');
+});
+
 test('a pause in the middle of a merge commits nothing, keeps the copy and tells the step the conflicts as they are now', async () => {
   const { gitHalfway } = await import('../src/workspace.mjs');
   const { halfwayNote, keepHalfway } = await import('../src/runs.mjs');
