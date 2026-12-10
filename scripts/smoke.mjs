@@ -2681,7 +2681,7 @@ try {
     writeFileSync(path.join(clone, 'a.txt'), 'main\n');
     g('commit', '-qam', 'main');
     const mergeConfig = { owner: 'Owner', projects: { mp: { local_clone: clone, main_branch: 'main' } } };
-    keepRun({ id: 'smoke-merge-fail', project: 'mp', title: 'Conflicting work', status: 'done', branch: 'cm/conflict', delivered: clone, plan: 7 });
+    keepRun({ id: 'smoke-merge-fail', project: 'mp', title: 'Conflicting work', status: 'done', level: 1, branch: 'cm/conflict', delivered: clone, plan: 7 });
     const failed = await mergeRun('smoke-merge-fail', { by: 'owner' }, mergeConfig).then(() => null, error => error);
     await settle();
     const told = readPending().find(m => m.from === 'chiefmate');
@@ -6215,7 +6215,7 @@ try {
   git('commit', '-q', '-m', 'the run');
   git('checkout', '-q', 'main');
   writeFileSync(path.join(data, 'runs', 'smoke-merge.json'), JSON.stringify({
-    id: 'smoke-merge', kind: 'task', project: 'local-sample', title: 'Local merge', status: 'done', created: new Date().toISOString(),
+    id: 'smoke-merge', kind: 'task', project: 'local-sample', title: 'Local merge', status: 'done', level: 1, created: new Date().toISOString(),
     branch: 'chiefmate/smoke', delivered: clone, steps: [],
   }));
   const config = { projects: { 'local-sample': { local_clone: clone, main_branch: 'main', deliver: 'local' } } };
@@ -7258,8 +7258,8 @@ try {
     git('checkout', '-q', 'main');
     writeFileSync(path.join(clone, 'a.txt'), 'the owner\n');
     writeFileSync(path.join(clone, 'scratch.txt'), 'untracked\n');
-    saveRun({ id: 'smoke-save', kind: 'task', project: 'save-sample', title: 'Save first', status: 'done', created: at, branch: 'work/save', base: 'main', delivered: clone, steps: [] });
-    saveRun({ id: 'smoke-clash', kind: 'task', project: 'save-sample', title: 'Clash', status: 'done', created: at, branch: 'work/clash', base: 'main', delivered: clone, steps: [] });
+    saveRun({ id: 'smoke-save', kind: 'task', project: 'save-sample', title: 'Save first', status: 'done', level: 1, created: at, branch: 'work/save', base: 'main', delivered: clone, steps: [] });
+    saveRun({ id: 'smoke-clash', kind: 'task', project: 'save-sample', title: 'Clash', status: 'done', level: 1, created: at, branch: 'work/clash', base: 'main', delivered: clone, steps: [] });
     const config = { projects: { 'save-sample': { local_clone: clone, main_branch: 'main', deliver: 'local' } } };
     expect(await mergeRun('smoke-save', { by: 'manager' }, config).then(() => false, e => e.pending === true), 'a clone with changes was merged without saving them');
     // The owner's changes clashing with the branch are theirs to settle: never a conflict of the branch, with a fix queued.

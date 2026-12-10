@@ -5630,7 +5630,10 @@ test("a local merge saves the clone's changed tracked files first, only when not
 
 test("a pull request that is no run's is merged only when it is the owner's own, as it was shown", async () => {
   const { mergePr, prRef, previewPr } = await import('../src/merge.mjs');
-  const { saveRun } = await import('../src/store.mjs');
+  const { addMessage, saveRun } = await import('../src/store.mjs');
+  // The manager merges it on the owner's yes, quoted from their messages of the last day (managerMergeBlock).
+  addMessage('you', 'Pode juntar o PR 7 do Site.');
+  const said = 'pode juntar o PR 7';
   assert.deepEqual(prRef('Team/Site#7'), { repo: 'team/site', number: 7, url: 'https://github.com/Team/Site/pull/7' });
   assert.equal(prRef('https://github.com/team/site/pull/7/files').number, 7);
   for (const bad of ['', 'team/site', '#7', '--yes', 'https://example.com/team/site/pull/7', 'team/site#7 --admin', '-x/..', 'a/b/c#1']) assert.equal(prRef(bad), null, bad);
@@ -5657,7 +5660,7 @@ test("a pull request that is no run's is merged only when it is the owner's own,
     };
     return { calls, gh, settled: [], merged: () => calls.some(c => c.startsWith('pr merge')) };
   };
-  const merge = (f, text = 'team/site#7', options = { by: 'manager', head: head.slice(0, 12) }) => mergePr(text, options, config, { gh: f.gh, settle: p => f.settled.push(p) });
+  const merge = (f, text = 'team/site#7', options = { by: 'manager', head: head.slice(0, 12), ownerSaid: said }) => mergePr(text, options, config, { gh: f.gh, settle: p => f.settled.push(p) });
 
   const seen = await previewPr('team/site#7', config, fake());
   assert.equal(seen.project, 'site');
@@ -5685,7 +5688,7 @@ test("a pull request that is no run's is merged only when it is the owner's own,
     await assert.rejects(merge(f, text), why, what);
     assert.ok(!f.merged(), `merged one ${what}`);
   }
-  for (const [options, why] of [[{ by: 'manager' }, /Look at it first/], [{ head: 'abc' }, /Look at it first/], [{ head: 'fffffff' }, /changed since/]]) {
+  for (const [options, why] of [[{ by: 'manager', ownerSaid: said }, /Look at it first/], [{ by: 'manager', head: head.slice(0, 12) }, /--owner-said/], [{ head: 'abc' }, /Look at it first/], [{ head: 'fffffff' }, /changed since/]]) {
     const f = fake();
     await assert.rejects(merge(f, undefined, options), why);
     assert.ok(!f.merged());

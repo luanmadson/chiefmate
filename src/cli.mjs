@@ -347,15 +347,18 @@ const HELP = `Chiefmate: a command center for AI agents
                                                 ask-owner opens a card in Needs you; forward links to a project or run;
                                                 in-progress links to an active run; reject refuses it. --note is required
                                                 except to approve. The answer goes back to the conversation.
-  node src/cli.mjs merge <id> [--yes] [--save-pending]
+  node src/cli.mjs merge <id> [--yes [--owner-said "<words>"]] [--save-pending]
                                                 merges a finished run's work, only with the owner's authorization: shows
                                                 the pull request (or the branch delivered locally), the checks and the
                                                 review's verdict; with --yes, Chiefmate merges it (a pull request on
                                                 GitHub; a local branch into your clone's base branch, nothing pushed).
                                                 --save-pending: a local merge into a clone with changes not committed
                                                 first saves its changed tracked files (never the untracked ones) in one
-                                                commit with a neutral message, only when nothing conflicts
-  node src/cli.mjs merge --pr <account>/<repository>#<n> [--yes --head <commit>]
+                                                commit with a neutral message, only when nothing conflicts. The manager
+                                                merges a run of level 1 on its standing authorization; any other only
+                                                with --owner-said, the owner's words for it, found in their messages of
+                                                the last day
+  node src/cli.mjs merge --pr <account>/<repository>#<n> [--yes --head <commit> [--owner-said "<words>"]]
                                                 the same for a pull request that is no run's (one a live session opened;
                                                 its address works too): shows it and the --head to use; with --yes, and
                                                 only as it was shown, Chiefmate merges it. Only the owner's own, in a
@@ -2250,9 +2253,13 @@ async function main() {
       const r = await apiOr('/api/level', { run: id, level: value }, async () => {
         const { setRunLevel } = await import('./runs.mjs');
         const run = setRunLevel(id, value);
-        return { run: run.id, title: run.title, level: run.level, byOther: loadConfig().projects?.[run.project]?.merge_by_owner === false };
+        const { awaitsSend } = await import('./pushes.mjs');
+        const config = loadConfig();
+        const byOther = config.projects?.[run.project]?.merge_by_owner === false;
+        return { run: run.id, title: run.title, level: run.level, byOther, toSend: byOther && awaitsSend(config, run) };
       });
-      if (r.byOther) console.log(`Reviewed by someone else (merge_by_owner false): ${r.title} [${r.run}]. Its card shows no level and asks the owner nothing${r.level ? `; level ${r.level} is kept on the run only` : ''}.`);
+      if (r.byOther && r.toSend) console.log(`Reviewed by someone else (merge_by_owner false), not sent yet: ${r.title} [${r.run}]. Its card asks the owner's OK to send it to them${r.level ? `; level ${r.level} is kept on the run only` : ''}.`);
+      else if (r.byOther) console.log(`Reviewed by someone else (merge_by_owner false): ${r.title} [${r.run}]. Its card shows no level and asks the owner nothing${r.level ? `; level ${r.level} is kept on the run only` : ''}.`);
       else console.log(r.level ? `Level ${r.level}: ${r.title} [${r.run}]` : `No level: ${r.title} [${r.run}]`);
       return;
     }
@@ -2460,8 +2467,12 @@ async function main() {
       if (!run) throw new Error('Run not found.');
       console.log(`# ${run.title} (${run.status})\n${run.summary ? `${run.summary}\n` : ''}${run.result ?? ''}${run.pullRequest ? `\nPull request: ${run.pullRequest}` : ''}\n`);
       // Its approval: the level, or who reviews it when someone else reviews and merges the project's work.
-      const byOther = loadConfig().projects?.[run.project]?.merge_by_owner === false;
-      console.log(`Approval: ${byOther ? 'reviewed by someone else (merge_by_owner false): no level, nothing for the owner to approve' : run.level ? `level ${run.level}` : 'no level given'}\n`);
+      const config = loadConfig();
+      const byOther = config.projects?.[run.project]?.merge_by_owner === false;
+      const { awaitsSend } = await import('./pushes.mjs');
+      const other = awaitsSend(config, run) ? "not sent yet: someone else reviews this project's work (merge_by_owner false), and it reaches them only once the owner allows the send on its card"
+        : 'reviewed by someone else (merge_by_owner false): no level, nothing for the owner to approve';
+      console.log(`Approval: ${byOther ? other : run.level ? `level ${run.level}` : 'no level given'}\n`);
       if (run.outcome) console.log(`${outcomeMarkdown(run.outcome, run.outcome.lang)}\n`);
       const { effortChangeLine, runEffortChanges } = await import('./effort.mjs');
       const changes = runEffortChanges(run).map(e => `- ${effortChangeLine(e)}`);
@@ -2631,10 +2642,10 @@ async function main() {
           const { total, failed, pending } = m.checks;
           console.log(!total ? 'It has no checks on GitHub.' : failed || pending ? `Checks on GitHub: ${failed} failed, ${pending} still going, of ${total}.` : 'The checks on GitHub passed.');
           console.log('Nobody of the crew reviewed it: it is no run of Chiefmate.');
-          console.log(`Nothing was merged. Only with the owner's explicit yes for this pull request: node src/cli.mjs merge --pr ${m.url} --yes --head ${m.head.slice(0, 12)}`);
+          console.log(`Nothing was merged. Only with the owner's explicit yes for this pull request: node src/cli.mjs merge --pr ${m.url} --yes --head ${m.head.slice(0, 12)} --owner-said "<their words for it, as written>"`);
           return;
         }
-        const m = await api('/api/merge', { pr, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', head: option('--head') ?? '' });
+        const m = await api('/api/merge', { pr, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', head: option('--head') ?? '', ownerSaid: option('--owner-said') ?? null });
         console.log(`Merged: ${m.url} (${m.branch} into ${m.base}). Its branch stays on GitHub.`);
         if (m.copies?.done?.length) console.log(`Updated after the merge: ${m.copies.done.join(', ')}.`);
         if (m.copiesNote) console.log(`Not updated: ${m.copiesNote}`);
@@ -2648,11 +2659,13 @@ async function main() {
         console.log(m.kind === 'pr' ? `Pull request: ${m.url}` : `Branch ${m.branch} into ${m.base}, in ${m.dir} (nothing is sent to GitHub)`);
         console.log(m.failedChecks ? `${m.failedChecks} check(s) failed.` : 'The checks passed.');
         console.log(m.verdict ? `${m.verdictBy === 'lead' ? "The team lead's verdict (delegated review)" : "Review's verdict"}${m.byOther ? ', an opinion for whoever reviews it' : ''}:\n${m.verdict}` : 'No review verdict was found.');
-        if (m.byOther) console.log("Someone else reviews and merges this project's work (merge_by_owner false): it is neither the owner's nor yours to merge. It settles by itself once merged or closed on GitHub.");
-        console.log("Nothing was merged. Add --yes only with the owner's explicit yes for this run.");
+        if (m.byOther) console.log(m.toSend ? "Someone else reviews and merges this project's work (merge_by_owner false), and this delivery has not gone to GitHub yet: it reaches them only once the owner allows the send on its card (Send pushes the branch and opens the pull request). It is neither the owner's nor yours to merge."
+          : "Someone else reviews and merges this project's work (merge_by_owner false): it is neither the owner's nor yours to merge. It settles by itself once merged or closed on GitHub.");
+        console.log(Number(m.level) === 1 ? "Nothing was merged. Level 1: add --yes on the standing authorization the owner gave you for level 1 work."
+          : `Nothing was merged. ${m.level ? `Level ${m.level}` : 'No level'}: add --yes only with the owner's explicit yes for this run, quoting their words with --owner-said "<their words, as written>".`);
         return;
       }
-      const m = await api('/api/merge', { run: id, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', savePending: has('--save-pending') });
+      const m = await api('/api/merge', { run: id, by: process.env.CHIEFMATE_MANAGER ? 'manager' : 'owner', savePending: has('--save-pending'), ownerSaid: option('--owner-said') ?? null });
       if (m.discarded || m.merged.by === 'outside') {
         console.log(m.discarded ? `Local branch deleted: ${m.branch}.` : `Branch already merged: ${m.branch}.`);
         return;

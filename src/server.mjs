@@ -61,6 +61,7 @@ import { changeRadar, parseRadarStatus, RADAR_STATUSES, radarIdeas } from './rad
 import { deliverDevNotices, devState, openProjectApp, projectInfo, startDev, stopDev } from './projects.mjs';
 import { builderPage, builderStatus, composeFromApp } from './prompts.mjs';
 import { documentCommit, isSyncing, syncPrompts } from './promptsync.mjs';
+import { awaitsSend } from './pushes.mjs';
 import { accountHolds, cancel, cancelQueued, copyHolders, doNow, dropWait, editQueued, endDoNow, focus, frontNow, holdRun, markFront, maxParallel, moveInQueue, nudgeQueue, passMark, queueControl, queueInTurn, queueMarks, resume } from './queue.mjs';
 import { accountsStatus, changeSession, spendingStatus } from './spending.mjs';
 import { accountSamples, budgetCeilings, consumption, overBudget, planUsage, spendSince } from './consumption.mjs';
@@ -1614,7 +1615,9 @@ export function startServer() {
           // The manager's approval level for a run (cli.mjs level), shown on the owner's decision card.
           const run = setRunLevel(body.run, body.level);
           // Work someone else reviews shows no level on its card (src/decisions.mjs): the answer says so.
-          return reply(res, 200, { run: run.id, title: run.title, level: run.level, byOther: loadConfig().projects?.[run.project]?.merge_by_owner === false });
+          const config = loadConfig();
+          const byOther = config.projects?.[run.project]?.merge_by_owner === false;
+          return reply(res, 200, { run: run.id, title: run.title, level: run.level, byOther, toSend: byOther && awaitsSend(config, run) });
         }
         case '/api/resume': {
           // Who gives a pass past the limits (src/queue.mjs): the owner (the app, the owner's terminal, the remote
@@ -1649,19 +1652,21 @@ export function startServer() {
         case '/api/merge': {
           // Merges a finished run's work, or a pull request that is no run's ("pr"), with the owner's authorization
           // (src/merge.mjs): "preview" only shows it. "describe": what the card of such a pull request says
-          // (src/openprs.mjs), in the manager's words; it merges nothing.
+          // (src/openprs.mjs), in the manager's words; it merges nothing. The manager's merge (no owner's key) checks the
+          // owner's words for it but for a run of level 1 (managerMergeBlock); they go on record with the merge.
           if (body.describe && !body.preview) return reply(res, 200, describePr(body.pr, { summary: body.summary, recommend: body.recommend, level: body.level }));
           if (body.preview) return reply(res, 200, body.pr ? await previewPr(body.pr) : await previewMerge(body.run));
           const by = body.by === 'manager' ? 'manager' : 'owner';
+          const ownerSaid = by === 'manager' && typeof body.ownerSaid === 'string' ? body.ownerSaid : null;
           if (body.pr) {
-            const done = await mergePr(body.pr, { by, head: body.head });
+            const done = await mergePr(body.pr, { by, head: body.head, ownerSaid });
             settlePr(done.url, 'merged');
-            recordPrMerge(done, { by, via: remote ? 'remote' : 'cli' });
+            recordPrMerge(done, { by, via: remote ? 'remote' : 'cli', ownerSaid });
             return reply(res, 200, done);
           }
-          const merged = await mergeRun(body.run, { by, savePending: body.savePending === true });
+          const merged = await mergeRun(body.run, { by, savePending: body.savePending === true, ownerSaid });
           // On record with the owner's decisions (src/decisions.mjs): the run's page or the manager's merge command.
-          recordMerge(body.run, { by, via: remote ? 'remote' : by === 'manager' ? 'cli' : 'app' });
+          recordMerge(body.run, { by, via: remote ? 'remote' : by === 'manager' ? 'cli' : 'app', ownerSaid });
           return reply(res, 200, merged);
         }
         case '/api/close-pr': {

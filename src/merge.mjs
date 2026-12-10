@@ -21,9 +21,10 @@ import { loadConfig, projectCrew } from './config.mjs';
 import { verdictIn } from './digest.mjs';
 import { formatDateTime, t } from './i18n.mjs';
 import { LEAD } from './leads.mjs';
+import { notOwnerWords, ownerWordsFound } from './needs.mjs';
 import { reportEvent } from './news.mjs';
 import { nudgeQueue } from './queue.mjs';
-import { repoOf } from './pushes.mjs';
+import { awaitsSend, repoOf } from './pushes.mjs';
 import { conflictLevels } from './effort.mjs';
 import { createRun, setRunFields } from './runs.mjs';
 import { listRuns, readRun, runDir, saveRun, settleRunOutside } from './store.mjs';
@@ -66,8 +67,11 @@ export async function previewMerge(id, config = loadConfig()) {
   return {
     run: run.id, title: run.title, project: run.project, ...where,
     failedChecks: (run.checks ?? []).filter(c => !c.ok).length, verdict: verdict(run), verdictBy: verdictOf(run)?.by ?? null,
-    // Someone else reviews and merges the project's work ("merge_by_owner": false): no level, nobody here to merge it.
+    // Someone else reviews and merges the project's work ("merge_by_owner": false): no level, nobody here to merge it;
+    // a local branch not sent yet reaches them only with the owner's Send (awaitsSend, src/pushes.mjs).
     byOther: config.projects?.[run.project]?.merge_by_owner === false,
+    toSend: config.projects?.[run.project]?.merge_by_owner === false && awaitsSend(config, run),
+    level: run.level ?? null,
   };
 }
 
@@ -241,10 +245,29 @@ export async function refreshCopies(run, where, config = loadConfig(), { library
  * owner's explicit yes). A merged pull request of Chiefmate itself is installed at once (checkNow). When the owner's
  * merge fails, the manager hears of it at once and the error says so.
  */
-export async function mergeRun(id, { by = 'owner', savePending = false } = {}, config = loadConfig()) {
+/**
+ * Why the manager may not merge this, or null when it may: Chiefmate's own check, never the manager's word (the merge
+ * without the owner's key comes as "manager"). A run of level 1 goes on the standing authorization the owner gives the
+ * manager for level 1 work (agents/manager.md, "Approval levels"), and a conflict's fix carries the owner's Approve that
+ * failed on it (queueFix's "ownerApproved"). Anything else (a run of level 2 or 3 or with no level, a pull request no
+ * run made) needs the owner's own words for it, quoted with --owner-said and found whole in their messages of the last
+ * day (ownerWordsFound, src/needs.mjs). conversation: the owner's messages, theirs of the last day by default.
+ */
+export function managerMergeBlock({ run = null, ownerSaid = null } = {}, { conversation } = {}) {
+  if (run && (Number(run.level) === 1 || run.ownerApproved)) return null;
+  const what = !run ? 'a pull request no run made' : run.level ? `a run of level ${run.level}` : 'a run with no level';
+  const said = String(ownerSaid ?? '').trim();
+  if (!said) return `The owner's yes is needed to merge ${what}: quote their words for it with --owner-said "<their words, as written>". Nothing was merged.`;
+  if (!ownerWordsFound(said, conversation)) return `${notOwnerWords()} Nothing was merged.`;
+  return null;
+}
+
+export async function mergeRun(id, { by = 'owner', savePending = false, ownerSaid = null } = {}, config = loadConfig()) {
   const run = readRun(String(id ?? ''));
   const settled = await resolveLocal(run, config);
   if (settled) return settled;
+  const block = by === 'manager' ? managerMergeBlock({ run, ownerSaid }) : null;
+  if (block) throw refusal('owner', block);
   const where = await target(run, config);
   let saved = null;
   try {
@@ -561,7 +584,9 @@ function mergedOnGitHub(project) {
  * the commit it was at when it was shown: with anything sent to it since, nothing is merged, so a yes is only for what
  * was seen.
  */
-export async function mergePr(text, { by = 'owner', head = '' } = {}, config = loadConfig(), { gh = ghRun, settle = mergedOnGitHub } = {}) {
+export async function mergePr(text, { by = 'owner', head = '', ownerSaid = null } = {}, config = loadConfig(), { gh = ghRun, settle = mergedOnGitHub } = {}) {
+  const block = by === 'manager' ? managerMergeBlock({ ownerSaid }) : null;
+  if (block) throw refusal('owner', block);
   const p = await previewPr(text, config, { gh });
   const shown = String(head ?? '').trim().toLowerCase();
   if (!/^[0-9a-f]{7,64}$/.test(shown)) throw new Error('Look at it first (the same command without --yes): it gives the --head of what was shown, which the merge needs.');

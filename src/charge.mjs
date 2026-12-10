@@ -20,7 +20,7 @@ import { deliveryPlace, pendingDeliveries } from './attention.mjs';
 import { planItems } from './planning.mjs';
 import { githubFacts, onGithub } from './prcheck.mjs';
 import { citeContext, citeMarks } from './prcites.mjs';
-import { repoOf } from './pushes.mjs';
+import { awaitsSend, repoOf } from './pushes.mjs';
 import { requestAnswered } from './sessionnews.mjs';
 import { listRuns, readRun } from './store.mjs';
 import { clip, DATA, ensureDir, languageName, now, parseLevel, readJson, WORKSPACES, writeJson } from './util.mjs';
@@ -357,8 +357,10 @@ export function openMatters(config, projectId, { runs = listRuns(), items = plan
   const deliveries = pendingDeliveries(runs.filter(r => ours(r.project))).slice(0, MAX.deliveries).map(({ run: r, waited, stale }) => ({
     run: r.id, title: r.title, summary: clip(r.summary || r.outcome?.change || r.result, 300), pullRequest: r.pullRequest ?? null, branch: r.branch ?? null,
     place: deliveryPlace(r), ended: r.ended, waited, stale,
-    // Someone else reviews and merges it ("merge_by_owner": false): it waits for that person, not for the owner.
-    byOther: config.projects?.[r.project]?.merge_by_owner === false,
+    // Someone else reviews and merges it ("merge_by_owner": false): once sent, it waits for that person, not for the
+    // owner; a local branch not sent yet waits for the owner's OK to send it (awaitsSend, src/pushes.mjs).
+    byOther: config.projects?.[r.project]?.merge_by_owner === false && !awaitsSend(config, r),
+    toSend: config.projects?.[r.project]?.merge_by_owner === false && awaitsSend(config, r),
   }));
   const recent = runs.filter(r => ours(r.project) && ['done', 'failed', 'canceled'].includes(r.status) && r.ended && Date.now() - Date.parse(r.ended) <= RECENT_FOR)
     .sort((a, b) => b.ended.localeCompare(a.ended)).slice(0, MAX.recent)
@@ -404,7 +406,7 @@ export function mattersText(m, owner = 'the owner', { when = 'now', at = now(), 
     ['### Planning board: open items', m.plan.map(planLine)],
     ['### Runs of this project in the queue or going on (running, paused, waiting or queued)', (m.going ?? []).map(goingLine)],
     githubSection(m.github, owner),
-    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`)],
+    [`### Deliveries waiting for ${owner} (not merged, not discarded)`, m.deliveries.map(d => `- ${d.title} [run ${d.run}]: ${d.place}, waiting for ${hours(d.waited)}${d.byOther ? ", for someone else's review (nothing for the owner to approve)" : d.toSend ? `, not sent yet: someone else reviews this project's work, and it reaches them only once ${owner} allows the send on its card (Send pushes the branch and opens the pull request)` : d.stale ? ', stalled' : ''}.${d.summary ? ` ${d.summary}` : ''}`)],
     ['### Runs of the last 7 days, newest first, with their final summary', m.recent.map(r => `- ${formatDateTime(r.ended)}, ${r.title} [run ${r.run}]: ${r.merged ? 'merged' : r.discarded ? 'discarded' : r.status}.${r.outcome ? ` ${r.outcome}` : ''}`)],
     [`### Live sessions open on this project (${owner} working with an agent)`, m.sessions.map(s => `- ${s.name} (${s.tool === 'codex' ? 'Codex' : 'Claude Code'}, ${s.mode === 'app' ? 'in the app' : 'in a window'}), open since ${formatDateTime(s.started)}.`)],
   ].filter(Boolean);

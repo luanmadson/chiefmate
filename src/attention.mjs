@@ -22,7 +22,7 @@ import { settleWaitingItems } from './planning.mjs';
 import { restoreSteps } from './quarantine.mjs';
 import { offMainOwnerText } from './update.mjs';
 import { closingOf, findSent, inBranch, linkRun, noteAccepted, waitOf, waitsRead, withAcceptance } from './ongithub.mjs';
-import { githubRepo } from './pushes.mjs';
+import { awaitsSend } from './pushes.mjs';
 import { listRuns, readRun, readState, readUsage, saveRun, saveState, settleRunOutside } from './store.mjs';
 import { LOGIN_MINUTES, readerAccounts, readerSettings, readerStatus, signInNeeded } from './usagepage.mjs';
 import { ROOT } from './util.mjs';
@@ -86,7 +86,7 @@ export function attentionItems({ config, runs = [], needs = [], usage = {}, mach
   // there (src/localpr.mjs). Not while its send waits for another pull request to be in GitHub's main (waitOf,
   // src/ongithub.mjs): it only informs then.
   const byOther = project => config?.projects?.[project]?.merge_by_owner === false;
-  const toSend = (project, url) => !url && config?.projects?.[project]?.deliver === 'local' && !!githubRepo(config.projects[project]);
+  const toSend = (project, url) => awaitsSend(config, { project, pullRequest: url });
   const prNotice = (project, title, url = null, run = null) => (!byOther(project) ? { level: 'important', title }
     : toSend(project, url) && !waitOf(run) ? { level: 'important', title: t('Waiting for your OK to send'), seenable: false, third: true }
       : toSend(project, url) ? { level: 'info', title: t('Waiting for another pull request first'), lasting: true, seenable: false, third: true }

@@ -303,3 +303,14 @@ test('a pull request the text names that GitHub says does not exist is set aside
   await followNamedPrs(config, { gh, runs: [], items: planItems() });
   assert.deepEqual(asked, [`https://github.com/acme/${key}/pull/9999`]);
 });
+
+test("deliveries of a project someone else reviews: a local branch not sent yet waits for the owner's OK to send, one sent waits for them", () => {
+  const { key, config } = project({ deliver: 'local', merge_by_owner: false });
+  const local = run({ id: id('r-local'), project: key, title: 'Bancas tracked', status: 'done', ended: minutesAgo(60), delivered: temp, branch: 'me/bancas' });
+  const sent = run({ id: id('r-sent'), project: key, title: 'Agency name', status: 'done', ended: minutesAgo(50), delivered: temp, branch: 'me/agency', pullRequest: `https://github.com/acme/${key}/pull/9` });
+  const text = mattersText(openMatters(config, key, { runs: [local, sent], items: [], github: null }), 'Ana');
+  const line = title => text.split('\n').find(l => l.includes(title)) ?? '';
+  assert.match(line('Bancas tracked'), /not sent yet: someone else reviews this project's work, and it reaches them only once Ana allows the send on its card/, text);
+  assert.ok(!line('Bancas tracked').includes("someone else's review"), line('Bancas tracked'));
+  assert.match(line('Agency name'), /for someone else's review \(nothing for the owner to approve\)/, text);
+});

@@ -829,15 +829,15 @@ function deliveryLabel(run, config) {
 }
 
 /** A merge on record with the owner's decisions, from a card, the run's page or the manager's: it can't be undone. */
-export function recordMerge(id, { by = 'owner', via = 'app' } = {}, config = loadConfig()) {
+export function recordMerge(id, { by = 'owner', via = 'app', ownerSaid = null } = {}, config = loadConfig()) {
   const run = readRun(String(id ?? ''));
   if (!run?.merged || run.merged.by === 'outside') return null;
-  return recordDecision({ kind: 'merge', ref: run.id, label: deliveryLabel(run, config), title: run.title ?? run.id, from: 'pending', to: 'merged', by, via });
+  return recordDecision({ kind: 'merge', ref: run.id, label: deliveryLabel(run, config), title: run.title ?? run.id, from: 'pending', to: 'merged', by, via, answer: ownerSaid });
 }
 
 /** The merge of a pull request that is no run's (mergePr in src/merge.mjs), on record with the owner's decisions. */
-export const recordPrMerge = (m, { by = 'owner', via = 'cli' } = {}, config = loadConfig()) => recordDecision({
-  kind: 'merge', ref: m.url, label: t('PR #{number} of {project}', { number: m.number, project: projectName(config, m.project) }), title: m.title ?? m.url, from: 'pending', to: 'merged', by, via,
+export const recordPrMerge = (m, { by = 'owner', via = 'cli', ownerSaid = null } = {}, config = loadConfig()) => recordDecision({
+  kind: 'merge', ref: m.url, label: t('PR #{number} of {project}', { number: m.number, project: projectName(config, m.project) }), title: m.title ?? m.url, from: 'pending', to: 'merged', by, via, answer: ownerSaid,
 });
 
 /** The checks of a pull request on GitHub, in words (prChecks in src/merge.mjs). */
