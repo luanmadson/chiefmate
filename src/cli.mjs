@@ -2378,7 +2378,9 @@ async function main() {
         console.log(lines.map((l, i) => `${String(i + 1).padStart(3)}. ${l}`).join('\n') || `${project} has no memory yet.`);
         return;
       }
-      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER) crewRefused('Only the manager or the owner writes the project memory: say it in your report.');
+      // The manager's own final review of a run of the project adds to it too (leads.reviewKeepsMemory).
+      const review = action === 'add' && !process.env.CHIEFMATE_MANAGER && leads.reviewKeepsMemory(project, readRun);
+      if ((process.env.CHIEFMATE_RUN || process.env.CHIEFMATE_SESSION) && !process.env.CHIEFMATE_MANAGER && !review) crewRefused('Only the manager or the owner writes the project memory: say it in your report.');
       const lead = projectLead(config, project);
       if (lead) throw new Error(`${project} has a team lead (${lead.name ?? lead.id}), who keeps its memory: send it what to remember.`);
       if (action === 'remove') {
@@ -2387,7 +2389,7 @@ async function main() {
         console.log(`Removed: ${gone}`);
         return;
       }
-      const r = leads.addMemoryLine(project, more.join(' '), { source: option('--source') ?? (process.env.CHIEFMATE_MANAGER ? null : 'owner') });
+      const r = leads.addMemoryLine(project, more.join(' '), { source: option('--source') ?? (review ? `run ${process.env.CHIEFMATE_RUN}` : process.env.CHIEFMATE_MANAGER ? null : 'owner') });
       console.log(r.added ? `Recorded in the memory of ${project} (${r.chars} characters); every step of it reads it.` : 'That is already in the memory.');
       return;
     }

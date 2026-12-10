@@ -64,3 +64,19 @@ test('a run no longer level 1 escalates with no checks output', () => {
   assert.deepEqual([run.lead.escalated.why, run.lead.escalated.output], ['level', undefined]);
   assert.doesNotMatch(finalReviewLines(run, null).join('\n'), /last lines of the failed checks/);
 });
+
+test("the manager's own final review of a run adds to the project's memory; no other step of the crew does", async () => {
+  const { reviewKeepsMemory } = await import('../src/leads.mjs');
+  const run = { id: 'r9', project: 'shop', steps: [{ agent: 'generalist', status: 'done' }], review: { agent: 'manager', status: 'running' } };
+  const read = id => (id === 'r9' ? run : null);
+  const env = { CHIEFMATE_RUN: 'r9', CHIEFMATE_STEP: '2' };
+  assert.equal(reviewKeepsMemory('shop', read, env), true, 'the review, after the one step of the crew');
+  assert.equal(reviewKeepsMemory('shop', read, { ...env, CHIEFMATE_STEP: '1' }), false, "the crew's step");
+  assert.equal(reviewKeepsMemory('other', read, env), false, 'another project');
+  assert.equal(reviewKeepsMemory('shop', read, { ...env, CHIEFMATE_SESSION: 's1' }), false, 'a live session');
+  assert.equal(reviewKeepsMemory('shop', read, { CHIEFMATE_STEP: '2' }), false, 'no run');
+  assert.equal(reviewKeepsMemory('shop', read, { ...env, CHIEFMATE_RUN: 'nope' }), false, 'an unknown run');
+  for (const review of [{ agent: 'cecilia', status: 'running' }, { agent: 'manager', status: 'done' }, null]) {
+    assert.equal(reviewKeepsMemory('shop', () => ({ ...run, review }), env), false, JSON.stringify(review));
+  }
+});
