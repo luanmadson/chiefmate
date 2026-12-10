@@ -13,6 +13,12 @@ const DAY = 86_400_000;
 export const STILL_DAYS = 7;
 /** The manager's notes past this size are condensed (data/manager/notes.md): they go whole with each renewal. */
 export const NOTES_MAX = 25_000;
+/**
+ * An agent's text in a project past this size is named to the owner: its own instructions (its role's file, the
+ * installation's notes for it), the project's notes and its notes there. They go whole to each of its steps and live
+ * sessions; only the owner shortens them.
+ */
+export const AGENT_TEXT_MAX = 30_000;
 const LIST = 6;
 
 const old = (iso, at, days = STILL_DAYS) => !!iso && at - Date.parse(iso) > days * DAY;
@@ -40,7 +46,7 @@ export function replacedDeliveries(runs) {
  * runs, items (the board), defects, questions (the owner's open cards), reminders, archived ({ <project>: state }),
  * notesChars (the size of the manager's notes), at (ms).
  */
-export function checkLines({ runs = [], items = [], defects = [], questions = [], reminders = [], archived = {}, notesChars = 0, at = Date.now() } = {}) {
+export function checkLines({ runs = [], items = [], defects = [], questions = [], reminders = [], archived = {}, notesChars = 0, agentTexts = [], at = Date.now() } = {}) {
   const lines = [];
   // Promises past their time and not closed.
   const late = reminders.filter(r => r.status === 'due' && old(r.told ?? r.due, at, 1));
@@ -77,8 +83,43 @@ export function checkLines({ runs = [], items = [], defects = [], questions = []
   const cards = questions.filter(q => q.status === 'open' && old(q.at, at));
   if (cards.length) lines.push(`- Questions to the owner open for over ${STILL_DAYS} days: ${cards.slice(0, LIST).map(q => `#${q.id} ${clip(q.question, 70)}`).join('; ')}${more(cards)}. Close the ones that settled by themselves; name the others in the summary.`);
 
+  const big = agentTexts.filter(a => a.chars > AGENT_TEXT_MAX);
+  if (big.length) {
+    lines.push(`- Agents' texts past ${AGENT_TEXT_MAX} characters, which go whole to each of their steps and live sessions: ${big.slice(0, LIST).map(a => `${a.name} (${a.agent}) in ${a.projects.join(', ')}: ${a.chars} (the largest parts: ${a.parts.map(([where, n]) => `${where} ${n}`).join(', ')})`).join('; ')}${more(big)}. Only the owner shortens them: tell them in the summary, with these numbers; don't condense them yourself.`);
+  }
   if (notesChars > NOTES_MAX) lines.push(`- Your notes (data/manager/notes.md) have ${notesChars} characters, past ${NOTES_MAX}: condense them, and move what is done to an archive file beside them.`);
   return lines;
+}
+
+/**
+ * Each agent's text in the projects not set aside, as its steps and live sessions get it (src/runs.mjs,
+ * src/worknow.mjs): [{ agent, name, chars, projects, parts }], one per agent, at its largest; projects, the ones where
+ * it is that size; parts, its three largest [where, characters]. The manager's own instructions are Chiefmate's.
+ */
+export async function agentTexts(config) {
+  const [{ loadAgents, projectCrew }, { ownParts }, { memberNoteKey }, { archivedProjects }] = await Promise.all([
+    import('./config.mjs'), import('./consult.mjs'), import('./worknow.mjs'), import('./standing.mjs'),
+  ]);
+  const agents = loadAgents(config);
+  const archived = archivedProjects(config);
+  const by = new Map();
+  for (const [id, project] of Object.entries(config?.projects ?? {})) {
+    if (archived[id]) continue;
+    for (const [key, member] of Object.entries(projectCrew(config, id, agents))) {
+      if (key === 'manager' || member.base === 'manager') continue;
+      const note = memberNoteKey(project, key, member.base ?? key);
+      const parts = [
+        ...ownParts(member).map(p => [p.source ?? p.key, (p.text ?? '').length]),
+        [`projects.${id}.notes`, (project.notes ?? '').length],
+        [`projects.${id}.agent_notes.${note}`, (project.agent_notes?.[note] ?? '').length],
+      ].filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+      const chars = parts.reduce((sum, [, n]) => sum + n, 0);
+      const was = by.get(key);
+      if (!was || chars > was.chars) by.set(key, { agent: key, name: member.name ?? key, chars, projects: [id], parts: parts.slice(0, 3) });
+      else if (chars === was.chars) was.projects.push(id);
+    }
+  }
+  return [...by.values()].sort((a, b) => b.chars - a.chars);
 }
 
 /** The check as one text for the manager, or '' with nothing to do. */
@@ -94,7 +135,7 @@ export async function dailyCheck(config, at = Date.now()) {
   const notes = path.join(DATA, 'manager', 'notes.md');
   const lines = checkLines({
     runs: listRuns(), items: planItems(), defects: readDefects(), questions: openQuestions(), reminders: readReminders(),
-    archived: archivedProjects(config), notesChars: existsSync(notes) ? statSync(notes).size : 0, at,
+    archived: archivedProjects(config), notesChars: existsSync(notes) ? statSync(notes).size : 0, agentTexts: await agentTexts(config), at,
   });
   return checkText(lines).replaceAll('the owner', config?.owner || 'the owner');
 }
