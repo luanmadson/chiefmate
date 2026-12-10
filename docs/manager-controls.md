@@ -77,7 +77,7 @@ node src/cli.mjs project-memory remove <project> <n>
 
 - **Ceiling.** At most 20,000 characters. A line that would pass it is refused until the memory is condensed.
 - **No repeats.** A line already there is not added again.
-- **Who.** Only the manager and the owner write it.
+- **Who.** Only the manager and the owner write it: the manager in its conversation and in its own final review of a run of the project (the step after the crew's), which is told to record what the run taught. Any other step of the crew is refused and says it in its report.
 
 ## The agents' lessons
 
