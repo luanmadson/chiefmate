@@ -35,7 +35,7 @@ export const RANK_RULES = {
   lead: { down: { tasks: 5, clean: 0.7, failed: 3 } },
 };
 /** An agent's memory in a project, at most this many characters: past it, only the start is kept. */
-export const MEMORY_MAX = 4000;
+export const MEMORY_MAX = 8000;
 
 const agentsDir = () => path.join(DATA, 'agents');
 const historyFile = () => path.join(agentsDir(), 'history.jsonl');
