@@ -242,14 +242,13 @@ Read the documentation's index (when there is one) and what you need of the abov
   return parts.join('\n\n');
 }
 
-// The member's instructions in the first message, at most this long.
-const INSTRUCTIONS_MAX = 12_000;
-
 /**
  * The member's own part of a "Work now" session's first message: its instructions as a step of its gets them (its role's
  * file, the installation's and the project's notes for it, its own as an agent of the settings: ownParts, src/consult.mjs,
  * never a team lead's role nor the manager's work) and its own memory in the project (src/agents.mjs), with how to
  * update it from the session (keepWorkMemory). A team lead's memory is the project's, already among the sections.
+ * The instructions go whole, as its steps get them: a cut had dropped, unseen, the rules at their end. Past
+ * AGENT_TEXT_MAX the daily check tells the owner (src/dailycheck.mjs), who decides whether to condense them.
  */
 export function memberSections(config, projectId, profile, agents = loadAgents(config)) {
   let who;
@@ -266,7 +265,7 @@ export function memberSections(config, projectId, profile, agents = loadAgents(c
     parts.push(`## Your instructions as a member of the crew
 The instructions your steps in Chiefmate's runs get, with this installation's and this project's notes for you. They hold here too, except what is only for a step of a run (the step's report and its headings, the run's branch, never pushing, a team lead's review): here there is no run, and the rules above and ${owner}'s word come first.
 
-${clip(own, INSTRUCTIONS_MAX)}`);
+${own}`);
   }
   const key = workMemoryKey(config, { project: projectId, member: who.id });
   if (key) {
@@ -330,10 +329,10 @@ Folder: ${docs.dir}${docs.copy ? " (Chiefmate's read-only copy of the library: a
   // pull requests as GitHub answered as the session opened (src/prcheck.mjs), the board and the runs as they are.
   const all = listRuns();
   const cites = openingCites(config, projectId, { runs: all });
-  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes ? clip(project.notes, 4000) : '', memberNotes(project, member, base)].filter(Boolean);
+  const notes = [project.about, project.site ? `Site: ${project.site}` : '', project.repository ? `Repository: ${project.repository}` : '', project.notes || '', memberNotes(project, member, base)].filter(Boolean);
   if (notes.length) parts.push(`## The project's notes\n${notes.join('\n\n')}${nowLine(notes.join('\n'), cites)}`);
   const memory = readMemory(projectId);
-  if (memory) parts.push(`## The project's memory (kept by its team lead)\n${clip(memory, 6000)}${nowLine(clip(memory, 6000), cites)}`);
+  if (memory) parts.push(`## The project's memory (its lasting decisions and facts, kept by the manager)\n${memory}${nowLine(memory, cites)}`);
   // The board, the runs going on, the pull requests on GitHub (read as the session opens, src/prcheck.mjs), the
   // deliveries waiting, the week's runs and the live sessions: the same summary as the agent in charge's.
   const later = live
@@ -395,11 +394,9 @@ function nowLine(text, cites) {
   return marks.length ? `\n\n(Where what this names stands now: ${marks.join('; ')}. This replaces what the text above says of it.)` : '';
 }
 
-// The project's notes for a member, as its steps get them (src/runs.mjs): its own id's, else its base agent's.
-const memberNotes = (project, member, base) => {
-  const key = member && project.agent_notes?.[member] != null ? member : base;
-  return key && project.agent_notes?.[key] ? clip(project.agent_notes[key], 2000) : '';
-};
+// The project's notes for a member, whole as its steps get them (src/runs.mjs): its own id's, else its base agent's.
+export const memberNoteKey = (project, member, base) => (member && project.agent_notes?.[member] != null ? member : base);
+const memberNotes = (project, member, base) => project.agent_notes?.[memberNoteKey(project, member, base)] || '';
 
 // An earlier session that ended this close to the opening is said to be another one, in so many words.
 const JUST_ENDED_MINUTES = 15;

@@ -198,3 +198,25 @@ test('project memory with no team lead: dated lines, no repeats, within its ceil
   }, /would pass 20000 characters: condense it first/);
   assert.ok(leads.readMemory(id).length <= 20_000, 'what was there stays whole');
 });
+
+test("the daily check names an agent's text past its size, for the owner to shorten; one under it, not", async () => {
+  const { AGENT_TEXT_MAX, agentTexts } = await import('../src/dailycheck.mjs');
+  const at = Date.parse('2026-12-10T12:00:00Z');
+  const big = { agent: 'generalist', name: 'Daniel', chars: AGENT_TEXT_MAX + 1, projects: ['site'], parts: [['crew.generalist.extra_instructions', 20000], ['projects.site.notes', 9000]] };
+  const text = checkLines({ at, agentTexts: [big, { agent: 'writer', name: 'Bea', chars: AGENT_TEXT_MAX, projects: ['site'], parts: [] }] }).join('\n');
+  assert.match(text, new RegExp(`past ${AGENT_TEXT_MAX} characters[^\\n]*Daniel \\(generalist\\) in site: ${AGENT_TEXT_MAX + 1} \\(the largest parts: crew.generalist.extra_instructions 20000, projects.site.notes 9000\\)[^\\n]*Only the owner shortens them`));
+  assert.doesNotMatch(text, /Bea/, 'one at the size is not named');
+  // From the settings: the role's file, the installation's notes for it, the project's notes and its notes there.
+  const config = {
+    owner: 'Mira', language: 'en',
+    crew: { generalist: { extra_instructions: 'x'.repeat(AGENT_TEXT_MAX) } },
+    projects: {
+      site: { name: 'Site', notes: 'n'.repeat(2000), agent_notes: { generalist: 'a'.repeat(200) }, crew: { generalist: { name: 'Daniel' } } },
+      small: { name: 'Small', crew: { generalist: { name: 'Daniel' } } },
+    },
+  };
+  const [daniel] = (await agentTexts(config)).filter(a => a.agent === 'generalist');
+  assert.deepEqual(daniel.projects, ['site'], 'at its largest, in the project with the most');
+  assert.ok(daniel.chars > AGENT_TEXT_MAX + 2200, String(daniel.chars));
+  assert.deepEqual(daniel.parts.map(([where]) => where).slice(0, 2), ['crew.generalist.extra_instructions', 'projects.site.notes']);
+});

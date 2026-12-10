@@ -264,3 +264,14 @@ test('the agents the app offers: the active crew, the agent in charge first, wit
   assert.equal(list.find(a => a.member === 'generalist').session, null);
   assert.deepEqual(work.callableAgents(config, 'nowhere'), []);
 });
+
+test('the first message carries the instructions, the notes and the memory whole, however long, as the steps get them', () => {
+  const { key, config } = project();
+  const long = (words, last) => `${'Keep the pages short and the links plain. '.repeat(words)}${last}`;
+  config.crew.designer.extra_instructions = long(500, 'LAST RULE: fetch the main first.');
+  config.projects[key].notes = long(150, 'LAST PROJECT NOTE: the brand is green.');
+  config.projects[key].agent_notes.designer = long(60, 'LAST AGENT NOTE: the logo stays left.');
+  const text = work.workContext(config, key, work.workProfile(config, key, 'claude', [], 'designer'), { dir: clone, copy: false, crew: [] });
+  assert.ok(config.crew.designer.extra_instructions.length > 20_000, 'the rules are long enough to have been cut');
+  for (const last of ['LAST RULE: fetch the main first.', 'LAST PROJECT NOTE: the brand is green.', 'LAST AGENT NOTE: the logo stays left.']) assert.ok(text.includes(last), `${last} was cut`);
+});
