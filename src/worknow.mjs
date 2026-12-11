@@ -229,7 +229,7 @@ ${where.copy ? `A separate copy of ${owner}'s clone (a git worktree, made detach
       : `Never push to the main branch, and never publish anything (a push, a pull request, a release, a message to someone) unless ${owner} asks: Chiefmate refuses it until ${owner} allows it in the app.`,
     ...(noTrace(project) ? ['This project carries no trace of Chiefmate: no mention of Chiefmate, its crew or its agents in commits, branches, files or messages, and no co-author line.'] : []),
     ...(project.docs ? [`The personal documentation is ${owner}'s own: it never goes into the project's repository.`] : []),
-    'When an action is refused, say what you wanted to run and why, and stop.',
+    `When an action is refused, say in a line what it was for and end your turn: Chiefmate shows ${owner} a card with it and tells you when they allow it.`,
   ];
   parts.push(`## The rules that still hold\n${rules.map(r => `- ${r}`).join('\n')}`);
   parts.push(...memberSections(config, projectId, profile));

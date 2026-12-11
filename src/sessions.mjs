@@ -966,11 +966,17 @@ export const sessionTurnText = (config, session, items) => turnText(config, sess
 const SESSION_EXISTS = /session id .* is already in use/i;
 const SESSION_MISSING = /no conversation found/i;
 
-/** Claude Code's added instructions in a session in the app. */
-const appSystem = owner => [
+// A permission given in a session, as its command: "Bash(git push:*)" -> "git push".
+const allowedCommand = rule => rule.replace(/^Bash\((.*?)(:\*)?\)$/, '$1');
+
+/**
+ * Claude Code's added instructions in a session in the app. allowed: the session's permissions given (session.allowed):
+ * those run with no card, so the agent asks in the conversation before one of them sends something new.
+ */
+const appSystem = (owner, allowed = []) => [
   `You are in a live session inside the Chiefmate app, with ${owner}. ${owner} reads your messages there and sees each action you take (commands, files read and edited) as it happens.`,
   `Your turn ends when you stop: end it whenever you need ${owner}, with a clear question or what they must do, and wait for the answer.`,
-  `There is no prompt to ask before acting: pushing, changing a pull request or a repository on GitHub (gh pr create, merge, close, comment, review, edit...; gh repo create, delete...) and changing remotes are refused until ${owner} allows them in the app. When one is refused, say what you wanted to run and why, and stop. Reading needs no permission: gh pr view, list, diff, checks and status, and gh api's reads.`,
+  `There is no prompt to ask before acting: pushing, changing a pull request or a repository on GitHub (gh pr create, merge, close, comment, review, edit...; gh repo create, delete...) and changing remotes are refused until ${owner} allows them in the app, on a card that shows the command: that card is ${owner}'s yes. So don't ask for it in the conversation first, even when ${owner} asked to see it before it goes, and a yes written in the conversation releases nothing. Say in a few lines what goes out (its commits, a pull request's new title and text), then run it at once, every part of one send in a single command (such as git push ... && gh pr edit ...), so that one card covers it all. When it is refused, end your turn there, without asking ${owner} to tell you: Chiefmate tells you as soon as they allow it, and you run the same command again then.${allowed.length ? ` In this session ${owner} already allowed ${allowed.map(r => `"${allowedCommand(r)}"`).join(', ')}: those run with no card, so before one of them sends something ${owner} has not seen in this conversation, show it and wait for their yes here.` : ''} Reading needs no permission: gh pr view, list, diff, checks and status, and gh api's reads.`,
 ].join('\n');
 
 /** What a session with Playwright is told: its browser outlives its turns (src/browserhost.mjs). */
@@ -983,7 +989,7 @@ const browserSystem = owner => `The project's browser (Playwright's tools) stays
  */
 export function appInstructions(config, session, mcp = sessionMcp(config, session)) {
   const owner = config.owner || 'the owner';
-  return [appSystem(owner), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(session.work ? [workSystem(config, session)] : []), '', managerSystem(config, session)].join('\n');
+  return [appSystem(owner, session.allowed ?? []), ...(Object.values(mcp.servers).some(isPlaywright) ? [browserSystem(owner)] : []), ...(session.work ? [workSystem(config, session)] : []), '', managerSystem(config, session)].join('\n');
 }
 
 /**
