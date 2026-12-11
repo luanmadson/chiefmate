@@ -19,7 +19,8 @@ const temp = process.env.CHIEFMATE_DATA;
 const work = mkdtempSync(path.join(os.tmpdir(), 'chiefmate-sessions-work-'));
 const calls = path.join(work, 'calls.jsonl');
 // Claude Code: a message with "LINGER<command>" starts a site in the background, answers with that command refused,
-// and stays alive for the site (as Claude Code waits for its background commands); any other message only answers.
+// and stays alive for the site (as Claude Code waits for its background commands); "DENY<command>" answers with that
+// command refused, "EDIT<file>" with an edit of that file refused; any other message only answers.
 const fakeClaude = path.join(work, 'fake-claude.mjs');
 writeFileSync(fakeClaude, [
   "import { appendFileSync, writeFileSync } from 'node:fs';",
@@ -34,8 +35,12 @@ writeFileSync(fakeClaude, [
   "  say({ type: 'system', subtype: 'init', session_id: id, model: 'm' });",
   '  const linger = /LINGER<([^>]*)>/.exec(raw);',
   '  if (!linger) {',
+  '    const deny = /DENY<([^>]*)>/.exec(raw);',
+  '    const edit = /EDIT<([^>]*)>/.exec(raw);',
+  "    const denials = deny ? [{ tool_name: 'Bash', tool_use_id: 'deny-' + process.pid, tool_input: { command: deny[1] } }]",
+  "      : edit ? [{ tool_name: 'Edit', tool_use_id: 'edit-' + process.pid, tool_input: { file_path: edit[1], old_string: 'a', new_string: 'b' } }] : [];",
   "    say({ type: 'assistant', message: { content: [{ type: 'text', text: 'Done.' }] } });",
-  "    say({ type: 'result', subtype: 'success', result: 'Done.', session_id: id, num_turns: 1 });",
+  "    say({ type: 'result', subtype: 'success', result: 'Done.', session_id: id, num_turns: 1, permission_denials: denials });",
   '    return;',
   '  }',
   "  const site = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });",
@@ -133,4 +138,41 @@ test('an update stops what a turn that answered left running: nothing to carry o
   assert.equal(record.leftRunning?.why, 'update');
   assert.equal(record.lastTurn?.ok, true);
   assert.equal(turnsOf(s.id).length, 1, 'a turn started with no message');
+});
+
+/** Sends a message and waits for the end of the turn it starts. */
+async function turn(sid, text) {
+  const before = turnsOf(sid).length;
+  sessions.sayToSession(sid, text);
+  await until(() => turnsOf(sid).length > before && !sessions.turnOf(sid), 'the end of the turn');
+}
+const asks = sid => (sessions.readSession(sid).requests ?? []).filter(r => r.kind === 'permission');
+const refusedNotes = sid => notes(sid).filter(n => n.includes('no permission given in the app releases it'));
+
+test('a card asks for the part of a command not allowed yet, and says it: the merge, not the push allowed before', async () => {
+  const s = session({ allowed: ['Bash(git push:*)', 'Bash(gh pr create:*)'] });
+  await turn(s.id, 'Publish it. DENY<git push origin x && gh pr create --fill && gh pr merge 5>');
+  const [ask] = asks(s.id);
+  assert.equal(ask?.rule, 'Bash(gh pr merge:*)', `the card asks for a rule already allowed: ${ask?.rule}`);
+  assert.deepEqual(ask.rules, ['Bash(git push:*)', 'Bash(gh pr create:*)', 'Bash(gh pr merge:*)'], 'a yes must let the whole command run again');
+  assert.match(ask.explain.summary, /^Merge /, `the card does not say it is about the merge: ${ask.explain.summary}`);
+  assert.doesNotMatch(ask.explain.summary, /Send the commits/, 'the card describes the push already allowed');
+  assert.match(ask.what, /^Run: git push origin x && gh pr create/, `the request reads as done when it was not: ${ask.what}`);
+  assert.equal(asks(s.id).length, 1);
+});
+
+test('what no permission in the app would release is a note, once, never a card: an edit in .claude, a command already allowed', async () => {
+  const s = session({ allowed: ['Bash(git push:*)'] });
+  await turn(s.id, `Note the rule. EDIT<${path.join(work, '.claude', 'skills', 'x', 'SKILL.md')}>`);
+  assert.equal(asks(s.id).length, 0, 'an edit Claude Code refuses by itself became a card that Allow cannot release');
+  const [said] = refusedNotes(s.id);
+  assert.ok(said?.includes(`Edit ${path.join('.claude', 'skills', 'x', 'SKILL.md')}`), `the note does not say what was refused: ${said}`);
+  assert.equal(refusedNotes(s.id).length, 1, 'the refusal is told twice (as it came and as the process ended)');
+  await turn(s.id, 'Push it. DENY<git push origin x>');
+  assert.equal(asks(s.id).length, 0, 'a push already allowed, refused anyway, became a card');
+  assert.equal(refusedNotes(s.id).length, 2);
+  assert.ok(refusedNotes(s.id)[1].includes('Run: git push origin x'));
+  // The agent reads the note with its next turn.
+  await turn(s.id, 'Go on.');
+  assert.ok(turnsOf(s.id).at(-1).prompt.includes('no permission given in the app releases it'), "the agent is not told that the app can't release it");
 });

@@ -1,9 +1,10 @@
 // What a live session asks of the owner (#live-asks in ui/app.js), as a compact band under the conversation: one line
-// per ask, or, from two on, one line with their number that unfolds into the lines. Each line unfolds its details.
+// per ask, each with Refuse and Allow, or, from four on, one line with their number that unfolds into the lines (two
+// asks folded into one line were missed, 11/12). Each line unfolds its details.
 // Nothing here touches the page: ui/app.js keeps the folds and draws the HTML; scripts/unit.mjs tests it.
 
 /** From how many asks they are grouped in one line. */
-export const GROUP_FROM = 2;
+export const GROUP_FROM = 4;
 
 /** The folds of a session's band: the group (closed until opened) and the asks whose details are open. */
 export const newFolds = session => ({ session, band: false, open: [] });

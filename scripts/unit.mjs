@@ -3839,25 +3839,35 @@ test('Asks band: one ask is one line, its details folded until opened and folded
   assert.equal(asksHtml([], folds, askUi), '');
 });
 
-test('Asks band: from two asks, one line with their number, unfolded into the lines and folded back', () => {
+test('Asks band: up to three asks, each its own line with Refuse and Allow, never folded away', () => {
   const two = [ask('a1', 'Delete the build folder'), ask('a2')];
+  const html = asksHtml(two, newFolds('s1'), askUi);
+  assert.equal(GROUP_FROM, 4);
+  assert.equal(asksLayout(two, newFolds('s1')).grouped, false);
+  assert.deepEqual(toggles(html), [['a1', false], ['a2', false]]);
+  assert.equal((html.match(/data-live-allow=/g) ?? []).length, 2);
+  assert.equal((html.match(/data-live-refuse=/g) ?? []).length, 2, 'two asks folded into one line were missed (11/12)');
+  assert.equal(asksLayout([...two, ask('a3')], newFolds('s1')).grouped, false);
+});
+
+test('Asks band: from four asks, one line with their number, unfolded into the lines and folded back', () => {
+  const four = [ask('a1', 'Delete the build folder'), ask('a2'), ask('a3'), ask('a4')];
   let folds = newFolds('s1');
-  let html = asksHtml(two, folds, askUi);
-  assert.equal(GROUP_FROM, 2);
-  assert.deepEqual(asksLayout(two, folds), { grouped: true, expanded: false, count: 2, rows: [] });
-  assert.match(html, /2 permissions asked/);
+  let html = asksHtml(four, folds, askUi);
+  assert.deepEqual(asksLayout(four, folds), { grouped: true, expanded: false, count: 4, rows: [] });
+  assert.match(html, /4 permissions asked/);
   assert.deepEqual(toggles(html), [['band', false]]);
   assert.doesNotMatch(html, /data-live-allow/);
   folds = toggleFold(folds, 'band');
-  html = asksHtml(two, folds, askUi);
-  assert.deepEqual(toggles(html), [['band', true], ['a1', false], ['a2', false]]);
+  html = asksHtml(four, folds, askUi);
+  assert.deepEqual(toggles(html), [['band', true], ['a1', false], ['a2', false], ['a3', false], ['a4', false]]);
   assert.match(html, /The agent asks to: run a2/);
-  assert.equal((html.match(/data-live-allow=/g) ?? []).length, 2);
+  assert.equal((html.match(/data-live-allow=/g) ?? []).length, 4);
   assert.equal((html.match(/Needs you/g) ?? []).length, 1, 'the label shows once, on the group line');
   folds = toggleFold(folds, 'a2');
-  assert.deepEqual(toggles(asksHtml(two, folds, askUi)), [['band', true], ['a1', false], ['a2', true]]);
+  assert.deepEqual(toggles(asksHtml(four, folds, askUi)), [['band', true], ['a1', false], ['a2', true], ['a3', false], ['a4', false]]);
   folds = toggleFold(folds, 'band');
-  html = asksHtml(two, folds, askUi);
+  html = asksHtml(four, folds, askUi);
   assert.deepEqual(toggles(html), [['band', false]]);
   assert.doesNotMatch(html, /facts-of-a2/);
 });
@@ -8996,6 +9006,14 @@ test('Needs you: one list, its line and the place kept (ui/needs.js)', async () 
   ]);
   assert.deepEqual(now.map(c => c.id), ['paused', 'push', 'todo', 'run', 'session', 'question', 'proposal']);
   assert.deepEqual(held.map(c => c.id), ['conflict']);
+  // With their times: the newest first within the same urgency, whatever the kind (the owner's ask, 11/12).
+  const dated = needsOrder([
+    { id: 'old-question', kind: 'question', level: 'important', created: '2026-12-10T09:00:00Z' },
+    merge('new-delivery', { at: '2026-12-11T21:00:00Z' }),
+    { id: 'urgent-old', kind: 'action', level: 'urgent', at: '2026-12-09T08:00:00Z' },
+    { id: 'mid-todo', kind: 'action', level: 'important', at: '2026-12-11T10:00:00Z' },
+  ]);
+  assert.deepEqual(dated.now.map(c => c.id), ['urgent-old', 'new-delivery', 'mid-todo', 'old-question']);
   for (const kind of ['call', 'permission', 'action', 'push', 'session-pr', 'delivery', 'question', 'proposal', 'third-party']) {
     assert.ok(kindWord(kind, t), `${kind} has its word`);
     assert.match(KIND_ICONS[kind], /^[a-z]+$/, `${kind} has its icon in the sprite`);

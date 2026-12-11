@@ -1296,7 +1296,14 @@ function addPermissions(id, session, denials) {
   if (session.charge) return;
   for (const d of denials ?? []) {
     if (d?.tool_use_id && (session.requests ?? []).some(x => x.kind === 'permission' && x.use === d.tool_use_id)) continue;
-    const ask = permissionOf(d, session.cwd);
+    const ask = permissionOf(d, session.cwd, session.allowed ?? []);
+    // Nothing the owner may allow: no card that a yes could not release (CH-810), only a note, once, that the agent reads too.
+    if (!ask) {
+      if (!d?.tool_use_id || !sessionHistory(id, null, 300).items.some(e => e.use === d.tool_use_id)) {
+        note(id, t('Refused, and no permission given in the app releases it: {what}. Claude Code protects some folders (such as .claude and .git), and Chiefmate keeps some files and tools out of every session, whatever is allowed.', { what: wanted(d, session.cwd) }), { notice: true, ...(d?.tool_use_id ? { use: d.tool_use_id } : {}) });
+      }
+      continue;
+    }
     if ((session.requests ?? []).some(x => x.kind === 'permission' && x.status === 'open' && x.rule === ask.rule)) continue;
     const request = { id: randomUUID().slice(0, 8), kind: 'permission', ...ask, ...(d?.tool_use_id ? { use: d.tool_use_id } : {}), status: 'open', at: now() };
     (session.requests ??= []).push(request);
@@ -1334,8 +1341,15 @@ function leftRunningNote(why, commands) {
   return t('Chiefmate stopped what the agent had left running in the background{list}, before it paused for an update or a restart: the agent starts it again if it still needs it.', { list });
 }
 
-/** A refused tool use, as a request: what it would do and the rule that allows it. */
-function permissionOf(denial, dir) {
+/**
+ * A refused tool use, as a request: what it would do and the rule that allows it; null when no permission the owner
+ * gives in the app would release it. allowed: the session's permissions given (session.allowed). A command is asked
+ * for by its parts not allowed yet (the card says those: "Merge #12", not the push already allowed with it); a tool
+ * the session already has (APP_TOOLS, or allowed), one it never has (LIVE_REFUSED), or a command with no part that
+ * ASK_FIRST holds back, was refused whatever is allowed (Claude Code protects .claude and .git; the owner's key and the
+ * secrets stay out of every session, denyRules), so a yes would change nothing.
+ */
+function permissionOf(denial, dir, allowed = []) {
   const tool = denial?.tool_name ?? '?';
   const input = denial?.tool_input ?? {};
   if (tool === 'Bash') {
@@ -1343,13 +1357,33 @@ function permissionOf(denial, dir) {
     // The parts of the command refused ("cd x && gh pr merge 1") and the rules of ASK_FIRST that cover them
     // ("Bash(gh pr merge:*)"): every one, so that one yes lets the same command run again whole ("gh repo view .. &&
     // git push .." needs two).
-    const parts = commandParts(command).filter(p => ASK_FIRST.some(r => ruleCovers(r, p)));
-    const rules = [...new Set(parts.map(p => ASK_FIRST.find(r => ruleCovers(r, p))))];
-    const rule = rules[0] ?? `Bash(${command.trim().split(/\s+/).slice(0, 2).join(' ')}:*)`;
-    return { tool, rule, ...(rules.length > 1 ? { rules } : {}), what: t('Ran: {command}', { command: clip(command, 200) }), explain: { ...explainCommand(parts[0] ?? command, dir), command: clip(command, 2000) } };
+    const ruleOf = p => ASK_FIRST.find(r => ruleCovers(r, p));
+    const parts = commandParts(command).filter(ruleOf);
+    const rules = [...new Set(parts.map(ruleOf))];
+    const missing = parts.filter(p => !allowedIn(allowed, ruleOf(p)));
+    if (!missing.length) return null;
+    const plain = explainCommand(missing[0], dir);
+    const summary = [...new Set(missing.map(p => (p === missing[0] ? plain : explainCommand(p, dir)).summary).filter(Boolean))].join('; ');
+    return { tool, rule: ruleOf(missing[0]), ...(rules.length > 1 ? { rules } : {}), what: wanted(denial, dir), explain: { ...plain, summary, command: clip(command, 2000) } };
   }
-  const what = describeAction(tool, input, dir);
+  if (APP_TOOLS.includes(tool) || LIVE_REFUSED.includes(tool) || allowedIn(allowed, tool)) return null;
+  const what = wanted(denial, dir);
   return { tool, rule: tool, what, explain: { summary: what, where: dir ?? '', ...unknownEffect(), command: clip(JSON.stringify(input), 2000) } };
+}
+
+/** What a refused tool use would have done, as asked (it did not happen): "Run: git push ...", "Edit src/a.js". */
+function wanted(denial, dir) {
+  const tool = denial?.tool_name ?? '?';
+  const input = denial?.tool_input ?? {};
+  const file = () => {
+    const f = String(input.file_path ?? input.notebook_path ?? '');
+    const inside = dir && f ? path.relative(dir, f) : '';
+    return clip(inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside : f, 160);
+  };
+  if (tool === 'Bash') return t('Run: {command}', { command: clip(String(input.command ?? ''), 200) });
+  if (['Edit', 'MultiEdit', 'NotebookEdit'].includes(tool)) return t('Edit {file}', { file: file() });
+  if (tool === 'Write') return t('Write {file}', { file: file() });
+  return describeAction(tool, input, dir);
 }
 
 // ---------- Permission requests, in plain words ----------
