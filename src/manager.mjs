@@ -34,7 +34,7 @@ import { cleanupLine } from './cleanup.mjs';
 import { defectsLine, senderLabel } from './defects.mjs';
 import { planItems, planningLine } from './planning.mjs';
 import { remindersLine } from './reminders.mjs';
-import { aboutLine, aboutOf, answerAbout } from './matters.mjs';
+import { aboutLine, aboutOf, answerAbout, projectCodes } from './matters.mjs';
 import { radarLine } from './radar.mjs';
 import { followConversation } from './resume.mjs';
 import { cleanReply, replyField, withReply } from './reply.mjs';
@@ -284,7 +284,7 @@ export function situation(libraries = []) {
   if (stale) lines.push(stale);
   lines.push(radarLine(config.owner || 'the owner'));
   // everything that waits for the owner in "Needs you", in one line (src/actions.mjs); the lines below detail some
-  const cards = openCardsLine(config.owner || 'the owner');
+  const cards = openCardsLine(config.owner || 'the owner', undefined, projectCodes(config.projects));
   if (cards) lines.push(cards);
   // the manager's own reminders, due and next (src/reminders.mjs); never a failed situation
   try {
