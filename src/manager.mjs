@@ -42,7 +42,7 @@ import { standingRulesLine } from './rules.mjs';
 import { focus, maxParallel, passMark, passText, queued, queueManagerLines } from './queue.mjs';
 import { activeRun, doingNow, liveRuns, missionLevel, prepareLibraries } from './runs.mjs';
 import { describeSchedule, nextRun } from './schedule.mjs';
-import { listSessions, patchSession, readSession, REPLY_HOURS, sessionsLine } from './sessions.mjs';
+import { listSessions, noteFromManager, patchSession, readSession, REPLY_HOURS, sessionsLine } from './sessions.mjs';
 import { workLine } from './worknow.mjs';
 import { talkSituation } from './talk.mjs';
 import { addMessage, dropMessages, listRuns, readPending, readRun, readState, readUsage, savePending, saveState, shownUsage, stepsOf } from './store.mjs';
@@ -920,7 +920,7 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo(),
   const loud = events.filter(e => cls(e) !== 'quiet' && e.kind !== 'summary');
   const summary = events.some(e => e.kind === 'summary');
   const head = `[System message from Chiefmate, not from ${owner}] ${events.length === 1 ? 'An event' : `${events.length} events`}${events.length > 1 ? ', oldest first' : ''}:`;
-  const lines = events.map(e => `- [${formatDateTime(e.at)}] ${e.kind}${cls(e) === 'quiet' ? ' (quiet)' : ''}: ${e.text}`);
+  const lines = events.map(e => `- [${formatDateTime(e.at)}] ${e.kind}${cls(e) === 'quiet' ? ' (quiet)' : ''}${e.live ? ` (live: ${e.project})` : ''}: ${e.text}`);
   const card = `one line pointing to its card in "${t('Needs you')}" (the open ones are in your situation; with no card for it, open one with ask-owner, with --todo when it is something to do)`;
   // The quiet ones: acted on, never told now; they go in the summary.
   const silent = quiet.length
@@ -971,7 +971,22 @@ export function newsMessage(owner, events, alongside = false, away = awayInfo(),
     : leaving || away
       ? `\n\n${owner} is away (away mode${away ? `, since ${formatDateTime(away.since)}` : ''}): they stepped out or are asleep, and will read this later. The work goes on alone. Do your own part (the triage, the autopilot) without asking ${owner} anything in the conversation (what depends on them waits as a card, ask-owner), and keep what is not urgent for the summary when they are back. ${leaving ? 'For the away event: reply in one or two lines with what goes on alone meanwhile (the runs, the queue, the autopilot), nothing else.' : 'Reply in a line or two.'}`
       : '';
-  return `${head}\n${lines.join('\n')}\n\n${ask}${triage}${idle}${mergeFailed}${conflicts}${pushed}${cleaned}${report}${watchdog}${defects}${absence}`;
+  // The owner at work on the event's project in a live session (src/news.mjs, liveWork): told now, there too.
+  const live = events.some(e => e.live)
+    ? `\n\nFor the events marked (live: <project>): ${owner} is working on that project right now, in a live session of the app, so they hear of it now, not in the summary: in a line or two, say what happened and what you did or will do about it, pointing to its card by its code when one waits for them. Chiefmate also writes your answer in that live session, for its agent to read.`
+    : '';
+  return `${head}\n${lines.join('\n')}\n\n${ask}${live}${triage}${idle}${mergeFailed}${conflicts}${pushed}${cleaned}${report}${watchdog}${defects}${absence}`;
+}
+
+/**
+ * The manager's answer to the news of a project the owner works on live (src/news.mjs, liveWork): written in that live
+ * session too, as a note its agent reads at its next turn (src/sessions.mjs, noteFromManager). Returns the sessions.
+ */
+export function liveAnswer(answered, text) {
+  const ids = [...new Set(answered.filter(isNews).flatMap(m => m.events ?? []).map(e => e.live).filter(Boolean))];
+  const said = String(text ?? '').trim();
+  if (ids.length && said) noteFromManager(ids, said);
+  return ids;
 }
 
 /** The agents' messages (sent with "chat say" from a session or a step): marked as theirs, never as the owner's. */
@@ -1268,6 +1283,8 @@ async function answer(items, resuming = null, { gather = situation } = {}) {
       // No final text: what it wrote midway stays, marked, before the line that says how the answer ended.
       if (chat.partial && !String(r.text ?? '').trim()) addMessage('manager', chat.partial, { model, partial: true, at: chat.partialAt ?? now(), ...news });
       addMessage('manager', answerText(r), { model, ...news, ...(r.ok ? {} : { error: r.error }) });
+      // News of a project the owner works on live: its answer goes to that live session too.
+      if (r.ok) liveAnswer(answered, r.text);
       // The quiet news it got along with the rest still goes in the summary.
       const handled = quietEvents(answered.filter(isNews));
       if (handled.length && summaryTimes(config).length) noteQuiet(handled);

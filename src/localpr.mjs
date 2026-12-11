@@ -222,7 +222,7 @@ async function attempt(run, p, { by, gh, config, words = false }) {
     const next = third ? "Someone else reviews and merges it (merge_by_owner false): nothing for the owner to approve, don't ask them to."
       : "It now waits for the owner's approval like any pull request.";
     // the owner's own click, or the manager's command: nothing new for the owner, so it is the manager's quiet news
-    reportEvent('pr_ready', `The local delivery of ${about(run)} was sent ${who}: branch ${p.branch} pushed to ${p.repo} (never forced) and pull request ${url} ${reused ? 'already open, taken' : 'opened'} into ${p.base}. ${next}`, { config, routine: true });
+    reportEvent('pr_ready', `The local delivery of ${about(run)} was sent ${who}: branch ${p.branch} pushed to ${p.repo} (never forced) and pull request ${url} ${reused ? 'already open, taken' : 'opened'} into ${p.base}. ${next}`, { config, routine: true, project: run.project });
     return { done: 'pr_opened', url, reused };
   } catch (error) {
     const fresh = readRun(run.id);
@@ -231,7 +231,7 @@ async function attempt(run, p, { by, gh, config, words = false }) {
     if (words) delete fresh.prGrant;
     saveRun(fresh);
     if (by === 'owner') {
-      reportEvent('owner_decided', `The owner gave the OK to send the local delivery of ${about(run)} as a pull request on ${p.repo}, but it failed: ${clip(error.message, 400)} The OK stays recorded for commit ${p.tip.slice(0, 7)} and that title and text: once the cause is fixed (network, gh sign-in), run node src/cli.mjs open-pr ${run.id}. Never force a push.`, { urgent: true, config });
+      reportEvent('owner_decided', `The owner gave the OK to send the local delivery of ${about(run)} as a pull request on ${p.repo}, but it failed: ${clip(error.message, 400)} The OK stays recorded for commit ${p.tip.slice(0, 7)} and that title and text: once the cause is fixed (network, gh sign-in), run node src/cli.mjs open-pr ${run.id}. Never force a push.`, { urgent: true, config, project: run.project });
     }
     return { done: 'send_failed', why: error.message };
   }

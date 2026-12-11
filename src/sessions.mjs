@@ -665,6 +665,15 @@ function remember(id, entry) {
   appendFileSync(historyFile(id), `${JSON.stringify({ at: now(), ...entry })}\n`);
 }
 const note = (id, text, extra = {}) => remember(id, { kind: 'note', text, ...extra });
+/**
+ * The manager's answer to the news of a project the owner works on live (src/manager.mjs, liveAnswer): a note in each
+ * of these sessions still open, which the owner sees there and its agent reads at its next turn (projectChanges).
+ */
+export function noteFromManager(ids, text) {
+  for (const id of ids) {
+    if (readSession(id)?.status === 'open') note(id, t("Chiefmate's manager: {text}", { text: clip(String(text ?? '').trim(), 2000) }), { notice: true, by: 'manager' });
+  }
+}
 /** A consultation of a crew member in a session's history (src/consult.mjs): one entry as it starts, one as it ends. */
 export function noteConsult(id, entry) {
   if (readSession(id)) remember(id, { ...entry, kind: 'consult' });

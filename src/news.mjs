@@ -19,6 +19,7 @@
 // nothing that can wait. The Windows notifications that aren't urgent wait too (src/notify.mjs). The owner's own button
 // ends it only with its click; turned on by energy saving, it also ends when the owner uses the app again (backOnUse)
 // or turns energy saving off.
+import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { formatDateTime, formatDuration, t } from './i18n.mjs';
@@ -186,6 +187,32 @@ function schedule(events) {
   timer.unref?.();
 }
 
+/** A live session used within this long counts as the owner working on its project now (liveWork). */
+export const LIVE_HOURS = 6;
+
+/**
+ * The owner's live "Work now" session open in the app on a project and used in the last LIVE_HOURS (src/worknow.mjs),
+ * read from the sessions' records: its id, or null. While it lasts, the owner is at work on that project and hears of
+ * what happens in it at once (reportEvent), and its agent too (src/manager.mjs, liveAnswer).
+ */
+export function liveWork(project, at = Date.now()) {
+  if (!project) return null;
+  const dir = path.join(DATA, 'sessions');
+  let files;
+  try {
+    files = readdirSync(dir).filter(f => f.endsWith('.json'));
+  } catch {
+    return null;
+  }
+  for (const f of files) {
+    const s = readJson(path.join(dir, f), null);
+    if (s?.project !== project || !s.work || s.mode !== 'app' || s.status !== 'open') continue;
+    const last = [s.lastTurn?.at, s.resumed, s.started, s.created].filter(Boolean).sort().pop();
+    if (last && at - Date.parse(last) < LIVE_HOURS * 3_600_000) return s.id;
+  }
+  return null;
+}
+
 /**
  * Records an event for the manager. "text" describes it for the manager, in English, with the run or session it is
  * about. Returns the event, or null when the settings leave it out. The smoke test's server and the unit tests
@@ -193,8 +220,10 @@ function schedule(events) {
  * later: only kept on disk, for the next Chiefmate to start (the watchdog, when Chiefmate doesn't answer).
  * urgent: handed over at once, without waiting for the minute (an owner's merge that failed).
  * routine: it asks nothing of the owner now (see NEWS_CLASSES): quiet, or kept for the summary.
+ * project: the project it is about; with the owner at work on it in a live session (liveWork), it goes now, whatever
+ * its class, marked with that session ("live"), so the manager tells them at once and its answer reaches the session.
  */
-export function reportEvent(kind, text, { config, later = false, urgent = false, ref = null, routine = false } = {}) {
+export function reportEvent(kind, text, { config, later = false, urgent = false, ref = null, routine = false, project = null } = {}) {
   if (process.env.CHIEFMATE_SMOKE || process.env.CHIEFMATE_TEST || !NEWS_EVENTS.includes(kind)) return null;
   try {
     config ??= loadConfig();
@@ -202,9 +231,11 @@ export function reportEvent(kind, text, { config, later = false, urgent = false,
     if (!OWNER_EVENTS.includes(kind) && (!settings.enabled || !settings.events.has(kind))) return null;
     // With the summaries off, what would wait for one goes at once, as a notice.
     const found = newsClass(kind, { routine, urgent });
-    const cls = found === 'summary' && !summaryTimes(config).length ? 'now' : found;
+    // With the owner at work on the event's project in a live session (liveWork), it goes now: they hear of it there.
+    const live = project ? liveWork(project) : null;
+    const cls = live || (found === 'summary' && !summaryTimes(config).length) ? 'now' : found;
     // ref: lets an owner's decision undone take its news back before the manager reads it (withdrawNews).
-    const event = { kind, text: String(text ?? '').trim(), at: now(), class: cls, ...(ref ? { ref } : {}) };
+    const event = { kind, text: String(text ?? '').trim(), at: now(), class: cls, ...(ref ? { ref } : {}), ...(live ? { project, live } : {}) };
     const state = readState();
     if (state.away && HELD_WHILE_AWAY.includes(kind)) {
       saveState({ ...state, away: { ...state.away, held: foldOlder([...(state.away.held ?? []), event]) } });

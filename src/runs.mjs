@@ -2310,7 +2310,7 @@ export async function execute(run, { front = false } = {}) {
         ? t('{note}. I will resume on my own at {when}.', { note, when: formatDateTime(waitUntil) })
         : t('{note}. Open the app to decide.', { note }),
     );
-    reportEvent('run_paused', `${aboutRun(run)} paused: ${note}. ${waitUntil ? `It resumes on its own at ${formatDateTime(waitUntil)}.` : 'It waits for the owner to decide (resume or cancel).'}`, { routine: !!waitUntil });
+    reportEvent('run_paused', `${aboutRun(run)} paused: ${note}. ${waitUntil ? `It resumes on its own at ${formatDateTime(waitUntil)}.` : 'It waits for the owner to decide (resume or cancel).'}`, { routine: !!waitUntil, project: run.project });
   };
 
   try {
@@ -2561,7 +2561,7 @@ export async function execute(run, { front = false } = {}) {
         saveRun(run);
         log(networkNote(network));
         if (network.tries === 1) notify(t('Chiefmate paused the run'), t('{note}. I will resume on my own at {when}.', { note: t('{title}: no connection to the AI service', { title: run.title }), when: formatDateTime(network.until) }));
-        reportEvent('run_paused', `${aboutRun(run)} paused: its step ${index + 1} could not reach the AI service (${kind}). It waits for the connection and goes on from that step by itself, trying again at ${formatDateTime(network.until)}; after a day without it, or once the step failed again ${NETWORK_REACHED_MAX} times with the service answering, it fails for the owner to resume.`, { routine: true });
+        reportEvent('run_paused', `${aboutRun(run)} paused: its step ${index + 1} could not reach the AI service (${kind}). It waits for the connection and goes on from that step by itself, trying again at ${formatDateTime(network.until)}; after a day without it, or once the step failed again ${NETWORK_REACHED_MAX} times with the service answering, it fails for the owner to resume.`, { routine: true, project: run.project });
         return;
       }
       // a step that reached the service: a later cut starts a wait of its own, its day counted afresh
@@ -2614,7 +2614,7 @@ export async function execute(run, { front = false } = {}) {
       Object.assign(run, { status: 'done', ended: now() });
       saveRun(run);
       notify(t('Chiefmate finished'), t('{title}: no changes to review.', { title: run.title }));
-      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}${keptNews(run)}`, { routine: routineEnd(run, { changes: false }) });
+      reportEvent('run_finished', `${aboutRun(run)} finished with no changes to review: ${result}${keptNews(run)}`, { routine: routineEnd(run, { changes: false }), project: run.project });
       return;
     }
     const failed = run.checks.filter(c => !c.ok).length;
@@ -2658,7 +2658,7 @@ export async function execute(run, { front = false } = {}) {
       });
       saveRun(run);
       notify(t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), 'chiefmate:log');
-      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }) });
+      reportEvent('run_finished', `${aboutRun(run)} finished and was delivered locally, waiting for the owner's review: ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }), project: run.project });
       return;
     }
 
@@ -2673,7 +2673,7 @@ export async function execute(run, { front = false } = {}) {
     // Someone else reviews and merges this project's work: nothing waits for the owner's approval.
     const third = project.merge_by_owner === false;
     notify(third ? t('Sent for review by someone else') : t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
-    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }) });
+    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }), project: run.project });
   } catch (error) {
     if (error?.name === 'AbortError' && l.pauseRequest && !l.cancelRequest) {
       log(t('Preparation stopped for the update: it starts over when the run resumes'));
@@ -2695,7 +2695,7 @@ export async function execute(run, { front = false } = {}) {
     Object.assign(run, { status: 'failed', ended: now(), result: error.message });
     saveRun(run);
     notify(t('Chiefmate hit an error'), t('{title}: {error}', { title: run.title, error: clip(error.message, 180) }), 'chiefmate:log', { urgent: true });
-    reportEvent('run_failed', `${aboutRun(run)} failed: ${clip(error.message, 400)}${waitedBy(run.id, listRuns())}${keptNews(run)}`);
+    reportEvent('run_failed', `${aboutRun(run)} failed: ${clip(error.message, 400)}${waitedBy(run.id, listRuns())}${keptNews(run)}`, { project: run.project });
   } finally {
     live.delete(run.id);
     closeAfterRun();
