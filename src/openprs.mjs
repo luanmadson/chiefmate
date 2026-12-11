@@ -9,6 +9,7 @@
 import path from 'node:path';
 import { loadConfig } from './config.mjs';
 import { ghLogin, ghRun, onMergedOnGitHub, ownPr, prProject, prRef, viewPr } from './merge.mjs';
+import { prAsk } from './messagebox.mjs';
 import { reportEvent } from './news.mjs';
 import { citedPrKeys, followCitedPrs, planItems, settleWaitingItems } from './planning.mjs';
 import { prOutcome } from './prcheck.mjs';
@@ -207,7 +208,7 @@ function tellNew(p, config) {
   }
   if (p.told) return;
   notePr(p.url, { told: now() });
-  reportEvent('pr_ready', `An open pull request of the owner's that is no run's, of project ${p.project}: ${p.url} "${p.title}". It already has its card in "Needs you", with Approve and Discard: don't ask for a yes in the conversation. Write what its card says in plain words, without merging: node src/cli.mjs merge --pr ${keyOf(p)} --summary "<what it is>" --recommend "<your recommendation and why>" --level <1-3>. Nobody of the crew reviewed it.`, { routine: true, config, project: p.project });
+  reportEvent('pr_ready', `An open pull request of the owner's that is no run's, of project ${p.project}: ${p.url} "${p.title}". It already has its card in "Needs you", with Approve and Discard: don't ask for a yes in the conversation. Write what its card says in plain words, without merging: node src/cli.mjs merge --pr ${keyOf(p)} --summary "<what it is>" --recommend "<your recommendation and why>" --level <1-3>. Nobody of the crew reviewed it.${prAsk(config, p.project)}`, { routine: !prAsk(config, p.project), config, project: p.project });
 }
 
 /**

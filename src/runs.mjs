@@ -25,6 +25,7 @@ import {
   answerLines, applyAnswers, applyPlan, applyReview, awaitsDelegation, delegatedReview, ESCALATIONS, finalReviewLines, finalStep, LEAD, leadLines, leadPlanStep,
   leadReviewStep, markReview, MAX_ROUNDS, memberLines, openInbox, readMemory, reviewedBy, saveMemory, SCRATCH_NOT_WORK, settleDelegation, takeAnswers, takeMemory,
 } from './leads.mjs';
+import { prAsk } from './messagebox.mjs';
 import { reportEvent } from './news.mjs';
 import { notify } from './notify.mjs';
 import { refreshProcesses, startedSince, stopLeftovers, SUPPORTED as PROCESSES_READABLE } from './machine.mjs';
@@ -2671,7 +2672,7 @@ export async function execute(run, { front = false } = {}) {
     // Someone else reviews and merges this project's work: nothing waits for the owner's approval.
     const third = project.merge_by_owner === false;
     notify(third ? t('Sent for review by someone else') : t('Ready for your review'), t('{title}: {result}', { title: run.title, result: [outcomeLine(run.outcome), result].filter(Boolean).join(' ') }), run.pullRequest);
-    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}`, { routine: routineEnd(run, { failed }), project: run.project });
+    reportEvent('pr_ready', `${aboutRun(run)} finished: pull request ${run.pullRequest} ${third ? 'waits for the review of whoever reviews and merges this project\'s work (merge_by_owner false): nothing for the owner to approve, don\'t ask them to' : 'waits for the owner\'s approval'}. ${result}${reviewNews(run, body, agents[LEAD]?.name)}${approvedLine(run)}${keptNews(run)}${prAsk(null, run.project)}`, { routine: routineEnd(run, { failed }) && !prAsk(null, run.project), project: run.project });
   } catch (error) {
     if (error?.name === 'AbortError' && l.pauseRequest && !l.cancelRequest) {
       log(t('Preparation stopped for the update: it starts over when the run resumes'));

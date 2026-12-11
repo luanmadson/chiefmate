@@ -35,7 +35,7 @@ export const NEWS_EVENTS = [
   'idle', 'autopilot_report', 'watchdog', 'away', 'back', 'owner_decided', 'push_allowed', 'cleanup_allowed', 'owner_request',
   'power', 'owner_working', 'defect', 'focus', 'run_parked', 'quarantine', 'session_spare',
   'conflict', 'question_closed', 'lead_forward', 'window_reset', 'account_identity', 'login_ending', 'account_signin', 'account_twins',
-  'pr_accepted', 'send_unblocked', 'reminder', 'summary',
+  'pr_accepted', 'send_unblocked', 'reminder', 'external_message', 'message_box', 'summary',
 ];
 
 // The owner's own switches (away mode, the power modes of src/power.mjs, the focus of src/steer.mjs), a push or a
@@ -44,8 +44,9 @@ export const NEWS_EVENTS = [
 // another identity, the same as another account's or no one signed in (src/identity.mjs, which holds its crew until the
 // manager confirms it), the result of an assisted sign-in (src/signin.mjs) and two accounts showing identical usage
 // readings (the identity check's second net): always told to the manager, whatever "manager_updates" says.
-// The manager's own reminders (src/reminders.mjs) always reach it too: it set them.
-const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins', 'reminder'];
+// The manager's own reminders (src/reminders.mjs) always reach it too: it set them, and so do the messages of a
+// project's message box (src/messagebox.mjs), which the owner set up for it.
+const OWNER_EVENTS = ['away', 'back', 'push_allowed', 'cleanup_allowed', 'power', 'owner_working', 'focus', 'session_spare', 'window_reset', 'account_identity', 'account_signin', 'account_twins', 'reminder', 'external_message', 'message_box'];
 
 /**
  * While the owner is away, these events wait for the summary when they are back (such as the session put in "Spend
@@ -114,6 +115,9 @@ export const NEWS_CLASSES = {
   pr_accepted: { class: 'quiet' },
   send_unblocked: { class: 'quiet' },
   reminder: { class: 'now', routine: 'quiet' },
+  // A message from a project's message box (src/messagebox.mjs): someone outside the crew wrote; and the box itself.
+  external_message: { class: 'now' },
+  message_box: { class: 'quiet' },
   summary: { class: 'now' },
 };
 

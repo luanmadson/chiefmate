@@ -10,6 +10,7 @@ import { afterWaits } from './after.mjs';
 import { agentMemoryText, agentPerformance, agentRecords, agentSettings, agentsView, changeAgent, findAgent, rankProposal } from './agents.mjs';
 import { attentionArchive, attentionItems, attentionSummary, markSeen, pullRequestReview, readAgain } from './attention.mjs';
 import { audienceView, refreshNow, startAudience } from './audience.mjs';
+import { startMessageBoxes } from './messagebox.mjs';
 import { imageFile, imageMime, MAX_IMAGE_BYTES, pruneDue, saveImage } from './attachments.mjs';
 import { dropReturn, MAX_RETURN_BYTES, noteDownload, returnsTick, returnsView, sendReturns, stageReturn } from './returns.mjs';
 import { autopilotStatus, changeAutopilot } from './autopilot.mjs';
@@ -1141,6 +1142,9 @@ export function startServer() {
   // Each project's audience (src/audience.mjs): soon after the start, then every 3 hours, never while Chiefmate stops
   // or is on standby.
   startAudience({ config: loadConfig, paused: held });
+  // The projects' message boxes (src/messagebox.mjs): each read every few minutes, with no AI, never while Chiefmate
+  // stops or is on standby; a message goes at once to the manager and the owner.
+  startMessageBoxes({ paused: held });
   // Better briefs for the deliveries with no result line, from the quick model: a few a minute, a cap a day, never while
   // Chiefmate stops, naps or is on standby (src/deliveries.mjs briefTick).
   if (!process.env.CHIEFMATE_SMOKE) setInterval(() => (held() ? null : briefTick()), 60_000).unref();
